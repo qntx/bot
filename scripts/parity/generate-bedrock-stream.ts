@@ -240,6 +240,24 @@ function rawFrame(type: string, payloadText: string) {
   return Buffer.concat([withoutFinalCrc, crc]);
 }
 
+function errorFrame(code: string, message: string) {
+  const body = Buffer.from("{}");
+  const headers = Buffer.concat([
+    header(":message-type", "error"),
+    header(":error-code", code),
+    header(":error-message", message),
+    header(":content-type", "application/json"),
+  ]);
+  const prelude = Buffer.alloc(12);
+  prelude.writeUInt32BE(16 + headers.length + body.length, 0);
+  prelude.writeUInt32BE(headers.length, 4);
+  prelude.writeUInt32BE(crc32(prelude.subarray(0, 8)), 8);
+  const withoutFinalCrc = Buffer.concat([prelude, headers, body]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(withoutFinalCrc));
+  return Buffer.concat([withoutFinalCrc, crc]);
+}
+
 const validPrefix = Buffer.concat([messageStart, textDelta(0, "partial")]);
 const truncatedFrame = event("contentBlockStop", { contentBlockIndex: 0 }).subarray(0, 13);
 const badCrcText = Buffer.from(textDelta(0, "bad"));
@@ -292,6 +310,7 @@ const cases: Case[] = [
     "validationException",
     "throttlingException",
     "serviceUnavailableException",
+    "weirdException",
   ].map((type) => ({ name: `stream-${type}`, chunks: split(exceptionCase(type)) })),
   {
     name: "denied-text",
@@ -313,6 +332,10 @@ const cases: Case[] = [
         message: "data retention mode 'default' is not available for this model",
       }),
     ),
+  },
+  {
+    name: "error-frame",
+    chunks: split(Buffer.concat([validPrefix, errorFrame("streamError", "broken stream")])),
   },
   {
     name: "truncated-frame",

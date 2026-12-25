@@ -9,6 +9,7 @@ use aws_smithy_types::event_stream::Message;
 use base64::Engine as _;
 use bytes::{Buf, BytesMut};
 use futures::StreamExt;
+use secrecy::ExposeSecret;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -129,7 +130,7 @@ impl BedrockConverseStreamApi {
                 let message = crate::http::error_body::with_cause_detail(&error);
                 return Err(BedrockStreamError::plain(redact_secret_values(
                     message,
-                    [bearer.expose()],
+                    [bearer.expose_secret()],
                 )));
             }
         };
@@ -139,7 +140,7 @@ impl BedrockConverseStreamApi {
             .get("x-amzn-requestid")
             .and_then(|value| value.to_str().ok())
             .and_then(normalize_diagnostic_value)
-            .map(|value| redact_secret_values(value, [bearer.expose()]));
+            .map(|value| redact_secret_values(value, [bearer.expose_secret()]));
         let status = response.status().as_u16();
         if !response.status().is_success() {
             let error_body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
@@ -164,7 +165,8 @@ impl BedrockConverseStreamApi {
         let mut bytes = response.bytes_stream();
         let read_result: Result<(), BedrockStreamError> = async {
             while let Some(chunk) = bytes.next().await {
-                let chunk = chunk.map_err(|error| stream_chunk_error(&error, bearer.expose()))?;
+                let chunk =
+                    chunk.map_err(|error| stream_chunk_error(&error, bearer.expose_secret()))?;
                 frames.push(&chunk);
                 fold_available_frames(&mut frames, &mut state, &fold_context, sender).await?;
             }
@@ -183,7 +185,7 @@ impl BedrockConverseStreamApi {
                     error.diagnostic =
                         failure_diagnostic(None, None, response_request_id.as_deref(), &bearer);
                 }
-                error.message = redact_secret_values(error.message, [bearer.expose()]);
+                error.message = redact_secret_values(error.message, [bearer.expose_secret()]);
                 Err(error)
             }
         }
@@ -215,16 +217,6 @@ impl ChatApi for BedrockConverseStreamApi {
     ) -> AssistantStream {
         let options = BedrockOptions::from_simple(model, &context, &options);
         self.stream_with(model, context, options)
-    }
-}
-
-trait ExposeBearer {
-    fn expose(&self) -> &str;
-}
-
-impl ExposeBearer for secrecy::SecretString {
-    fn expose(&self) -> &str {
-        secrecy::ExposeSecret::expose_secret(self)
     }
 }
 
@@ -313,7 +305,7 @@ fn request_headers(
             .collect();
     merged.insert(
         "authorization".into(),
-        Value::from(format!("Bearer {}", bearer.expose())),
+        Value::from(format!("Bearer {}", bearer.expose_secret())),
     );
     merged
 }
@@ -394,10 +386,10 @@ enum FrameItem {
     Exception(StreamException),
 }
 
-struct StreamException {
-    code: String,
-    message: String,
-    modeled: bool,
+enum StreamException {
+    Modeled { code: String, message: String },
+    Unknown { error_type: String, payload: Value },
+    Error { code: String, message: String },
 }
 
 fn malformed_wire(detail: impl Into<String>) -> BedrockStreamError {
@@ -424,10 +416,9 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
     if message_type.as_deref() == Some("error") {
         let code = error_code.ok_or_else(|| malformed_wire("error frame without :error-code"))?;
         let text = error_message.unwrap_or_else(|| "UnknownError".to_owned());
-        return Ok(FrameItem::Exception(StreamException {
+        return Ok(FrameItem::Exception(StreamException::Error {
             code,
             message: text,
-            modeled: false,
         }));
     }
     let parsed = aws_smithy_eventstream::smithy::parse_response_headers(message)
@@ -449,9 +440,22 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
     let kind = parsed.smithy_type.as_str().to_owned();
     let item = json!({ kind.clone(): payload });
     if parsed.message_type.as_str() == "exception" {
-        let exception_payload = item
-            .get(&kind)
-            .and_then(Value::as_object)
+        let modeled = matches!(
+            kind.as_str(),
+            "internalServerException"
+                | "modelStreamErrorException"
+                | "validationException"
+                | "throttlingException"
+                | "serviceUnavailableException"
+        );
+        if !modeled {
+            return Ok(FrameItem::Exception(StreamException::Unknown {
+                error_type: kind,
+                payload,
+            }));
+        }
+        let exception_payload = payload
+            .as_object()
             .ok_or_else(|| malformed_wire("exception payload is not a JSON object"))?;
         let text = exception_payload
             .get("message")
@@ -459,17 +463,8 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
             .and_then(Value::as_str)
             .unwrap_or("Unknown")
             .to_owned();
-        let code = exception_code(&kind);
-        return Ok(FrameItem::Exception(StreamException {
-            modeled: matches!(
-                code.as_str(),
-                "InternalServerException"
-                    | "ModelStreamErrorException"
-                    | "ValidationException"
-                    | "ThrottlingException"
-                    | "ServiceUnavailableException"
-            ),
-            code,
+        return Ok(FrameItem::Exception(StreamException::Modeled {
+            code: exception_code(&kind),
             message: text,
         }));
     }
@@ -1049,13 +1044,13 @@ fn failure_diagnostic(
     {
         details.insert(
             "errorCode".into(),
-            Value::from(redact_secret_values(code, [bearer.expose()])),
+            Value::from(redact_secret_values(code, [bearer.expose_secret()])),
         );
     }
     if let Some(request_id) = request_id.and_then(normalize_diagnostic_value) {
         details.insert(
             "requestId".into(),
-            Value::from(redact_secret_values(request_id, [bearer.expose()])),
+            Value::from(redact_secret_values(request_id, [bearer.expose_secret()])),
         );
     }
     if details.is_empty() {
@@ -1125,12 +1120,23 @@ fn stream_exception_error(
     response_request_id: Option<&str>,
     bearer: &secrecy::SecretString,
 ) -> BedrockStreamError {
-    let code = exception.code;
-    let prefix = exception.modeled.then(|| exception_prefix(&code));
-    let message = format_bedrock_error(&exception.message, prefix, None, None);
-    let diagnostic = failure_diagnostic(None, Some(&code), response_request_id, bearer);
+    let (code, message) = match exception {
+        StreamException::Modeled { code, message } => {
+            let message = format_bedrock_error(&message, Some(exception_prefix(&code)), None, None);
+            (Some(code), message)
+        }
+        StreamException::Unknown {
+            error_type,
+            payload,
+        } => {
+            let message = crate::json::to_string(&payload).unwrap_or_default();
+            (Some(error_type), message)
+        }
+        StreamException::Error { code, message } => (Some(code), message),
+    };
+    let diagnostic = failure_diagnostic(None, code.as_deref(), response_request_id, bearer);
     BedrockStreamError {
-        message: redact_secret_values(message, [bearer.expose()]),
+        message: redact_secret_values(message, [bearer.expose_secret()]),
         diagnostic,
     }
 }
@@ -1181,7 +1187,7 @@ fn http_error(
     let message = format_bedrock_error(&core, prefix, Some(status), raw_body);
     let diagnostic = failure_diagnostic(Some(status), code.as_deref(), response_request_id, bearer);
     BedrockStreamError {
-        message: redact_secret_values(message, [bearer.expose()]),
+        message: redact_secret_values(message, [bearer.expose_secret()]),
         diagnostic,
     }
 }

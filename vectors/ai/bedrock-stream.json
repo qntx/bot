@@ -2536,6 +2536,118 @@
       }
     },
     {
+      "name": "stream-weirdException",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "dgAAAFI=",
+        "ltX63g06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAACZAAAAV0w7Xl8NOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
+        "bw==",
+        "bnQ=",
+        "ZW50Qmw=",
+        "b2NrSW5kZXgiOjAsImRlbHQ=",
+        "YSI6eyJ0ZXh0IjoicGFydGlhbCJ9fSv3PpQAAADHAAAAXFzK9n0NOm1lc3NhZ2UtdHlwZQcACWV4Y2VwdGlvbg==",
+        "Dzpl",
+        "eGNlcHRpb24tdHlwZQcADndlaXJkRXhjZXB0aW9uDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJtZXNzYWdlIjoid2VpcmRFeGNlcHRpb24gaGFwcGVuZWQiLCJvcmlnaW5hbFN0YXR1c0NvZGUiOjQzMiwib3I=",
+        "aQ==",
+        "Z2k=",
+        "bmFsTWU=",
+        "c3NhZ2UiOiJvcmlnaW5hbCI=",
+        "fQHrBJo="
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-stream-weirdException"
+        ]
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant"
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "text": "partial"
+            },
+            "contentBlockIndex": 0
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "partial"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"message\":\"weirdException happened\",\"originalStatusCode\":432,\"originalMessage\":\"original\"}",
+        "diagnostics": [
+          {
+            "type": "bedrock_response_failure",
+            "details": {
+              "errorCode": "weirdException",
+              "requestId": "rid-stream-weirdException"
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "denied-text",
       "status": 403,
       "contentType": "text/plain",
@@ -2738,6 +2850,112 @@
               "status": 400,
               "errorCode": "ValidationException",
               "requestId": "rid-denied-validation-retention"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "error-frame",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "dgAAAFI=",
+        "ltX63g06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAACZAAAAV0w7Xl8NOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
+        "bw==",
+        "bnQ=",
+        "ZW50Qmw=",
+        "b2NrSW5kZXgiOjAsImRlbHQ=",
+        "YSI6eyJ0ZXh0IjoicGFydGlhbCJ9fSv3PpQAAACCAAAAcP4BTacNOm1lc3NhZ2UtdHlwZQcABWVycm9yCzplcg==",
+        "cm9y",
+        "LWNvZGUHAAtzdHJlYW1FcnJvcg46ZXJyb3ItbWVzc2FnZQcADWJyb2tlbiBzdHJlYW0NOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257fT6qQEI="
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-error-frame"
+        ]
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant"
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "text": "partial"
+            },
+            "contentBlockIndex": 0
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "partial"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "broken stream",
+        "diagnostics": [
+          {
+            "type": "bedrock_response_failure",
+            "details": {
+              "requestId": "rid-error-frame"
             }
           }
         ]
