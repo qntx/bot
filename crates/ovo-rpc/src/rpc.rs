@@ -131,10 +131,32 @@ pub enum Startup {
     Listing(String),
 }
 
-/// Observe signals through startup, service, output and disposal.
+/// Run RPC through startup, service and disposal, returning a process status.
 ///
-/// The caller must keep startup pollable, connect host shutdown to the signal
-/// stream and own process exit. A second signal abandons outstanding work.
+/// Supply a Tokio handle, a diagnostic callback and a signal stream connected
+/// to host cleanup. Startup must yield so the loop can observe signals. The CLI
+/// offloads blocking work to Tokio and exits with the returned status. On Unix
+/// it connects the stream to the scoped command runner in `HostOptions`.
+///
+/// A queued signal takes priority over [`Startup`], even if it arrives during
+/// the final startup poll. The loop disposes a late session without accepting
+/// requests, discards a late listing and preserves the signal status on late
+/// failure. Without a signal, startup failure returns 1.
+///
+/// EOF drains accepted queries and returns 0 on success, even if one signal
+/// arrives during cleanup. If a signal initiates shutdown,
+/// [SIGTERM](ShutdownSignal::Term) skips the final flush and returns 143,
+/// while [SIGHUP](ShutdownSignal::Hup) waits for it and returns 129.
+/// The loop kills tracked executor children on each signal and before
+/// normal return.
+///
+/// The caller prepares the text for [`Startup::Listing`]. Once submitted,
+/// a listing drains exactly once, even after one signal. A permanent write
+/// failure calls `report` once and returns 1.
+///
+/// A second signal returns its own status immediately, even during startup,
+/// disposal or a blocked write. Bytes already written remain visible and
+/// may form only a prefix of the listing.
 pub async fn run_rpc_mode(
     startup: impl Future<Output = Startup>,
     executor: Arc<LocalExecutor>,
