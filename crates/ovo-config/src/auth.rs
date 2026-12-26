@@ -881,7 +881,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn takeover(order: ResumeOrder) {
+    fn takeover<'scope>(order: ResumeOrder, scope: &'scope std::thread::Scope<'scope, '_>) {
         use std::sync::mpsc;
 
         const WAIT: Duration = Duration::from_secs(5);
@@ -901,47 +901,47 @@ mod tests {
         }))
         .unwrap();
 
-        let mut snapshot = Vec::new();
-        let result = std::thread::scope(|scope| {
-            let mut paused = None;
-            let result = store_a.modify("first", |_| {
-                let lock = crate::storage::lock_path(&std::fs::canonicalize(&path).unwrap());
-                crate::storage::set_epoch_time(&lock).unwrap();
-                match order {
-                    ResumeOrder::AfterBRelease => {
-                        store_b.set("second", key("$SECOND")).unwrap();
-                        snapshot = std::fs::read(&path).unwrap();
-                    }
-                    ResumeOrder::BeforeBRelease => {
-                        snapshot = std::fs::read(&path).unwrap();
-                        let (ready_tx, ready_rx) = mpsc::channel();
-                        let (release_tx, release_rx) = mpsc::channel();
-                        let writer = scope.spawn(move || {
-                            store_b.modify("second", |_| {
-                                ready_tx.send(()).unwrap();
-                                release_rx.recv_timeout(WAIT).unwrap();
-                                Some(key("$SECOND"))
-                            })
-                        });
-                        let ready = ready_rx.recv_timeout(WAIT);
-                        paused = Some((writer, ready, release_tx, lock));
-                    }
-                }
-                Some(key("$FIRST"))
-            });
-
-            let after_a = std::fs::read(&path);
-            if let Some((writer, ready, release, lock)) = paused {
-                let held = lock.is_dir();
-                let released = release.send(());
+        let pause_b = |store: AuthStore, lock| {
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let publish = move |_| {
+                ready_tx.send(()).unwrap();
+                release_rx.recv_timeout(WAIT).unwrap();
+                Some(key("$SECOND"))
+            };
+            let writer = scope.spawn(move || store.modify("second", publish));
+            if let Err(error) = ready_rx.recv_timeout(WAIT) {
+                drop(release_tx);
                 writer.join().unwrap().unwrap();
-                ready.unwrap();
-                released.unwrap();
-                assert!(held, "A removed B's lock");
+                panic!("B never signalled readiness: {error}");
             }
-            assert_eq!(after_a.unwrap(), snapshot, "A wrote in {order:?}");
-            result
+            (writer, release_tx, lock)
+        };
+
+        let mut paused = None;
+        let mut snapshot = Vec::new();
+        let result = store_a.modify("first", |_| {
+            let lock = crate::storage::lock_path(&std::fs::canonicalize(&path).unwrap());
+            crate::storage::set_epoch_time(&lock).unwrap();
+            match order {
+                ResumeOrder::AfterBRelease => store_b.set("second", key("$SECOND")).unwrap(),
+                ResumeOrder::BeforeBRelease => paused = Some(pause_b(store_b, lock)),
+            }
+            snapshot = std::fs::read(&path).unwrap();
+            Some(key("$FIRST"))
         });
+
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            snapshot,
+            "A wrote in {order:?}"
+        );
+        if let Some((writer, release, lock)) = paused {
+            assert!(lock.is_dir(), "A removed B's lock");
+            let released = release.send(());
+            writer.join().unwrap().unwrap();
+            released.unwrap();
+        }
 
         let error = result.unwrap_err();
         assert!(
@@ -962,7 +962,7 @@ mod tests {
     #[test]
     fn writer_that_lost_its_lock_keeps_the_new_bytes() {
         for order in [ResumeOrder::AfterBRelease, ResumeOrder::BeforeBRelease] {
-            takeover(order);
+            std::thread::scope(|scope| takeover(order, scope));
         }
     }
 
