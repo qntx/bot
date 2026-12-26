@@ -271,9 +271,8 @@ async fn run(
     };
     let body = crate::json::to_vec(&body_value).map_err(|error| error.to_string())?;
     let signal = base.signal.clone().unwrap_or_default();
-    let redactor = CredentialRedactor::new(&headers);
-    let response =
-        send_interactions(http, &url, &body, &headers, model, base, &signal, &redactor).await?;
+    let InteractionsResponse { response, redactor } =
+        send_interactions(http, &url, &body, &headers, model, base, &signal).await?;
     if matches!(response.status().as_u16(), 204 | 205) {
         return Err(format!("{} response has no body", model.provider));
     }
@@ -568,13 +567,16 @@ fn convert_content(content: &UserContentBlock) -> Value {
     }
 }
 
+/// A successful Interactions response plus the credential scope derived
+/// from its effective request headers.
+struct InteractionsResponse {
+    response: reqwest::Response,
+    redactor: CredentialRedactor,
+}
+
 /// One response attempt under the interactions-specific error contract.
 /// Final classified 429s carry no status upstream and therefore do not retry;
 /// transport failures of plain `fetch` do not retry either.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the transport, request, retry, cancellation, and credential scopes are distinct upstream inputs"
-)]
 async fn send_interactions(
     http: &Arc<HttpClient>,
     url: &str,
@@ -583,8 +585,8 @@ async fn send_interactions(
     model: &Model,
     base: &StreamOptions,
     signal: &CancellationToken,
-    redactor: &CredentialRedactor,
-) -> Result<reqwest::Response, String> {
+) -> Result<InteractionsResponse, String> {
+    let redactor = CredentialRedactor::new(headers);
     let timeout = base
         .timeout_ms
         .filter(|timeout| *timeout > 0)
@@ -643,7 +645,7 @@ async fn send_interactions(
         };
         notify_fetch_response(base, &response, model).await;
         if response.status().is_success() {
-            return Ok(response);
+            return Ok(InteractionsResponse { response, redactor });
         }
         let status = response.status().as_u16();
         let response_headers = fetch_header_record(response.headers());
@@ -656,8 +658,13 @@ async fn send_interactions(
                     redactor.redact_text(&crate::http::error_body::with_cause_detail(&error))
                 }
             })?;
-        let classified =
-            classify_interactions_error(status, &response_headers, &body_scan, &model.id, redactor);
+        let classified = classify_interactions_error(
+            status,
+            &response_headers,
+            &body_scan,
+            &model.id,
+            &redactor,
+        );
         let message = classified.message;
         if signal.is_cancelled() {
             return Err(String::from("Request aborted"));
