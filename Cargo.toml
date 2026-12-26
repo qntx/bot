@@ -27,7 +27,7 @@ hyper                  = { version = "1.12", features = ["http1"] }
 bytes                  = "1"
 encoding_rs            = "=0.8.44"
 url                    = "2"
-jsonschema             = { version = "=0.63.2", default-features = false }
+jsonschema             = { version = "=0.66.1", default-features = false }
 referencing            = "=0.63.2"
 ryu-js                 = "1"
 tokio                  = { version = "1.54", features = [] }
