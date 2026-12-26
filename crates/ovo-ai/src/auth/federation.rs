@@ -5,7 +5,7 @@
 //! memory, and renewed with the SDK's two-tier thresholds. Nothing is
 //! persisted and error text never carries the file path or assertion.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -90,6 +90,8 @@ pub(crate) struct AccessToken {
     pub(crate) token: String,
     /// Unix epoch seconds; fractional because `expires_in` may be fractional.
     expires_at: f64,
+    issued: tokio::time::Instant,
+    lifetime: f64,
 }
 
 impl std::fmt::Debug for AccessToken {
@@ -97,14 +99,18 @@ impl std::fmt::Debug for AccessToken {
         f.debug_struct("AccessToken")
             .field("token", &"<redacted>")
             .field("expires_at", &self.expires_at)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl AccessToken {
-    /// Whether the credential is still inside its service-declared lifetime.
+    fn remaining(&self, now: f64) -> f64 {
+        // A backwards wall-clock adjustment must not extend the grant.
+        (self.expires_at - now).min(self.lifetime - self.issued.elapsed().as_secs_f64().floor())
+    }
+
     pub(crate) fn is_current(&self) -> bool {
-        self.expires_at > now_seconds()
+        self.remaining(now_seconds()) > 0.0
     }
 }
 
@@ -120,12 +126,9 @@ pub(crate) enum FederationError {
     /// The trimmed identity token file was empty.
     #[error("Identity token file is empty")]
     IdentityTokenEmpty,
-    /// The trimmed assertion exceeded the endpoint limit.
-    #[error("Identity token is {size_kib} KiB, exceeds the 16 KiB assertion limit")]
-    IdentityTokenTooLarge {
-        /// `Math.ceil(jwt.length / 1024)`.
-        size_kib: usize,
-    },
+    /// A non-whitespace character fell outside the assertion budget.
+    #[error("Identity token exceeds the 16 KiB assertion limit")]
+    IdentityTokenTooLarge,
     /// The model base URL is not a URL.
     #[error("Invalid token endpoint base URL")]
     InvalidBaseUrl,
@@ -159,6 +162,9 @@ pub(crate) enum FederationError {
     /// A successful response had no finite positive lifetime.
     #[error("Token endpoint response missing or invalid expires_in")]
     TokenResponseInvalidLifetime,
+    /// A waiting caller resumed after the grant expired.
+    #[error("Federated access token expired before dispatch")]
+    Expired,
     /// The response body crossed the byte ceiling.
     #[error("Token endpoint response exceeded the {limit} byte limit")]
     TokenResponseTooLarge {
@@ -219,9 +225,8 @@ enum TokenAcquisition {
 }
 
 struct PendingExchange {
-    id: u64,
     shared: SharedExchange,
-    cancel: CancellationToken,
+    cancel: Arc<CancellationToken>,
     waiters: AtomicUsize,
     cancel_with_waiters: bool,
 }
@@ -259,22 +264,11 @@ impl Drop for ExchangeWaiter {
 /// family. The only retained state is the current configuration's token and
 /// in-flight exchange; each exchange has one identity so a late completion
 /// cannot install or clear the state of its replacement.
+#[derive(Clone)]
 pub(crate) struct FederationTokens {
     http: Arc<HttpClient>,
     files: Arc<dyn FileRead>,
     state: Arc<Mutex<CacheState>>,
-    next_exchange: Arc<AtomicU64>,
-}
-
-impl Clone for FederationTokens {
-    fn clone(&self) -> Self {
-        Self {
-            http: Arc::clone(&self.http),
-            files: Arc::clone(&self.files),
-            state: Arc::clone(&self.state),
-            next_exchange: Arc::clone(&self.next_exchange),
-        }
-    }
 }
 
 impl std::fmt::Debug for FederationTokens {
@@ -290,7 +284,6 @@ impl FederationTokens {
             http,
             files,
             state: Arc::new(Mutex::new(CacheState::default())),
-            next_exchange: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -323,7 +316,11 @@ impl FederationTokens {
             result = shared => result,
         };
         drop(waiter);
-        result
+        let access = result?;
+        if !access.is_current() {
+            return Err(FederationError::Expired);
+        }
+        Ok(access)
     }
 
     /// Choose a cached token or join/start the current exchange while the
@@ -343,20 +340,15 @@ impl FederationTokens {
         let acquisition = if let Some(token) = self.cached_or_start_advisory(current, now) {
             TokenAcquisition::Cached(token)
         } else {
-            let pending = if let Some(pending) = current.pending.as_ref() {
-                Arc::clone(pending)
-            } else {
-                let (pending, start) = self.start_exchange(&current.key, false);
-                current.pending = Some(Arc::clone(&pending));
-                let _ignored = start.send(());
-                pending
-            };
+            let pending = current
+                .pending
+                .get_or_insert_with(|| self.start_exchange(&current.key, false));
             pending.waiters.fetch_add(1, Ordering::AcqRel);
             TokenAcquisition::Wait(
                 pending.shared.clone(),
                 ExchangeWaiter {
                     state: Arc::clone(&self.state),
-                    pending: Arc::clone(&pending),
+                    pending: Arc::clone(pending),
                 },
             )
         };
@@ -393,7 +385,7 @@ impl FederationTokens {
         now: f64,
     ) -> Option<AccessToken> {
         let cached = current.cached.as_ref()?;
-        let remaining = cached.expires_at - now;
+        let remaining = cached.remaining(now);
         if remaining > ADVISORY_REFRESH_THRESHOLD_SECONDS {
             return Some(cached.clone());
         }
@@ -403,47 +395,31 @@ impl FederationTokens {
         if current.pending.is_none()
             && now - current.last_advisory_error >= ADVISORY_REFRESH_BACKOFF_SECONDS
         {
-            let (pending, start) = self.start_exchange(&current.key, true);
-            current.pending = Some(pending);
-            let _ignored = start.send(());
+            current.pending = Some(self.start_exchange(&current.key, true));
         }
         Some(cached.clone())
     }
 
-    /// Prepare one exchange task and expose its cloneable result to every
-    /// waiter. The returned sender releases it only after the pending entry is
-    /// installed, so a fast completion cannot retire state it never owned.
-    /// `advisory` records failure backoff without making callers fail.
-    fn start_exchange(
-        &self,
-        key: &CacheKey,
-        advisory: bool,
-    ) -> (Arc<PendingExchange>, tokio::sync::oneshot::Sender<()>) {
-        let id = self.next_exchange.fetch_add(1, Ordering::Relaxed);
-        let (start, started) = tokio::sync::oneshot::channel();
-        let cancel = CancellationToken::new();
-        let exchange_cancel = cancel.clone();
+    /// The caller holds the publication lock until the pending entry is installed.
+    fn start_exchange(&self, key: &CacheKey, advisory: bool) -> Arc<PendingExchange> {
+        let cancel = Arc::new(CancellationToken::new());
+        let exchange_cancel = Arc::clone(&cancel);
         let http = Arc::clone(&self.http);
         let files = Arc::clone(&self.files);
         let state = Arc::clone(&self.state);
         let run_key = key.clone();
         let join = tokio::spawn(async move {
-            let result = if started.await.is_ok() {
-                let exchange = exchange_token(
-                    &http,
-                    &run_key.base_url,
-                    &run_key.config,
-                    &files,
-                    &exchange_cancel,
-                );
-                match tokio::time::timeout(EXCHANGE_DEADLINE, exchange).await {
-                    Ok(result) => result,
-                    Err(_elapsed) => Err(FederationError::ExchangeTimeout),
-                }
-            } else {
-                Err(FederationError::ExchangeTask)
-            };
-            finish_exchange(&state, id, &result, advisory, now_seconds());
+            let exchange = exchange_token(
+                &http,
+                &run_key.base_url,
+                &run_key.config,
+                &files,
+                &exchange_cancel,
+            );
+            let result = tokio::time::timeout(EXCHANGE_DEADLINE, exchange)
+                .await
+                .unwrap_or(Err(FederationError::ExchangeTimeout));
+            finish_exchange(&state, &exchange_cancel, &result, now_seconds());
             result
         });
         let shared = async move {
@@ -454,16 +430,12 @@ impl FederationTokens {
         }
         .boxed()
         .shared();
-        (
-            Arc::new(PendingExchange {
-                id,
-                shared,
-                cancel,
-                waiters: AtomicUsize::new(0),
-                cancel_with_waiters: !advisory,
-            }),
-            start,
-        )
+        Arc::new(PendingExchange {
+            shared,
+            cancel,
+            waiters: AtomicUsize::new(0),
+            cancel_with_waiters: !advisory,
+        })
     }
 }
 
@@ -473,23 +445,23 @@ impl FederationTokens {
 /// nor clear its replacement.
 fn finish_exchange(
     state: &Arc<Mutex<CacheState>>,
-    pending_id: u64,
+    cancel: &Arc<CancellationToken>,
     result: &ExchangeResult,
-    advisory: bool,
     now: f64,
 ) {
     let mut state = lock_cache(state);
-    let Some(current) = state.current.as_mut() else {
+    let Some(current) = state.current.as_mut().filter(|current| {
+        current
+            .pending
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(&pending.cancel, cancel))
+    }) else {
         return;
     };
-    if current
+    let advisory = current
         .pending
-        .as_ref()
-        .is_none_or(|pending| pending.id != pending_id)
-    {
-        return;
-    }
-    current.pending = None;
+        .take()
+        .is_some_and(|pending| !pending.cancel_with_waiters);
     match result {
         Ok(token) => current.cached = Some(token.clone()),
         Err(_) if advisory => current.last_advisory_error = now,
@@ -502,10 +474,59 @@ fn lock_cache(state: &Arc<Mutex<CacheState>>) -> std::sync::MutexGuard<'_, Cache
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `identityTokenFromFile`: the file is read on every exchange so rotation
-/// and process restarts see fresh bytes. The Node runtime decodes as UTF-8
-/// with replacement; Rust does the same before applying JS `trim` and string
-/// length semantics.
+/// Keep at most one assertion and an incomplete UTF-8 sequence. Whitespace
+/// beyond the budget is harmless until another non-whitespace character.
+fn read_assertion(
+    mut file: impl std::io::Read,
+    signal: &CancellationToken,
+) -> Result<String, FederationError> {
+    use std::io::Read as _;
+    let mut buffer = Vec::new();
+    let mut token = String::new();
+    let mut units = 0usize;
+    let mut end = 0;
+    loop {
+        if signal.is_cancelled() {
+            return Err(FederationError::Aborted);
+        }
+        let read = file
+            .by_ref()
+            .take(8192)
+            .read_to_end(&mut buffer)
+            .map_err(|_| FederationError::IdentityTokenRead)?;
+        if read == 0 && !buffer.is_empty() {
+            return Err(FederationError::IdentityTokenRead);
+        }
+        let mut chunks = buffer.utf8_chunks();
+        let Some(chunk) = chunks.next() else { break };
+        if chunks.next().is_some() {
+            return Err(FederationError::IdentityTokenRead);
+        }
+        for ch in chunk.valid().chars() {
+            let whitespace = crate::text::is_js_whitespace(ch);
+            if whitespace && units == 0 {
+                continue;
+            }
+            units = units.saturating_add(ch.len_utf16());
+            if units > ASSERTION_LIMIT_UNITS && !whitespace {
+                return Err(FederationError::IdentityTokenTooLarge);
+            }
+            if units <= ASSERTION_LIMIT_UNITS {
+                token.push(ch);
+            }
+            if !whitespace {
+                end = token.len();
+            }
+        }
+        buffer.drain(..chunk.valid().len());
+    }
+    if token.is_empty() {
+        return Err(FederationError::IdentityTokenEmpty);
+    }
+    token.truncate(end);
+    Ok(token)
+}
+
 async fn read_identity_token(
     files: &Arc<dyn FileRead>,
     config: &FederationConfig,
@@ -513,28 +534,19 @@ async fn read_identity_token(
 ) -> Result<String, FederationError> {
     let path = config.identity_token_file.clone();
     let reader = Arc::clone(files);
-    let reading = tokio::task::spawn_blocking(move || reader.read_file(&path));
-    let bytes = tokio::select! {
+    let cancel = signal.child_token();
+    let _guard = cancel.clone().drop_guard();
+    let reading = tokio::task::spawn_blocking(move || {
+        let file = reader
+            .open_file(&path)
+            .map_err(|_| FederationError::IdentityTokenRead)?;
+        read_assertion(file, &cancel)
+    });
+    tokio::select! {
         biased;
-        () = signal.cancelled() => return Err(FederationError::Aborted),
-        read = reading => read.map_err(|_join| FederationError::IdentityTokenRead)?,
-    };
-    let bytes = bytes.map_err(|_io| FederationError::IdentityTokenRead)?;
-    if signal.is_cancelled() {
-        return Err(FederationError::Aborted);
+        () = signal.cancelled() => Err(FederationError::Aborted),
+        read = reading => read.map_err(|_| FederationError::IdentityTokenRead)?,
     }
-    let text = String::from_utf8_lossy(&bytes);
-    let token = crate::text::js_trim(&text);
-    if token.is_empty() {
-        return Err(FederationError::IdentityTokenEmpty);
-    }
-    let len = crate::text::js_len(token);
-    if len > ASSERTION_LIMIT_UNITS {
-        return Err(FederationError::IdentityTokenTooLarge {
-            size_kib: len.div_ceil(1024),
-        });
-    }
-    Ok(token.to_owned())
 }
 
 /// The JWT bearer exchange. Validation and the file read happen before any
@@ -550,7 +562,7 @@ async fn exchange_token(
     let assertion = read_identity_token(files, config, signal).await?;
     let mut body = Map::new();
     body.insert("grant_type".into(), Value::from(GRANT_TYPE_JWT_BEARER));
-    body.insert("assertion".into(), Value::from(assertion.clone()));
+    body.insert("assertion".into(), Value::from(assertion));
     body.insert(
         "federation_rule_id".into(),
         Value::from(config.federation_rule_id.clone()),
@@ -589,7 +601,7 @@ async fn exchange_token(
         .await
         .map_err(exchange_send_error)?;
     let status = response.status().as_u16();
-    if !response_status_success(status) {
+    if !response.status().is_success() {
         return Err(FederationError::ExchangeStatus { status });
     }
     let bytes = read_bounded_body(response, signal).await?;
@@ -669,19 +681,18 @@ fn parse_token_response(bytes: &[u8], now: f64, status: u16) -> ExchangeResult {
             return Err(FederationError::TokenResponseUnsupportedType);
         }
     }
-    let expires_in = data
+    let expires_at = data
         .get("expires_in")
         .and_then(Value::as_f64)
-        .filter(|expires_in| expires_in.is_finite() && *expires_in > 0.0)
+        .map(|lifetime| now + lifetime)
+        .filter(|expiry| expiry.is_finite() && *expiry > now)
         .ok_or(FederationError::TokenResponseInvalidLifetime)?;
     Ok(AccessToken {
         token: access_token.to_owned(),
-        expires_at: now + expires_in,
+        expires_at,
+        issued: tokio::time::Instant::now(),
+        lifetime: expires_at - now,
     })
-}
-
-const fn response_status_success(status: u16) -> bool {
-    status >= 200 && status < 300
 }
 
 /// Normalize a transport failure. Response statuses are typed separately so
@@ -712,4 +723,137 @@ fn now_seconds() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or_default(|elapsed| elapsed.as_secs() as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::file_read::NoFileRead;
+    use crate::http::client::HttpClientConfig;
+
+    #[tokio::test]
+    async fn anthropic_federation_waiter_orders() -> Result<(), &'static str> {
+        check_order(true)?;
+        check_order(false)
+    }
+
+    fn key() -> CacheKey {
+        CacheKey {
+            base_url: "https://test.invalid".into(),
+            config: FederationConfig {
+                identity_token_file: "unused".into(),
+                federation_rule_id: "r".into(),
+                organization_id: "o".into(),
+                service_account_id: None,
+                workspace_id: None,
+            },
+        }
+    }
+
+    fn check_order(retire_first: bool) -> Result<(), &'static str> {
+        let key = key();
+        let cache = FederationTokens::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(NoFileRead),
+        );
+        let acquire = || {
+            let TokenAcquisition::Wait(_, waiter) = cache.acquire_token(&key, 0.0) else {
+                return Err("unexpected cache hit");
+            };
+            Ok(waiter)
+        };
+        // No await until both lock orders have run. The exchange tasks
+        // cannot finish before we deliver their results below.
+        let first = acquire()?;
+        let old = Arc::clone(&first.pending);
+        let next = if retire_first {
+            drop(first);
+            acquire()?
+        } else {
+            let next = acquire()?;
+            drop(first);
+            next
+        };
+        if old.cancel.is_cancelled() != retire_first || next.pending.cancel.is_cancelled() {
+            return Err("cancelled an active exchange or left retired work alive");
+        }
+        if Arc::ptr_eq(&old, &next.pending) == retire_first {
+            return Err("joined retired work or failed to join active work");
+        }
+        let complete = |pending: &PendingExchange, value: &str| {
+            finish_exchange(
+                &cache.state,
+                &pending.cancel,
+                &Ok(AccessToken {
+                    token: value.into(),
+                    expires_at: 3600.0,
+                    issued: tokio::time::Instant::now(),
+                    lifetime: 3600.0,
+                }),
+                0.0,
+            );
+        };
+        complete(&next.pending, "current");
+        if retire_first {
+            complete(&old, "retired");
+        }
+        let TokenAcquisition::Cached(token) = cache.acquire_token(&key, 0.0) else {
+            return Err("current result was lost");
+        };
+        if token.token != "current" {
+            return Err("retired work replaced the current token");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn anthropic_federation_expiry_after_publication()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token":"short", "expires_in":1
+            })))
+            .mount(&server)
+            .await;
+        let key = CacheKey {
+            base_url: server.uri(),
+            ..key()
+        };
+        let files = crate::auth::file_read::MapFileRead::new([(
+            key.config.identity_token_file.clone(),
+            b"assertion".to_vec(),
+        )]);
+        let cache = FederationTokens::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(files),
+        );
+        let signal = CancellationToken::new();
+        let _initial = cache.token(&key.base_url, &key.config, &signal).await?;
+        let mut renewal = Box::pin(cache.token(&key.base_url, &key.config, &signal));
+        if futures::poll!(&mut renewal).is_ready() {
+            return Err("mandatory renewal did not wait".into());
+        }
+        let published = lock_cache(&cache.state)
+            .current
+            .as_ref()
+            .and_then(|current| current.pending.as_ref())
+            .ok_or("missing exchange")?
+            .shared
+            .clone();
+        published.await?;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let result = renewal.await;
+        tokio::time::resume();
+        if !matches!(result, Err(FederationError::Expired)) {
+            return Err("expired replacement was accepted".into());
+        }
+        if server.received_requests().await.ok_or("requests")?.len() != 2 {
+            return Err("expected only the initial and replacement exchanges".into());
+        }
+        Ok(())
+    }
 }

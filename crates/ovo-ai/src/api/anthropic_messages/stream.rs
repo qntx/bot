@@ -8,7 +8,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use futures::StreamExt;
@@ -30,7 +29,9 @@ use crate::auth::federation::{
 };
 use crate::auth::file_read::FileRead;
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
-use crate::http::client::{HttpClient, HttpError, RenewableAttempt, SendError};
+use crate::http::client::{
+    AttemptHeaders, HttpClient, HttpError, MAX_ERROR_BODY_BYTES, RenewableAttempt, SendError,
+};
 use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
@@ -170,163 +171,82 @@ impl ChatApi for AnthropicMessagesApi {
     }
 }
 
-struct FederatedAttemptState {
-    tokens: FederationTokens,
+struct FederatedAuth<'a> {
+    tokens: &'a FederationTokens,
     config: FederationConfig,
-    base_url: String,
-    current_access: std::sync::Mutex<AccessToken>,
-    force_refresh: AtomicBool,
-    attempt_auth: std::sync::Mutex<Option<(String, Map<String, Value>)>>,
+    base_url: &'a str,
+    access: Option<AccessToken>,
 }
 
-impl FederatedAttemptState {
-    const fn new(
-        tokens: FederationTokens,
-        config: FederationConfig,
-        base_url: String,
-        access: AccessToken,
-    ) -> Self {
-        Self {
-            tokens,
-            config,
-            base_url,
-            current_access: std::sync::Mutex::new(access),
-            force_refresh: AtomicBool::new(false),
-            attempt_auth: std::sync::Mutex::new(None),
+impl FederatedAuth<'_> {
+    async fn for_dispatch(&mut self, signal: &CancellationToken) -> Result<&AccessToken, String> {
+        let token = match self.access.take() {
+            Some(token) if token.is_current() => token,
+            _ => self
+                .tokens
+                .token(self.base_url, &self.config, signal)
+                .await
+                .map_err(|error| error.to_string())?,
+        };
+        Ok(self.access.insert(token))
+    }
+}
+
+struct FederatedAttempt<'a, 'b> {
+    auth: &'a mut FederatedAuth<'b>,
+    headers: &'a mut Map<String, Value>,
+}
+
+impl RenewableAttempt for FederatedAttempt<'_, '_> {
+    fn prepare<'a>(
+        &'a mut self,
+        signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<(&'a str, &'a str)>, String>> {
+        Box::pin(async move {
+            let access = self.auth.for_dispatch(signal).await?;
+            self.headers.insert(
+                "authorization".into(),
+                Value::from(format!("Bearer {}", access.token)),
+            );
+            Ok(header_pairs(self.headers))
+        })
+    }
+
+    fn unauthorized(&mut self) {
+        if let Some(access) = self.auth.access.take() {
+            self.auth
+                .tokens
+                .invalidate(self.auth.base_url, &self.auth.config, &access.token);
         }
     }
+}
 
-    /// Invalidate the exact bearer a 401 rejected and force the next
-    /// preparation through token acquisition even when its expiry still
-    /// looks valid.
-    fn invalidate_rejected(&self) {
-        let rejected = self
-            .attempt_auth
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .map(|(token, _)| token.clone());
-        if let Some(rejected) = rejected {
-            self.tokens
-                .invalidate(&self.base_url, &self.config, &rejected);
-            self.force_refresh.store(true, Ordering::SeqCst);
-        }
+async fn resolve_federation<'a>(
+    runtime: Option<&'a FederationRuntime>,
+    model: &'a Model,
+    base: &StreamOptions,
+    signal: &CancellationToken,
+) -> Result<Option<FederatedAuth<'a>>, String> {
+    if has_request_auth(base) {
+        return Ok(None);
     }
-
-    fn headers_snapshot(&self) -> Option<Map<String, Value>> {
-        self.attempt_auth
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .map(|(_, headers)| headers.clone())
-    }
-
-    fn redact_message(&self, message: &str) -> String {
-        let token = self
-            .attempt_auth
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .map(|(token, _)| token.clone());
-        token.map_or_else(
-            || message.to_owned(),
-            |token| crate::auth::redact::redact_secret_values(message.to_owned(), [token.as_str()]),
-        )
-    }
-
-    /// The credential-renewal callback the HTTP retry loop invokes
-    /// immediately before each dispatch. Expiry — or a forced renewal after
-    /// a 401 — is decided here rather than when the stream began.
-    fn prepare_headers(
-        self: &Arc<Self>,
-        request_headers: Map<String, Value>,
-        signal: CancellationToken,
-    ) -> impl FnMut() -> BoxFuture<'static, Result<Vec<(String, String)>, String>> + Send + use<>
+    if model.provider.as_str() == "anthropic"
+        && let Some(runtime) = runtime
+        && let Some(config) = config_from_env(base.env.as_ref(), runtime.env.as_ref())
     {
-        let state = Arc::clone(self);
-        move || {
-            Box::pin(prepare_federated_headers_once(
-                Arc::clone(&state),
-                request_headers.clone(),
-                signal.clone(),
-            ))
-        }
-    }
-}
-
-/// Renew the access token when dispatch would otherwise use an expired or
-/// endpoint-rejected credential, then render the complete request headers.
-async fn prepare_federated_headers_once(
-    state: Arc<FederatedAttemptState>,
-    request_headers: Map<String, Value>,
-    signal: CancellationToken,
-) -> Result<Vec<(String, String)>, String> {
-    let cached = state
-        .current_access
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let forced = state.force_refresh.swap(false, Ordering::SeqCst);
-    let access = if cached.is_current() && !forced {
-        cached
-    } else {
-        let renewed = state
+        let access = runtime
             .tokens
-            .token(&state.base_url, &state.config, &signal)
+            .token(&model.base_url, &config, signal)
             .await
             .map_err(|error| error.to_string())?;
-        *state
-            .current_access
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = renewed.clone();
-        renewed
-    };
-    let mut owned = Some(request_headers);
-    insert_bearer_header(&mut owned, &access.token);
-    let mut headers = owned.unwrap_or_default();
-    append_federation_beta(&mut headers);
-    *state
-        .attempt_auth
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((access.token, headers.clone()));
-    Ok(headers
-        .iter()
-        .filter_map(|(name, value)| value.as_str().map(|value| (name.clone(), value.to_owned())))
-        .collect())
-}
-
-/// Resolve and authenticate the federated request when environment
-/// configuration selects workload identity federation for this call.
-async fn prepare_federated_options(
-    federation: Option<&FederationRuntime>,
-    model: &Model,
-    options: &AnthropicOptions,
-    signal: &CancellationToken,
-) -> Result<Option<(AnthropicOptions, Arc<FederatedAttemptState>)>, String> {
-    let federation = federation.and_then(|runtime| {
-        (model.provider.as_str() == "anthropic" && !has_request_auth(&options.base))
-            .then(|| config_from_env(options.base.env.as_ref(), runtime.env.as_ref()))
-            .flatten()
-            .map(|config| (runtime.tokens.clone(), config))
-    });
-    let Some((tokens, config)) = federation else {
-        return Ok(None);
-    };
-    let access = tokens
-        .token(&model.base_url, &config, signal)
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut owned = options.clone();
-    insert_bearer_header(&mut owned.base.headers, &access.token);
-    Ok(Some((
-        owned,
-        Arc::new(FederatedAttemptState::new(
-            tokens,
+        return Ok(Some(FederatedAuth {
+            tokens: &runtime.tokens,
             config,
-            model.base_url.clone(),
-            access,
-        )),
-    )))
+            base_url: &model.base_url,
+            access: Some(access),
+        }));
+    }
+    Err(format!("No API key for provider: {}", model.provider))
 }
 
 /// Send the request and fold the response events; the error string is the
@@ -340,34 +260,15 @@ async fn run(
     signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
 ) -> Result<DoneReason, String> {
-    let (federated_options, attempt_state) =
-        prepare_federated_options(federation, model, options, signal)
-            .await?
-            .map_or((None, None), |(owned, dispatch)| {
-                (Some(owned), Some(dispatch))
-            });
-    let federated = federated_options.is_some();
-    let options = federated_options.as_ref().unwrap_or(options);
     let base = &options.base;
-    if !federated && !has_request_auth(base) {
-        return Err(format!("No API key for provider: {}", model.provider));
-    }
-    let oauth = is_claude_oauth_token(
-        model,
-        base.api_key
-            .as_ref()
-            .map_or_default(ExposeSecret::expose_secret),
-    );
+    let mut auth = resolve_federation(federation, model, base, signal).await?;
     let mut disable_preferred_strict_tools = false;
-    let response = loop {
+    let (response, credentials) = loop {
         // `signal.throwIfAborted()` throws the signal's default reason.
         if signal.is_cancelled() {
             return Err(String::from("This operation was aborted"));
         }
         let mut request = build_request(model, context, options, disable_preferred_strict_tools)?;
-        if federated {
-            append_federation_beta(&mut request.headers);
-        }
         if let Some(level) = &request.provider_thinking_level {
             send(sender, Metadata::ProviderThinkingLevel(level.clone())).await?;
         }
@@ -383,37 +284,39 @@ async fn run(
         )
         .await?;
         let body = Bytes::from(body);
-        let headers = header_pairs(&request.headers);
-        let sent = if let Some(attempt_state) = attempt_state.as_ref() {
-            let mut prepare =
-                attempt_state.prepare_headers(request.headers.clone(), signal.clone());
-            let unauthorized_state = Arc::clone(attempt_state);
-            let mut on_unauthorized = move || unauthorized_state.invalidate_rejected();
-            http.post_json_with_attempt_headers(
+        let sent = if let Some(auth) = &mut auth {
+            request
+                .headers
+                .retain(|key, _| !key.eq_ignore_ascii_case("authorization"));
+            append_federation_beta(&mut request.headers);
+            let mut attempt = FederatedAttempt {
+                auth,
+                headers: &mut request.headers,
+            };
+            http.post_json_inner(
                 &request.url,
                 &body,
-                RenewableAttempt {
-                    prepare_headers: &mut prepare,
-                    on_unauthorized: &mut on_unauthorized,
-                },
+                AttemptHeaders::Renewable(&mut attempt),
                 &request_policy(base),
                 signal,
                 &jitter,
+                None,
             )
             .await
         } else {
             http.post_json(
                 &request.url,
                 &body,
-                &headers,
+                &header_pairs(&request.headers),
                 &request_policy(base),
                 signal,
                 &jitter,
             )
             .await
         };
+        let credentials = auth.as_ref().map(|_| request.headers);
         match sent {
-            Ok(response) => break response,
+            Ok(response) => break (response, credentials),
             // `retryProviderRequest` replaces any failure of an aborted request.
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
             Err(SendError::Provider(error))
@@ -423,14 +326,7 @@ async fn run(
             {
                 // Only a rejected request is downgraded, never a started stream.
                 disable_preferred_strict_tools = true;
-                let actual_headers = attempt_state
-                    .as_ref()
-                    .and_then(|state| state.headers_snapshot());
-                let message = request_error_message(
-                    &error,
-                    actual_headers.as_ref().unwrap_or(&request.headers),
-                    federated,
-                );
+                let message = request_error_message(&error, credentials.as_ref());
                 send(
                     sender,
                     Metadata::Diagnostic(strict_fallback_diagnostic(message)),
@@ -438,14 +334,7 @@ async fn run(
                 .await?;
             }
             Err(SendError::Provider(error)) => {
-                let actual_headers = attempt_state
-                    .as_ref()
-                    .and_then(|state| state.headers_snapshot());
-                return Err(request_error_message(
-                    &error,
-                    actual_headers.as_ref().unwrap_or(&request.headers),
-                    federated,
-                ));
+                return Err(request_error_message(&error, credentials.as_ref()));
             }
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(SendError::RequestSetup { message }) => return Err(message),
@@ -453,9 +342,17 @@ async fn run(
         }
     };
     notify_response(base, &response, model).await;
-    consume_response_events(response, model, context, options, oauth, signal, sender)
-        .await
-        .map_err(|message| redact_federated_stream_message(&message, attempt_state.as_ref()))
+    consume_response_events(
+        response,
+        model,
+        context,
+        options,
+        credentials.as_ref(),
+        signal,
+        sender,
+    )
+    .await
+    .map_err(|message| redact_message(message, credentials.as_ref()))
 }
 
 /// Consume the successful SSE response into assistant-stream events.
@@ -464,15 +361,21 @@ async fn consume_response_events(
     model: &Model,
     context: &TranscriptContext,
     options: &AnthropicOptions,
-    oauth: bool,
+    credentials: Option<&Map<String, Value>>,
     signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
 ) -> Result<DoneReason, String> {
     sender.start().await.map_err(|_| closed())?;
     let base = &options.base;
+    let oauth = is_claude_oauth_token(
+        model,
+        base.api_key
+            .as_ref()
+            .map_or_default(ExposeSecret::expose_secret),
+    );
     let tools = get_current_tools(context.messages());
     let claude_code_tool_names = oauth && options.claude_code_tool_names != Some(false);
-    let mut state = EventState::new(model, claude_code_tool_names, &tools);
+    let mut state = EventState::new(model, claude_code_tool_names, &tools, credentials);
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     let mut gate = Gate::default();
     loop {
@@ -524,49 +427,30 @@ fn sdk_error_message(error: &HttpError) -> String {
     }
 }
 
-/// Redact the bearer actually sent before a federated stream failure. SSE
-/// error records and malformed-event diagnostics are service-controlled and
-/// can echo that credential in raw or transport-encoded form.
-fn redact_federated_stream_message(
-    message: &str,
-    attempt_state: Option<&Arc<FederatedAttemptState>>,
-) -> String {
-    attempt_state.map_or_else(|| message.to_owned(), |state| state.redact_message(message))
-}
-
-/// The SDK error text with federated bearer material removed when the
-/// request was token-authenticated. Service-controlled error bodies can echo
-/// request headers verbatim or in their transport encodings.
-fn request_error_message(
-    error: &HttpError,
-    headers: &Map<String, Value>,
-    federated: bool,
-) -> String {
-    let message = sdk_error_message(error);
-    if !federated {
+fn redact_message(message: String, credentials: Option<&Map<String, Value>>) -> String {
+    let Some(headers) = credentials else {
         return message;
-    }
+    };
     crate::auth::redact::redact_key_and_bearer_header_values(
         &message,
         headers,
-        &["x-api-key", "cf-aig-authorization"],
+        &["api-key", "x-api-key", "cf-aig-authorization"],
     )
 }
 
-/// Put the federated bearer through the existing header-owned bearer path.
-fn insert_bearer_header(headers: &mut Option<Map<String, Value>>, token: &str) {
-    let headers = headers.get_or_insert_with(Map::new);
-    if let Some(existing) = headers
-        .keys()
-        .find(|name| name.eq_ignore_ascii_case("authorization"))
-        .cloned()
+fn request_error_message(error: &HttpError, credentials: Option<&Map<String, Value>>) -> String {
+    // A capped body can end inside a credential, before exact redaction can match it.
+    if credentials.is_some()
+        && error
+            .body
+            .as_ref()
+            .is_some_and(|body| body.len() >= MAX_ERROR_BODY_BYTES)
+        && let Some(status) = error.status
     {
-        headers.shift_remove(&existing);
+        return format!("{status} status code (response body truncated)");
     }
-    headers.insert(
-        "authorization".into(),
-        Value::from(format!("Bearer {token}")),
-    );
+    let message = redact_message(sdk_error_message(error), credentials);
+    crate::http::client::retry_delay_cap_error_message(error, &message).unwrap_or(message)
 }
 
 /// `prepareRequest`: token auth carries the OAuth beta after every header
@@ -702,6 +586,7 @@ enum OpenBlock {
 
 /// The response state upstream keeps on `output` plus the open blocks.
 struct EventState<'a> {
+    credentials: Option<&'a Map<String, Value>>,
     model: &'a Model,
     usage_model: Model,
     claude_code_tool_names: bool,
@@ -715,8 +600,14 @@ struct EventState<'a> {
 }
 
 impl<'a> EventState<'a> {
-    fn new(model: &'a Model, claude_code_tool_names: bool, tools: &'a [Tool]) -> Self {
+    fn new(
+        model: &'a Model,
+        claude_code_tool_names: bool,
+        tools: &'a [Tool],
+        credentials: Option<&'a Map<String, Value>>,
+    ) -> Self {
         Self {
+            credentials,
             model,
             usage_model: model.clone(),
             claude_code_tool_names,
@@ -924,7 +815,11 @@ impl<'a> EventState<'a> {
             .and_then(Value::as_str)
             .filter(|r| !r.is_empty())
         {
-            send(sender, Metadata::RawStopReason(reason.to_owned())).await?;
+            send(
+                sender,
+                Metadata::RawStopReason(redact_message(reason.to_owned(), self.credentials)),
+            )
+            .await?;
             let (stop_reason, error_message) = map_stop_reason(reason, delta.get("stop_details"))?;
             self.stop_reason = stop_reason;
             if error_message.is_some() {

@@ -5,6 +5,7 @@
  * OpenCode providers it also records the outgoing request headers of synthetic stream and
  * stream-simple calls. Run with `node scripts/parity/generate-providers.ts`.
  */
+import { once } from "node:events";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -238,23 +239,22 @@ function parsedJsonObject(text: string): Json {
 function federationFetch(
   recorded: FederationRecorded,
   tokenResponses: FederationTokenResponses,
-  deferFirstExchange: boolean,
-  deferSecondExchange: boolean,
-): {
-  fetch: typeof globalThis.fetch;
-  releaseFirstExchange: () => void;
-  releaseSecondExchange: () => void;
-} {
-  let exchangeIndex = 0;
-  let resolveFirstExchange: (() => void) | undefined;
-  let resolveSecondExchange: (() => void) | undefined;
+  driver: FederationScenario["driver"],
+) {
+  const events = new EventTarget();
+  const gated = {
+    "advisory-renewal": 2,
+    "late-config": 1,
+    "late-return-config": 1,
+    sequential: 0,
+    "simultaneous-expiry": 0,
+  }[driver];
   const fetch: typeof globalThis.fetch = async (url, init) => {
     const requestUrl = url instanceof URL ? url.href : typeof url === "string" ? url : url.url;
     const headers = frozenHeaders(init?.headers);
     const body = typeof init?.body === "string" ? init.body : await new Response(init?.body).text();
     if (requestUrl.includes("/v1/oauth/token")) {
-      const response = tokenResponses[exchangeIndex];
-      exchangeIndex += 1;
+      const response = tokenResponses[recorded.exchanges.length];
       recorded.exchanges.push({
         headers,
         body: parsedJsonObject(body),
@@ -262,15 +262,9 @@ function federationFetch(
       if (response === undefined) {
         return Response.json({ error: "unexpected token exchange" }, { status: 500 });
       }
-      if (deferFirstExchange && exchangeIndex === 1) {
-        return new Promise<Response>((resolve) => {
-          resolveFirstExchange = () => resolve(federationJsonResponse(response));
-        });
-      }
-      if (deferSecondExchange && exchangeIndex === 2) {
-        return new Promise<Response>((resolve) => {
-          resolveSecondExchange = () => resolve(federationJsonResponse(response));
-        });
+      if (recorded.exchanges.length === gated) {
+        events.dispatchEvent(new Event("started"));
+        await once(events, "release", { signal: AbortSignal.timeout(2000) });
       }
       return federationJsonResponse(response);
     }
@@ -282,12 +276,8 @@ function federationFetch(
   };
   return {
     fetch,
-    releaseFirstExchange: () => {
-      resolveFirstExchange?.();
-    },
-    releaseSecondExchange: () => {
-      resolveSecondExchange?.();
-    },
+    release: () => events.dispatchEvent(new Event("release")),
+    waitForExchange: async () => once(events, "started", { signal: AbortSignal.timeout(2000) }),
   };
 }
 
@@ -301,24 +291,6 @@ type FederationScenario = {
     | "late-return-config";
   workspaces: string[];
   tokenResponses: FederationTokenResponses;
-};
-
-/** Flush resolved fetch/file promises so an advisory renewal has its deterministic place. */
-async function flushFederationPromises(): Promise<void> {
-  return new Promise((resolve) => {
-    setImmediate(resolve);
-  });
-}
-
-const waitForExchanges = async (recorded: FederationRecorded, count: number) => {
-  for (let attempt = 0; attempt < 1000; attempt += 1) {
-    if (recorded.exchanges.length >= count) {
-      return;
-    }
-    // oxlint-disable-next-line no-await-in-loop -- bounded wait for the recorded request edge
-    await flushFederationPromises();
-  }
-  throw new Error(`federation exchange did not start: ${recorded.exchanges.length}/${count}`);
 };
 
 /** Capture one SDK 0.129.0 federation/cache scenario through pi's real adapter. */
@@ -404,13 +376,10 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
 
   const captureScenario = async (scenario: FederationScenario): Promise<Json> => {
     const recorded: FederationRecorded = { exchanges: [], messages: [] };
-    const defer = scenario.driver === "late-config" || scenario.driver === "late-return-config";
-    const deferSecond = scenario.driver === "advisory-renewal";
-    const { fetch, releaseFirstExchange, releaseSecondExchange } = federationFetch(
+    const { fetch, release, waitForExchange } = federationFetch(
       recorded,
       scenario.tokenResponses,
-      defer,
-      deferSecond,
+      scenario.driver,
     );
     const start = (workspace: string) =>
       provider.stream(model, context, {
@@ -422,42 +391,36 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
       for (const workspace of scenario.workspaces) {
         // oxlint-disable-next-line no-await-in-loop -- one request order per scenario
         await start(workspace).result();
-        // oxlint-disable-next-line no-await-in-loop -- the advisory exchange is part of the order
-        await flushFederationPromises();
       }
     } else if (scenario.driver === "advisory-renewal") {
       await start("ws").result();
-      await flushFederationPromises();
+      clock += 80_000;
+      await Promise.all([waitForExchange(), start("ws").result()]);
+      clock += 10_000;
+      release();
       await start("ws").result();
-      await waitForExchanges(recorded, 2);
-      releaseSecondExchange();
-      await flushFederationPromises();
-      await start("ws").result();
-      await flushFederationPromises();
     } else if (scenario.driver === "simultaneous-expiry") {
       await start("ws").result();
-      await flushFederationPromises();
       const first = start("ws");
       const second = start("ws");
       await Promise.all([first.result(), second.result()]);
-      await flushFederationPromises();
     } else if (scenario.driver === "late-config") {
+      const started = waitForExchange();
       const old = start("ws");
-      await waitForExchanges(recorded, 1);
+      await started;
       await start("changed").result();
-      releaseFirstExchange();
+      release();
       await old.result();
       await start("changed").result();
-      await flushFederationPromises();
     } else {
+      const started = waitForExchange();
       const old = start("ws");
-      await waitForExchanges(recorded, 1);
+      await started;
       await start("changed").result();
       await start("ws").result();
-      releaseFirstExchange();
+      release();
       await old.result();
       await start("ws").result();
-      await flushFederationPromises();
     }
     return {
       name: scenario.name,
@@ -472,7 +435,8 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
   const realNow = Date.now;
   // Pin the SDK clock. Fractional lifetimes then place a token inside each renewal window without
   // waiting for wall time, so the Rust replay reproduces the same windows on its system clock.
-  Date.now = () => 1_700_000_000_000;
+  let clock = 1_700_000_000_000;
+  Date.now = () => clock;
   try {
     const capturedCases: Json[] = [];
     for (const scenario of scenarios) {

@@ -172,33 +172,6 @@ pub fn anthropic_retry_decision(
     if retries_remaining == 0 || status.is_none() || !is_retryable_status(status, headers) {
         return RetryDecision::GiveUp;
     }
-    anthropic_delay_or_default(headers, retries_remaining, max_retries, now_ms, rand)
-}
-
-/// Anthropic's credential-refresh retry: a bearer-cache 401 is retryable
-/// before `x-should-retry` is consulted, then uses the SDK's ordinary
-/// server-delay-or-exponential choice.
-#[must_use]
-pub fn anthropic_credential_retry_decision(
-    headers: &HeaderRecord,
-    retries_remaining: u32,
-    max_retries: u32,
-    now_ms: f64,
-    rand: &dyn Fn() -> f64,
-) -> RetryDecision {
-    if retries_remaining == 0 {
-        return RetryDecision::GiveUp;
-    }
-    anthropic_delay_or_default(headers, retries_remaining, max_retries, now_ms, rand)
-}
-
-fn anthropic_delay_or_default(
-    headers: &HeaderRecord,
-    retries_remaining: u32,
-    max_retries: u32,
-    now_ms: f64,
-    rand: &dyn Fn() -> f64,
-) -> RetryDecision {
     if let Some(delay) = server_delay_ms(headers, now_ms)
         && delay > 0.0
         && delay <= (1u64 << 31) as f64 - 1.0
