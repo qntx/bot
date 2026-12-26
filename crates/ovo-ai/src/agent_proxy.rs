@@ -41,7 +41,8 @@ const PREMATURE_EOF: &str = "Connection closed by proxy server before the respon
 /// Options of one proxied stream request.
 #[derive(Clone)]
 pub struct ProxyStreamOptions {
-    /// Proxy server base URL. HTTPS is required except for loopback HTTP.
+    /// Proxy server base URL. HTTPS is required except for loopback HTTP;
+    /// credentials, a query and a fragment are rejected.
     pub proxy_url: Url,
     /// Bearer token for the proxy server.
     pub auth_token: SecretString,
@@ -210,6 +211,11 @@ fn validate_proxy_url(url: &Url) -> Result<(), ProxyFailure> {
             "proxy URL must not contain credentials",
         )));
     }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(ProxyFailure::Error(String::from(
+            "proxy URL must not contain a query or fragment",
+        )));
+    }
     if url.scheme() == "https" || (url.scheme() == "http" && is_loopback(url)) {
         return Ok(());
     }
@@ -238,6 +244,7 @@ fn headers_have_credentials(headers: Option<&Map<String, Value>>) -> bool {
             "x-api-key",
             "x-goog-api-key",
             "cf-aig-authorization",
+            "proxy-authorization",
         ],
     )
     .is_empty()
@@ -317,9 +324,9 @@ async fn exchange(
         "Bearer {}",
         ExposeSecret::expose_secret(&options.auth_token)
     );
-    let headers: Vec<(&str, &[u8])> = vec![
+    let headers = [
         ("authorization", authorization.as_bytes()),
-        ("content-type", b"application/json"),
+        ("content-type", b"application/json".as_slice()),
     ];
     let policy = RequestPolicy::default();
     let timeout = options
@@ -376,10 +383,7 @@ async fn read_events(
         };
         match next {
             Ok(Some(chunk)) => {
-                let lines = decoder
-                    .decode(&chunk)
-                    .map_err(|error| ProxyFailure::Error(error.to_string()))?;
-                if process_lines(lines, &mut protocol, sender, redactor).await? {
+                if decode_chunk(&chunk, &mut decoder, &mut protocol, sender, redactor).await? {
                     return Ok(());
                 }
             }
@@ -397,6 +401,24 @@ async fn read_events(
         return Ok(());
     }
     Err(ProxyFailure::Error(String::from(PREMATURE_EOF)))
+}
+
+async fn decode_chunk(
+    chunk: &[u8],
+    decoder: &mut LineDecoder,
+    protocol: &mut ProxyProtocol,
+    sender: &mut SharedSender,
+    redactor: &ProxyRedactor,
+) -> Result<bool, ProxyFailure> {
+    for segment in chunk.split_inclusive(|byte| matches!(*byte, b'\n' | b'\r')) {
+        let lines = decoder
+            .decode(segment)
+            .map_err(|error| ProxyFailure::Error(error.to_string()))?;
+        if process_lines(lines, protocol, sender, redactor).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn process_lines(
