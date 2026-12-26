@@ -236,14 +236,10 @@ pub(crate) fn redact_header_values(
     headers: &serde_json::Map<String, Value>,
 ) -> String {
     let mut secrets = Vec::new();
-    for value in headers
-        .values()
-        .filter_map(Value::as_str)
-        .filter(|value| !value.is_empty())
-    {
+    for value in headers.values().filter_map(Value::as_str) {
         push_header_value_variants(value, &mut secrets);
     }
-    redact_secret_values(error, secrets.iter().map(String::as_str))
+    redact_secret_values(error, secrets)
 }
 
 /// Redact credential-bearing key and bearer headers from provider-controlled

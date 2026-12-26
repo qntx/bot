@@ -112,9 +112,9 @@ built-in `api::openai_codex_responses::OpenAiCodexResponsesApi` SSE transport.
 `stream_with` accepts Codex-specific `CodexReasoningSummary`,
 `CodexTextVerbosity` and `CodexToolChoice` enums. The transport compresses the
 prepared JSON once with zstd, uses `timeout_ms` for response headers only,
-follows pi's Codex retry classifications and server-delay cap, emits raw
-provider events before the shared Responses fold, and records the active
-provider thinking level before failures. Hooks receive the original events.
+follows pi's Codex retry classifications and server-delay cap, and records the
+active provider thinking level before failures. The provider event hook receives
+each original event before the shared Responses fold.
 The fold classifies the original stop reason and redacts request header values,
 including the token and account, from response IDs, raw stop reasons and error
 messages. A partial HTTP error body can guide retries but is withheld from

@@ -510,10 +510,13 @@ fn iso_time_and_offset(bytes: &[u8], pos: &mut usize) -> Option<IsoTime> {
                 *pos += 1;
             }
             let count = (*pos - start).min(3);
-            if count == 0 {
-                return None;
-            }
-            millis = parse_date_digits(&bytes[start..start + count]) * [100, 10, 1][count - 1];
+            let scale = match count {
+                0 => return None,
+                1 => 100,
+                2 => 10,
+                _ => 1,
+            };
+            millis = parse_date_digits(bytes.get(start..start + count)?) * scale;
         }
     }
     let mut offset_ms = 0;

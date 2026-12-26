@@ -33,10 +33,7 @@ fn token(account: &str) -> String {
 
 /// An event as the generator records it: terminal events keep type and
 /// reason; `toolcall_start` keeps its push-time partial snapshot.
-fn recorded(
-    event: &AssistantMessageEvent,
-    partial: &ovo_ai::types::message::AssistantMessage,
-) -> Value {
+fn recorded(event: &AssistantMessageEvent, partial: &AssistantMessage) -> Value {
     let mut value: Value = ovo_ai::json::to_string(event)
         .and_then(|text| ovo_ai::json::from_str(&text))
         .unwrap_or_else(|e| panic!("event: {e}"));
@@ -198,7 +195,7 @@ fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptio
     )
 }
 
-fn final_message(message: ovo_ai::types::message::AssistantMessage) -> Value {
+fn final_message(message: AssistantMessage) -> Value {
     let message = Message::Assistant(Box::new(message));
     let mut value: Value = ovo_ai::json::to_string(&message)
         .and_then(|text| ovo_ai::json::from_str(&text))
@@ -658,7 +655,7 @@ async fn codex_blocked_hooks_are_cancellable() {
 }
 
 fn assert_private(message: &AssistantMessage, markers: &[&str]) {
-    let serialized = ovo_ai::json::to_string(message).unwrap();
+    let serialized = ovo_ai::json::to_string(message).unwrap_or_else(|e| panic!("message: {e}"));
     let debug = format!("{message:?}");
     for marker in markers {
         assert!(!serialized.contains(marker), "serialized diagnostic leaked");
@@ -671,18 +668,21 @@ async fn check_diagnostics(
     account: &str,
     header: &str,
     expected_id: &str,
-    stop: StopReason,
 ) -> AssistantMessage {
-    let sse: String = events
-        .iter()
-        .map(|event| format!("data: {event}\n\n"))
-        .collect();
+    use std::fmt::Write;
+
+    let mut sse = String::new();
+    for event in events {
+        writeln!(sse, "data: {event}\n").unwrap_or_else(|e| panic!("sse: {e}"));
+    }
     let server = serve(&json!({"responses":[{"sse":sse}]})).await;
     let vectors = vector("vectors/ai/codex-stream.json");
     let case = &vectors["cases"][0];
-    let mut model: Model = serde_json::from_value(case["model"].clone()).unwrap();
+    let mut model: Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
     model.base_url = server.uri();
-    let context: Context = serde_json::from_value(case["context"].clone()).unwrap();
+    let context: Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
     let (mut base, capture) = stream_options(case, &vectors["identity"], account);
     base.headers = Some(Map::from_iter([(
         "x-diagnostic".into(),
@@ -692,15 +692,30 @@ async fn check_diagnostics(
     let mut stream = api.stream(&model, normalize_context(&context), base);
     let access = token(account);
     let markers = [access.as_str(), account, header];
-    while stream.next().await.is_some() {
+    while let Some(event) = stream.next().await {
         assert_private(stream.partial(), &markers);
+        if matches!(event, AssistantMessageEvent::TextStart { .. }) {
+            assert_eq!(
+                stream.partial().response_id.as_deref(),
+                Some("created-<redacted>")
+            );
+        }
     }
     let message = stream.result().await;
     assert_private(&message, &markers);
-    assert_eq!(message.stop_reason, stop);
+    assert_eq!(message.stop_reason, StopReason::Error);
     assert_eq!(message.response_id.as_deref(), Some(expected_id));
-    assert_eq!(*capture.provider_events.lock().unwrap(), events);
-    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        *capture
+            .provider_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        events
+    );
+    let requests = server
+        .received_requests()
+        .await
+        .unwrap_or_else(|| panic!("request recording disabled"));
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].headers["x-diagnostic"], header);
     assert_eq!(requests[0].headers["chatgpt-account-id"], account);
@@ -724,18 +739,13 @@ async fn codex_terminal_diagnostics_redact_token_account_and_header_echoes() {
             "item":{"type":"message","id":"msg_1","content":[]}});
         let failed = json!({"type":"response.failed","response":{"error":{"message":marker}}});
         let fallback = json!({"type":"error","detail":marker});
-        for ending in [Some(failed), Some(fallback), None] {
-            let mut events = vec![created.clone(), added.clone()];
-            events.extend(ending);
-            let message = check_diagnostics(
-                &events,
-                &account,
-                &header,
-                "created-<redacted>",
-                StopReason::Error,
-            )
-            .await;
-            if events.len() == 3 {
+        for events in [
+            vec![created.clone(), failed],
+            vec![created.clone(), added.clone(), fallback],
+            vec![created.clone(), added.clone()],
+        ] {
+            let message = check_diagnostics(&events, &account, &header, "created-<redacted>").await;
+            if events.last() != Some(&added) {
                 assert!(message.error_message.unwrap().contains("<redacted>"));
             }
         }
@@ -749,7 +759,6 @@ async fn codex_terminal_diagnostics_redact_token_account_and_header_echoes() {
                 &account,
                 &header,
                 "terminal-<redacted>",
-                StopReason::Error,
             )
             .await;
             assert_eq!(
@@ -788,10 +797,7 @@ async fn codex_offline_ends_with_one_error_terminal() {
     ));
     assert!(stream.next().await.is_none(), "offline emitted twice");
     let message = stream.result().await;
-    assert_eq!(
-        message.stop_reason,
-        ovo_ai::types::content::StopReason::Error
-    );
+    assert_eq!(message.stop_reason, StopReason::Error);
     assert!(
         message
             .error_message
@@ -875,7 +881,7 @@ async fn codex_sse_handles_chunked_split_utf8() {
             .unwrap_or_else(|e| panic!("terminal chunk: {e}"));
         while stream.next().await.is_some() {}
         let message = stream.result().await;
-        assert_eq!(message.stop_reason, ovo_ai::types::content::StopReason::Stop);
+        assert_eq!(message.stop_reason, StopReason::Stop);
         assert_eq!(
             message.content.first().and_then(|block| match block {
                 ovo_ai::types::content::AssistantContentBlock::Text(text) => Some(text.text.as_str()),
