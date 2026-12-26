@@ -209,6 +209,9 @@ pub enum PromptError {
         /// Package directory used in the help paths.
         package_dir: PathBuf,
     },
+    /// Aborted during authentication, before a run was started.
+    #[error("Prompt cancelled")]
+    Cancelled,
     /// Another prompt is active.
     #[error(
         "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."
@@ -249,6 +252,8 @@ pub(crate) struct MutableState {
     compaction_token: Option<CancellationToken>,
     branch_summary_token: Option<CancellationToken>,
     prompt_preflight: u32,
+    preflight_token: CancellationToken,
+    closing: bool,
     manual_compaction_active: bool,
     manual_compaction_sender: Option<Route>,
     manual_compaction_settled: Option<Settled>,
@@ -295,30 +300,30 @@ impl Settled {
 
 struct PromptPreflight<'a> {
     shared: &'a Shared,
-    counting: bool,
-}
-
-impl<'a> PromptPreflight<'a> {
-    fn start(shared: &'a Shared) -> Self {
-        shared.lock().prompt_preflight += 1;
-        Self {
-            shared,
-            counting: true,
-        }
-    }
-
-    fn finish(&mut self) {
-        if self.counting {
-            self.counting = false;
-            let mut state = self.shared.lock();
-            state.prompt_preflight = state.prompt_preflight.saturating_sub(1);
-        }
-    }
+    token: CancellationToken,
 }
 
 impl Drop for PromptPreflight<'_> {
     fn drop(&mut self) {
-        self.finish();
+        self.shared.lock().prompt_preflight -= 1;
+    }
+}
+
+struct RunGuard {
+    shared: Arc<Shared>,
+    settled: Settled,
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        let mut state = self.shared.lock();
+        if state
+            .settled
+            .as_ref()
+            .is_some_and(|active| active.0.ptr_eq(&self.settled.0))
+        {
+            state.request_cancel(&self.shared);
+        }
     }
 }
 
@@ -342,6 +347,38 @@ pub(crate) struct Shared {
 }
 
 impl MutableState {
+    fn check_prompt(&self) -> Result<(), PromptError> {
+        if self.closing {
+            return Err(PromptError::Persist(crate::writer::WriteError::Closed));
+        }
+        if let Some(error) = &self.persist_error {
+            return Err(PromptError::Persist(error.clone()));
+        }
+        if self.manual_compaction_active || self.branch_summary_token.is_some() {
+            return Err(PromptError::Compacting);
+        }
+        Ok(())
+    }
+
+    fn request_cancel(&mut self, shared: &Shared) {
+        if self.active {
+            // The awakened listener must reacquire this lock before returning to the agent.
+            self.run_token.cancel();
+            if let Some(agent) = compaction::agent(shared) {
+                agent.abort();
+            }
+        }
+        if let Some(cancel) = self.retry_cancel.take() {
+            cancel.notify_one();
+        }
+        if let Some(token) = &self.compaction_token {
+            token.cancel();
+        }
+        if let Some(token) = &self.branch_summary_token {
+            token.cancel();
+        }
+    }
+
     fn emit_queue_update(&mut self) {
         let event = SessionEvent::QueueUpdate {
             steering: self
@@ -707,9 +744,10 @@ impl std::fmt::Debug for PromptOutcome {
 }
 
 /// Event stream of one prompt. It closes after [`SessionEvent::AgentSettled`].
-/// An unread run stops the agent at 256 events. Read it, drop it, call
-/// [`Self::outcome`] or abort the run to release the agent.
+/// An unread run stops the agent at 256 events. Await [`Self::outcome`] to
+/// skip the events. Dropping the run or its pending outcome cancels it.
 pub struct PromptRun {
+    _guard: RunGuard,
     receiver: SessionEvents,
     outcome: SharedFuture<oneshot::Receiver<Result<(), PromptError>>>,
     /// Skill expansion failure of this prompt; print mode writes it as
@@ -745,11 +783,8 @@ impl PromptRun {
     /// the transcript is a settled run and therefore `Ok(())`, as upstream's
     /// `prompt` promise resolves there.
     pub async fn outcome(self) -> Result<(), PromptError> {
-        let Self {
-            receiver, outcome, ..
-        } = self;
-        drop(receiver);
-        outcome.await.unwrap_or(Err(PromptError::Agent))
+        drop(self.receiver);
+        self.outcome.await.unwrap_or(Err(PromptError::Agent))
     }
 }
 
@@ -1708,16 +1743,15 @@ impl AgentSession {
         options: PromptOptions,
     ) -> Result<PromptOutcome, PromptError> {
         let activity = self.activity_lock.read().await;
-        if let Some(error) = &self.shared.lock().persist_error {
-            return Err(PromptError::Persist(error.clone()));
-        }
-        {
-            let state = self.shared.lock();
-            if state.manual_compaction_active || state.branch_summary_token.is_some() {
-                return Err(PromptError::Compacting);
+        let preflight = {
+            let mut state = self.shared.lock();
+            state.check_prompt()?;
+            state.prompt_preflight += 1;
+            PromptPreflight {
+                shared: &self.shared,
+                token: state.preflight_token.clone(),
             }
-        }
-        let mut preflight = PromptPreflight::start(&self.shared);
+        };
 
         // `_preparePrompt` runs before the streaming check (agent-session.ts
         // L2313-L2319): input handlers are extension surface, so only the
@@ -1739,19 +1773,7 @@ impl AgentSession {
                 package_dir: self.package_dir.clone(),
             });
         };
-        let auth = self
-            .models
-            .check_auth(model.provider.as_str())
-            .await
-            .map_err(|error| PromptError::AuthProbe(error.to_string()))?;
-        if auth.is_none() {
-            return Err(PromptError::NoAuth {
-                provider: model.provider.to_string(),
-                package_dir: self.package_dir.clone(),
-            });
-        }
-
-        preflight.finish();
+        let auth = self.models.check_auth(model.provider.as_str()).await;
 
         // Upstream activates the run before `_prepareRun`, so overflow and
         // threshold compaction events emitted during pre-prompt preparation
@@ -1761,7 +1783,19 @@ impl AgentSession {
         let (settled_sender, settled) = Settled::new();
         {
             let mut state = self.shared.lock();
-            // The auth probe awaited, so another prompt may have started.
+            state.check_prompt()?;
+            if preflight.token.is_cancelled() {
+                return Err(PromptError::Cancelled);
+            }
+            if auth
+                .map_err(|error| PromptError::AuthProbe(error.to_string()))?
+                .is_none()
+            {
+                return Err(PromptError::NoAuth {
+                    provider: model.provider.to_string(),
+                    package_dir: self.package_dir.clone(),
+                });
+            }
             if state.active {
                 return self.queue_prompt(&mut state, text, options, expansion_error);
             }
@@ -1770,9 +1804,10 @@ impl AgentSession {
             state.retry_attempt = 0;
             state.retry_cancel = None;
             state.run_last_assistant = None;
-            state.settled = Some(settled);
+            state.settled = Some(settled.clone());
             state.active_sender = Some(sender);
         }
+        drop(preflight);
         drop(activity);
         if let Some(assistant) = compaction::run_last_assistant(&self.shared)
             && let Err(error) = recovery::check_compaction(&self.shared, &assistant, false).await
@@ -1809,7 +1844,15 @@ impl AgentSession {
         // agent-session.ts L2019: bash output recorded while idle or while
         // an earlier run streamed lands ahead of this run's messages.
         bash::flush_pending_bash_messages(&self.shared).await;
-        let Ok(handle) = self.agent.prompt(starting) else {
+        let admission = {
+            let state = self.shared.lock();
+            if state.run_token.is_cancelled() {
+                Ok(self.agent.wait_for_idle())
+            } else {
+                self.agent.prompt(starting)
+            }
+        };
+        let Ok(handle) = admission else {
             release_unstarted_run(&self.shared).await;
             return Err(PromptError::Agent);
         };
@@ -1828,6 +1871,10 @@ impl AgentSession {
             .await;
         }));
         Ok(PromptOutcome::Started(PromptRun {
+            _guard: RunGuard {
+                shared: self.shared.clone(),
+                settled,
+            },
             receiver,
             outcome: outcome_receiver.shared(),
             expansion_error,
@@ -2192,22 +2239,8 @@ impl AgentSession {
     pub async fn abort(&self) {
         let (settled, compaction_settled, navigation_settled) = {
             let mut state = self.shared.lock();
-            if state.active {
-                // The awakened listener must reacquire this lock before returning to the agent.
-                state.run_token.cancel();
-                self.agent.abort();
-            }
-            if let Some(cancel) = state.retry_cancel.take() {
-                // `notify_one` stores a permit: the wake-up survives the
-                // post-run loop not yet polling `notified()`.
-                cancel.notify_one();
-            }
-            if let Some(token) = &state.compaction_token {
-                token.cancel();
-            }
-            if let Some(token) = &state.branch_summary_token {
-                token.cancel();
-            }
+            std::mem::take(&mut state.preflight_token).cancel();
+            state.request_cancel(&self.shared);
             (
                 state.settled.clone(),
                 state.manual_compaction_settled.clone(),
@@ -2262,6 +2295,7 @@ impl AgentSession {
     /// aborted turn is persisted to it before the fork's branch drops it
     /// again (agent-session-runtime.ts L357-L363, #8724).
     pub(crate) async fn close_with_manager(&self) -> Option<SessionManager> {
+        self.shared.lock().closing = true;
         self.abort_bash();
         self.abort().await;
         self.shared.writer.close().await

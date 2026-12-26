@@ -339,6 +339,7 @@ fn advance(
         BashProjection::Unchanged => {}
     }
     state.active = false;
+    state.settled = None;
     state.push(&SessionEvent::AgentSettled { aborted }, std::iter::empty());
     state.active_sender = None;
     Next::Settled
@@ -477,6 +478,9 @@ async fn post_run_step(
 
     let (retry_attempt, error_message) = {
         let mut state = shared.lock();
+        if state.run_token.is_cancelled() {
+            return Ok(PostRun::Stop);
+        }
         state.retry_attempt += 1;
         let retry_attempt = state.retry_attempt;
         let error = assistant

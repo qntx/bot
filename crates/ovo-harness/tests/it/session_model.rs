@@ -5,7 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use futures::{FutureExt, Stream, StreamExt};
+use ovo_ai::auth::{
+    AuthError, Credential, CredentialInfo, CredentialStore, InMemoryCredentialStore, ModifyFn,
+};
 use ovo_ai::types::content::ImageContent;
 use ovo_harness::{
     AgentSession, NavigateTreeOptions, PromptOptions, PromptOutcome, PromptRun, SessionEvent,
@@ -152,7 +156,7 @@ async fn summary_pressure(navigate: bool) {
     let workers = Arc::new(Workers::default());
     let session = scripted(
         temp.path(),
-        &faux,
+        super::models_with(&faux),
         Arc::new(Shell),
         workers.clone(),
         super::sources(),
@@ -221,6 +225,18 @@ fn session_orders() {
             .await
             .expect("queue orders");
         tokio::time::pause();
+        for action in [
+            Command::Abort,
+            Command::Close,
+            Command::Compact,
+            Command::Prompt,
+        ] {
+            startup(action).await;
+        }
+        for close in [false, true] {
+            auth_preflight(close).await;
+        }
+        retry_cancellation().await;
         overlap(false).await;
         overlap(true).await;
         full_commands(false).await;
@@ -289,7 +305,7 @@ impl Executor for Shell {
 
 async fn scripted(
     cwd: &std::path::Path,
-    faux: &ovo_testkit::faux::FauxProvider,
+    models: Arc<ovo_ai::models::Models>,
     executor: Arc<dyn Executor>,
     workers: Arc<Workers>,
     sources: Arc<dyn Sources>,
@@ -304,7 +320,7 @@ async fn scripted(
     super::seed_history(&mut manager);
     let options = ovo_harness::AgentSessionOptions::new(
         cwd.to_path_buf(),
-        super::models_with(faux),
+        models,
         ovo_config::SettingsManager::in_memory(
             serde_json::json!({"compaction":{"keepRecentTokens":1}})
                 .as_object()
@@ -321,7 +337,7 @@ async fn scripted(
 
 async fn fill_shell(
     session: &AgentSession,
-) -> futures::future::BoxFuture<'_, Result<ovo_tools::UserBashResult, ovo_tools::UserBashError>> {
+) -> BoxFuture<'_, Result<ovo_tools::UserBashResult, ovo_tools::UserBashError>> {
     let chunks = Arc::new(AtomicUsize::new(0));
     let observed = chunks.clone();
     let shell = session.execute_bash_with_callback(
@@ -356,7 +372,7 @@ async fn shell_output_waits_until_cancelled() {
         let temp = tempfile::tempdir().expect("tempdir");
         let session = scripted(
             temp.path(),
-            &provider(),
+            super::models_with(&provider()),
             Arc::new(Shell),
             Arc::new(Workers::default()),
             super::sources(),
@@ -402,7 +418,7 @@ async fn compaction_end_is_last_during_shell_output() {
             let session = Arc::new(
                 scripted(
                     temp.path(),
-                    &faux,
+                    super::models_with(&faux),
                     Arc::new(Shell),
                     workers.clone(),
                     super::sources(),
@@ -458,7 +474,7 @@ async fn full_commands(close: bool) {
     let workers = Arc::new(Workers::default());
     let session = scripted(
         temp.path(),
-        &faux,
+        super::models_with(&faux),
         Arc::new(Shell),
         workers.clone(),
         super::sources(),
@@ -626,7 +642,7 @@ async fn abort_releases_tool_start_without_execution() {
             let session = Arc::new(
                 scripted(
                     temp.path(),
-                    &faux,
+                    super::models_with(&faux),
                     gate.clone(),
                     workers.clone(),
                     super::sources(),
@@ -839,7 +855,7 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
     let workers = Arc::new(Workers::default());
     let session = scripted(
         temp.path(),
-        &faux,
+        super::models_with(&faux),
         gate.clone(),
         workers.clone(),
         super::sources(),
@@ -934,6 +950,193 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
     observed
 }
 
+#[derive(Default)]
+struct Credentials {
+    store: InMemoryCredentialStore,
+    hold: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl CredentialStore for Credentials {
+    fn read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+        Box::pin(async move {
+            let hold = self.hold.lock().expect("auth").take();
+            if let Some(release) = hold {
+                release.await.expect("auth release");
+            }
+            self.store.read(id).await
+        })
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<CredentialInfo>, AuthError>> {
+        self.store.list()
+    }
+
+    fn modify<'a>(
+        &'a self,
+        id: &'a str,
+        f: ModifyFn<'a>,
+    ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+        self.store.modify(id, f)
+    }
+
+    fn delete<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), AuthError>> {
+        self.store.delete(id)
+    }
+}
+
+async fn auth_preflight(close: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let credentials = Arc::new(Credentials::default());
+    let mut options = super::CreateModelsOptions::default();
+    options.credentials = Some(credentials.clone());
+    let models = super::create_models(options);
+    models.set_provider(faux.provider.clone());
+    let gate = Arc::new(Gate::default());
+    let session = scripted(
+        temp.path(),
+        models,
+        gate.clone(),
+        Arc::new(Workers::default()),
+        super::sources(),
+    )
+    .await;
+    let mut events = session.subscribe();
+    let (release, hold) = oneshot::channel();
+    *credentials.hold.lock().expect("auth") = Some(hold);
+    let prompt = support::prompt_started(&session, "start".into(), vec![]);
+    tokio::pin!(prompt);
+    assert!(prompt.as_mut().now_or_never().is_none());
+    assert!(credentials.hold.lock().expect("auth").is_none());
+    assert!(!session.is_streaming());
+    if close {
+        bounded(&session, session.close()).await;
+    } else {
+        bounded(&session, session.abort()).await;
+    }
+    release.send(()).expect("release auth");
+    let error = bounded(&session, prompt)
+        .await
+        .expect_err("preflight must not activate");
+    if close {
+        assert!(matches!(
+            error,
+            ovo_harness::PromptError::Persist(ovo_harness::WriteError::Closed)
+        ));
+    } else {
+        assert!(matches!(error, ovo_harness::PromptError::Cancelled));
+        assert_eq!(error.to_string(), "Prompt cancelled");
+        session.close().await;
+    }
+    assert_eq!(gate.starts.load(Ordering::Relaxed), 0);
+    assert!(events.next().now_or_never().is_none());
+}
+
+async fn retry_cancellation() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            Vec::new(),
+            &FauxMessageOptions {
+                stop_reason: Some(ovo_ai::types::content::StopReason::Error),
+                error_message: Some("529 overloaded_error: Overloaded".to_owned()),
+                ..FauxMessageOptions::default()
+            },
+        ))),
+        FauxResponseStep::Message(Box::new(tools(1, 1))),
+    ]);
+    let gate = Arc::new(Gate::default());
+    let workers = Arc::new(Workers::default());
+    let session = scripted(
+        temp.path(),
+        super::models_with(&faux),
+        gate.clone(),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
+    let mut run = support::prompt_run(&session, "retry".into(), vec![]).await;
+    while !matches!(
+        bounded(&session, run.next()).await.expect("retry"),
+        SessionEvent::AutoRetryStart { .. }
+    ) {}
+    bounded(&session, session.abort()).await;
+    let rest = bounded(&session, run.by_ref().collect::<Vec<_>>()).await;
+    assert_settled(&rest, true);
+    assert!(rest.iter().any(|event| matches!(event, SessionEvent::AutoRetryEnd{success:false,final_error:Some(error),..} if error == "Retry cancelled")));
+    bounded(&session, run.outcome()).await.expect("outcome");
+    bounded(&session, workers.join()).await;
+    assert_eq!(faux.state.lock().expect("provider").call_count, 1);
+    assert_eq!(gate.starts.load(Ordering::Relaxed), 0);
+    session.close().await;
+}
+
+async fn startup(action: Command) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(tools(1, 2))),
+        text_message("done"),
+    ]);
+    let gate = Arc::new(Gate::default());
+    let workers = Arc::new(Workers::default());
+    let session = scripted(
+        temp.path(),
+        super::models_with(&faux),
+        gate.clone(),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
+    let pause = Pause::default();
+    let (entered, release) = pause.arm();
+    let read = session.read_session(move |_| pause.hit());
+    tokio::pin!(read);
+    assert!(read.as_mut().now_or_never().is_none());
+    entered.await.expect("writer paused");
+    let prompt = support::prompt_run(&session, "start".into(), vec![]);
+    tokio::pin!(prompt);
+    assert!(prompt.as_mut().now_or_never().is_none());
+    assert!(session.is_streaming());
+    let interrupt = async {
+        match action {
+            Command::Abort => session.abort().await,
+            Command::Close => session.close().await,
+            Command::Compact => {
+                let run = session.compact(None).await;
+                session.abort().await;
+                drop(run);
+            }
+            _ => unreachable!(),
+        }
+    };
+    tokio::pin!(interrupt);
+    let cancelled = action != Command::Prompt;
+    if cancelled {
+        assert!(interrupt.as_mut().now_or_never().is_none());
+    }
+    release.send(()).expect("writer release");
+    gate.release.cancel();
+    read.await.expect("read");
+    let mut run = bounded(&session, prompt).await;
+    if cancelled {
+        bounded(&session, interrupt).await;
+    }
+    let events = bounded(&session, run.by_ref().collect::<Vec<_>>()).await;
+    bounded(&session, run.outcome()).await.expect("outcome");
+    bounded(&session, workers.join()).await;
+    assert_eq!(
+        gate.starts.load(Ordering::Relaxed),
+        if cancelled { 0 } else { 2 },
+        "{action:?} at startup"
+    );
+    assert_settled(&events, cancelled);
+    if action != Command::Close {
+        session.close().await;
+    }
+}
+
 async fn overlap(hold_reply: bool) {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
@@ -941,7 +1144,7 @@ async fn overlap(hold_reply: bool) {
     let workers = Arc::new(Workers::default());
     let session = scripted(
         temp.path(),
-        &faux,
+        super::models_with(&faux),
         gate.clone(),
         workers.clone(),
         super::sources(),
@@ -1089,7 +1292,7 @@ impl Scenario {
         let workers = Arc::new(Workers::default());
         let session = scripted(
             temp.path(),
-            &faux,
+            super::models_with(&faux),
             gate.clone(),
             workers.clone(),
             sources.clone(),
