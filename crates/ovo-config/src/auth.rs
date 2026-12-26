@@ -881,67 +881,67 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn paused_b_write(
-        path: &Path,
-        second: Credential,
-        gate: &std::sync::Barrier,
-    ) -> Result<Option<Credential>, AuthStoreError> {
-        gate.wait();
-        let writer_b = AuthStore::new(path);
-        writer_b.modify("second", |_| {
-            gate.wait();
-            gate.wait();
-            Some(second)
-        })
-    }
-
-    #[cfg(unix)]
     fn takeover(order: ResumeOrder) {
+        use std::sync::mpsc;
+
+        const WAIT: Duration = Duration::from_secs(5);
+
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("auth.json");
         let store_a = AuthStore::new(&path);
         let store_b = AuthStore::new(&path);
-        let first = Credential::ApiKey(ApiKeyCredential {
-            key: Some(SecretString::from("first-secret")),
-            env: None,
-        });
-        let second = Credential::ApiKey(ApiKeyCredential {
-            key: Some(SecretString::from("second-secret")),
-            env: None,
-        });
-        let next = Credential::ApiKey(ApiKeyCredential {
-            key: Some(SecretString::from("next-secret")),
-            env: None,
-        });
-        let mut b_bytes = Vec::new();
-
-        let result = match order {
-            ResumeOrder::AfterBRelease => store_a.modify("first", |_| {
-                let real = std::fs::canonicalize(&path).unwrap();
-                crate::storage::set_epoch_time(&crate::storage::lock_path(&real)).unwrap();
-                store_b.set("second", second).unwrap();
-                b_bytes = std::fs::read(&path).unwrap();
-                Some(first)
-            }),
-            ResumeOrder::BeforeBRelease => {
-                let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
-                let thread_gate = std::sync::Arc::clone(&gate);
-                let thread_path = path.clone();
-                let b_write =
-                    std::thread::spawn(move || paused_b_write(&thread_path, second, &thread_gate));
-                let result = store_a.modify("first", |_| {
-                    let real = std::fs::canonicalize(&path).unwrap();
-                    crate::storage::set_epoch_time(&crate::storage::lock_path(&real)).unwrap();
-                    gate.wait();
-                    gate.wait();
-                    Some(first)
-                });
-                gate.wait();
-                b_write.join().unwrap().unwrap();
-                b_bytes = std::fs::read(&path).unwrap();
-                result
-            }
+        let key = |name: &str| {
+            Credential::ApiKey(ApiKeyCredential {
+                key: Some(SecretString::from(name)),
+                env: None,
+            })
         };
+        let expected = to_string_pretty(&serde_json::json!({
+            "second": {"type": "api_key", "key": "$SECOND"}
+        }))
+        .unwrap();
+
+        let mut snapshot = Vec::new();
+        let result = std::thread::scope(|scope| {
+            let mut paused = None;
+            let result = store_a.modify("first", |_| {
+                let lock = crate::storage::lock_path(&std::fs::canonicalize(&path).unwrap());
+                crate::storage::set_epoch_time(&lock).unwrap();
+                match order {
+                    ResumeOrder::AfterBRelease => {
+                        store_b.set("second", key("$SECOND")).unwrap();
+                        snapshot = std::fs::read(&path).unwrap();
+                    }
+                    ResumeOrder::BeforeBRelease => {
+                        snapshot = std::fs::read(&path).unwrap();
+                        let (ready_tx, ready_rx) = mpsc::channel();
+                        let (release_tx, release_rx) = mpsc::channel();
+                        let writer = scope.spawn(move || {
+                            store_b.modify("second", |_| {
+                                ready_tx.send(()).unwrap();
+                                release_rx.recv_timeout(WAIT).unwrap();
+                                Some(key("$SECOND"))
+                            })
+                        });
+                        let ready = ready_rx.recv_timeout(WAIT);
+                        paused = Some((writer, ready, release_tx, lock));
+                    }
+                }
+                Some(key("$FIRST"))
+            });
+
+            let after_a = std::fs::read(&path);
+            if let Some((writer, ready, release, lock)) = paused {
+                let held = lock.is_dir();
+                let released = release.send(());
+                writer.join().unwrap().unwrap();
+                ready.unwrap();
+                released.unwrap();
+                assert!(held, "A removed B's lock");
+            }
+            assert_eq!(after_a.unwrap(), snapshot, "A wrote in {order:?}");
+            result
+        });
 
         let error = result.unwrap_err();
         assert!(
@@ -954,12 +954,8 @@ mod tests {
             ),
             "not a lost-lock error in {order:?}: {error:?}"
         );
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            b_bytes,
-            "bytes differ in {order:?}"
-        );
-        store_b.set("next", next).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes());
+        store_a.set("next", key("$NEXT")).unwrap();
     }
 
     #[cfg(unix)]
