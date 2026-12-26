@@ -35,8 +35,8 @@ use ovo_ai::types::deferred::DeferredHandle;
 use ovo_ai::types::model::ModelThinkingLevel;
 use ovo_ai::types::model::{AnyModel, Model, ModelsStoreEntry};
 use ovo_testkit::faux::{
-    FauxDeferredOptions, FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider,
-    faux_text,
+    FauxDeferredIdSource, FauxDeferredOptions, FauxOptions, FauxResponseStep,
+    faux_assistant_message, faux_provider, faux_text,
 };
 use secrecy::ExposeSecret;
 use serde_json::{Map, Value, json};
@@ -2830,6 +2830,27 @@ async fn deferred_capability_errors_precede_auth() {
 async fn deferred_auth_and_abort_errors_use_ordinary_dispatch_paths() {
     const PROVIDER: &str = "deferred-unconfigured";
     let models = models();
+    let late = faux_provider(FauxOptions::default()).expect("late provider");
+    let missing = DeferredHandle::new("faux", "faux-1", "faux", "missing");
+    let mut stream = models.stream_deferred(late.get_model(), &missing, None);
+    models.set_provider(Arc::clone(&late.provider));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        assert!(matches!(
+            stream.next().await,
+            Some(ovo_ai::stream::AssistantMessageEvent::Error { .. })
+        ));
+        assert!(stream.next().await.is_none());
+        let error = stream.result().await;
+        assert_eq!(error.stop_reason, StopReason::Error);
+        assert_eq!(
+            error.error_message.as_deref(),
+            Some("Unknown provider: faux")
+        );
+        assert_eq!(late.state.lock().unwrap().deferred_fetch_count, 0);
+    })
+    .await
+    .expect("missing provider terminal");
+
     let recorder = Arc::new(RecordingDeferredApi::new());
     let model = test_model(PROVIDER, "model-a");
     let provider = create_provider(ProviderSpec {
@@ -2977,8 +2998,67 @@ async fn deferred_by_api_capability_detection_and_per_api_errors() {
     assert!(recorder.cancel_calls.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
+async fn submit_to_provider(
+    models: &Arc<Models>,
+    faux: &ovo_testkit::faux::FauxProvider,
+    text: &str,
+) -> DeferredHandle {
+    models.set_provider(Arc::clone(&faux.provider));
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message(vec![faux_text(text)]),
+    ))]);
+    let mut options = SimpleStreamOptions::default();
+    options.deferred = Some(DeferredRequest::Enabled(true));
+    models
+        .complete_simple(faux.get_model(), &text_context("hi"), Some(options))
+        .await
+        .deferred
+        .expect("deferred submission")
+}
+
+async fn check_deferred_selection(replacement_answer: Option<&str>) {
+    let models = models();
+    let [first, second] = std::array::from_fn(|_| {
+        faux_provider(FauxOptions {
+            deferred_id_source: Some(FauxDeferredIdSource::new(|| "shared".to_owned())),
+            ..FauxOptions::default()
+        })
+        .expect("faux provider")
+    });
+    let model = first.get_model();
+    let handle = submit_to_provider(&models, &first, "first").await;
+    if let Some(answer) = replacement_answer {
+        assert_eq!(submit_to_provider(&models, &second, answer).await, handle);
+        models.set_provider(Arc::clone(&first.provider));
+    }
+    let counts = || [&first, &second].map(|faux| faux.state.lock().unwrap().deferred_fetch_count);
+    let stream = models.stream_deferred(model, &handle, None);
+    models.set_provider(Arc::clone(&second.provider));
+    let result = stream.result().await;
+    assert_eq!(result.stop_reason, StopReason::Stop, "{result:?}");
+    assert_eq!(result.content, vec![faux_text("first")]);
+    assert_eq!(counts(), [1, 0]);
+
+    if let Some(answer) = replacement_answer {
+        let result = models.fetch_deferred(model, &handle, None).await;
+        assert_eq!(result.stop_reason, StopReason::Stop);
+        assert_eq!(result.content, vec![faux_text(answer)]);
+    } else {
+        assert_unknown_deferred_fetch(&models, model, &handle).await;
+    }
+    assert_eq!(counts(), [1, 1]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn deferred_dispatch_keeps_the_provider_that_resolved_auth() {
+    for answer in [None, Some("second")] {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            check_deferred_selection(answer),
+        )
+        .await
+        .expect("deferred provider selection");
+    }
     let models = models();
     let model = test_model("replaced", "model-a");
     let handle = DeferredHandle::new("replaced", "model-a", "test-api", "response-1");
@@ -3007,6 +3087,7 @@ async fn deferred_dispatch_keeps_the_provider_that_resolved_auth() {
         &second,
         auth("second"),
     ));
+    models.set_provider(Arc::clone(&replacement));
     let registry = Arc::downgrade(&models);
     let first = Arc::new(RecordingDeferredApi {
         on_capability: Some(Box::new(move || {
@@ -3023,18 +3104,22 @@ async fn deferred_dispatch_keeps_the_provider_that_resolved_auth() {
         &first,
         auth("first"),
     ));
+    let fetch = models.fetch_deferred(&model, &handle, None);
     models.set_provider(Arc::clone(&original));
-    for _ in 0..2 {
-        let result = models.fetch_deferred(&model, &handle, None).await;
-        assert_eq!(result.stop_reason, StopReason::Stop);
-    }
+    assert_eq!(fetch.await.stop_reason, StopReason::Stop);
+    assert_eq!(first.fetch_calls.lock().unwrap().len(), 1);
+    assert!(second.fetch_calls.lock().unwrap().is_empty());
+    let result = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(result.stop_reason, StopReason::Stop);
+    let cancel = models.cancel_deferred(&model, &handle, None);
     models.set_provider(original);
-    for _ in 0..2 {
-        models
-            .cancel_deferred(&model, &handle, None)
-            .await
-            .expect("cancel");
-    }
+    cancel.await.expect("cancel");
+    assert_eq!(first.cancel_calls.lock().unwrap().len(), 1);
+    assert!(second.cancel_calls.lock().unwrap().is_empty());
+    models
+        .cancel_deferred(&model, &handle, None)
+        .await
+        .expect("cancel");
     for (recorder, name) in [(first, "first"), (second, "second")] {
         let fetches = recorder.fetch_calls.lock().unwrap().clone();
         let cancels = recorder.cancel_calls.lock().unwrap().clone();

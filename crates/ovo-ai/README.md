@@ -100,14 +100,18 @@ Keep the `DeferredHandle` from the submission terminal.
 
 Use `Models::stream_deferred` to resume the response as an `AssistantStream`,
 `Models::fetch_deferred` to await its terminal message, or
-`Models::cancel_deferred` to cancel it. Each call selects a provider from the supplied
-`Model` and checks support before resolving current authentication. The
+`Models::cancel_deferred` to cancel it. `stream_deferred` looks up the supplied
+`Model`'s provider before returning. The stream keeps that provider or the
+lookup error even if the registry changes immediately. Fetch and cancel
+select the provider when their futures are first polled. A handle does
+not pin a provider across calls.
+
+Each operation checks support before resolving current authentication. The
 same provider resolves credentials and receives the effective model, headers,
-identity, environment, signal and response hook. Replacing the provider
-affects subsequent calls. Fetch errors arrive in the stream or final message.
-Cancellation returns a typed error. The optional `DeferredFetchOptions::wait`
-is in milliseconds. Zero or omitted means one status check. Models never
-polls automatically.
+identity, environment, signal and response hook. Fetch errors arrive in the
+stream or final message. Cancellation returns a typed error. The optional
+`DeferredFetchOptions::wait` is in milliseconds. Zero or omitted means one
+status check. Models never polls automatically.
 
 Providers and chat APIs implement the optional methods and enable each
 independently with `supports_fetch_deferred` and `supports_cancel_deferred`.

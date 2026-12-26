@@ -240,7 +240,8 @@ impl Models {
     ) -> AssistantMessage {
         self.stream_simple(model, context, options).result().await
     }
-    /// `streamDeferred` — resume a deferred response as a stream.
+    /// `streamDeferred` — select the provider now and resume the response
+    /// as a stream, including any lookup error.
     #[must_use]
     pub fn stream_deferred(
         self: &Arc<Self>,
@@ -248,32 +249,31 @@ impl Models {
         handle: &DeferredHandle,
         options: Option<DeferredFetchOptions>,
     ) -> AssistantStream {
-        let model = model.clone();
+        let any_model = AnyModel::Chat(Box::new(model.clone()));
+        let provider = self.require_provider(&any_model);
         let models = Arc::clone(self);
         let handle = handle.clone();
-        let base_model = model.clone();
         let signal = options
             .as_ref()
             .and_then(|options| options.base.signal.clone());
         let timing = StreamTimingChain::new();
         lazy_stream(
-            &model,
+            model,
             async move {
-                let provider =
-                    models.require_provider(&AnyModel::Chat(Box::new(base_model.clone())))?;
+                let provider = provider?;
                 if !provider.supports_fetch_deferred() {
                     return Err(ModelsError::new(
                         ModelsErrorCode::Provider,
                         format!(
                             "Provider {} does not support deferred responses",
-                            base_model.provider
+                            provider.id()
                         ),
                     ));
                 }
                 let (applied_model, parts) = models
                     .apply_auth(
                         provider.as_ref(),
-                        &AnyModel::Chat(Box::new(base_model)),
+                        &any_model,
                         options.as_ref().map(|options| &options.base),
                     )
                     .await?;
