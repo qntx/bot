@@ -217,6 +217,7 @@ async fn summary_pressure(navigate: bool) {
 #[test]
 fn session_orders() {
     let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
         .enable_time()
         .build()
         .expect("runtime");
@@ -224,6 +225,11 @@ fn session_orders() {
         tokio::time::timeout(Duration::from_secs(60), queue_orders())
             .await
             .expect("queue orders");
+        for cancel in [true, false] {
+            tokio::time::timeout(Duration::from_secs(10), grep_dispatch(cancel))
+                .await
+                .expect("grep dispatch");
+        }
         tokio::time::pause();
         for action in [
             Command::Abort,
@@ -341,6 +347,64 @@ impl Executor for Shell {
     }
 }
 
+async fn grep_dispatch(cancel: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let bin = temp
+        .path()
+        .join(if cfg!(windows) { "rg.exe" } else { "rg" });
+    tokio::fs::write(bin, []).await.expect("rg marker");
+    let faux = provider();
+    let mut args = serde_json::Map::new();
+    args.insert("pattern".into(), Value::from("needle"));
+    let mut reply = tools(1, 1);
+    reply.content = vec![faux_tool_call("grep", args, Some("grep"))];
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(reply)),
+        text_message("done"),
+    ]);
+    let gate = Arc::new(Gate::default());
+    gate.release.cancel();
+    let workers = Arc::new(Workers::default());
+    let session = scripted(
+        temp.path(),
+        super::models_with(&faux),
+        gate.clone(),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
+    session.reload().expect("reload");
+    // The only blocking thread holds the metadata read behind this gate.
+    let pause = Pause::default();
+    let (entered, release) = pause.arm();
+    let blocker = tokio::task::spawn_blocking(move || pause.hit());
+    entered.await.expect("blocked pool");
+    let mut run = support::prompt_run(&session, "grep".into(), vec![]).await;
+    while !matches!(
+        run.next().await.expect("grep start"),
+        SessionEvent::ToolExecutionStart { .. }
+    ) {}
+    tokio::task::yield_now().await;
+    let abort = session.abort();
+    tokio::pin!(abort);
+    if cancel {
+        assert!(abort.as_mut().now_or_never().is_none(), "grep cleanup");
+    }
+    release.send(()).expect("allow metadata");
+    blocker.await.expect("blocking task");
+    if cancel {
+        abort.await;
+    }
+    run.outcome().await.expect("grep outcome");
+    workers.join().await;
+    assert_eq!(
+        gate.starts.load(Ordering::Relaxed),
+        usize::from(!cancel),
+        "grep dispatch after metadata"
+    );
+    session.close().await;
+}
+
 async fn scripted(
     cwd: &std::path::Path,
     models: Arc<ovo_ai::models::Models>,
@@ -356,7 +420,7 @@ async fn scripted(
         )
         .expect("session");
     super::seed_history(&mut manager);
-    let options = ovo_harness::AgentSessionOptions::new(
+    let mut options = ovo_harness::AgentSessionOptions::new(
         cwd.to_path_buf(),
         models,
         ovo_config::SettingsManager::in_memory(
@@ -370,6 +434,8 @@ async fn scripted(
         sources,
         cwd.to_path_buf(),
     );
+    options.shell_bin_dir = Some(cwd.to_path_buf());
+    options.tools = ovo_harness::tools::ToolsOption::Modify(vec!["+grep".to_owned()]);
     AgentSession::new(options, manager).await.expect("runtime")
 }
 

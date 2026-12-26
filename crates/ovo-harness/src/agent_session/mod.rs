@@ -361,7 +361,7 @@ impl Drop for RunGuard {
 
 pub(crate) struct Shared {
     writer: Arc<SessionWriter>,
-    state: Mutex<MutableState>,
+    state: Arc<Mutex<MutableState>>,
     agent: Mutex<Option<Arc<Agent>>>,
     context_window: u64,
     /// The one settings owner of the session. Runtime readers lock it at
@@ -828,6 +828,41 @@ impl PromptRun {
     }
 }
 
+// Tools can await filesystem work and create independent process tokens
+// after their agent-level cancellation check. Admit execution at the backend.
+struct ToolExecutor {
+    state: Arc<Mutex<MutableState>>,
+    backend: Arc<dyn Executor>,
+}
+
+impl Executor for ToolExecutor {
+    fn accepts_sandbox_policy(&self) -> bool {
+        self.backend.accepts_sandbox_policy()
+    }
+
+    fn exec(&self, request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.run_token.is_cancelled() {
+            return Box::pin(futures::stream::once(async {
+                ovo_tools::ExecEvent::Exit(Err(ovo_tools::ExecError::Aborted))
+            }));
+        }
+        let mut cancelled = Box::pin(state.run_token.clone().cancelled_owned());
+        let signal = request.signal.clone();
+        let mut run = self.backend.exec(request);
+        drop(state);
+        Box::pin(futures::stream::poll_fn(move |cx| {
+            if !signal.is_cancelled() && cancelled.as_mut().poll(cx).is_ready() {
+                signal.cancel();
+            }
+            run.as_mut().poll_next(cx)
+        }))
+    }
+}
+
 /// Print-mode runtime; share it in an `Arc` when prompting and aborting
 /// concurrently.
 pub struct AgentSession {
@@ -840,6 +875,7 @@ pub struct AgentSession {
     cwd: PathBuf,
     home: PathBuf,
     executor: Arc<dyn Executor>,
+    shell_executor: Arc<dyn Executor>,
     shell_environment: Mutex<ShellEnvironment>,
     registry: Mutex<Arc<ToolRegistry>>,
     activity_lock: tokio::sync::RwLock<()>,
@@ -1517,6 +1553,12 @@ impl AgentSession {
         let (model, fallback, scoped_thinking) = resolve_initial_model(&options, &snapshot).await?;
         let thinking = resolve_thinking_level(&options, &snapshot, model.as_ref(), scoped_thinking);
 
+        let state = Arc::default();
+        let shell_executor = Arc::clone(&options.executor);
+        options.executor = Arc::new(ToolExecutor {
+            state: Arc::clone(&state),
+            backend: Arc::clone(&shell_executor),
+        });
         let (registry, active_tools_vec, active_names, shell_environment) =
             build_tool_loadout(&options, &snapshot)?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
@@ -1530,7 +1572,7 @@ impl AgentSession {
 
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
-            state: Mutex::new(MutableState::default()),
+            state,
             agent: Mutex::new(None),
             context_window: model.as_ref().map_or(0, |model| model.context_window),
             settings: Arc::new(Mutex::new(settings)),
@@ -1562,7 +1604,8 @@ impl AgentSession {
             package_dir: options.package_dir,
             cwd: options.cwd.clone(),
             home: options.home.clone(),
-            executor: Arc::clone(&options.executor),
+            executor: options.executor,
+            shell_executor,
             shell_environment: Mutex::new(shell_environment),
             active_tools: Arc::new(Mutex::new(prompt_options.selected_tools.clone())),
             system_base: Mutex::new(prompt_options),
@@ -2154,7 +2197,7 @@ impl AgentSession {
             self.shell_environment().temp_dir,
             token.clone(),
         );
-        let result = ovo_tools::execute_user_bash(self.executor.as_ref(), request, |chunk| {
+        let result = ovo_tools::execute_user_bash(self.shell_executor.as_ref(), request, |chunk| {
             on_chunk(&chunk);
             self.shared.emit_output(
                 SessionEvent::BashExecutionUpdate {
@@ -2407,7 +2450,7 @@ mod release_unstarted_run_tests {
         let writer = Arc::new(SessionWriter::spawn(session).expect("writer"));
         let shared = Arc::new(Shared {
             writer,
-            state: Mutex::new(MutableState::default()),
+            state: Arc::default(),
             agent: Mutex::new(None),
             context_window: 0,
             settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
@@ -2541,7 +2584,7 @@ mod stream_closure_retention {
         let writer = Arc::new(SessionWriter::spawn(session).expect("writer"));
         Arc::new(Shared {
             writer,
-            state: Mutex::new(MutableState::default()),
+            state: Arc::default(),
             agent: Mutex::new(None),
             context_window: 0,
             settings: Arc::clone(settings),
