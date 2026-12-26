@@ -95,7 +95,7 @@ impl CredentialRedactor {
         for value in values.into_iter().filter(|value| !value.is_empty()) {
             forms.push(form_encode(&value));
             if let Ok(json) = crate::json::to_string(&value)
-                && let Some(escaped) = json.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                && let Some(escaped) = quoted_payload(&json)
             {
                 forms.push(escaped.to_owned());
             }
@@ -124,11 +124,7 @@ impl CredentialRedactor {
                 return;
             }
             probe = unescaped;
-            if self
-                .forms
-                .iter()
-                .any(|form| probe.contains(form.expose_secret()))
-            {
+            if self.contains_form(&probe) {
                 *text = String::from("<redacted>");
                 return;
             }
@@ -138,24 +134,62 @@ impl CredentialRedactor {
         }
     }
 
+    fn contains_form(&self, text: &str) -> bool {
+        self.forms
+            .iter()
+            .any(|form| text.contains(form.expose_secret()))
+    }
+
+    /// A decoded control character can recreate a credential only when
+    /// printed. Withhold its field without treating the control as an alias.
+    pub(crate) fn redact_field(&self, text: &mut String) {
+        self.redact_text(text);
+        if self.forms.is_empty() {
+            return;
+        }
+        let matches = |quoted: &str| {
+            quoted_payload(quoted).is_some_and(|payload| self.contains_form(payload))
+        };
+        match crate::json::to_string(text) {
+            Ok(json) if matches(&json) || matches(&format!("{text:?}")) => {
+                *text = String::from("<redacted>");
+            }
+            Ok(_) => {}
+            Err(error) => *text = error.to_string(),
+        }
+    }
+
     pub(crate) fn redact_json(&self, value: &mut Value) {
+        self.redact_strings(value, Self::redact_text);
+    }
+
+    pub(crate) fn redact_diagnostic_value(&self, value: &mut Value) {
+        self.redact_strings(value, Self::redact_field);
+    }
+
+    fn redact_strings(&self, value: &mut Value, redact: fn(&Self, &mut String)) {
         match value {
-            Value::String(text) => self.redact_text(text),
+            Value::String(text) => redact(self, text),
             Value::Array(items) => {
                 for item in items {
-                    self.redact_json(item);
+                    self.redact_strings(item, redact);
                 }
             }
             Value::Object(entries) => {
                 for (mut key, mut entry) in std::mem::take(entries) {
-                    self.redact_json(&mut entry);
-                    self.redact_text(&mut key);
+                    self.redact_strings(&mut entry, redact);
+                    redact(self, &mut key);
                     entries.insert(key, entry);
                 }
             }
             Value::Null | Value::Bool(_) | Value::Number(_) => {}
         }
     }
+}
+
+#[cfg(feature = "http")]
+fn quoted_payload(quoted: &str) -> Option<&str> {
+    quoted.strip_prefix('"')?.strip_suffix('"')
 }
 
 /// Undo one level of JSON string escapes over the whole text, wherever they

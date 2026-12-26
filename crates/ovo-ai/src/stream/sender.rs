@@ -99,6 +99,25 @@ pub(crate) enum Item {
 /// nothing after the terminal event) are enforced by `debug_assert!` in
 /// debug builds; in release builds a violation terminates the stream as
 /// `stopReason: error` with an `errorMessage` describing the violation.
+///
+/// # Echoed credentials
+///
+/// Before publishing events, partials or results, the HTTP chat adapters
+/// mask echoes in error messages, response metadata, raw stop reasons and
+/// diagnostics, including provider-supplied keys. Each request uses its
+/// final `authorization`, `api-key`, `x-api-key`, `x-goog-api-key` and
+/// `cf-aig-authorization` values. This covers bearer tokens, form encoding
+/// and JSON string escaping. Generated content and raw hooks are unchanged.
+///
+/// A field or key becomes `<redacted>` if decoding escapes reveals a
+/// remaining match, if the string still changes after eight levels, or if
+/// JSON or Rust `Debug` escaping would reproduce a credential.
+///
+/// Incomplete HTTP error bodies are transport failures. At byte 65,537
+/// the entire body becomes `response body exceeded 65536 bytes`. Masking
+/// precedes the 4,000 UTF-16 unit limit on normalized error bodies and
+/// the 8,192-unit limit on unstructured pi-messages diagnostics. Providers
+/// classify the original errors before masking.
 #[derive(Debug)]
 pub struct AssistantStreamSender {
     sender: mpsc::Sender<Item>,
@@ -605,7 +624,7 @@ impl CredentialRedactor {
                 | Metadata::ResponseId(text)
                 | Metadata::ResponseModel(text)
                 | Metadata::ProviderThinkingLevel(text),
-            ) => self.redact_text(text),
+            ) => self.redact_field(text),
             Item::Meta(Metadata::Diagnostic(diagnostic)) => self.redact_diagnostic(diagnostic),
             Item::Replace(message) => {
                 for text in [
@@ -618,7 +637,7 @@ impl CredentialRedactor {
                 .into_iter()
                 .flatten()
                 {
-                    self.redact_text(text);
+                    self.redact_field(text);
                 }
                 for diagnostic in message.diagnostics.iter_mut().flatten() {
                     self.redact_diagnostic(diagnostic);
@@ -631,14 +650,14 @@ impl CredentialRedactor {
 
     fn redact_diagnostic(&self, diagnostic: &mut AssistantMessageDiagnostic) {
         let transformations = diagnostic.kind == INPUT_TRANSFORMATIONS;
-        self.redact_text(&mut diagnostic.kind);
+        self.redact_field(&mut diagnostic.kind);
         if let Some(error) = &mut diagnostic.error {
-            self.redact_text(&mut error.message);
+            self.redact_field(&mut error.message);
             for text in [&mut error.name, &mut error.stack].into_iter().flatten() {
-                self.redact_text(text);
+                self.redact_field(text);
             }
             if let Some(DiagnosticCode::Text(code)) = &mut error.code {
-                self.redact_text(code);
+                self.redact_field(code);
             }
         }
         let Some(details) = &mut diagnostic.details else {
@@ -651,9 +670,9 @@ impl CredentialRedactor {
                     .iter_mut()
                     .filter_map(serde_json::Value::as_object_mut)
                     .flat_map(serde_json::Map::values_mut)
-                    .for_each(|field| self.redact_json(field));
+                    .for_each(|field| self.redact_diagnostic_value(field));
             } else {
-                self.redact_json(value);
+                self.redact_diagnostic_value(value);
             }
         }
     }

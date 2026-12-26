@@ -346,13 +346,20 @@ mod echoes {
             "rewrite":{"policyId":token,"policyVersion":2,"changed":true,
                 "tokenCountChange":0,"messageCountChange":0,"systemPromptChanged":false}
         });
-        let events = format!("data: {{\"type\":\"start\"}}\n\ndata: {terminal}\n\n");
+        let copy = marker.replace("echo", "copy");
+        let content = format!("{copy}\nmodel");
+        let delta = json!({"type":"text_delta","contentIndex":0,"delta":content});
+        let events = format!(
+            "data: {{\"type\":\"start\"}}\n\ndata: {{\"type\":\"text_start\",\"contentIndex\":0}}\n\ndata: {delta}\n\ndata: {terminal}\n\n"
+        );
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(events, "text/event-stream"))
             .mount(&server)
             .await;
         let mut abort_options = StreamOptions::default();
         abort_options.api_key = Some(token.clone().into());
+        let content_key = format!(r"{copy}\nmodel");
+        abort_options.headers = json!({"x-api-key":content_key}).as_object().cloned();
         let abort_result = observe(
             api.stream(&model, normalize_context(&context), abort_options),
             marker,
@@ -366,7 +373,12 @@ mod echoes {
             format!("Bearer {token}"),
             "pi bearer on the wire"
         );
+        assert_eq!(abort_requests[0].headers["x-api-key"], content_key);
         let message = json!(abort_result);
+        assert_eq!(
+            message["content"][0]["text"], content,
+            "model text survives"
+        );
         for key in [
             "errorMessage",
             "responseId",
@@ -979,17 +991,19 @@ mod echoes {
         ),
     ];
 
-    async fn response_error(error: Value, marker: &str) -> String {
-        use ovo_ai::api::openai_responses::OpenAiResponsesApi;
-
-        let fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
-        let api = OpenAiResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    async fn bearer_failure(
+        api: &dyn ChatApi,
+        fixture: &Value,
+        response: ResponseTemplate,
+        token: &str,
+        marker: &str,
+    ) -> AssistantMessage {
         let server = MockServer::start().await;
         let (model, context) = local_fixture(&server, fixture);
         let mut options = StreamOptions::default();
-        options.api_key = Some(marker.to_owned().into());
+        options.api_key = Some(token.to_owned().into());
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error":error})))
+            .respond_with(response)
             .mount(&server)
             .await;
         let result = observe(
@@ -999,12 +1013,87 @@ mod echoes {
         )
         .await;
         let requests = captured(&server).await;
-        assert_eq!(requests.len(), 1, "usage rejection request count");
+        assert_eq!(requests.len(), 1, "one denial request");
         assert_eq!(
             requests[0].headers["authorization"],
-            format!("Bearer {marker}"),
-            "usage credential on wire"
+            format!("Bearer {token}"),
+            "effective bearer on wire"
         );
+        result
+    }
+
+    async fn decoded_echoes(marker: &str) {
+        use ovo_ai::api::openai_responses::OpenAiResponsesApi;
+
+        let client = Arc::new(HttpClient::new(HttpClientConfig::default()));
+        let responses = OpenAiResponsesApi::new(Arc::clone(&client));
+        let pi = PiMessagesApi::new(client, Arc::new(MapEnv::new([])));
+        let openai_fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
+        let pi_fixture = &vector("vectors/ai/pi-messages-stream.json");
+        let usage = json!(ovo_ai::types::usage::Usage::default());
+        let (head, tail) = marker.split_at(9);
+        for (wire, escape, decoded) in [
+            (r"\n", r"\n", '\n'),
+            (r"\r", r"\r", '\r'),
+            (r"\t", r"\t", '\t'),
+            (r"\u001b", r"\u001b", '\u{1b}'),
+            (r"\u001b", r"\u{1b}", '\u{1b}'),
+        ] {
+            let token = format!("{head}{escape}{tail}");
+            let raw = format!("before {head}{wire}{tail} after");
+            let clean = format!("before {head}{decoded}{tail} after");
+            let other = "unrelatedBearer";
+            for (bearer, absent, expected) in [
+                (other, other, clean.as_str()),
+                (token.as_str(), head, "<redacted>"),
+            ] {
+                let event = format!(r#"{{"error":{{"message":"{raw}"}}}}"#);
+                let sse = ResponseTemplate::new(200)
+                    .set_body_raw(format!("data: {event}\n\n"), "text/event-stream");
+                let failed = bearer_failure(&responses, openai_fixture, sse, bearer, absent).await;
+                assert_eq!(failed.error_message.as_deref(), Some(expected));
+
+                let body = format!(
+                    r#"{{"error":{{"message":"{raw}","nested":[{{"{raw}":"{raw}","safe":42}}],"code":"perm"}}}}"#
+                );
+                let http = ResponseTemplate::new(400).set_body_raw(body, "application/json");
+                let denied = bearer_failure(&pi, pi_fixture, http, bearer, absent).await;
+                let message = if bearer == other {
+                    format!("400 Bad Request: {clean} (perm)")
+                } else {
+                    String::from("<redacted>")
+                };
+                assert_eq!(denied.error_message.as_ref(), Some(&message));
+                let diagnostic = &json!(denied)["diagnostics"][0];
+                assert_eq!(diagnostic["error"]["message"], message);
+                assert_eq!(
+                    diagnostic["details"]["error"],
+                    json!({
+                        "message":expected,"nested":[{(expected):expected,"safe":42}],"code":"perm"
+                    })
+                );
+                assert_eq!(diagnostic["error"]["code"], "perm");
+
+                let terminal = format!(
+                    r#"{{"type":"error","reason":"error","usage":{usage},"errorMessage":"denied","responseId":"{raw}","responseModel":"safe"}}"#
+                );
+                let events = format!("data: {{\"type\":\"start\"}}\n\ndata: {terminal}\n\n");
+                let sse = ResponseTemplate::new(200).set_body_raw(events, "text/event-stream");
+                let result = bearer_failure(&pi, pi_fixture, sse, bearer, absent).await;
+                assert_eq!(result.response_id.as_deref(), Some(expected));
+                assert_eq!(result.response_model.as_deref(), Some("safe"));
+                assert_eq!(result.error_message.as_deref(), Some("denied"));
+            }
+        }
+    }
+
+    async fn response_error(error: Value, marker: &str) -> String {
+        use ovo_ai::api::openai_responses::OpenAiResponsesApi;
+
+        let fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
+        let api = OpenAiResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+        let response = ResponseTemplate::new(400).set_body_json(json!({"error":error}));
+        let result = bearer_failure(&api, fixture, response, marker, marker).await;
         result
             .error_message
             .unwrap_or_else(|| panic!("missing usage message"))
@@ -1205,6 +1294,7 @@ mod echoes {
     }
 
     pub(super) async fn matrix(marker: &str) {
+        decoded_echoes(marker).await;
         pi_echo(marker).await;
         pi_credentials(marker).await;
         responses_errors(marker).await;
