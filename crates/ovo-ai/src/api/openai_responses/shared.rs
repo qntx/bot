@@ -46,7 +46,9 @@ pub(crate) async fn process(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        let event = match read_record(&sse).map_err(|error| catch_message(&error, state.model))? {
+        let event = match read_record(&sse)
+            .map_err(|error| catch_message(&error, state.model, sender.redactor()))?
+        {
             SdkRecord::Done => break,
             SdkRecord::Skip => continue,
             SdkRecord::Data(event) => event,
@@ -73,7 +75,11 @@ pub(crate) async fn process(
 
 /// pi's `catch` for an SDK error: `formatProviderError` with the provider's
 /// `API error` prefix.
-pub(crate) fn catch_message(error: &SdkError, model: &Model) -> String {
+pub(crate) fn catch_message(
+    error: &SdkError,
+    model: &Model,
+    redactor: &crate::auth::redact::CredentialRedactor,
+) -> String {
     let provider = model.provider.as_str();
     let name = if provider == "openai" {
         "OpenAI"
@@ -82,7 +88,10 @@ pub(crate) fn catch_message(error: &SdkError, model: &Model) -> String {
     } else {
         provider
     };
-    format_provider_error(&error.normalized(), Some(&format!("{name} API error")))
+    match error.normalized(redactor) {
+        Ok(value) => format_provider_error(&value, Some(&format!("{name} API error"))),
+        Err(error) => error.to_string(),
+    }
 }
 
 /// The stream state of a tool call, kept off the content block.

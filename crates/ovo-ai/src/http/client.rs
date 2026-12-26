@@ -17,7 +17,8 @@ use reqwest::header::{
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::http::error_body::{format_provider_error, normalize_provider_error};
+use crate::auth::redact::CredentialRedactor;
+use crate::http::error_body::{display_body, format_provider_error, normalize_provider_error};
 use crate::http::headers::HeaderRecord;
 use crate::http::proxy::resolve_http_proxy_url_for_target;
 use crate::http::retry::{RetryDecision, provider_retry_decision};
@@ -106,7 +107,6 @@ pub struct RetryDelayCap {
 }
 
 /// A normalized provider HTTP error.
-#[derive(Debug)]
 pub struct HttpError {
     /// The model-facing message (`formatProviderError` output).
     pub message: String,
@@ -114,12 +114,22 @@ pub struct HttpError {
     pub status: Option<u16>,
     /// The raw response body, for SDK-family specific error rendering.
     pub body: Option<String>,
-    /// The response's `content-type` — SDK error rendering branches on it
+    /// The body's `content-type`, absent for a withheld response. SDK rendering branches on it
     /// (`@google/genai`'s `throwErrorIfNotOK`).
     pub content_type: Option<String>,
     /// Set when this response failed because its requested retry delay
     /// exceeded the cap; adapters render the plain upstream failover error.
     pub retry_delay_cap: Option<RetryDelayCap>,
+}
+
+impl std::fmt::Debug for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpError")
+            .field("status", &self.status)
+            .field("message", &self.message)
+            .field("retry_delay_cap", &self.retry_delay_cap)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Display for HttpError {
@@ -271,7 +281,7 @@ impl HttpClient {
         let sent = send_once(&client, url, body, headers, timeout, token).await?;
         match sent.response {
             Some(response) => Ok(response),
-            None => Err(give_up(None, sent.failure, token, None).await),
+            None => Err(give_up(None, sent.failure, &[], token, None).await),
         }
     }
 
@@ -371,7 +381,9 @@ impl HttpClient {
             );
             match outcome {
                 Outcome::Error { retry_delay_cap } => {
-                    return Err(give_up(response, sent.failure, token, retry_delay_cap).await);
+                    return Err(
+                        give_up(response, sent.failure, headers, token, retry_delay_cap).await,
+                    );
                 }
                 Outcome::Wait(delay_ms) => {
                     drop(response);
@@ -577,31 +589,29 @@ fn now_ms() -> f64 {
 /// keeps enough for the JSON error object to parse.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
-/// Read at most `cap` bytes of the response body, lossy-decoded.
-pub(crate) async fn read_capped_body(
+/// Wait for EOF even at the limit. An incomplete prefix can expose part
+/// of a credential that the redactor cannot recognize.
+pub(crate) async fn read_error_body(
     response: &mut reqwest::Response,
-    cap: usize,
     token: &CancellationToken,
 ) -> Result<String, SendError> {
-    let mut out: Vec<u8> = Vec::new();
+    let mut out = Vec::new();
     loop {
-        if out.len() >= cap {
-            break;
-        }
         let next = tokio::select! {
             biased;
             () = token.cancelled() => return Err(SendError::Aborted),
-            next = response.chunk() => next,
+            next = response.chunk() => next.map_err(SendError::Request)?,
         };
-        match next {
-            Ok(Some(chunk)) => {
-                let remaining = cap - out.len();
-                out.extend(chunk.iter().copied().take(remaining));
-            }
-            Ok(None) | Err(_) => break,
+        let Some(chunk) = next else {
+            return Ok(String::from_utf8_lossy(&out).into_owned());
+        };
+        if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
+            // The local notice is plain text even when the withheld body was JSON.
+            response.headers_mut().remove(CONTENT_TYPE);
+            return Ok(String::from("response body exceeded 65536 bytes"));
         }
+        out.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// The typed transport error for a response-less attempt, when one was
@@ -619,6 +629,7 @@ fn transport_failure(failure: Option<AttemptFailure>) -> Option<SendError> {
 async fn give_up(
     response: Option<reqwest::Response>,
     failure: Option<AttemptFailure>,
+    headers: &[(&str, &str)],
     token: &CancellationToken,
     retry_delay_cap: Option<RetryDelayCap>,
 ) -> SendError {
@@ -627,7 +638,7 @@ async fn give_up(
     {
         return error;
     }
-    let mut error = match finish_error(response, token).await {
+    let mut error = match finish_error(response, headers, token).await {
         Ok(error) => error,
         Err(error) => return error,
     };
@@ -639,6 +650,7 @@ async fn give_up(
 /// bare transport message when no response arrived.
 async fn finish_error(
     response: Option<reqwest::Response>,
+    headers: &[(&str, &str)],
     token: &CancellationToken,
 ) -> Result<HttpError, SendError> {
     let Some(mut response) = response else {
@@ -651,16 +663,22 @@ async fn finish_error(
         });
     };
     let status = response.status().as_u16();
+    let body = read_error_body(&mut response, token).await?;
     let content_type = response
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
-    let fields = serde_json::json!({ "status": status, "body": body });
-    let normalized = normalize_provider_error("", Some(&fields));
+    let redactor = CredentialRedactor::from_headers(headers.iter().copied());
+    let message = match display_body(&redactor, &Value::String(body.clone())) {
+        Ok(text) => {
+            let fields = serde_json::json!({"status":status,"body":text});
+            format_provider_error(&normalize_provider_error("", Some(&fields)), None)
+        }
+        Err(error) => error.to_string(),
+    };
     Ok(HttpError {
-        message: format_provider_error(&normalized, None),
+        message,
         status: Some(status),
         body: Some(body),
         content_type,

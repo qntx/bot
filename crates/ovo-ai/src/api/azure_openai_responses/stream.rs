@@ -135,29 +135,10 @@ async fn run(
     signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
 ) -> Result<DoneReason, String> {
-    let prepared = build_request_with_target(model, context, options, target).await?;
-    let outcome = send_and_fold(api, model, options, &prepared, signal, sender).await;
-    outcome.map_err(|error| {
-        crate::auth::redact::redact_key_and_bearer_header_values(
-            &error,
-            &prepared.headers,
-            &["api-key"],
-        )
-    })
-}
-
-/// Send the request and process the events; the error string is the
-/// message upstream's `catch` records.
-async fn send_and_fold(
-    api: &AzureOpenAiResponsesApi,
-    model: &Model,
-    options: &AzureOpenAiResponsesOptions,
-    request: &AzureRequest,
-    signal: &CancellationToken,
-    sender: &mut AssistantStreamSender,
-) -> Result<DoneReason, String> {
+    let request = build_request_with_target(model, context, options, target).await?;
     let base = &options.base;
-    let body = Bytes::from(request.body.clone());
+    let body = Bytes::from(request.body);
+    sender.set_request_headers(&request.headers);
     let sent = post_json(
         &api.http,
         &request.url,
@@ -179,7 +160,7 @@ async fn send_and_fold(
             {
                 return Err(message);
             }
-            return Err(catch_message(&sdk_error, model));
+            return Err(catch_message(&sdk_error, model, sender.redactor()));
         }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
         Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),

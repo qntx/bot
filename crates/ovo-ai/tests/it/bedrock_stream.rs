@@ -527,7 +527,7 @@ fn bytes_case(name: &str, bytes: &[u8], status: u64) -> Value {
     })
 }
 
-fn event_frame(event_type: &str, payload: &str) -> Vec<u8> {
+pub(super) fn event_frame(event_type: &str, payload: &str) -> Vec<u8> {
     let message = EventMessage::new(payload.as_bytes().to_vec())
         .add_header(Header::new(
             ":message-type",
@@ -568,7 +568,7 @@ fn reasoning_frame(index: usize, member: &str, value: &str) -> Vec<u8> {
     )
 }
 
-fn message_start_frame() -> Vec<u8> {
+pub(super) fn message_start_frame() -> Vec<u8> {
     event_frame("messageStart", r#"{"role":"assistant"}"#)
 }
 

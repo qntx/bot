@@ -21,10 +21,10 @@ use crate::types::content::StopReason;
 use crate::types::model::Model;
 
 /// Where Sign in with `ChatGPT` users check their usage.
-const CHATGPT_USAGE_URL: &str = "https://chatgpt.com/settings/usage";
+const CHATGPT_USAGE_HINT: &str = "\nCheck your ChatGPT usage: https://chatgpt.com/settings/usage";
 
 /// Shown when a `ChatGPT` workspace's per-user limit is reached.
-const CHATGPT_WORKSPACE_LIMIT_HINT: &str = "You've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.";
+const CHATGPT_WORKSPACE_LIMIT_HINT: &str = "\nYou've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.";
 
 /// The `openai-responses` chat API.
 #[derive(Clone, Debug)]
@@ -53,9 +53,7 @@ impl OpenAiResponsesApi {
         let fallback = base.clone();
         AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
             let signal = options.base.signal.clone().unwrap_or_default();
-            let outcome = run(&http, &model, &context, &options, &signal, &mut sender)
-                .await
-                .map_err(with_usage_limit_hint);
+            let outcome = run(&http, &model, &context, &options, &signal, &mut sender).await;
             finish(sender, outcome, signal.is_cancelled()).await;
         })
         .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
@@ -114,6 +112,7 @@ async fn run(
     )
     .await?;
     let body = Bytes::from(body);
+    sender.set_request_headers(&request.headers);
     let sent = post_json(
         http,
         &request.url,
@@ -133,9 +132,21 @@ async fn run(
             if let Some(message) =
                 crate::http::client::retry_delay_cap_error_message(&error, &sdk_error.message)
             {
-                return Err(message);
+                return Err(with_usage_limit_hint(message));
             }
-            return Err(catch_message(&sdk_error, model));
+            // The limit code itself can be a credential. Classify the SDK
+            // error before its display body is masked and shortened.
+            let raw = sdk_error
+                .error
+                .as_ref()
+                .filter(|value| crate::http::error_body::is_plain_non_empty_object(value))
+                .map(crate::json::to_string)
+                .transpose()
+                .map_err(|source| source.to_string())?;
+            let hint = usage_limit_hint(raw.as_deref().unwrap_or(&sdk_error.message));
+            let mut message = catch_message(&sdk_error, model, sender.redactor());
+            message.push_str(hint);
+            return Err(message);
         }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
         Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
@@ -148,7 +159,9 @@ async fn run(
         &request.grammar_tool_input_properties,
         options.service_tier,
     );
-    process(&mut state, response, signal, sender, base).await?;
+    process(&mut state, response, signal, sender, base)
+        .await
+        .map_err(with_usage_limit_hint)?;
     if signal.is_cancelled() {
         return Err(String::from("Request was aborted"));
     }
@@ -163,22 +176,22 @@ async fn run(
         StopReason::ToolUse => Ok(DoneReason::ToolUse),
         StopReason::Stop | StopReason::Deferred => Ok(DoneReason::Stop),
     }
+    .map_err(with_usage_limit_hint)
+}
+
+fn with_usage_limit_hint(mut message: String) -> String {
+    message.push_str(usage_limit_hint(&message));
+    message
 }
 
 /// The hint pi appends when Sign in with `ChatGPT` hits a usage limit
 /// shared with other apps or set by a workspace admin.
-fn with_usage_limit_hint(message: String) -> String {
+fn usage_limit_hint(message: &str) -> &'static str {
     if message.contains("subscription_sharing_usage_limit_exceeded") {
-        format!(
-            "{message}
-Check your ChatGPT usage: {CHATGPT_USAGE_URL}"
-        )
+        CHATGPT_USAGE_HINT
     } else if message.contains("subscription_sharing_workplace_individual_usage_limit_exceeded") {
-        format!(
-            "{message}
-{CHATGPT_WORKSPACE_LIMIT_HINT}"
-        )
+        CHATGPT_WORKSPACE_LIMIT_HINT
     } else {
-        message
+        ""
     }
 }

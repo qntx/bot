@@ -294,7 +294,9 @@ mod stream {
     use serde_json::Value;
 
     use crate::http::client::HttpError;
-    use crate::http::error_body::{NormalizedProviderError, normalize_provider_error};
+    use crate::http::error_body::{
+        NormalizedProviderError, display_body, is_plain_non_empty_object, normalize_provider_error,
+    };
     use crate::http::sse::SseEvent;
     use crate::json::is_truthy;
 
@@ -330,13 +332,25 @@ mod stream {
         }
 
         /// `normalizeProviderError` of this error.
-        #[must_use]
-        pub(crate) fn normalized(&self) -> NormalizedProviderError {
-            let fields = serde_json::json!({
-                "status": self.status,
-                "error": self.error.clone().unwrap_or(Value::Null),
-            });
-            normalize_provider_error(&self.message, Some(&fields))
+        pub(crate) fn normalized(
+            &self,
+            redactor: &crate::auth::redact::CredentialRedactor,
+        ) -> Result<NormalizedProviderError, crate::json::JsonError> {
+            // Without a status only the original SDK message is displayed.
+            // Leave it available for stream classification until enqueue.
+            if self.status.is_none() {
+                return Ok(normalize_provider_error(&self.message, None));
+            }
+            let body = self
+                .error
+                .as_ref()
+                .filter(|value| is_plain_non_empty_object(value))
+                .map(|value| display_body(redactor, value))
+                .transpose()?;
+            let fields = serde_json::json!({"status":self.status,"body":body});
+            let mut message = self.message.clone();
+            redactor.redact_text(&mut message);
+            Ok(normalize_provider_error(&message, Some(&fields)))
         }
 
         /// `String(error.error.metadata.raw)` when it is truthy: extra detail

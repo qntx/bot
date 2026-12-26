@@ -21,10 +21,10 @@ use crate::api::stream_support::{
     request_policy, send,
 };
 use crate::auth::env::{Env, env_value};
-use crate::auth::redact::redact_key_and_bearer_header_values;
+use crate::auth::redact::CredentialRedactor;
 use crate::cost::calculate_cost;
-use crate::http::client::{HttpClient, MAX_ERROR_BODY_BYTES, SendError, read_capped_body};
-use crate::http::error_body::{format_provider_error, normalize_provider_error};
+use crate::http::client::{HttpClient, SendError, read_error_body};
+use crate::http::error_body::{display_body, format_provider_error, normalize_provider_error};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
@@ -110,14 +110,13 @@ impl BedrockConverseStreamApi {
             BedrockStreamError::plain("No Bedrock bearer token for provider: amazon-bedrock")
         })?;
         let headers = request_headers(&bearer, &options.base, model);
+        sender.set_request_headers(&headers);
         let payload = wait(
             signal,
             prepare_payload(model, context, options, self.env.as_ref(), false),
         )
         .await?
-        .map_err(|error| {
-            BedrockStreamError::plain(redact_request_text(&error.to_string(), &headers))
-        })?;
+        .map_err(|error| BedrockStreamError::plain(error.to_string()))?;
         let url = format!("{}{}", model.base_url.trim_end_matches('/'), payload.path);
         let mut response = self
             .http
@@ -129,7 +128,7 @@ impl BedrockConverseStreamApi {
                 signal,
             )
             .await
-            .map_err(|error| transport_exit(error, &headers))?;
+            .map_err(transport_exit)?;
         wait(signal, notify_response(&options.base, &response, model)).await?;
         let request_id = ["x-amzn-requestid", "x-amzn-request-id", "x-amz-request-id"]
             .iter()
@@ -137,9 +136,9 @@ impl BedrockConverseStreamApi {
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         if !response.status().is_success() {
-            let error_body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
+            let error_body = read_error_body(&mut response, signal)
                 .await
-                .map_err(|error| transport_exit(error, &headers))?;
+                .map_err(transport_exit)?;
             return Err(http_error(
                 response.status().as_u16(),
                 &error_body,
@@ -148,7 +147,7 @@ impl BedrockConverseStreamApi {
                     .headers()
                     .get("x-amzn-errortype")
                     .and_then(|value| value.to_str().ok()),
-                &headers,
+                sender.redactor(),
             )
             .into());
         }
@@ -158,7 +157,6 @@ impl BedrockConverseStreamApi {
             base: &options.base,
             signal,
             response_request_id: request_id.as_deref(),
-            request_headers: &headers,
         };
         let result = read_response_stream(response, &mut state, &call, sender).await;
         state.flush_thinking(sender).await?;
@@ -168,10 +166,8 @@ impl BedrockConverseStreamApi {
         match result.and_then(|()| state.settle().map_err(Exit::from)) {
             Err(Exit::Failed(mut error)) => {
                 if error.diagnostic.is_none() {
-                    error.diagnostic =
-                        failure_diagnostic(None, None, request_id.as_deref(), &headers);
+                    error.diagnostic = failure_diagnostic(None, None, request_id.as_deref());
                 }
-                error.message = redact_request_text(&error.message, &headers);
                 Err(Exit::Failed(error))
             }
             outcome => outcome,
@@ -252,14 +248,12 @@ async fn publish(mut sender: AssistantStreamSender, outcome: Result<DoneReason, 
     }
 }
 
-fn transport_exit(error: SendError, headers: &Map<String, Value>) -> Exit {
+fn transport_exit(error: SendError) -> Exit {
     match error {
         SendError::Aborted => Exit::Aborted,
-        error => BedrockStreamError::plain(redact_request_text(
-            &crate::http::error_body::with_cause_detail(&error),
-            headers,
-        ))
-        .into(),
+        error => {
+            BedrockStreamError::plain(crate::http::error_body::with_cause_detail(&error)).into()
+        }
     }
 }
 
@@ -288,12 +282,7 @@ async fn read_response_stream(
             let event = match item {
                 FrameItem::Skip => continue,
                 FrameItem::Exception(exception) => {
-                    return Err(stream_exception_error(
-                        exception,
-                        call.response_request_id,
-                        call.request_headers,
-                    )
-                    .into());
+                    return Err(stream_exception_error(exception, call.response_request_id).into());
                 }
                 FrameItem::Event(event) => event,
             };
@@ -305,17 +294,11 @@ async fn read_response_stream(
                     .map_err(|error| malformed_wire(error.to_string()))?;
                 wait(call.signal, hook(&value, state.model)).await?;
             }
-            state
-                .fold_event(event, call.request_headers, sender)
-                .await?;
+            state.fold_event(event, sender).await?;
         }
     }
     frames.finish()?;
     Ok(())
-}
-
-fn redact_request_text(text: &str, headers: &Map<String, Value>) -> String {
-    redact_key_and_bearer_header_values(text, headers, &["api-key", "x-api-key"])
 }
 
 /// Resolve the bearer at the start of every attempt: explicit Bedrock token,
@@ -1330,7 +1313,6 @@ struct StreamFoldContext<'a> {
     base: &'a StreamOptions,
     signal: &'a CancellationToken,
     response_request_id: Option<&'a str>,
-    request_headers: &'a Map<String, Value>,
 }
 
 /// Fold one SDK-shaped provider event with pi's `handleContentBlock*` rules.
@@ -1419,7 +1401,6 @@ impl<'a> FoldState<'a> {
     async fn fold_event(
         &mut self,
         event: BedrockEvent,
-        headers: &Map<String, Value>,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
         match event {
@@ -1445,7 +1426,7 @@ impl<'a> FoldState<'a> {
                 ..
             } => self.content_block_stop(content_block_index, sender).await,
             BedrockEvent::MessageStop { stop_reason, .. } => {
-                self.message_stop(&stop_reason, headers, sender).await
+                self.message_stop(&stop_reason, sender).await
             }
             BedrockEvent::Metadata { usage, .. } => self.metadata(usage, sender).await,
         }
@@ -1672,19 +1653,17 @@ impl<'a> FoldState<'a> {
     async fn message_stop(
         &mut self,
         reason: &str,
-        request_headers: &Map<String, Value>,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
         self.require_started("messageStop")?;
-        let published_reason = redact_request_text(reason, request_headers);
-        send(sender, Metadata::RawStopReason(published_reason.clone()))
+        send(sender, Metadata::RawStopReason(reason.to_owned()))
             .await
             .map_err(BedrockStreamError::plain)?;
         self.stop = Some(match reason {
             "end_turn" | "stop_sequence" => StopState::Done(DoneReason::Stop),
             "max_tokens" | "model_context_window_exceeded" => StopState::Done(DoneReason::Length),
             "tool_use" => StopState::Done(DoneReason::ToolUse),
-            _ => StopState::Error(format!("Provider stopped with: {published_reason}")),
+            _ => StopState::Error(format!("Provider stopped with: {reason}")),
         });
         Ok(())
     }
@@ -1789,7 +1768,6 @@ fn failure_diagnostic(
     status: Option<u16>,
     error_code: Option<&str>,
     request_id: Option<&str>,
-    request_headers: &Map<String, Value>,
 ) -> Option<Box<AssistantMessageDiagnostic>> {
     let mut details = Map::new();
     if let Some(status) = status {
@@ -1798,16 +1776,10 @@ fn failure_diagnostic(
     if let Some(code) = error_code.filter(|code| code.ends_with("Exception"))
         && let Some(code) = normalize_diagnostic_value(code)
     {
-        details.insert(
-            "errorCode".into(),
-            Value::from(redact_request_text(&code, request_headers)),
-        );
+        details.insert("errorCode".into(), Value::from(code));
     }
     if let Some(request_id) = request_id.and_then(normalize_diagnostic_value) {
-        details.insert(
-            "requestId".into(),
-            Value::from(redact_request_text(&request_id, request_headers)),
-        );
+        details.insert("requestId".into(), Value::from(request_id));
     }
     if details.is_empty() {
         return None;
@@ -1872,7 +1844,6 @@ fn exception_prefix(code: &str) -> &str {
 fn stream_exception_error(
     exception: StreamException,
     response_request_id: Option<&str>,
-    request_headers: &Map<String, Value>,
 ) -> BedrockStreamError {
     let (code, message) = match exception {
         StreamException::Modeled { code, message } => {
@@ -1891,7 +1862,7 @@ fn stream_exception_error(
         }
         StreamException::Error { code, message } => (code, message),
     };
-    let diagnostic = failure_diagnostic(None, Some(&code), response_request_id, request_headers);
+    let diagnostic = failure_diagnostic(None, Some(&code), response_request_id);
     BedrockStreamError {
         message,
         diagnostic,
@@ -1903,7 +1874,7 @@ fn http_error(
     body: &str,
     response_request_id: Option<&str>,
     response_error_type: Option<&str>,
-    request_headers: &Map<String, Value>,
+    redactor: &CredentialRedactor,
 ) -> BedrockStreamError {
     let parsed = crate::json::from_str::<Value>(body)
         .ok()
@@ -1939,17 +1910,15 @@ fn http_error(
     let raw_body = if parsed_json {
         None
     } else {
-        Some(redact_request_text(body, request_headers))
+        match display_body(redactor, &Value::String(body.to_owned())) {
+            Ok(text) => Some(text),
+            Err(error) => return BedrockStreamError::plain(error.to_string()),
+        }
     };
     let message = format_bedrock_error(&core, prefix, Some(status), raw_body.as_deref());
-    let diagnostic = failure_diagnostic(
-        Some(status),
-        code.as_deref(),
-        response_request_id,
-        request_headers,
-    );
+    let diagnostic = failure_diagnostic(Some(status), code.as_deref(), response_request_id);
     BedrockStreamError {
-        message: redact_request_text(&message, request_headers),
+        message,
         diagnostic,
     }
 }

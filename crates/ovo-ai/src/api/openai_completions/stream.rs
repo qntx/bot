@@ -116,37 +116,11 @@ async fn run(
     )
     .await?;
     let body = Bytes::from(body);
-    let outcome = send_and_fold(http, model, options, &request, &body, signal, sender).await;
-    // Azure turns the caller's credential into this adapter's bearer
-    // header; custom endpoints can echo it in their error bodies.
-    if model.provider.as_str() == "azure" {
-        outcome.map_err(|error| {
-            crate::auth::redact::redact_key_and_bearer_header_values(
-                &error,
-                &request.headers,
-                &["api-key"],
-            )
-        })
-    } else {
-        outcome
-    }
-}
-
-/// Send the prepared request and fold the chunks.
-async fn send_and_fold(
-    http: &HttpClient,
-    model: &Model,
-    options: &OpenAiCompletionsOptions,
-    request: &super::OpenAiCompletionsRequest,
-    body: &Bytes,
-    signal: &CancellationToken,
-    sender: &mut AssistantStreamSender,
-) -> Result<DoneReason, String> {
-    let base = &options.base;
+    sender.set_request_headers(&request.headers);
     let sent = post_json(
         http,
         &request.url,
-        body,
+        &body,
         &request.headers,
         base,
         signal,
@@ -164,7 +138,7 @@ async fn send_and_fold(
             {
                 return Err(message);
             }
-            return Err(catch_message(&sdk_error));
+            return Err(catch_message(&sdk_error, sender.redactor()));
         }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
         Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
@@ -200,11 +174,12 @@ async fn fold(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        let data = match read_record(&sse).map_err(|error| catch_message(&error))? {
-            SdkRecord::Done => break,
-            SdkRecord::Skip => continue,
-            SdkRecord::Data(data) => data,
-        };
+        let data =
+            match read_record(&sse).map_err(|error| catch_message(&error, sender.redactor()))? {
+                SdkRecord::Done => break,
+                SdkRecord::Skip => continue,
+                SdkRecord::Data(data) => data,
+            };
         crate::api::stream_support::on_provider_stream_event(base, &data, state.model).await;
         state.apply(&data, sender).await?;
     }
@@ -239,10 +214,18 @@ async fn fold(
 
 /// pi's `catch` for an SDK error: `formatProviderError(normalizeProviderError(error))`,
 /// then `error.error.metadata.raw` unless the message already shows it.
-fn catch_message(error: &SdkError) -> String {
-    let mut rendered = format_provider_error(&error.normalized(), None);
+fn catch_message(error: &SdkError, redactor: &crate::auth::redact::CredentialRedactor) -> String {
+    let normalized = match error.normalized(redactor) {
+        Ok(value) => value,
+        Err(error) => return error.to_string(),
+    };
+    let mut rendered = format_provider_error(&normalized, None);
     if let Some(raw) = error
         .raw_metadata()
+        .map(|mut raw| {
+            redactor.redact_text(&mut raw);
+            raw
+        })
         .filter(|raw| !rendered.contains(raw.as_str()))
     {
         rendered.push('\n');

@@ -169,6 +169,7 @@ async fn run(
             request.thread.as_ref().map(|thread| ("thread", thread)),
         )
         .await?;
+        sender.set_request_headers(&request.headers);
         let sent = http
             .post_json(
                 &request.url,
