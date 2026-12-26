@@ -14,9 +14,8 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::auth::redact::{
-    canonical_secret_values, key_and_bearer_header_secrets, redact_with_canonical_secrets,
-};
+use crate::auth::credential_header;
+use crate::auth::redact::{canonical_secret_values, redact_with_canonical_secrets};
 use crate::http::client::{HttpClient, MAX_ERROR_BODY_BYTES, RequestPolicy, response_status_text};
 use crate::http::sse::LineDecoder;
 use crate::http::url::redact_url_for_diagnostics;
@@ -233,21 +232,33 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
+fn reject_loopback_forwarding(
+    http: &HttpClient,
+    endpoint: &str,
+    proxy_url: &Url,
+) -> Result<(), ProxyFailure> {
+    if proxy_url.scheme() != "http" || !is_loopback(proxy_url) {
+        return Ok(());
+    }
+    let proxied = http
+        .configured_proxy_for(endpoint)
+        .map_err(|error| ProxyFailure::Error(error.to_string()))?
+        .is_some();
+    if proxied {
+        return Err(ProxyFailure::Error(String::from(
+            "loopback proxy URL must not be reached through a forward proxy",
+        )));
+    }
+    Ok(())
+}
+
 fn headers_have_credentials(headers: Option<&Map<String, Value>>) -> bool {
     let Some(headers) = headers else {
         return false;
     };
-    !key_and_bearer_header_secrets(
-        headers,
-        &[
-            "api-key",
-            "x-api-key",
-            "x-goog-api-key",
-            "cf-aig-authorization",
-            "proxy-authorization",
-        ],
-    )
-    .is_empty()
+    headers
+        .iter()
+        .any(|(name, value)| credential_header(name) && !value.is_null())
 }
 
 #[derive(serde::Serialize)]
@@ -320,6 +331,7 @@ async fn exchange(
     redactor: &ProxyRedactor,
 ) -> Result<(), ProxyFailure> {
     let prepared = prepare(model, context, options)?;
+    reject_loopback_forwarding(http, &prepared.url, &options.proxy_url)?;
     let authorization = format!(
         "Bearer {}",
         ExposeSecret::expose_secret(&options.auth_token)

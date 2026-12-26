@@ -620,11 +620,12 @@ async fn assert_no_request_reaches(server: &MockServer, message: AssistantMessag
     );
 }
 
-#[tokio::test]
-async fn agent_proxy_rejects_credentials_and_insecure_urls() {
+async fn assert_model_header_rejected(header: &str, marker: &str) {
     let server = MockServer::start().await;
     let mut keyed_model = model();
-    keyed_model.headers = Some(object(&json!({"x-api-key":"provider-secret"})));
+    let mut headers = serde_json::Map::new();
+    headers.insert(String::from(header), json!(marker));
+    keyed_model.headers = Some(headers);
     let message = capture(spawn_proxy_with_model(
         keyed_model,
         plain_proxy_options(&server),
@@ -632,9 +633,50 @@ async fn agent_proxy_rejects_credentials_and_insecure_urls() {
     .await
     .message;
     assert_no_request_reaches(&server, message).await;
+}
 
-    assert_option_headers_rejected(json!({"authorization":"Bearer provider-secret"})).await;
-    assert_option_headers_rejected(json!({"proxy-authorization":"Basic provider-secret"})).await;
+#[tokio::test]
+async fn agent_proxy_rejects_credentials_and_insecure_urls() {
+    for header in [
+        "authorization",
+        "proxy-authorization",
+        "Cookie",
+        "X-Auth-Token",
+        "X-ApiKey",
+        "X-Api-Key",
+        "X-Client-Secret",
+    ] {
+        let marker = format!("generated-model-marker-{header}");
+        assert_model_header_rejected(header, &marker).await;
+        let marker = format!("generated-option-marker-{header}");
+        assert_option_headers_rejected(json!({header: marker})).await;
+    }
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/stream"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(valid_proxy_body()))
+        .mount(&server)
+        .await;
+    let mut options = SimpleStreamOptions::default();
+    options.base.headers = Some(object(&json!({"cookie":null,"x-trace":"clean"})));
+    let message = capture(spawn_proxy(proxy_options(&server, options)))
+        .await
+        .message;
+    assert_eq!(
+        message.stop_reason,
+        ovo_ai::types::content::StopReason::ToolUse,
+        "null header suppression and ordinary headers remain valid"
+    );
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_else(|| panic!("requests"))
+            .len(),
+        1,
+        "the clean control reaches the proxy exactly once"
+    );
 
     let query_server = MockServer::start().await;
     let query_url = format!("{}/?token=visible", query_server.uri());
@@ -678,6 +720,89 @@ async fn agent_proxy_rejects_credentials_and_insecure_urls() {
         Some("proxy URL must not contain credentials"),
         "proxy URL userinfo is rejected before dispatch"
     );
+}
+
+#[tokio::test]
+async fn agent_proxy_rejects_loopback_plaintext_through_forward_proxy() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::io::AsyncWriteExt as _;
+
+    let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|error| panic!("bind loopback target: {error}"));
+    let target_address = target_listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("loopback target address: {error}"));
+    let target_connections = Arc::new(AtomicUsize::new(0));
+    let target_seen = Arc::clone(&target_connections);
+    let target_task = tokio::spawn(async move {
+        loop {
+            let _ = target_listener.accept().await;
+            target_seen.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let forwarder_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|error| panic!("bind forward proxy: {error}"));
+    let forwarder_address = forwarder_listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("forward proxy address: {error}"));
+    let forwarder_connections = Arc::new(AtomicUsize::new(0));
+    let forwarder_seen = Arc::clone(&forwarder_connections);
+    let forwarder_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = forwarder_listener.accept().await else {
+                continue;
+            };
+            forwarder_seen.fetch_add(1, Ordering::SeqCst);
+            read_request(&mut socket).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+
+    let mut config = HttpClientConfig::default();
+    config.env = Some(object(&json!({
+        "HTTP_PROXY": format!("http://{forwarder_address}")
+    })));
+    let message = capture(
+        stream_proxy(
+            Arc::new(HttpClient::new(config)),
+            model(),
+            normalize_context(&context()),
+            proxy_options_for_url(
+                format!("http://{target_address}")
+                    .parse()
+                    .unwrap_or_else(|error| panic!("loopback proxy url: {error}")),
+                SimpleStreamOptions::default(),
+            ),
+        )
+        .unwrap_or_else(|error| panic!("loopback proxy stream spawns: {error}")),
+    )
+    .await
+    .message;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("loopback proxy URL must not be reached through a forward proxy"),
+        "the plaintext loopback exception must not route through a forward proxy"
+    );
+    assert_eq!(
+        forwarder_connections.load(Ordering::SeqCst),
+        0,
+        "the forward proxy must not see the bearer-authenticated request"
+    );
+    assert_eq!(
+        target_connections.load(Ordering::SeqCst),
+        0,
+        "the refused exchange performs no origin network I/O"
+    );
+    forwarder_task.abort();
+    target_task.abort();
 }
 
 #[tokio::test]

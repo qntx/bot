@@ -383,15 +383,24 @@ impl HttpClient {
         }
     }
 
+    /// Resolve the configured forward proxy for `url` from the injected
+    /// environment snapshot, without consulting process or platform proxy
+    /// settings.
+    pub(crate) fn configured_proxy_for(&self, url: &str) -> Result<Option<url::Url>, SendError> {
+        match &self.config.env {
+            Some(env) => {
+                resolve_http_proxy_url_for_target(url, env).map_err(SendError::ProxyResolution)
+            }
+            None => Ok(None),
+        }
+    }
+
     /// The pooled client for `url`'s proxy decision and redirect mode,
     /// built on first use.
     fn client_for(&self, url: &str, disable_redirects: bool) -> Result<reqwest::Client, SendError> {
-        let proxy = match &self.config.env {
-            Some(env) => resolve_http_proxy_url_for_target(url, env)
-                .map_err(SendError::ProxyResolution)?
-                .map(|proxy| proxy.to_string()),
-            None => None,
-        };
+        let proxy = self
+            .configured_proxy_for(url)?
+            .map(|proxy| proxy.to_string());
         let key = (proxy.clone(), disable_redirects);
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(client) = clients.get(&key) {
