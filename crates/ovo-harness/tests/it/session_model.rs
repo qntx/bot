@@ -237,6 +237,11 @@ fn session_orders() {
             auth_preflight(close).await;
         }
         retry_cancellation().await;
+        for navigate in [false, true] {
+            for discard in [false, true] {
+                dispatched_summary(navigate, discard).await;
+            }
+        }
         for before_poll in [true, false] {
             cancel_compact(before_poll).await;
         }
@@ -279,8 +284,11 @@ fn session_orders() {
         for command in COMMANDS {
             for gap in 0..=gaps {
                 trace(&[command], gap, Reader::Fast, 1).await;
+                if matches!(command, Command::Drop | Command::CancelOutcome) {
+                    trace(&[command, Command::Prompt], gap, Reader::Fast, 1).await;
+                }
             }
-            if command != Command::Close {
+            if !matches!(command, Command::Close | Command::Reopen) {
                 for second in COMMANDS {
                     trace(&[command, second], 0, Reader::Stopped, 1).await;
                 }
@@ -578,9 +586,10 @@ enum Command {
     Navigate,
     Drop,
     CancelOutcome,
+    Reopen,
 }
 
-const COMMANDS: [Command; 9] = [
+const COMMANDS: [Command; 10] = [
     Command::Prompt,
     Command::Steer,
     Command::FollowUp,
@@ -590,6 +599,7 @@ const COMMANDS: [Command; 9] = [
     Command::Navigate,
     Command::Drop,
     Command::CancelOutcome,
+    Command::Reopen,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -751,6 +761,7 @@ impl Run {
 async fn lifetime(kind: Command, action: Command) {
     let scenario = Scenario::new().await;
     let session = &scenario.session;
+    let mut journal = Journal::new(session).await;
     let entered = Arc::new(Notify::new());
     scenario
         .faux
@@ -782,6 +793,7 @@ async fn lifetime(kind: Command, action: Command) {
     assert!(!session.is_streaming() && !session.is_compacting());
     assert_eq!(scenario.faux.pending_count(), 0, "unused script {kind:?}");
     assert_eq!(scenario.gate.starts.load(Ordering::Relaxed), 0);
+    journal.barrier(session, true).await;
     let release = CancellationToken::new();
     let resume = release.clone();
     let ready = entered.clone();
@@ -810,7 +822,9 @@ async fn lifetime(kind: Command, action: Command) {
     bounded(session, next.outcome()).await.expect("next prompt");
     bounded(session, scenario.workers.join()).await;
     assert_eq!(session.last_assistant_text().as_deref(), Some("restarted"));
+    journal.barrier(session, true).await;
     session.close().await;
+    journal.reopen(session).await;
 }
 
 struct Model<'a> {
@@ -819,6 +833,7 @@ struct Model<'a> {
     faux: &'a ovo_testkit::faux::FauxProvider,
     phase: Phase,
     run: Option<Run>,
+    post_run: Option<support::HeldTask>,
     steering: Vec<String>,
     follow_up: Vec<String>,
 }
@@ -836,6 +851,7 @@ impl<'a> Model<'a> {
             faux,
             phase,
             run: None,
+            post_run: None,
             steering: vec![],
             follow_up: vec![],
         }
@@ -901,10 +917,13 @@ impl<'a> Model<'a> {
         bounded(session, entered.notified()).await;
     }
 
-    async fn interrupt<T>(&self, future: impl Future<Output = T>) -> T {
+    async fn interrupt<T>(&mut self, future: impl Future<Output = T>) -> T {
         let starts = self.gate.starts.load(Ordering::Relaxed);
         tokio::pin!(future);
         let ready = future.as_mut().now_or_never();
+        if let Some(hold) = self.post_run.take() {
+            hold.release();
+        }
         self.gate.release.cancel();
         let result = match ready {
             Some(value) => value,
@@ -956,7 +975,7 @@ impl<'a> Model<'a> {
                 self.interrupt(session.abort()).await;
                 self.phase = Phase::Settled;
             }
-            Command::Close => {
+            Command::Close | Command::Reopen => {
                 self.interrupt(session.close()).await;
                 self.phase = Phase::Closed;
             }
@@ -979,6 +998,168 @@ impl<'a> Model<'a> {
             Command::Compact | Command::Navigate => self.summary(command).await,
         }
     }
+}
+
+struct Journal {
+    events: ovo_harness::SessionEvents,
+    seed: Vec<Value>,
+    expected: Vec<Value>,
+}
+
+impl Journal {
+    async fn new(session: &AgentSession) -> Self {
+        Self {
+            events: session.subscribe(),
+            seed: support::entries_from(session, 0).await,
+            expected: Vec::new(),
+        }
+    }
+
+    fn drain(&mut self) {
+        while let Some(Some(event)) = tokio::task::unconstrained(self.events.next()).now_or_never()
+        {
+            match event {
+                SessionEvent::MessageEnd {message} => self.expected.push(serde_json::json!({"type":"message","message":message})),
+                SessionEvent::CompactionEnd {result: Some(result), aborted:false,..} => self.expected.push(serde_json::json!({
+                    "type":"compaction", "summary":result.summary, "firstKeptEntryId":result.first_kept_entry_id
+                })),
+                _=>{}
+            }
+        }
+    }
+
+    fn check(&mut self, entries: &[Value], settled: bool) {
+        self.drain();
+        assert!(entries.starts_with(&self.seed), "seed modified");
+        let mut ids = std::collections::HashSet::new();
+        for entry in entries {
+            assert!(
+                ids.insert(entry["id"].as_str().expect("entry ID")),
+                "duplicate ID"
+            );
+        }
+        let tail = &entries[self.seed.len()..];
+        assert!(tail.len() <= self.expected.len(), "unexpected write");
+        if settled {
+            assert_eq!(tail.len(), self.expected.len(), "missing write");
+        }
+        for (index, (entry, expected)) in tail.iter().zip(&self.expected).enumerate() {
+            for (key, value) in expected.as_object().expect("projection") {
+                assert!(
+                    ovo_testkit::support::js_value_eq(&entry[key], value),
+                    "entry {index}, field {key}: {} != {value}",
+                    entry[key]
+                );
+            }
+            if expected["type"] != "branch_summary" {
+                assert_eq!(
+                    entry["parentId"],
+                    entries[self.seed.len() + index - 1]["id"],
+                    "parent at {index}"
+                );
+            }
+        }
+    }
+
+    async fn barrier(&mut self, session: &AgentSession, settled: bool) {
+        self.check(&support::entries_from(session, 0).await, settled);
+    }
+
+    async fn reopen(&mut self, session: &AgentSession) {
+        let path = session.session_file().expect("path");
+        let entries = tokio::task::spawn_blocking(move || {
+            let file = std::fs::read_to_string(&path).expect("session");
+            assert!(file.ends_with('\n'), "partial final line");
+            let lines = file
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("complete line"))
+                .collect::<Vec<_>>();
+            let store =
+                ovo_session::SessionStore::new(path.parent().expect("parent"), super::sources());
+            let manager = store
+                .open(&path, ovo_session::OpenOptions::default())
+                .expect("reopen");
+            let entries = manager
+                .session()
+                .entries()
+                .map(|entry| Value::Object(entry.as_map().clone()))
+                .collect::<Vec<_>>();
+            assert_eq!(entries, &lines[1..], "file differs from reopened session");
+            assert_eq!(
+                std::fs::read_to_string(&path).expect("closed session"),
+                file,
+                "late write"
+            );
+            entries
+        })
+        .await
+        .expect("reopen task");
+        self.check(&entries, true);
+    }
+}
+
+async fn dispatched_summary(navigate: bool, discard: bool) {
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let mut journal = Journal::new(session).await;
+    let target = journal.seed[1]["id"].as_str().expect("target").to_owned();
+    scenario
+        .faux
+        .set_responses(vec![text_message("summary"), text_message("prefix")]);
+    let (entered, release) = scenario.sources.append.arm();
+    let run = if navigate {
+        let mut options = NavigateTreeOptions::default();
+        options.summarize = true;
+        Run::Navigate(session.navigate_tree(&target, options).await)
+    } else {
+        Run::Compact(session.compact(None).await)
+    };
+    entered.await.expect("summary dispatched");
+    let close = session.close();
+    tokio::pin!(close);
+    let retained = if discard {
+        drop(run);
+        assert!(
+            close.as_mut().now_or_never().is_none(),
+            "close skipped dispatched append"
+        );
+        None
+    } else {
+        Some(run)
+    };
+    release.send(()).expect("writer release");
+    if navigate {
+        let summary = match retained {
+            Some(Run::Navigate(run)) => {
+                let result = bounded(session, run.outcome()).await.expect("navigation");
+                assert!(!result.cancelled && !result.aborted);
+                result.summary_entry.expect("branch")["summary"].clone()
+            }
+            None => Value::from(format!(
+                "{}summary",
+                include_str!("../../assets/prompts/branch-summary-preamble.txt")
+            )),
+            _ => panic!("navigation"),
+        };
+        journal
+            .expected
+            .push(serde_json::json!({"type":"branch_summary","summary":summary,"parentId":target}));
+    } else if let Some(Run::Compact(run)) = retained {
+        bounded(session, run.outcome()).await.expect("checkpoint");
+    }
+    if !discard {
+        journal.barrier(session, true).await;
+    }
+    bounded(session, close).await;
+    bounded(session, scenario.workers.join()).await;
+    if !navigate {
+        journal.drain();
+        assert_eq!(
+            journal.expected[0]["summary"],
+            "summary\n\n---\n\n**Turn Context (split turn):**\n\nprefix"
+        );
+    }
+    journal.reopen(session).await;
 }
 
 async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> usize {
@@ -1006,6 +1187,7 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
         super::sources(),
     )
     .await;
+    let mut journal = Journal::new(&session).await;
     let mut model = Model::new(&session, &gate, &faux, Phase::Idle);
     let mut post_run = Some(workers.hold_after(1));
     let mut sub = Some(session.subscribe());
@@ -1029,6 +1211,7 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
             bounded(&session, workers.join()).await;
             model.phase = Phase::Settled;
         }
+        journal.drain();
         observed += 1;
         if let Some(events) = &mut sub {
             match reader {
@@ -1043,9 +1226,7 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
             }
         }
     }
-    if let Some(release) = post_run {
-        release.release();
-    }
+    model.post_run = post_run;
     model.run = Some(Run::Prompt(run));
     let check_fifo = model.phase == Phase::Streaming
         && !order.iter().any(|cmd| {
@@ -1054,15 +1235,30 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
                 Command::Compact
                     | Command::Abort
                     | Command::Close
+                    | Command::Reopen
                     | Command::Drop
                     | Command::CancelOutcome
             )
         });
+    journal
+        .barrier(&session, model.phase == Phase::Settled)
+        .await;
     for (index, &command) in order.iter().enumerate() {
         model.command(command, index).await;
+        if command == Command::Reopen {
+            journal.reopen(&session).await;
+        }
+        if model.phase != Phase::Closed {
+            journal
+                .barrier(&session, model.phase == Phase::Settled)
+                .await;
+        }
         if model.phase == Phase::Closed {
             break;
         }
+    }
+    if let Some(hold) = model.post_run.take() {
+        hold.release();
     }
     gate.release.cancel();
     if matches!(model.phase, Phase::Navigating | Phase::Compacting) {
@@ -1072,6 +1268,7 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
     let mut delivered = Vec::new();
     if let Some(Run::Prompt(mut run)) = model.run.take() {
         while let Some(event) = bounded(&session, run.next()).await {
+            journal.drain();
             observed += 1;
             if let SessionEvent::MessageStart {
                 message: ovo_agent::AgentMessage::User(user),
@@ -1100,8 +1297,10 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
         assert_eq!(starts, 1 + batch, "executor entries {order:?} at gap {gap}");
     }
     if model.phase != Phase::Closed {
+        journal.barrier(&session, true).await;
         bounded(&session, session.close()).await;
     }
+    journal.reopen(&session).await;
     observed
 }
 
@@ -1547,6 +1746,7 @@ async fn overlap(cut: PromptCut, action: Command) {
     }
     faux.set_responses(responses);
     let hold = (cut == PromptCut::Spawn).then(|| workers.hold_after(0));
+    let mut journal = Journal::new(&session).await;
     let mut events = session.subscribe();
     let run = support::prompt_run(&session, "cancel".into(), vec![]).await;
     if matches!(cut, PromptCut::Tool | PromptCut::SecondReply) {
@@ -1612,8 +1812,10 @@ async fn overlap(cut: PromptCut, action: Command) {
         .await;
     assert_settled(&settlements, true);
     if action != Command::Close {
+        journal.barrier(&session, true).await;
         session.close().await;
     }
+    journal.reopen(&session).await;
 }
 
 #[derive(Default)]
