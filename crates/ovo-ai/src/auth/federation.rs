@@ -5,7 +5,7 @@
 //! memory, and renewed with the SDK's two-tier thresholds. Nothing is
 //! persisted and error text never carries the file path or assertion.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -92,6 +92,9 @@ pub(crate) struct AccessToken {
     expires_at: f64,
     issued: tokio::time::Instant,
     lifetime: f64,
+    // Requests keep a grant across payload hooks and backoff. Rejection
+    // must reach all holders, even after a configuration switch.
+    revoked: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for AccessToken {
@@ -110,7 +113,7 @@ impl AccessToken {
     }
 
     pub(crate) fn is_current(&self) -> bool {
-        self.remaining(now_seconds()) > 0.0
+        !self.revoked.load(Ordering::Acquire) && self.remaining(now_seconds()) > 0.0
     }
 }
 
@@ -360,20 +363,25 @@ impl FederationTokens {
     /// still the cached credential for this exact configuration. A newer
     /// token won by a concurrent renewal must survive a late rejection of
     /// the old one.
-    pub(crate) fn invalidate(&self, base_url: &str, config: &FederationConfig, rejected: &str) {
+    pub(crate) fn invalidate(
+        &self,
+        base_url: &str,
+        config: &FederationConfig,
+        rejected: &AccessToken,
+    ) {
         let key = CacheKey {
             base_url: base_url.trim_end_matches('/').to_owned(),
             config: config.clone(),
         };
         let mut state = lock_cache(&self.state);
+        rejected.revoked.store(true, Ordering::Release);
         if let Some(current) = state.current.as_mut()
             && current.key == key
-            && current
+            && let Some(cached) = current
                 .cached
-                .as_ref()
-                .is_some_and(|cached| cached.token == rejected)
+                .take_if(|cached| cached.token == rejected.token)
         {
-            current.cached = None;
+            cached.revoked.store(true, Ordering::Release);
         }
     }
 
@@ -692,6 +700,7 @@ fn parse_token_response(bytes: &[u8], now: f64, status: u16) -> ExchangeResult {
         expires_at,
         issued: tokio::time::Instant::now(),
         lifetime: expires_at - now,
+        revoked: Arc::default(),
     })
 }
 
@@ -789,6 +798,7 @@ mod tests {
                     expires_at: 3600.0,
                     issued: tokio::time::Instant::now(),
                     lifetime: 3600.0,
+                    revoked: Arc::default(),
                 }),
                 0.0,
             );

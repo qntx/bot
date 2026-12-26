@@ -2115,7 +2115,10 @@ async fn federation_credentials_stay_out_of_partials() {
     let marker = format!("marker-{}", std::process::id());
     let api_key = format!("key-{}", std::process::id());
     let token = format!("{marker} suffix% ");
-    let echo = format!("echo {marker} suffix%|{token}|{marker}+suffix%25|{api_key}");
+    let prior = format!("prior-{}", std::process::id());
+    let echo = format!(
+        "echo {prior} previous%|{prior}+previous%25|{marker} suffix%|{token}|{marker}+suffix%25|{api_key}"
+    );
     let strict = json!({"error":{"type":"invalid_request_error",
         "message":format!("The compiled grammar is too large {echo}")}});
     let truncated = format!(
@@ -2124,6 +2127,7 @@ async fn federation_credentials_stay_out_of_partials() {
         token
     );
     for (status, body, expected) in [
+        (401, echo.clone(), "echo"),
         (400, truncated, "400"),
         (400, strict.to_string(), "strict_tool_limits_exceeded"),
         (
@@ -2140,7 +2144,19 @@ async fn federation_credentials_stay_out_of_partials() {
     ] {
         let server = MockServer::start().await;
         Mock::given(path("/v1/oauth/token"))
-            .respond_with(token_series(vec![(token.clone(), 3600.0)]))
+            .respond_with(token_series(vec![
+                (format!("{prior} previous% "), 3600.0),
+                (token.clone(), 3600.0),
+            ]))
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/messages"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .insert_header("x-should-retry", "true")
+                    .insert_header("retry-after-ms", "1"),
+            )
+            .up_to_n_times(1)
             .mount(&server)
             .await;
         Mock::given(path("/v1/messages"))
@@ -2157,6 +2173,7 @@ async fn federation_credentials_stay_out_of_partials() {
             Value::Bool(true),
         )]));
         let mut options = StreamOptions::default();
+        options.max_retries = Some(1);
         options.headers = Some(Map::from_iter([(
             "api-key".into(),
             Value::from(api_key.clone()),
@@ -2169,7 +2186,7 @@ async fn federation_credentials_stay_out_of_partials() {
         let mut stream = models.stream(&model, &context, Some(options));
         let clean = |text: &str| {
             assert!(
-                !text.contains(&marker) && !text.contains(&api_key),
+                !text.contains(&prior) && !text.contains(&marker) && !text.contains(&api_key),
                 "credential survived {expected}"
             );
         };
@@ -2195,15 +2212,80 @@ async fn federation_credentials_stay_out_of_partials() {
         let requests = server.received_requests().await.unwrap_or_default();
         assert_eq!(
             requests.len(),
-            if fallback { 3 } else { 2 },
+            if fallback { 5 } else { 4 },
             "fallback count for {expected}"
         );
         assert_eq!(
             request_header(&requests[1], "authorization"),
+            Some(format!("Bearer {prior} previous%")),
+            "rejected bearer"
+        );
+        assert_eq!(
+            request_header(&requests[3], "authorization"),
             Some(format!("Bearer {}", token.trim())),
             "effective normalized bearer"
         );
     }
+}
+
+#[tokio::test]
+async fn anthropic_federation_rejection_during_payload() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/oauth/token"))
+        .respond_with(token_series(vec![("initial", 3600.0), ("renewed", 3600.0)]))
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(401))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount_anthropic_messages(&server).await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let model = anthropic_federation_model(&server.uri());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut options = StreamOptions::default();
+    let started = Arc::clone(&entered);
+    let resume = Arc::clone(&release);
+    options.on_payload = Some(Arc::new(move |_, _| {
+        let resume = Arc::clone(&resume);
+        started.notify_one();
+        Box::pin(async move {
+            resume.notified().await;
+            None
+        })
+    }));
+    let delayed = models.stream(&model, &anthropic_federation_context(), Some(options));
+    tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+        .await
+        .unwrap_or_else(|_| panic!("payload hook did not start"));
+    let rejected = models
+        .stream(&model, &anthropic_federation_context(), None)
+        .result()
+        .await;
+    assert!(
+        rejected.error_message.is_some_and(|s| s.contains("401")),
+        "competing inference rejected"
+    );
+    release.notify_one();
+    assert!(
+        delayed.result().await.error_message.is_none(),
+        "the delayed request recovered"
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    let sent: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path() == "/v1/messages")
+        .map(|r| request_header(r, "authorization").unwrap_or_default())
+        .collect();
+    assert_eq!(
+        sent,
+        ["Bearer initial", "Bearer renewed"],
+        "retired bearer was reused"
+    );
+    assert_eq!(requests.len(), 4, "one replacement exchange");
 }
 
 async fn federation_token_is_renewed_before_delayed_dispatch() {

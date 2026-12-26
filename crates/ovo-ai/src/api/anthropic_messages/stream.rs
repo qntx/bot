@@ -6,7 +6,7 @@
 //! stream, which is [`EndOfStream::Flush`].
 //!
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -175,21 +175,8 @@ struct FederatedAuth<'a> {
     tokens: &'a FederationTokens,
     config: FederationConfig,
     base_url: &'a str,
-    access: Option<AccessToken>,
-}
-
-impl FederatedAuth<'_> {
-    async fn for_dispatch(&mut self, signal: &CancellationToken) -> Result<&AccessToken, String> {
-        let token = match self.access.take() {
-            Some(token) if token.is_current() => token,
-            _ => self
-                .tokens
-                .token(self.base_url, &self.config, signal)
-                .await
-                .map_err(|error| error.to_string())?,
-        };
-        Ok(self.access.insert(token))
-    }
+    access: AccessToken,
+    credentials: HashSet<String>,
 }
 
 struct FederatedAttempt<'a, 'b> {
@@ -203,21 +190,32 @@ impl RenewableAttempt for FederatedAttempt<'_, '_> {
         signal: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<Vec<(&'a str, &'a str)>, String>> {
         Box::pin(async move {
-            let access = self.auth.for_dispatch(signal).await?;
+            if !self.auth.access.is_current() {
+                self.auth.access = self
+                    .auth
+                    .tokens
+                    .token(self.auth.base_url, &self.auth.config, signal)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
             self.headers.insert(
                 "authorization".into(),
-                Value::from(format!("Bearer {}", access.token)),
+                Value::from(format!("Bearer {}", self.auth.access.token)),
             );
+            self.auth
+                .credentials
+                .extend(crate::auth::redact::credential_header_values(
+                    self.headers,
+                    &["api-key", "x-api-key", "cf-aig-authorization"],
+                ));
             Ok(header_pairs(self.headers))
         })
     }
 
     fn unauthorized(&mut self) {
-        if let Some(access) = self.auth.access.take() {
-            self.auth
-                .tokens
-                .invalidate(self.auth.base_url, &self.auth.config, &access.token);
-        }
+        self.auth
+            .tokens
+            .invalidate(self.auth.base_url, &self.auth.config, &self.auth.access);
     }
 }
 
@@ -243,7 +241,8 @@ async fn resolve_federation<'a>(
             tokens: &runtime.tokens,
             config,
             base_url: &model.base_url,
-            access: Some(access),
+            access,
+            credentials: HashSet::new(),
         }));
     }
     Err(format!("No API key for provider: {}", model.provider))
@@ -314,7 +313,7 @@ async fn run(
             )
             .await
         };
-        let credentials = auth.as_ref().map(|_| request.headers);
+        let credentials = auth.as_ref().map(|auth| &auth.credentials);
         match sent {
             Ok(response) => break (response, credentials),
             // `retryProviderRequest` replaces any failure of an aborted request.
@@ -326,7 +325,7 @@ async fn run(
             {
                 // Only a rejected request is downgraded, never a started stream.
                 disable_preferred_strict_tools = true;
-                let message = request_error_message(&error, credentials.as_ref());
+                let message = request_error_message(&error, credentials);
                 send(
                     sender,
                     Metadata::Diagnostic(strict_fallback_diagnostic(message)),
@@ -334,7 +333,7 @@ async fn run(
                 .await?;
             }
             Err(SendError::Provider(error)) => {
-                return Err(request_error_message(&error, credentials.as_ref()));
+                return Err(request_error_message(&error, credentials));
             }
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(SendError::RequestSetup { message }) => return Err(message),
@@ -347,12 +346,12 @@ async fn run(
         model,
         context,
         options,
-        credentials.as_ref(),
+        credentials,
         signal,
         sender,
     )
     .await
-    .map_err(|message| redact_message(message, credentials.as_ref()))
+    .map_err(|message| redact_message(message, credentials))
 }
 
 /// Consume the successful SSE response into assistant-stream events.
@@ -361,7 +360,7 @@ async fn consume_response_events(
     model: &Model,
     context: &TranscriptContext,
     options: &AnthropicOptions,
-    credentials: Option<&Map<String, Value>>,
+    credentials: Option<&HashSet<String>>,
     signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
 ) -> Result<DoneReason, String> {
@@ -427,18 +426,14 @@ fn sdk_error_message(error: &HttpError) -> String {
     }
 }
 
-fn redact_message(message: String, credentials: Option<&Map<String, Value>>) -> String {
-    let Some(headers) = credentials else {
-        return message;
-    };
-    crate::auth::redact::redact_key_and_bearer_header_values(
-        &message,
-        headers,
-        &["api-key", "x-api-key", "cf-aig-authorization"],
-    )
+fn redact_message(message: String, credentials: Option<&HashSet<String>>) -> String {
+    match credentials {
+        Some(secrets) => crate::auth::redact::redact_secret_values(message, secrets),
+        None => message,
+    }
 }
 
-fn request_error_message(error: &HttpError, credentials: Option<&Map<String, Value>>) -> String {
+fn request_error_message(error: &HttpError, credentials: Option<&HashSet<String>>) -> String {
     // A capped body can end inside a credential, before exact redaction can match it.
     if credentials.is_some()
         && error
@@ -586,7 +581,7 @@ enum OpenBlock {
 
 /// The response state upstream keeps on `output` plus the open blocks.
 struct EventState<'a> {
-    credentials: Option<&'a Map<String, Value>>,
+    credentials: Option<&'a HashSet<String>>,
     model: &'a Model,
     usage_model: Model,
     claude_code_tool_names: bool,
@@ -604,7 +599,7 @@ impl<'a> EventState<'a> {
         model: &'a Model,
         claude_code_tool_names: bool,
         tools: &'a [Tool],
-        credentials: Option<&'a Map<String, Value>>,
+        credentials: Option<&'a HashSet<String>>,
     ) -> Self {
         Self {
             credentials,

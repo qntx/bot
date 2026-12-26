@@ -100,6 +100,19 @@ pub(crate) fn redact_key_and_bearer_header_values(
     headers: &serde_json::Map<String, Value>,
     key_header_names: &[&str],
 ) -> String {
+    redact_secret_values(
+        error.to_owned(),
+        credential_header_values(headers, key_header_names),
+    )
+}
+
+/// Collect all variants together so overlapping credentials from different
+/// attempts can be redacted longest first.
+#[cfg(feature = "http")]
+pub(crate) fn credential_header_values(
+    headers: &serde_json::Map<String, Value>,
+    key_header_names: &[&str],
+) -> Vec<String> {
     let mut secrets = Vec::new();
     for (name, value) in headers {
         let Some(value) = value.as_str().filter(|value| !value.is_empty()) else {
@@ -113,7 +126,7 @@ pub(crate) fn redact_key_and_bearer_header_values(
             push_header_value_variants(value, &mut secrets);
         }
     }
-    redact_secret_values(error.to_owned(), secrets.iter().map(String::as_str))
+    secrets
 }
 
 #[cfg(test)]
