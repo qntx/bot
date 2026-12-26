@@ -19,10 +19,10 @@ use std::task::{Context as TaskContext, Poll};
 pub use bash::BashExecutionOptions;
 pub use compaction::{CompactError, CompactionRun};
 pub use events::SessionEvent;
-use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::{BoxFuture, Shared as SharedFuture};
 use futures::stream::Stream;
+use futures::{FutureExt, TryFutureExt};
 use ovo_agent::{Agent, AgentEvent, AgentListener, AgentMessage, AgentOptions, QueueMode, Spawn};
 use ovo_ai::cost::clamp_thinking_level;
 use ovo_ai::identity::ClientIdentity;
@@ -428,12 +428,11 @@ impl Shared {
         self.settings().block_images()
     }
 
-    async fn append(
+    fn append(
         &self,
         entry: NewEntry,
-    ) -> Result<Vec<Map<String, Value>>, crate::writer::WriteError> {
-        let result = self.writer.append(entry).await;
-        if let Err(error) = &result {
+    ) -> impl Future<Output = Result<Vec<Map<String, Value>>, crate::writer::WriteError>> {
+        self.writer.append(entry).inspect_err(|error| {
             self.lock().persist_error = Some(error.clone());
             if let Some(agent) = self
                 .agent
@@ -443,8 +442,7 @@ impl Shared {
             {
                 agent.abort();
             }
-        }
-        result
+        })
     }
 }
 
@@ -2188,7 +2186,8 @@ impl AgentSession {
         receiver
     }
 
-    /// Abort the active run and cancel retry sleep, compaction, and branch summarization.
+    /// Abort the active run and cancel retry sleep, compaction, and pending
+    /// [tree navigation](Self::navigate_tree). Wait for admitted navigation to settle.
     pub async fn abort(&self) {
         let (settled, compaction_settled, navigation_settled) = {
             let mut state = self.shared.lock();
