@@ -845,21 +845,14 @@ impl Executor for ToolExecutor {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.run_token.is_cancelled() {
+        if state.run_token.is_cancelled() || request.signal.is_cancelled() {
             return Box::pin(futures::stream::once(async {
                 ovo_tools::ExecEvent::Exit(Err(ovo_tools::ExecError::Aborted))
             }));
         }
-        let mut cancelled = Box::pin(state.run_token.clone().cancelled_owned());
-        let signal = request.signal.clone();
-        let mut run = self.backend.exec(request);
+        let run = self.backend.exec(request);
         drop(state);
-        Box::pin(futures::stream::poll_fn(move |cx| {
-            if !signal.is_cancelled() && cancelled.as_mut().poll(cx).is_ready() {
-                signal.cancel();
-            }
-            run.as_mut().poll_next(cx)
-        }))
+        run
     }
 }
 

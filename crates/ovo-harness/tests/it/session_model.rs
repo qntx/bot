@@ -225,10 +225,12 @@ fn session_orders() {
         tokio::time::timeout(Duration::from_secs(60), queue_orders())
             .await
             .expect("queue orders");
-        for cancel in [true, false] {
-            tokio::time::timeout(Duration::from_secs(10), grep_dispatch(cancel))
-                .await
-                .expect("grep dispatch");
+        for reload in [false, true] {
+            for cancel in [true, false] {
+                tokio::time::timeout(Duration::from_secs(10), grep_dispatch(cancel, reload))
+                    .await
+                    .expect("grep dispatch");
+            }
         }
         tokio::time::pause();
         for action in [
@@ -347,7 +349,30 @@ impl Executor for Shell {
     }
 }
 
-async fn grep_dispatch(cancel: bool) {
+#[derive(Default)]
+struct Search {
+    entered: Notify,
+    child: std::sync::OnceLock<CancellationToken>,
+    wait: bool,
+}
+
+impl Executor for Search {
+    fn exec(&self, request: ExecRequest) -> ExecRun {
+        self.child.set(request.signal.clone()).expect("one grep");
+        self.entered.notify_one();
+        let line = r#"{"type":"match","data":{"path":{"text":"file"},"line_number":1,"lines":{"text":"needle"}}}"#;
+        let output = (!self.wait).then(|| ExecEvent::Output(format!("{line}\n{line}\n").into()));
+        futures::stream::iter(output)
+            .chain(futures::stream::once(async move {
+                request.signal.cancelled().await;
+                ExecEvent::Exit(Err(ovo_tools::ExecError::Aborted))
+            }))
+            .boxed()
+    }
+}
+
+async fn grep_dispatch(cancel: bool, reload: bool) {
+    use ovo_agent::AgentTool as _;
     let temp = tempfile::tempdir().expect("tempdir");
     let bin = temp
         .path()
@@ -373,12 +398,31 @@ async fn grep_dispatch(cancel: bool) {
         super::sources(),
     )
     .await;
-    session.reload().expect("reload");
+    if reload {
+        session.reload().expect("reload");
+    }
     // The only blocking thread holds the metadata read behind this gate.
     let pause = Pause::default();
     let (entered, release) = pause.arm();
     let blocker = tokio::task::spawn_blocking(move || pause.hit());
     entered.await.expect("blocked pool");
+    let search = Arc::new(Search {
+        wait: reload,
+        ..Search::default()
+    });
+    let context = ovo_tools::ToolContext::new(temp.path().to_path_buf(), search.clone())
+        .expect("context")
+        .with_bin_dir(Some(temp.path().to_path_buf()));
+    let signal = CancellationToken::new();
+    let mut direct = ovo_tools::GrepTool::new(&context).execute(ovo_agent::ToolCallRequest::new(
+        "grep".into(),
+        serde_json::json!({"pattern":"needle","limit":1}),
+        signal.clone(),
+    ));
+    assert!(direct.next().now_or_never().is_none(), "metadata held");
+    if cancel {
+        signal.cancel();
+    }
     let mut run = support::prompt_run(&session, "grep".into(), vec![]).await;
     while !matches!(
         run.next().await.expect("grep start"),
@@ -392,6 +436,32 @@ async fn grep_dispatch(cancel: bool) {
     }
     release.send(()).expect("allow metadata");
     blocker.await.expect("blocking task");
+    if !cancel && reload {
+        tokio::select! {
+           () = search.entered.notified()=> {},
+           _ = direct.next()=>panic!("grep exited before cancellation")
+        }
+        signal.cancel();
+        assert!(
+            search.child.get().expect("child").is_cancelled(),
+            "caller must cancel child synchronously"
+        );
+    }
+    let result = direct.next().await.expect("grep result");
+    if cancel {
+        assert!(
+            search.child.get().is_none(),
+            "cancelled grep entered executor"
+        );
+    } else if !reload {
+        assert!(
+            matches!(result, ovo_agent::ToolRunEvent::Finished(Ok(_)))
+                && !signal.is_cancelled()
+                && search.child.get().expect("child").is_cancelled(),
+            "limit must stop only child"
+        );
+    }
+
     if cancel {
         abort.await;
     }
