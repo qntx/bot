@@ -32,6 +32,7 @@ pub(super) fn request_policy(options: &StreamOptions) -> RequestPolicy {
             .map_or(defaults.timeout, std::time::Duration::from_millis),
         max_retries: options.max_retries.unwrap_or(defaults.max_retries),
         max_retry_delay_ms: options.max_retry_delay_ms,
+        ..defaults
     }
 }
 

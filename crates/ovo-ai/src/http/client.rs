@@ -69,6 +69,8 @@ pub struct RequestPolicy {
     pub max_retries: u32,
     /// Cap on server-requested retry delays; `0` disables the cap.
     pub max_retry_delay_ms: Option<f64>,
+    /// Ignore error headers for both retry decisions and error callbacks.
+    pub ignore_response_headers: bool,
 }
 
 impl Default for RequestPolicy {
@@ -77,6 +79,7 @@ impl Default for RequestPolicy {
             timeout: Duration::from_secs(600),
             max_retries: 0,
             max_retry_delay_ms: None,
+            ignore_response_headers: false,
         }
     }
 }
@@ -327,7 +330,7 @@ impl HttpClient {
         clippy::too_many_arguments,
         reason = "the request carries upstream's full retry option set plus its observer"
     )]
-    async fn post_json_inner(
+    pub(crate) async fn post_json_inner(
         &self,
         url: &str,
         body: &Bytes,
@@ -354,16 +357,21 @@ impl HttpClient {
             };
             // Successful responses returned above; every remaining response is
             // an error response upstream's retry loop observes.
+            let error_headers = if policy.ignore_response_headers {
+                HeaderRecord::default()
+            } else {
+                sent.headers
+            };
             if let (Some(status), Some(observer)) = (sent.status, error_observer) {
                 observer(
                     u16::try_from(status).unwrap_or(u16::MAX),
-                    sent.headers.clone(),
+                    error_headers.clone(),
                 )
                 .await;
             }
             let outcome = decide(
                 sent.status,
-                &sent.headers,
+                &error_headers,
                 attempt,
                 retries_remaining,
                 policy,

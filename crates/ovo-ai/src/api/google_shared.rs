@@ -1874,10 +1874,11 @@ pub(crate) mod stream {
         format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
     };
     use crate::api::stream_support::{
-        closed, header_pairs, notify_response, on_provider_stream_event, request_policy,
+        ResponseRedactor, closed, error_response_observer, header_pairs, notify_response,
+        on_provider_stream_event, request_policy,
     };
     use crate::cost::calculate_cost;
-    use crate::http::client::HttpClient;
+    use crate::http::client::{HttpClient, RequestPolicy};
     use crate::http::retry::jitter;
     use crate::options::StreamOptions;
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
@@ -2004,9 +2005,10 @@ pub(crate) mod stream {
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
     ) -> Result<DoneReason, String> {
-        let headers = request.headers;
-        let outcome = send_and_fold_inner(http, request, input, signal, sender).await;
-        outcome.map_err(|error| redact_auth_header_values(&error, headers))
+        let redact = ResponseRedactor::new(request.headers, &["x-goog-api-key"]);
+        send_and_fold_inner(http, request, input, signal, sender, &redact)
+            .await
+            .map_err(|error| redact.text(&error))
     }
 
     async fn send_and_fold_inner(
@@ -2015,6 +2017,7 @@ pub(crate) mod stream {
         input: FoldInput<'_>,
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
+        redact: &ResponseRedactor,
     ) -> Result<DoneReason, String> {
         let PreparedRequest { url, headers, body } = request;
         let FoldInput {
@@ -2024,14 +2027,22 @@ pub(crate) mod stream {
             variant,
             tool_counter,
         } = input;
+        let base = &redact.hooks(base);
+        // The SDK's ApiError exposes status but has no response headers.
+        let policy = RequestPolicy {
+            ignore_response_headers: true,
+            ..request_policy(base)
+        };
+        let observer = error_response_observer(base, model);
         let sent = http
-            .post_json(
+            .post_json_inner(
                 url,
                 &Bytes::from(body),
                 &header_pairs(headers),
-                &request_policy(base),
+                &policy,
                 signal,
                 &jitter,
+                observer.as_ref(),
             )
             .await;
         let response = match sent {
@@ -2041,7 +2052,7 @@ pub(crate) mod stream {
                 return Err(String::from("Request aborted"));
             }
             Err(crate::http::client::SendError::Provider(error)) => {
-                return Err(sdk_error_message(&error));
+                return Err(sdk_error_message(&error, redact));
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         };
@@ -2069,7 +2080,7 @@ pub(crate) mod stream {
         sdk_http_response.insert("headers".into(), Value::Object(header_map));
         let sdk_http_response = Value::Object(sdk_http_response);
 
-        let mut state = StreamState::new(label, tool_counter);
+        let mut state = StreamState::new(label, tool_counter, redact);
         // The SDK's own segmentation (`processStreamResponse`): records end
         // at the earliest of `\n\n`/`\r\r`/`\r\n\r\n` — ASCII bytes,
         // so scanning raw bytes is safe for split multibyte sequences —
@@ -2106,17 +2117,6 @@ pub(crate) mod stream {
             return Err(String::from("Request was aborted"));
         }
         state.finish(sender).await
-    }
-
-    /// Redact the credential-bearing Google auth headers from provider-controlled
-    /// error text. Both the full `Authorization` field value and its bearer token
-    /// are secrets; `x-goog-api-key` is the Gemini key header.
-    fn redact_auth_header_values(error: &str, headers: &serde_json::Map<String, Value>) -> String {
-        crate::auth::redact::redact_key_and_bearer_header_values(
-            error,
-            headers,
-            &["x-goog-api-key"],
-        )
     }
 
     /// Incremental segmentation of Google's SSE records. `scan_offset`
@@ -2267,8 +2267,11 @@ pub(crate) mod stream {
     /// surfaces the message unchanged. A JSON parse failure inside
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
-    fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
-        let body = error.body.as_deref().unwrap_or_default();
+    fn sdk_error_message(
+        error: &crate::http::client::HttpError,
+        redact: &ResponseRedactor,
+    ) -> String {
+        let body = redact.body(error).unwrap_or_default();
         let json_content = error
             .content_type
             .as_deref()
@@ -2294,6 +2297,7 @@ pub(crate) mod stream {
     struct StreamState<'a> {
         current: Option<OpenBlock>,
         tool_counter: &'a AtomicU64,
+        redact: &'a ResponseRedactor,
         tool_ids: Vec<String>,
         saw_tool_call: bool,
         stop_reason: StopReason,
@@ -2314,10 +2318,15 @@ pub(crate) mod stream {
         reason = "byte-parity port of upstream's stream fold; its branch depth mirrors the reference implementation so each divergence review maps one-to-one"
     )]
     impl<'a> StreamState<'a> {
-        const fn new(label: &'static str, tool_counter: &'a AtomicU64) -> Self {
+        const fn new(
+            label: &'static str,
+            tool_counter: &'a AtomicU64,
+            redact: &'a ResponseRedactor,
+        ) -> Self {
             Self {
                 current: None,
                 tool_counter,
+                redact,
                 tool_ids: Vec::new(),
                 saw_tool_call: false,
                 stop_reason: StopReason::Pending,
@@ -2372,7 +2381,7 @@ pub(crate) mod stream {
                 .and_then(Value::as_str)
             {
                 sender
-                    .metadata(Metadata::RawStopReason(finish.to_owned()))
+                    .metadata(Metadata::RawStopReason(self.redact.text(finish)))
                     .await
                     .map_err(|_| closed())?;
                 self.raw_stop_reason = Some(finish.to_owned());
