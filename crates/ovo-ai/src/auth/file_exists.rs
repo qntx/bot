@@ -79,7 +79,7 @@ impl FileExists for ProcessFileExists {
 
 #[cfg(feature = "host")]
 impl crate::auth::file_read::FileRead for ProcessFileExists {
-    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+    fn open_file(&self, path: &str) -> std::io::Result<Box<dyn std::io::Read + '_>> {
         let resolved = if path.starts_with('~') {
             std::env::home_dir().map_or_else(
                 || path.to_owned(),
@@ -88,6 +88,13 @@ impl crate::auth::file_read::FileRead for ProcessFileExists {
         } else {
             path.to_owned()
         };
-        std::fs::read(resolved)
+        let metadata = std::fs::metadata(&resolved)?;
+        if !metadata.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "not a regular file",
+            ));
+        }
+        Ok(Box::new(std::fs::File::open(resolved)?))
     }
 }

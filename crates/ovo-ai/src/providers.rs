@@ -45,7 +45,11 @@ pub fn builtin_providers(
 ) -> Result<Vec<SpecProvider>, ModelsError> {
     Ok(vec![
         ant_ling(http)?,
-        anthropic(http)?,
+        anthropic_inner(
+            http,
+            AnthropicMessagesSettings::default(),
+            Some((env, file_read)),
+        )?,
         azure(http, env)?,
         baseten(http)?,
         cerebras(http)?,
@@ -117,16 +121,27 @@ pub fn anthropic_with_settings(
     http: &Arc<HttpClient>,
     settings: AnthropicMessagesSettings,
 ) -> Result<SpecProvider, ModelsError> {
+    anthropic_inner(http, settings, None)
+}
+
+type FederationInjection<'a> = (&'a Arc<dyn Env>, &'a Arc<dyn FileRead>);
+
+fn anthropic_inner(
+    http: &Arc<HttpClient>,
+    settings: AnthropicMessagesSettings,
+    injection: Option<FederationInjection<'_>>,
+) -> Result<SpecProvider, ModelsError> {
     let api_key = ApiKeyAuth::custom("Anthropic API key", Arc::new(resolve_anthropic_auth));
+    let mut api = AnthropicMessagesApi::with_settings(Arc::clone(http), settings);
+    if let Some((env, file_read)) = injection {
+        api = api.with_federation(Arc::clone(env), Arc::clone(file_read));
+    }
     provider(
         "anthropic",
         "Anthropic",
         Some("https://api.anthropic.com"),
         api_key,
-        ApiDispatch::Single(Arc::new(AnthropicMessagesApi::with_settings(
-            Arc::clone(http),
-            settings,
-        ))),
+        ApiDispatch::Single(Arc::new(api)),
     )
 }
 
@@ -1073,8 +1088,8 @@ fn provider(
 /// `anthropicApiKeyAuth().resolve`: a stored key, else
 /// `ANTHROPIC_AUTH_TOKEN` as a bearer header, else the OAuth token or API
 /// key, else workload identity federation. Federation comes last so keys
-/// keep winning, as in the Anthropic SDK; the identity-token exchange is
-/// M5, so federation variables alone resolve to `None`.
+/// keep winning, as in the Anthropic SDK; the adapter performs the
+/// identity-token exchange after dispatch.
 fn resolve_anthropic_auth(
     input: crate::auth::resolve::ApiKeyResolveInput<'_>,
 ) -> crate::provider::BoxFuture<'_, Result<Option<AuthResult>, String>> {
@@ -1111,8 +1126,27 @@ fn resolve_anthropic_auth_inner(
     ) {
         return Some(found);
     }
-    // Workload identity federation: upstream exchanges the identity
-    // token for a credential, which is M5 — with only federation
-    // variables present the provider resolves to no auth.
-    None
+    // Workload identity federation: the adapter exchanges the identity
+    // token for a credential. Last in line so keys and
+    // `ANTHROPIC_AUTH_TOKEN` keep winning, as in the SDK. The ids are
+    // provider config rather than auth, so they travel in `env`.
+    let mut federation = Map::new();
+    for name in [
+        "ANTHROPIC_FEDERATION_RULE_ID",
+        "ANTHROPIC_ORGANIZATION_ID",
+        "ANTHROPIC_IDENTITY_TOKEN_FILE",
+    ] {
+        let value = env_get(env, name)?;
+        federation.insert(String::from(name), Value::from(value));
+    }
+    for name in ["ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID"] {
+        if let Some(value) = env_get(env, name) {
+            federation.insert(String::from(name), Value::from(value));
+        }
+    }
+    Some(AuthResult {
+        auth: ModelAuth::default(),
+        env: Some(federation),
+        source: Some(String::from("workload identity federation")),
+    })
 }

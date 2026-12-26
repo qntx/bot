@@ -32,6 +32,25 @@ families: `anthropic-messages`, `azure-openai-responses`,
 `google-vertex` and `mistral-conversations`. Model catalogs for every provider
 are embedded at `catalog/<provider>.json`.
 
+Anthropic uses workload identity federation when no key or authentication
+header takes precedence. Stored and explicit keys, `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` take priority. Set
+`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` and
+`ANTHROPIC_IDENTITY_TOKEN_FILE`. You can also set
+`ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID`.
+
+The built-in adapter reads the file for each exchange and keeps the bearer
+in memory for the current endpoint and configuration. Concurrent callers
+share an exchange. Renewal starts in the background with 120 seconds left
+and callers wait for it with 30 seconds left. A 401 retires the rejected
+token. Provider retry settings determine whether to send again. Neither the
+exchange nor federated inference follows redirects.
+
+After trimming, the assertion can contain up to 16,384 UTF-16 code units.
+The exchange allows 15 seconds and up to 1 MiB of response data. Cancellation,
+unreadable files and invalid grants stop inference. The adapter never looks
+for SDK profiles.
+
 GitHub Copilot chat models use `COPILOT_GITHUB_TOKEN` and dispatch the
 Anthropic Messages, OpenAI Completions and OpenAI Responses protocols. The
 adapters send Copilot's per-request initiator, intent and vision headers on
@@ -167,9 +186,10 @@ let message = stream.result().await;
 
 `ProcessEnv` reads API keys from the process environment
 (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …). `ProcessFileExists` is the
-process filesystem capability: auth resolution uses it for file-existence
-checks and the Vertex ADC path uses its `FileRead` implementation to read
-the credentials file. Library code does not touch the process environment
+process filesystem capability. Auth resolution uses it for file-existence
+checks. Implement `FileRead::open_file` to provide a reader for Anthropic
+identity assertions and Vertex ADC documents. The default `read_file`
+reads a complete document for Vertex. Library code does not touch the process environment
 or filesystem without one of these injected capabilities.
 
 ## Tool calling

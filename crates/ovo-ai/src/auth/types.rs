@@ -252,7 +252,7 @@ pub struct CredentialInfo {
 }
 
 /// `AuthResult`: resolved request auth.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AuthResult {
     /// The resolved request auth.
     pub auth: ModelAuth,
@@ -261,6 +261,21 @@ pub struct AuthResult {
     /// Human-readable label: `"ANTHROPIC_API_KEY"`, `"OAuth"`,
     /// `"stored credential"`.
     pub source: Option<String>,
+}
+
+impl std::fmt::Debug for AuthResult {
+    /// Provider env values can carry host paths and credentials — print
+    /// names only, as `ModelAuth` already does for header values.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthResult")
+            .field("auth", &self.auth)
+            .field(
+                "env",
+                &self.env.as_ref().map(|env| env.keys().collect::<Vec<_>>()),
+            )
+            .field("source", &self.source)
+            .finish()
+    }
 }
 
 /// `AuthError`: auth-path failures wrap storage/resolution errors in

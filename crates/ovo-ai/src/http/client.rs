@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::future::BoxFuture;
 use reqwest::header::{
     CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue,
 };
@@ -79,6 +80,22 @@ impl Default for RequestPolicy {
             max_retry_delay_ms: None,
         }
     }
+}
+
+/// A credentialed request owns the final headers across retries and response handling.
+pub(crate) trait RenewableAttempt: Send {
+    /// Refresh credentials immediately before sending, after any retry delay.
+    fn prepare<'a>(
+        &'a mut self,
+        signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<(&'a str, &'a str)>, String>>;
+    /// Retire the credential on every rejection, independently of retry policy.
+    fn unauthorized(&mut self);
+}
+
+pub(crate) enum AttemptHeaders<'a> {
+    Fixed(&'a [(&'a str, &'a str)]),
+    Renewable(&'a mut dyn RenewableAttempt),
 }
 
 /// Observes every response that arrived with an error status, before the
@@ -201,6 +218,12 @@ pub enum SendError {
     /// The pooled reqwest client failed to build.
     #[error("failed to build the HTTP client")]
     ClientBuild(#[source] reqwest::Error),
+    /// Credential resolution failed before dispatch.
+    #[error("{message}")]
+    RequestSetup {
+        /// The preparer's safe error text.
+        message: String,
+    },
     /// The `CancellationToken` fired (in flight or during backoff).
     #[error("aborted")]
     Aborted,
@@ -296,8 +319,16 @@ impl HttpClient {
         token: &CancellationToken,
         rand: &(dyn Fn() -> f64 + Send + Sync),
     ) -> Result<reqwest::Response, SendError> {
-        self.post_json_inner(url, body, headers, policy, token, rand, None)
-            .await
+        self.post_json_inner(
+            url,
+            body,
+            AttemptHeaders::Fixed(headers),
+            policy,
+            token,
+            rand,
+            None,
+        )
+        .await
     }
 
     /// [`post_json`](Self::post_json), additionally observing every error
@@ -319,19 +350,27 @@ impl HttpClient {
         rand: &(dyn Fn() -> f64 + Send + Sync),
         observer: &ErrorResponseObserver,
     ) -> Result<reqwest::Response, SendError> {
-        self.post_json_inner(url, body, headers, policy, token, rand, Some(observer))
-            .await
+        self.post_json_inner(
+            url,
+            body,
+            AttemptHeaders::Fixed(headers),
+            policy,
+            token,
+            rand,
+            Some(observer),
+        )
+        .await
     }
 
     #[expect(
         clippy::too_many_arguments,
         reason = "the request carries upstream's full retry option set plus its observer"
     )]
-    async fn post_json_inner(
+    pub(crate) async fn post_json_inner(
         &self,
         url: &str,
         body: &Bytes,
-        headers: &[(&str, &str)],
+        mut headers: AttemptHeaders<'_>,
         policy: &RequestPolicy,
         token: &CancellationToken,
         rand: &(dyn Fn() -> f64 + Send + Sync),
@@ -339,15 +378,34 @@ impl HttpClient {
     ) -> Result<reqwest::Response, SendError> {
         // Credentialed key requests use `redirect: manual`: a redirect must
         // never forward the key. Cloudflare AI Gateway's bearer is such a key.
-        let disable_redirects = headers.iter().any(|(name, _)| {
-            name.eq_ignore_ascii_case("api-key")
-                || name.eq_ignore_ascii_case("cf-aig-authorization")
-        });
+        let disable_redirects = match &headers {
+            AttemptHeaders::Renewable(_) => true,
+            AttemptHeaders::Fixed(headers) => headers.iter().any(|(name, _)| {
+                name.eq_ignore_ascii_case("api-key")
+                    || name.eq_ignore_ascii_case("cf-aig-authorization")
+            }),
+        };
         let client = self.client_for(url, disable_redirects)?;
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
-            let sent = send_once(&client, url, body, headers, policy.timeout, token).await?;
+            let prepared;
+            let pairs = match &mut headers {
+                AttemptHeaders::Fixed(pairs) => *pairs,
+                AttemptHeaders::Renewable(auth) => {
+                    prepared = auth
+                        .prepare(token)
+                        .await
+                        .map_err(|message| SendError::RequestSetup { message })?;
+                    &prepared
+                }
+            };
+            let sent = send_once(&client, url, body, pairs, policy.timeout, token).await?;
+            if sent.status == Some(401)
+                && let AttemptHeaders::Renewable(auth) = &mut headers
+            {
+                auth.unauthorized();
+            }
             let response = match sent.response {
                 Some(response) if response.status().is_success() => return Ok(response),
                 response => response,
@@ -472,8 +530,9 @@ async fn send_once(
     let builder = request(client, url, body, headers)?;
     let send = tokio::time::timeout(timeout, builder.send());
     let outcome = tokio::select! {
-        outcome = send => outcome,
+        biased;
         () = token.cancelled() => return Err(SendError::Aborted),
+        outcome = send => outcome,
     };
     match outcome {
         Ok(Ok(response)) => Ok(Attempt {
