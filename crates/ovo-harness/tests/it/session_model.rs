@@ -219,19 +219,7 @@ fn session_orders() {
     let (gaps, long_gaps) = runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(60), async {
             navigation().await;
-            for destination in [
-                Destination::Root,
-                Destination::Branch,
-                Destination::Summary(History::Normal),
-                Destination::Summary(History::Repeated),
-                Destination::Summary(History::Idless),
-            ] {
-                for labelled in [true, false] {
-                    for cancel_first in [true, false] {
-                        labelled_navigation(destination, labelled, cancel_first).await;
-                    }
-                }
-            }
+            labelled_navigation().await;
         })
         .await
         .expect("navigation orders");
@@ -309,7 +297,7 @@ async fn scripted(
     cwd: &std::path::Path,
     faux: &ovo_testkit::faux::FauxProvider,
     executor: Arc<dyn Executor>,
-    workers: Arc<dyn ovo_agent::Spawn>,
+    workers: Arc<Workers>,
     sources: Arc<dyn Sources>,
 ) -> AgentSession {
     let store = ovo_session::SessionStore::new(cwd.join("agent"), sources.clone());
@@ -1216,7 +1204,121 @@ async fn navigation_history(
     )
 }
 
-async fn labelled_navigation(destination: Destination, labelled: bool, cancel_first: bool) {
+impl NavigationWorker {
+    async fn settle(
+        &self,
+        session: &AgentSession,
+        sources: &TestSources,
+        summarize: bool,
+        cancel_first: bool,
+    ) {
+        let mut worker = self.0.lock().expect("worker").take().expect("prepared");
+        let release = if cancel_first {
+            None
+        } else if summarize {
+            let (entered, release) = sources.append.arm();
+            tokio::select! {
+                () = &mut worker => panic!("summary append skipped"),
+                result = entered => result.expect("summary pending"),
+            }
+            Some(release)
+        } else {
+            let release = hold_writer(session).await;
+            assert!(
+                worker.as_mut().now_or_never().is_none(),
+                "pending mutation reply"
+            );
+            Some(release)
+        };
+        let abort = session.abort();
+        tokio::pin!(abort);
+        assert!(
+            abort.as_mut().now_or_never().is_none(),
+            "abort skipped navigation"
+        );
+        if let Some(release) = release {
+            release.send(()).expect("allow mutation");
+        }
+        tokio::select! {
+            biased;
+            () = &mut abort => panic!("abort returned before settlement"),
+            () = worker => {}
+        }
+        abort.await;
+    }
+}
+
+async fn labelled_navigation() {
+    for destination in [
+        Destination::Root,
+        Destination::Branch,
+        Destination::Summary(History::Normal),
+        Destination::Summary(History::Repeated),
+        Destination::Summary(History::Idless),
+    ] {
+        for labelled in [true, false] {
+            for cancel_first in [true, false] {
+                navigation_order(destination, labelled, cancel_first).await;
+            }
+        }
+    }
+
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let path = session.session_file().expect("file");
+    let seed = support::entries_from(session, 0).await;
+    let user = target(session).await;
+    let mut options = NavigateTreeOptions::default();
+    options.label = Some("selected".to_owned());
+    let (entered, release) = scenario.sources.append.arm();
+    let run = session.navigate_tree(&user, options).await;
+    entered.await.expect("label pending after reset");
+    let abort = session.abort();
+    tokio::pin!(abort);
+    assert!(
+        abort.as_mut().now_or_never().is_none(),
+        "abort skipped label"
+    );
+    tokio::fs::rename(&path, path.with_extension("original"))
+        .await
+        .expect("retain seed");
+    tokio::fs::create_dir(&path).await.expect("block append");
+    release.send(()).expect("fail label write");
+    abort.await;
+    assert!(
+        session.messages().is_empty(),
+        "reset not projected at settlement"
+    );
+    assert_eq!(support::leaf_id(session).await, Value::Null, "root reset");
+    check_projection(session).await;
+    let Err(ovo_harness::NavigateTreeError::Persist(ovo_harness::WriteError::Append(error))) =
+        run.outcome().await
+    else {
+        panic!("expected label persistence error");
+    };
+    assert_eq!(
+        support::entries_from(session, 0).await,
+        seed,
+        "label rolled back"
+    );
+    assert!(
+        session
+            .read_session(move |manager| manager.session().label(&user).is_none())
+            .await
+            .expect("read label"),
+        "failed label visible"
+    );
+    assert!(
+        matches!(session.prompt("next".to_owned(), PromptOptions::default()).await,
+            Err(ovo_harness::PromptError::Persist(ovo_harness::WriteError::Append(sticky))) if Arc::ptr_eq(&error, &sticky)
+        ),
+        "next prompt must see the original label error"
+    );
+    scenario.workers.join().await;
+    session.close().await;
+}
+
+async fn navigation_order(destination: Destination, labelled: bool, cancel_first: bool) {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
     faux.set_responses(vec![text_message("selected branch")]);
@@ -1242,45 +1344,13 @@ async fn labelled_navigation(destination: Destination, labelled: bool, cancel_fi
         .as_str()
         .expect("target");
     let mut options = NavigateTreeOptions::default();
-    options.summarize = matches!(destination, Destination::Summary(_));
+    let summarize = matches!(destination, Destination::Summary(_));
+    options.summarize = summarize;
     options.label = labelled.then(|| "selected".to_owned());
     let run = session.navigate_tree(target, options).await;
-    let mut worker = workers.0.lock().expect("worker").take().expect("prepared");
-    let abort = session.abort();
-    tokio::pin!(abort);
-    if cancel_first {
-        assert!(
-            abort.as_mut().now_or_never().is_none(),
-            "abort skipped preparation"
-        );
-    } else {
-        let release = if matches!(destination, Destination::Summary(_)) {
-            let (entered, release) = sources.append.arm();
-            tokio::select! {
-                () = &mut worker => panic!("summary append skipped"),
-                result = entered => result.expect("summary pending"),
-            }
-            release
-        } else {
-            let release = hold_writer(session).await;
-            assert!(
-                worker.as_mut().now_or_never().is_none(),
-                "pending mutation reply"
-            );
-            release
-        };
-        assert!(
-            abort.as_mut().now_or_never().is_none(),
-            "abort skipped writer"
-        );
-        release.send(()).expect("allow mutation");
-    }
-    tokio::select! {
-        biased;
-        () = &mut abort => panic!("abort returned before settlement"),
-        () = worker => {}
-    }
-    abort.await;
+    workers
+        .settle(session, &sources, summarize, cancel_first)
+        .await;
     let result = run
         .outcome()
         .await
@@ -1302,7 +1372,7 @@ async fn labelled_navigation(destination: Destination, labelled: bool, cancel_fi
         .map(|line| ovo_ai::json::from_str::<Value>(line).expect("JSONL entry"))
         .collect::<Vec<_>>();
     assert_eq!(&history[seed.len()..], suffix, "live and persisted suffix");
-    let summary = !cancel_first && matches!(destination, Destination::Summary(_));
+    let summary = !cancel_first && summarize;
     let label = !cancel_first && labelled;
     assert_eq!(
         suffix.len(),
@@ -1317,26 +1387,7 @@ async fn labelled_navigation(destination: Destination, labelled: bool, cancel_fi
         Value::from(target)
     };
     if summary {
-        let id = suffix[0]["id"].as_str().expect("summary id");
-        assert!(
-            !id.is_empty() && seed.iter().all(|entry| entry["id"] != id),
-            "fresh summary id"
-        );
-        assert_eq!(suffix[0]["type"], "branch_summary", "new summary");
-        assert_eq!(suffix[0]["parentId"], target, "summary parent");
-        assert_eq!(
-            suffix[0]["summary"],
-            concat!(
-                include_str!("../../assets/prompts/branch-summary-preamble.txt"),
-                "selected branch"
-            ),
-            "scripted text"
-        );
-        assert_eq!(
-            Value::Object(result.summary_entry.expect("summary")),
-            suffix[0],
-            "returned summary"
-        );
+        check_summary(&suffix[0], &seed, target, result);
         leaf = suffix[0]["id"].clone();
     } else {
         assert!(result.summary_entry.is_none(), "unexpected summary");
@@ -1365,6 +1416,29 @@ async fn labelled_navigation(destination: Destination, labelled: bool, cancel_fi
             .map(|entry| Value::Object(entry.as_map().clone()))
             .eq(history),
         "reopened history"
+    );
+}
+
+fn check_summary(entry: &Value, seed: &[Value], target: &str, result: ovo_harness::TreeNavigation) {
+    let id = entry["id"].as_str().expect("summary id");
+    assert!(
+        !id.is_empty() && seed.iter().all(|entry| entry["id"] != id),
+        "fresh summary id"
+    );
+    assert_eq!(entry["type"], "branch_summary", "new summary");
+    assert_eq!(entry["parentId"], target, "summary parent");
+    assert_eq!(
+        entry["summary"],
+        concat!(
+            include_str!("../../assets/prompts/branch-summary-preamble.txt"),
+            "selected branch"
+        ),
+        "scripted text"
+    );
+    assert_eq!(
+        &Value::Object(result.summary_entry.expect("summary")),
+        entry,
+        "returned summary"
     );
 }
 

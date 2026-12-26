@@ -43,7 +43,7 @@ pub struct TreeNavigation {
     pub editor_text: Option<String>,
     /// Whether navigation was cancelled before mutating the session.
     pub cancelled: bool,
-    /// Whether cancellation aborted the branch-summary call.
+    /// Whether an abort stopped navigation before its first writer enqueue.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub aborted: bool,
     /// The appended branch-summary entry.
@@ -429,13 +429,29 @@ async fn mutate_navigation(
             None
         }
     };
+    let label = label_navigation(&context, summary_entry.as_ref()).await;
+    let refresh = refresh_after_navigation(&context).await;
+    label?;
+    refresh?;
+    Ok(TreeNavigation {
+        editor_text: context.editor_text,
+        cancelled: false,
+        aborted: false,
+        summary_entry,
+    })
+}
+
+async fn label_navigation(
+    context: &NavigationContext,
+    summary_entry: Option<&Map<String, Value>>,
+) -> Result<(), WriteError> {
     if let Some(label) = context
         .options
         .label
         .as_ref()
         .filter(|label| !label.is_empty())
     {
-        let target_id = match &summary_entry {
+        let target_id = match summary_entry {
             Some(entry) => entry
                 .get("id")
                 .and_then(Value::as_str)
@@ -451,13 +467,7 @@ async fn mutate_navigation(
             })
             .await?;
     }
-    refresh_after_navigation(&context).await?;
-    Ok(TreeNavigation {
-        editor_text: context.editor_text,
-        cancelled: false,
-        aborted: false,
-        summary_entry,
-    })
+    Ok(())
 }
 
 async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), NavigateTreeError> {
@@ -521,6 +531,11 @@ impl Drop for NavigationOccupancy {
 
 impl AgentSession {
     /// Navigate to a different node in the session tree.
+    ///
+    /// [`Self::abort`] cancels navigation until the first branch, reset or
+    /// summary write is enqueued. After that it waits for the requested label
+    /// and branch refresh. A failed label leaves the destination selected and
+    /// its persistence error takes precedence over a refresh error.
     #[must_use]
     pub async fn navigate_tree(
         &self,
@@ -630,7 +645,7 @@ impl AgentSession {
         run
     }
 
-    /// Cancel an in-flight navigation summary.
+    /// Request cancellation before navigation enqueues its first mutation.
     pub fn abort_branch_summary(&self) {
         if let Some(token) = &self.shared.lock().branch_summary_token {
             token.cancel();

@@ -34,11 +34,18 @@ The runtime compacts automatically when projected context crosses the
 model's threshold, and once compacts and retries after context-overflow
 or recoverable truncated responses. Embedders can also drive manual
 compaction through `AgentSession::compact`. `AgentSession::navigate_tree`
-ports tree navigation with optional branch summaries; session names and
-the fork-message list are exposed through `set_session_name`,
-`session_name`, and `user_messages_for_forking`. The branch-summary
-preparation and generation functions in `compaction` are library building
-blocks used by that navigation.
+selects a branch and can summarize the branch being left using the
+preparation and generation functions in `compaction`.
+
+Before navigation queues its first branch, root reset or summary command,
+`AgentSession::abort` cancels it without changing history. After that,
+abort waits for navigation to finish. A requested label targets the new
+summary when one was written, otherwise the selected entry. If the label
+write fails, navigation keeps the selected branch, refreshes the live
+messages and returns the label error.
+
+Session names and the fork-message list are exposed through
+`set_session_name`, `session_name`, and `user_messages_for_forking`.
 
 `runtime::AgentSessionRuntime` owns the current session and replaces it
 through a host-provided `SessionFactory`: new session, switch, fork
