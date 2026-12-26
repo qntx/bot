@@ -240,6 +240,9 @@ fn session_orders() {
         }
         tokio::time::pause();
         for cut in [
+            StartupCut::Thinking(ThinkingCut::Success),
+            StartupCut::Thinking(ThinkingCut::Before),
+            StartupCut::Thinking(ThinkingCut::Failure),
             StartupCut::RecoveryTargets,
             StartupCut::BranchRead,
             StartupCut::RecoveryEdit,
@@ -1314,7 +1317,15 @@ async fn await_dispatch(mut entered: oneshot::Receiver<()>) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum ThinkingCut {
+    Before,
+    Failure,
+    Success,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum StartupCut {
+    Thinking(ThinkingCut),
     BranchRead,
     RecoveryTargets,
     RecoveryEdit,
@@ -1324,6 +1335,9 @@ enum StartupCut {
 }
 
 async fn dropped_startup(cut: StartupCut) {
+    if let StartupCut::Thinking(order) = cut {
+        return thinking_startup(order).await;
+    }
     let auto = matches!(cut, StartupCut::Summary | StartupCut::Checkpoint);
     let summarizing = Arc::new(Notify::new());
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1542,6 +1556,143 @@ async fn verify_recovery(
     journal.reopen(session).await;
 }
 
+async fn block_append(path: &std::path::Path) {
+    tokio::fs::rename(path, path.with_extension("original"))
+        .await
+        .expect("retain seeded file");
+    tokio::fs::create_dir(path).await.expect("block appends");
+}
+
+async fn thinking_startup(cut: ThinkingCut) {
+    use ovo_ai::types::model::ModelThinkingLevel;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let sources = Arc::new(TestSources::default());
+    let store = ovo_session::SessionStore::new(temp.path().join("agent"), sources.clone());
+    let (manager, prefix) = navigation_history(&store, temp.path(), History::Normal).await;
+    let workers = Arc::new(Workers::default());
+    let cleanup = Arc::new(NavigationWorker::default());
+    let mut options = scripted_options(
+        temp.path(),
+        super::models_with(&faux),
+        Arc::new(Shell),
+        workers.clone(),
+        sources.clone(),
+    );
+    let mut model = faux.get_model().clone();
+    model.reasoning = true;
+    options.model = Some(model);
+    options.thinking_level = Some(ModelThinkingLevel::High);
+    if cut != ThinkingCut::Before {
+        options.spawner = cleanup.clone();
+    }
+    let session = AgentSession::new(options, manager).await.expect("resume");
+    let path = session.session_file().expect("file");
+    let mut journal = Journal::new(&session).await;
+    assert_eq!(
+        session.thinking_level(),
+        ModelThinkingLevel::High,
+        "explicit thinking selection"
+    );
+    assert_eq!(
+        journal.seed.last().expect("prior selection")["thinkingLevel"],
+        "off",
+        "saved thinking"
+    );
+    let mut prompt = Box::pin(session.prompt("start".into(), PromptOptions::default()));
+    if cut == ThinkingCut::Before {
+        let branch = hold_writer(&session).await;
+        assert!(
+            prompt.as_mut().now_or_never().is_none() && session.is_streaming(),
+            "initial branch read"
+        );
+        branch.send(()).expect("release branch");
+        let lookup = hold_writer(&session).await;
+        assert!(prompt.as_mut().now_or_never().is_none(), "thinking lookup");
+        let abort = session.abort();
+        tokio::pin!(abort);
+        assert!(
+            abort.as_mut().now_or_never().is_none(),
+            "abort skipped lookup"
+        );
+        lookup.send(()).expect("release lookup");
+        let Ok(PromptOutcome::Started(run)) = bounded(&session, prompt).await else {
+            panic!("cancelled startup")
+        };
+        bounded(&session, abort).await;
+        bounded(&session, run.outcome())
+            .await
+            .expect("cancelled outcome");
+        bounded(&session, workers.join()).await;
+    } else {
+        let (entered, release) = sources.append.arm();
+        tokio::select! {
+            ()=await_dispatch(entered)=>{},
+            _=&mut prompt=>panic!("thinking append skipped")
+        }
+        drop(prompt);
+        let mut worker = cleanup
+            .0
+            .lock()
+            .expect("cleanup")
+            .take()
+            .expect("startup worker");
+        let pending = worker.as_mut().now_or_never().is_none();
+        let abort = session.abort();
+        tokio::pin!(abort);
+        let waiting = abort.as_mut().now_or_never().is_none();
+        if cut == ThinkingCut::Failure {
+            block_append(&path).await;
+        }
+        release.send(()).expect("resume append");
+        if pending {
+            bounded(&session, worker).await;
+        }
+        if waiting {
+            bounded(&session, abort).await;
+        }
+        if cut == ThinkingCut::Failure {
+            let preflight = || {
+                let Some(Err(ovo_harness::PromptError::Persist(ovo_harness::WriteError::Append(
+                    error,
+                )))) = session
+                    .prompt("next".into(), PromptOptions::default())
+                    .now_or_never()
+                else {
+                    panic!("thinking error missing at preflight")
+                };
+                error
+            };
+            assert!(
+                Arc::ptr_eq(&preflight(), &preflight()),
+                "same sticky thinking error"
+            );
+            assert_eq!(
+                tokio::fs::read_to_string(path.with_extension("original"))
+                    .await
+                    .expect("seed"),
+                prefix,
+                "seed bytes"
+            );
+        } else {
+            journal
+                .expected
+                .push(serde_json::json!({"type":"thinking_level_change","thinkingLevel":"high"}));
+        }
+        assert!(pending && waiting, "settled before thinking reply");
+    }
+    assert_eq!(
+        faux.state.lock().expect("provider").call_count,
+        0,
+        "thinking provider calls"
+    );
+    journal.barrier(&session, true).await;
+    session.close().await;
+    if cut != ThinkingCut::Failure {
+        journal.reopen(&session).await;
+    }
+}
+
 async fn failed_checkpoint() {
     let scenario = Scenario::new().await;
     let session = &scenario.session;
@@ -1558,10 +1709,7 @@ async fn failed_checkpoint() {
         abort.as_mut().now_or_never().is_none(),
         "must finish the write"
     );
-    tokio::fs::rename(&path, path.with_extension("original"))
-        .await
-        .expect("retain seeded file");
-    tokio::fs::create_dir(path).await.expect("block appends");
+    block_append(&path).await;
     release.send(()).expect("writer release");
     bounded(session, abort).await;
     let events = bounded(session, run.by_ref().collect::<Vec<_>>()).await;

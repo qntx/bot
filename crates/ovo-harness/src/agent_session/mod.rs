@@ -1823,35 +1823,20 @@ impl AgentSession {
         starting
     }
 
-    async fn record_thinking_selection(&self) {
-        let Some(model) = self.model() else {
-            return;
-        };
-        let Some(entries) = self.shared.writer.branch_entries().await else {
-            return;
-        };
+    async fn thinking_selection_change(&self) -> Option<NewEntry> {
+        let model = self.model()?;
+        let entries = self.shared.writer.branch_entries().await?;
         let latest = entries.iter().rev().find_map(|entry| {
             (entry.get("type").and_then(Value::as_str) == Some("thinking_level_change"))
                 .then(|| entry.get("thinkingLevel").and_then(Value::as_str))
                 .flatten()
-        });
-        let Some(latest) = latest else {
-            return;
-        };
-        let clamped = clamp_thinking_level(&model, thinking_from_wire(latest));
-        if clamped == self.thinking_level() {
-            return;
-        }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "Shared::append already records the persist error and aborts the run, so the failure surfaces at the next prompt()"
-        )]
-        let _ = self
-            .shared
-            .append(NewEntry::ThinkingLevelChange {
-                thinking_level: thinking_wire(self.thinking_level()).to_owned(),
-            })
-            .await;
+        })?;
+        let thinking = self.thinking_level();
+        (clamp_thinking_level(&model, thinking_from_wire(latest)) != thinking).then(|| {
+            NewEntry::ThinkingLevelChange {
+                thinking_level: thinking_wire(thinking).to_owned(),
+            }
+        })
     }
 
     /// Start one prompt, or queue it into the active run when
@@ -1906,7 +1891,7 @@ impl AgentSession {
         let (sender, receiver) = Route::channel();
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         let (settled_sender, settled) = Settled::new();
-        {
+        let token = {
             let mut state = self.shared.lock();
             state.check_prompt(&preflight.token)?;
             if auth
@@ -1928,7 +1913,8 @@ impl AgentSession {
             state.run_last_assistant = None;
             state.settled = Some(settled.clone());
             state.active_sender = Some(sender);
-        }
+            state.run_token.clone()
+        };
         let mut startup = PromptStartup {
             session: self,
             settled: Some(settled_sender),
@@ -1951,7 +1937,16 @@ impl AgentSession {
         }
 
         let starting = self.starting_messages(text, options.images, &model);
-        self.record_thinking_selection().await;
+        if let Some(change) = self.thinking_selection_change().await {
+            startup
+                .complete(|shared| async move {
+                    if let Some(reply) = shared.dispatch(&token, || shared.append(change)) {
+                        // Shared::append records any failure for the next preflight.
+                        drop(reply.await);
+                    }
+                })
+                .await;
+        }
         // agent-session.ts L2019: bash output recorded while idle or while
         // an earlier run streamed lands ahead of this run's messages.
         startup
