@@ -409,7 +409,6 @@ mod tests {
         let store = CatalogStore::with_lock_options(&path, options);
 
         let error = store.write("alpha", &empty_entry(), || false).unwrap_err();
-        std::fs::remove_dir(&lock).unwrap();
         assert!(
             matches!(
                 error,
@@ -421,6 +420,28 @@ mod tests {
             "{error}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(lock.is_dir());
+
+        // Cancel after the store preflight and the first acquisition attempt.
+        let checks = std::cell::Cell::new(0);
+        let cancelled = store
+            .write("alpha", &empty_entry(), || {
+                checks.set(checks.get() + 1);
+                checks.get() > 2
+            })
+            .unwrap_err();
+        assert!(
+            matches!(
+                cancelled,
+                CatalogStoreError::Lock {
+                    source: LockError::Cancelled,
+                    ..
+                }
+            ),
+            "{cancelled}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(lock.is_dir());
     }
 
     #[test]
