@@ -681,13 +681,13 @@
     {
       "id": "AI-API-BEDROCK",
       "upstream": ["packages/ai/src/api/bedrock-converse-stream.ts"],
-      "vectors": ["vectors/ai/bedrock-request.json"],
-      "rust": ["crates/ovo-ai/tests/it/bedrock.rs"],
-      "classes": [],
+      "vectors": ["vectors/ai/bedrock-request.json", "vectors/ai/bedrock-stream.json"],
+      "rust": ["crates/ovo-ai/tests/it/bedrock.rs", "crates/ovo-ai/tests/it/bedrock_stream.rs"],
+      "classes": ["engine-error-text", "sdk-headers", "wall-clock"],
       "audit": {
         "round": 1,
         "status": "partial",
-        "issues": [257, 258, 259, 260]
+        "issues": [258, 259, 260]
       }
     },
     {
@@ -1499,6 +1499,25 @@
         "round": 1,
         "status": "proven",
         "issues": []
+      }
+    },
+    {
+      "id": "RUNTIME-CACHE-WARM",
+      "upstream": [
+        "packages/ai/src/cache-warming.ts",
+        "packages/coding-agent/src/core/cache-stats.ts",
+        "packages/coding-agent/src/core/cache-warmer.ts"
+      ],
+      "vectors": ["vectors/ai/cache-warming.json"],
+      "rust": [
+        "crates/ovo-ai/tests/it/cache_warming.rs",
+        "crates/ovo-harness/tests/it/cache_warming.rs"
+      ],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [311]
       }
     },
     {

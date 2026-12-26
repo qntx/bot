@@ -41,7 +41,7 @@ pub use reload::ReloadError;
 use route::Route;
 pub use route::SessionEvents;
 use serde_json::{Map, Value};
-pub use stats::{ContextUsage, SessionStats, TokenTotals};
+pub use stats::{CacheMiss, CacheWaste, CacheWasteError, ContextUsage, SessionStats, TokenTotals};
 use tokio_util::sync::CancellationToken;
 pub use tree::{
     ForkMessage, NavigateTreeError, NavigateTreeOptions, NavigationRun, TreeNavigation,

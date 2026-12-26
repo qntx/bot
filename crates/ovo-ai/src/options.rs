@@ -86,6 +86,8 @@ pub struct StreamOptions {
     pub cache_retention: Option<CacheRetention>,
     /// `sessionId`.
     pub session_id: Option<String>,
+    /// `disableContinuation` — suppress provider-side conversation continuation.
+    pub disable_continuation: Option<bool>,
     /// `signal` — upstream `AbortSignal` (request cancellation).
     pub signal: Option<CancellationToken>,
     /// `transformHeaders` (Models-layer `ModelsRequestTransforms`) —
@@ -218,6 +220,7 @@ pub fn build_base_options(
         metadata: base.metadata,
         cache_retention: base.cache_retention,
         session_id: base.session_id,
+        disable_continuation: base.disable_continuation,
         signal: base.signal,
         transform_headers: base.transform_headers,
         on_response: base.on_response,

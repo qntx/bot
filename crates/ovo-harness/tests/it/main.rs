@@ -27,6 +27,7 @@
 )]
 
 mod bash_vectors;
+mod cache_warming;
 mod catalog;
 mod compaction_properties;
 mod compaction_vectors;

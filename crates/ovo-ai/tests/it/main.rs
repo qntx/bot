@@ -32,6 +32,9 @@ mod azure;
 mod azure_stream;
 #[cfg(feature = "bedrock")]
 mod bedrock;
+#[cfg(feature = "bedrock")]
+mod bedrock_stream;
+mod cache_warming;
 mod catalog;
 #[cfg(feature = "http")]
 mod codex;

@@ -98,10 +98,6 @@ globalThis.crypto.getRandomValues = <T extends ArrayBufferView | null>(array: T)
   return array;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Scenario runner
-// ---------------------------------------------------------------------------------------------
-
 type Context = {
   root: string;
   managers: Map<string, SessionManager>;
@@ -571,10 +567,6 @@ async function runScenario(scenario: Scenario): Promise<JsonObject> {
   return { steps: results };
 }
 
-// ---------------------------------------------------------------------------------------------
-// Scenario helpers
-// ---------------------------------------------------------------------------------------------
-
 /** Assign `at` (T0 + 1 s per step unless given) so the input fully specifies the clock. */
 function timed(steps: Step[]): Step[] {
   let at = T0;
@@ -764,11 +756,9 @@ const fileUser = (id: string, parentId: string | null, text: string): JsonObject
   message: { role: "user", content: text, timestamp: 1 },
 });
 
-// ---------------------------------------------------------------------------------------------
 // Scenarios. `upstream` names the upstream test (23b38e60) each scenario reproduces; scenarios
 // without one are required by the work order. `deviation` marks steps where ovo deliberately differs
 // (the Rust replay asserts the documented ovo behaviour for them instead of upstream's result).
-// ---------------------------------------------------------------------------------------------
 
 type Spec = { name: string; upstream: string[]; scenario: Scenario };
 const specs: Spec[] = [];
@@ -3020,10 +3010,6 @@ add(
   ]),
 );
 
-// ---------------------------------------------------------------------------------------------
-// JS date vectors
-// ---------------------------------------------------------------------------------------------
-
 const DATE_STRINGS: Array<[string, boolean]> = [
   ["2025-01-01T00:00:00Z", false],
   ["2025-01-01T00:00:00.000Z", false],
@@ -3137,8 +3123,6 @@ function dateCases(): Case[] {
   ];
 }
 
-// ---------------------------------------------------------------------------------------------
-
 const UPSTREAM = "@earendil-works/pi-coding-agent@1.10.0";
 
 const write = (path: string, entries: Case[]): void => {
@@ -3177,7 +3161,6 @@ for (const spec of specs) {
   });
 }
 
-// ---------------------------------------------------------------------------------------------
 // Interoperability (SESSION-INTEROP), both directions, executed by CI:
 // - rust-to-pi: every file in FIXTURES/rust-written (written by ovo-session, kept current by the Rust
 //   test `rust_written_fixtures_are_current`) is opened by upstream, appended to through upstream,
@@ -3187,7 +3170,6 @@ for (const spec of specs) {
 //   upstream opens that file here (`piReadsRust`).
 // Regeneration is two-step when the pi side or the Rust writer changes: run this generator, then
 // `OVO_UPDATE_FIXTURES=1 cargo test -p ovo-session --test it interop`, then this generator again.
-// ---------------------------------------------------------------------------------------------
 
 const FIXTURES = "crates/ovo-session/tests/fixtures/interop";
 

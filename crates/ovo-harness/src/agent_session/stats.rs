@@ -1,11 +1,14 @@
 //! `getSessionStats` and `getContextUsage` (agent-session.ts L4424-L4521)
 //! plus the `usage-totals.ts` accumulation rules.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ovo_agent::AgentMessage;
 use ovo_ai::estimate::calculate_context_tokens;
+use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::usage::Usage;
-use ovo_session::{Entry, SessionManager};
+use ovo_session::{Entry, EntryError, EntryKind, SessionManager};
 use serde_json::Value;
 
 use super::AgentSession;
@@ -70,6 +73,208 @@ pub struct SessionStats {
     /// Current context usage, absent without a model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<ContextUsage>,
+}
+
+/// A counted cache miss on one assistant message.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct CacheMiss {
+    /// Prompt tokens repeated from the previous request but not read from cache.
+    pub missed_tokens: u64,
+    /// Extra dollars paid versus a full cache hit.
+    pub missed_cost: f64,
+    /// Milliseconds since the request that last refreshed the cache.
+    pub idle_ms: u64,
+    /// Whether the served model changed since that request.
+    pub model_changed: bool,
+}
+
+/// Cache waste over the current session branch, keyed by entry id.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct CacheWaste {
+    /// Total repeated prompt tokens that were not read from cache.
+    pub missed_tokens: u64,
+    /// Total extra cost in USD.
+    pub missed_cost: f64,
+    /// Counted misses by session entry id.
+    pub misses: BTreeMap<String, CacheMiss>,
+}
+
+/// Why cache-waste scanning failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum CacheWasteError {
+    /// Access through the serialized session writer failed.
+    #[error("{0}")]
+    Write(#[from] WriteError),
+    /// A cache-relevant entry is malformed.
+    #[error("cache accounting entry is malformed: {0}")]
+    MalformedEntry(#[from] EntryError),
+    /// Token accounting cannot be represented in the public `u64` totals.
+    #[error("cache accounting token count overflowed")]
+    TokenOverflow,
+}
+
+const NOISE_FLOOR_TOKENS: u128 = 1_024;
+
+struct PreviousRequest {
+    prompt_tokens: u128,
+    model_key: String,
+    timestamp: i64,
+    reported_cache: bool,
+}
+
+fn prompt_tokens(usage: &Usage) -> u128 {
+    u128::from(usage.input) + u128::from(usage.cache_read) + u128::from(usage.cache_write)
+}
+
+fn served_model_key(message: &AssistantMessage) -> String {
+    format!(
+        "{}/{}",
+        message.provider.as_str(),
+        message.response_model.as_deref().unwrap_or(&message.model)
+    )
+}
+
+const fn has_cache_activity(usage: &Usage) -> bool {
+    usage.cache_read > 0 || usage.cache_write > 0
+}
+
+fn as_previous_request(
+    message: &AssistantMessage,
+    reported_cache: bool,
+) -> Option<PreviousRequest> {
+    let tokens = prompt_tokens(&message.usage);
+    if tokens == 0 {
+        return None;
+    }
+    Some(PreviousRequest {
+        prompt_tokens: tokens,
+        model_key: served_model_key(message),
+        timestamp: message.timestamp,
+        reported_cache: reported_cache || has_cache_activity(&message.usage),
+    })
+}
+
+const fn idle_ms(now: i64, then: i64) -> u64 {
+    if now <= then { 0 } else { now.abs_diff(then) }
+}
+
+fn js_nonnegative(value: f64) -> f64 {
+    if value.is_nan() || value > 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+fn detect_miss(
+    previous: Option<&PreviousRequest>,
+    message: &AssistantMessage,
+    models: &ovo_ai::models::Models,
+) -> Result<Option<CacheMiss>, CacheWasteError> {
+    let usage = &message.usage;
+    let tokens = prompt_tokens(usage);
+    let Some(previous) = previous else {
+        return Ok(None);
+    };
+    if tokens == 0 || (!has_cache_activity(usage) && !previous.reported_cache) {
+        return Ok(None);
+    }
+
+    let repeatable = previous.prompt_tokens.min(tokens);
+    let cache_read = u128::from(usage.cache_read);
+    if repeatable <= cache_read {
+        return Ok(None);
+    }
+    let missed_tokens_wide = repeatable - cache_read;
+    if missed_tokens_wide <= NOISE_FLOOR_TOKENS {
+        return Ok(None);
+    }
+    let missed_tokens =
+        u64::try_from(missed_tokens_wide).map_err(|_| CacheWasteError::TokenOverflow)?;
+
+    let paid_tokens = u128::from(usage.input) + u128::from(usage.cache_write);
+    let paid_per_token = (usage.cost.input + usage.cost.cache_write) / paid_tokens as f64;
+    let read_per_token = if usage.cache_read > 0 {
+        usage.cost.cache_read / usage.cache_read as f64
+    } else {
+        models
+            .get_model(message.provider.as_str(), &message.model)
+            .map_or(0.0, |model| model.cost.cache_read)
+            / 1_000_000.0
+    };
+    let premium = js_nonnegative(paid_per_token - read_per_token);
+    Ok(Some(CacheMiss {
+        missed_tokens,
+        missed_cost: missed_tokens as f64 * premium,
+        idle_ms: idle_ms(message.timestamp, previous.timestamp),
+        model_changed: served_model_key(message) != previous.model_key,
+    }))
+}
+
+fn compute_cache_waste(
+    manager: &SessionManager,
+    models: &ovo_ai::models::Models,
+) -> Result<CacheWaste, CacheWasteError> {
+    let mut previous: Option<PreviousRequest> = None;
+    let mut waste = CacheWaste::default();
+    for entry in manager.session().branch_path(None) {
+        let kind = match entry.entry_type() {
+            Some("compaction" | "branch_summary") => {
+                previous = None;
+                continue;
+            }
+            Some("usage" | "message") => entry.kind()?,
+            _ => continue,
+        };
+        match kind {
+            EntryKind::Usage {
+                kind: "cache_warm",
+                provider,
+                model,
+                usage,
+                ..
+            } => {
+                let timestamp = entry
+                    .timestamp_ms()
+                    .ok_or_else(|| EntryError::MalformedField {
+                        entry_type: "usage".to_owned(),
+                        field: "timestamp",
+                        source: None,
+                    })?;
+                let tokens = prompt_tokens(&usage);
+                if tokens > 0 {
+                    previous = Some(PreviousRequest {
+                        prompt_tokens: tokens,
+                        model_key: format!("{provider}/{model}"),
+                        timestamp,
+                        reported_cache: true,
+                    });
+                }
+            }
+            EntryKind::Message(AgentMessage::Assistant(message)) => {
+                if let Some(miss) = detect_miss(previous.as_ref(), &message, models)? {
+                    waste.missed_tokens = waste
+                        .missed_tokens
+                        .checked_add(miss.missed_tokens)
+                        .ok_or(CacheWasteError::TokenOverflow)?;
+                    waste.missed_cost += miss.missed_cost;
+                    let id = entry.id().ok_or(EntryError::MissingId)?;
+                    waste.misses.insert(id.to_owned(), miss);
+                }
+                let reported_cache = previous.as_ref().is_some_and(|prev| prev.reported_cache);
+                if let Some(request) = as_previous_request(&message, reported_cache) {
+                    previous = Some(request);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(waste)
 }
 
 fn usage_of(value: Option<&Value>) -> Option<Usage> {
@@ -241,6 +446,20 @@ fn compute_stats(manager: &SessionManager, context_window: Option<u64>) -> Sessi
 }
 
 impl AgentSession {
+    /// Cache waste over the current branch: repeated prompt tokens that were
+    /// re-billed instead of read from cache.
+    ///
+    /// # Errors
+    /// Returns [`CacheWasteError::Write`] if serialized session access fails,
+    /// [`CacheWasteError::MalformedEntry`] when a cache-relevant entry cannot
+    /// be decoded, and [`CacheWasteError::TokenOverflow`] when token accounting
+    /// exceeds the public `u64` representation.
+    pub async fn cache_waste(&self) -> Result<CacheWaste, CacheWasteError> {
+        let models = Arc::clone(self.models());
+        self.read_session(move |session| compute_cache_waste(session, &models))
+            .await?
+    }
+
     /// `getSessionStats`: message counts and usage totals over every entry
     /// in file order, plus the current context usage.
     ///
