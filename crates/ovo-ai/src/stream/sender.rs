@@ -54,6 +54,7 @@ pub(crate) enum Item {
     },
     /// Append one provider signature fragment without cloning the thinking
     /// block or the signature accumulated so far.
+    #[cfg(feature = "http")]
     ThinkingSignatureAppend {
         index: usize,
         signature: String,

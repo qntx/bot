@@ -162,6 +162,7 @@ impl AssistantStream {
                 self.acc.ensure_block(index, block);
                 None
             }
+            #[cfg(feature = "http")]
             Item::ThinkingSignatureAppend { index, signature } => {
                 self.acc.append_thinking_signature(index, &signature);
                 None

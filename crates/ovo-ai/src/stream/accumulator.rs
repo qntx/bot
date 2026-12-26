@@ -199,6 +199,7 @@ impl AssistantMessageAccumulator {
     /// Internal: append one provider thinking-signature fragment. The
     /// upstream assignment concatenates onto any initial signature; no wire
     /// event is emitted for this provider-private field.
+    #[cfg(feature = "http")]
     pub(crate) fn append_thinking_signature(&mut self, index: usize, signature: &str) {
         if let Some(AssistantContentBlock::Thinking(block)) = self.message.content.get_mut(index) {
             block
