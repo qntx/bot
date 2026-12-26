@@ -536,11 +536,9 @@ async fn assert_line_cap() {
         done_line("stop"),
         padded_unknown_line(1)
     );
-    let (url, server) = raw_chunked_server_with_broken_pipe_policy(
-        vec![terminal_then_rejected_body.into_bytes()],
-        true,
-    )
-    .await;
+    let (url, server) =
+        raw_chunked_server_with_close_policy(vec![terminal_then_rejected_body.into_bytes()], true)
+            .await;
     let terminal_then_rejected = capture(spawn_proxy_url(&url, SimpleStreamOptions::default()))
         .await
         .message;
@@ -764,6 +762,34 @@ async fn agent_proxy_does_not_follow_redirects() {
 }
 
 #[tokio::test]
+async fn agent_proxy_does_not_retry_retryable_failures() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/stream"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("plain failure"))
+        .mount(&server)
+        .await;
+
+    let message = capture(spawn_proxy(plain_proxy_options(&server)))
+        .await
+        .message;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("Proxy error: 500 Internal Server Error"),
+        "the retryable failure is terminal"
+    );
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_else(|| panic!("requests"))
+            .len(),
+        1,
+        "a retryable status does not produce a second proxy request"
+    );
+}
+
+#[tokio::test]
 async fn agent_proxy_offline_terminates_in_band() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap_or_else(|error| panic!("bind offline probe: {error}"));
@@ -812,6 +838,107 @@ async fn raw_response_server(response: &'static [u8]) -> (String, tokio::task::J
             .unwrap_or_else(|error| panic!("write raw response: {error}"));
     });
     (format!("http://{address}"), task)
+}
+
+#[tokio::test]
+async fn agent_proxy_header_timeout_terminates_in_band() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|error| panic!("bind timeout server: {error}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("timeout server address: {error}"));
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|error| panic!("accept timeout request: {error}"));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        drop(socket);
+    });
+    let mut options = SimpleStreamOptions::default();
+    options.base.timeout_ms = Some(10);
+    let capture = capture(spawn_proxy_url(&format!("http://{address}"), options)).await;
+    server
+        .await
+        .unwrap_or_else(|error| panic!("timeout server task: {error}"));
+    assert_eq!(
+        capture.event_types,
+        ["error"],
+        "a header timeout terminates in band"
+    );
+    assert_eq!(
+        capture.message.error_message.as_deref(),
+        Some("Request timed out."),
+        "the header timeout uses the shared request policy error"
+    );
+}
+
+#[tokio::test]
+async fn agent_proxy_idle_timeout_terminates_in_band() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|error| panic!("bind idle server: {error}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("idle server address: {error}"));
+    let client_closed = Arc::new(AtomicBool::new(false));
+    let server_closed = Arc::clone(&client_closed);
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|error| panic!("accept idle request: {error}"));
+        read_request(&mut socket).await;
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap_or_else(|error| panic!("write idle response head: {error}"));
+        let mut incoming = [0_u8; 1];
+        tokio::select! {
+            _ = socket.read(&mut incoming) => server_closed.store(true, Ordering::SeqCst),
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+        drop(socket);
+    });
+    let mut config = HttpClientConfig::default();
+    config.idle_timeout = Some(Duration::from_millis(20));
+    let message = capture(
+        stream_proxy(
+            Arc::new(HttpClient::new(config)),
+            model(),
+            normalize_context(&context()),
+            proxy_options_for_url(
+                format!("http://{address}")
+                    .parse()
+                    .unwrap_or_else(|error| panic!("idle proxy url: {error}")),
+                SimpleStreamOptions::default(),
+            ),
+        )
+        .unwrap_or_else(|error| panic!("idle proxy stream spawns: {error}")),
+    )
+    .await
+    .message;
+    server
+        .await
+        .unwrap_or_else(|error| panic!("idle server task: {error}"));
+    assert!(
+        message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| !error.is_empty()),
+        "an idle response body terminates in band"
+    );
+    assert!(
+        client_closed.load(Ordering::SeqCst),
+        "the idle limit closes the response before the server fallback timer"
+    );
 }
 
 #[tokio::test]
@@ -897,9 +1024,9 @@ async fn write_http_chunk(socket: &mut tokio::net::TcpStream, bytes: &[u8]) -> s
     socket.write_all(b"\r\n").await
 }
 
-async fn raw_chunked_server_with_broken_pipe_policy(
+async fn raw_chunked_server_with_close_policy(
     parts: Vec<Vec<u8>>,
-    broken_pipe_is_closed: bool,
+    close_is_expected: bool,
 ) -> (String, tokio::task::JoinHandle<()>) {
     use tokio::io::AsyncWriteExt as _;
 
@@ -925,7 +1052,11 @@ async fn raw_chunked_server_with_broken_pipe_policy(
             match write_http_chunk(&mut socket, &part).await {
                 Ok(()) => {}
                 Err(error)
-                    if broken_pipe_is_closed && error.kind() == std::io::ErrorKind::BrokenPipe =>
+                    if close_is_expected
+                        && matches!(
+                            error.kind(),
+                            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                        ) =>
                 {
                     return;
                 }
@@ -935,7 +1066,11 @@ async fn raw_chunked_server_with_broken_pipe_policy(
         match socket.write_all(b"0\r\n\r\n").await {
             Ok(()) => {}
             Err(error)
-                if broken_pipe_is_closed && error.kind() == std::io::ErrorKind::BrokenPipe => {}
+                if close_is_expected
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                    ) => {}
             Err(error) => panic!("write response end: {error}"),
         }
     });
@@ -943,7 +1078,7 @@ async fn raw_chunked_server_with_broken_pipe_policy(
 }
 
 async fn raw_chunked_server(parts: Vec<Vec<u8>>) -> (String, tokio::task::JoinHandle<()>) {
-    raw_chunked_server_with_broken_pipe_policy(parts, false).await
+    raw_chunked_server_with_close_policy(parts, false).await
 }
 
 fn partition_bytes(bytes: &[u8], cuts: &[usize]) -> Vec<Vec<u8>> {
