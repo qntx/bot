@@ -272,6 +272,33 @@ fn branch_export_round_trips() {
             ..
         }
     ));
+    assert!(matches!(
+        invalid_shape(|map| {
+            map.shift_remove("type");
+        }),
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::Malformed(_),
+        }
+    ));
+    assert!(matches!(
+        invalid_shape(|map| {
+            map.shift_remove("timestamp");
+        }),
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::MissingTimestamp,
+        }
+    ));
+    assert!(matches!(
+        invalid_shape(|map| {
+            map.insert("type".to_owned(), Value::String("message".to_owned()));
+        }),
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::Malformed(_),
+        }
+    ));
     assert_eq!(
         session
             .to_jsonl()
@@ -722,6 +749,12 @@ fn branch_export_round_trips() {
     let blocked_parent = temp.path().join("not-a-directory");
     fs::write(&blocked_parent, "file").expect("blocking parent file");
     let blocked_output = blocked_parent.join("out.jsonl");
+    let blocked_link = temp.path().join("blocked-link");
+    std::os::unix::fs::symlink(&blocked_output, &blocked_link).unwrap();
+    assert!(matches!(
+        persisted.export_jsonl(&cwd, &home, Some(&blocked_link), |_, _| Vec::new()),
+        Err(BranchExportError::Io { .. })
+    ));
     let io_error = persisted
         .export_jsonl(&cwd, &home, Some(&blocked_output), |_parent, _timestamp| {
             Vec::new()
@@ -799,46 +832,99 @@ fn branch_export_round_trips() {
         );
     }
 
-    let malformed_shape = |mutate: fn(&mut Map<String, Value>)| {
-        memory_manager
-            .session()
-            .serialize_branch(|parent, timestamp| {
-                let mut map = trailing_entry("bad-shape", parent, timestamp).into_map();
-                mutate(&mut map);
-                vec![Entry::from_map(map)]
-            })
-            .expect_err("malformed trailing entry is rejected")
-    };
-    assert!(matches!(
-        malformed_shape(|map| {
-            map.shift_remove("type");
-        }),
-        BranchExportError::InvalidEntry {
-            index: 0,
-            reason: InvalidTrailingEntry::Malformed(_),
-        }
-    ));
-    assert!(matches!(
-        malformed_shape(|map| {
-            map.shift_remove("timestamp");
-        }),
-        BranchExportError::InvalidEntry {
-            index: 0,
-            reason: InvalidTrailingEntry::MissingTimestamp,
-        }
-    ));
-    assert!(matches!(
-        malformed_shape(|map| {
-            map.insert("type".to_owned(), Value::String("message".to_owned()));
-        }),
-        BranchExportError::InvalidEntry {
-            index: 0,
-            reason: InvalidTrailingEntry::Malformed(_),
-        }
-    ));
-
     for case in vector_cases("vectors/session/export.json") {
         assert_upstream_vector(&case);
+    }
+}
+
+fn can_coexist(source: &Path, output: &Path) -> bool {
+    let oracle = tempfile::tempdir().unwrap();
+    let source = oracle.path().join(source);
+    let output = oracle.path().join(output);
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::File::create_new(source).unwrap();
+    match fs::create_dir_all(output.parent().unwrap()).and_then(|()| fs::File::create_new(output)) {
+        Ok(_) => true,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::AlreadyExists
+                    | std::io::ErrorKind::NotADirectory
+                    | std::io::ErrorKind::IsADirectory
+            ) =>
+        {
+            false
+        }
+        Err(error) => panic!("unexpected oracle error: {error}"),
+    }
+}
+
+#[test]
+fn export_preserves_source_location() {
+    for dir in [
+        "Sessions",
+        "Sessions/nested",
+        "Sessions/nested/deeper",
+        "via/../Sessions",
+    ] {
+        let dir = Path::new(dir);
+        let resolved = dir.strip_prefix("via/..").unwrap_or(dir);
+        let source = resolved.join("2026-01-02T03-04-05-678Z_reserved.jsonl");
+        let alternate = source.with_extension("JSONL");
+        let outputs = [
+            source.clone(),
+            alternate.clone(),
+            alternate.join("export.jsonl"),
+            source.join("export.jsonl"),
+            resolved.to_owned(),
+            "via".into(),
+            "via/branch.jsonl".into(),
+            "sessions".into(),
+            resolved.join("sibling.jsonl"),
+            source.with_extension("jsonl-more").join("export.jsonl"),
+            "Sessions-more".into(),
+        ];
+        let stored = dir.join(source.file_name().unwrap());
+        for output in outputs {
+            let distinct = can_coexist(&stored, &output);
+            for flushed in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let root = temp.path();
+                let store = SessionStore::new(root.join("agent"), ExportSources::new());
+                let mut options = CreateOptions::default();
+                options.session_dir = Some(root.join(dir));
+                options.id = Some("reserved".to_owned());
+                let mut manager = store.create("/project", options).unwrap();
+                let file = root.join(&stored);
+                assert_eq!(manager.session_file(), Some(file.as_path()));
+                if flushed {
+                    manager.append(NewEntry::Message(user("before"))).unwrap();
+                }
+                let before = manager.session().to_jsonl().unwrap();
+                let result = manager.export_jsonl(root, root, Some(&output), |_, _| Vec::new());
+                if distinct {
+                    let path = result.unwrap();
+                    assert_eq!(path, root.join(&output));
+                    assert_eq!(fs::read_to_string(path).unwrap(), before);
+                } else {
+                    assert!(
+                        matches!(result, Err(BranchExportError::SourceConflict { .. })),
+                        "{output:?}, flushed={flushed}: {result:?}"
+                    );
+                    if flushed {
+                        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+                    } else {
+                        assert!(fs::read_dir(root).unwrap().next().is_none());
+                    }
+                }
+                manager.append(NewEntry::Message(user("after"))).unwrap();
+                let reopened = store.open(&file, OpenOptions::default()).unwrap();
+                let history = reopened.session().to_jsonl().unwrap();
+                assert_eq!(history, manager.session().to_jsonl().unwrap());
+                assert!(history.starts_with(&before));
+                assert_eq!(history.lines().count(), before.lines().count() + 1);
+            }
+        }
     }
 }
 

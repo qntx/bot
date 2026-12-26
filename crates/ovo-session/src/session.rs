@@ -299,8 +299,8 @@ pub enum BranchExportError {
         #[source]
         reason: InvalidTrailingEntry,
     },
-    /// The output path names the source session file.
-    #[error("export destination {} aliases source session file {}", output.display(), source_file.display())]
+    /// The paths alias or one file would occupy a directory required by the other.
+    #[error("export destination {} conflicts with source session file {}", output.display(), source_file.display())]
     SourceConflict {
         /// The resolved output path.
         output: PathBuf,

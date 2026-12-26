@@ -848,81 +848,111 @@ fn same_file_metadata(_left: &fs::Metadata, _right: &fs::Metadata) -> bool {
     false
 }
 
-fn metadata_if_file(path: &Path) -> Result<Option<fs::Metadata>, BranchExportError> {
-    match fs::metadata(path) {
-        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
-        Ok(_) => Ok(None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(export_io(path, error)),
-    }
+#[derive(Default)]
+struct ExportLocation {
+    existing: PathBuf,
+    missing: PathBuf,
 }
 
-fn resolve_missing_path(path: &Path) -> std::io::Result<PathBuf> {
-    if !path.is_absolute() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "path must be absolute",
-        ));
-    }
-    let mut resolved = PathBuf::new();
-    for component in path.components() {
+#[derive(Clone, Copy)]
+enum SourceRole {
+    File,
+    Directory,
+}
+
+impl ExportLocation {
+    fn push(&mut self, component: Component<'_>) -> std::io::Result<()> {
         match component {
-            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
+            Component::Prefix(_) | Component::RootDir => self.existing.push(component.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
-                resolved.pop();
+                if !self.missing.pop() {
+                    self.existing.pop();
+                }
             }
-            Component::Normal(part) => {
-                resolved.push(part);
-                match fs::symlink_metadata(&resolved) {
-                    Ok(_) => {
-                        resolved = fs::canonicalize(&resolved)?;
+            Component::Normal(name) if self.missing.as_os_str().is_empty() => {
+                let next = self.existing.join(name);
+                match fs::symlink_metadata(&next) {
+                    Ok(_) => self.existing = fs::canonicalize(next)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        self.missing.push(name);
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error),
                 }
             }
+            Component::Normal(name) => self.missing.push(name),
+        }
+        Ok(())
+    }
+
+    fn conflicts_with(&self, source: &Self, role: SourceRole) -> std::io::Result<bool> {
+        if self.existing != source.existing
+            && !same_file_metadata(
+                &fs::metadata(&self.existing)?,
+                &fs::metadata(&source.existing)?,
+            )
+        {
+            return Ok(self.missing.as_os_str().is_empty()
+                && source.existing.starts_with(&self.existing)
+                || matches!(role, SourceRole::File)
+                    && source.missing.as_os_str().is_empty()
+                    && self.existing.starts_with(&source.existing));
+        }
+
+        // Ask the same filesystem about case and Unicode aliases without
+        // occupying either reserved name or creating destination parents.
+        for (left, right) in self.missing.iter().zip(&source.missing) {
+            if left != right {
+                let mut builder = tempfile::Builder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    builder.permissions(fs::Permissions::from_mode(0o700));
+                }
+                let probe = builder.tempdir_in(&self.existing)?;
+                fs::File::create_new(probe.path().join(left))?;
+                let equal = probe.path().join(right).try_exists()?;
+                probe.close()?;
+                if !equal {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(matches!(role, SourceRole::File)
+            || self.missing.iter().count() <= source.missing.iter().count())
+    }
+}
+
+fn source_conflict(output: &Path, source: &Path) -> std::io::Result<bool> {
+    let mut destination = ExportLocation::default();
+    for component in output.components() {
+        if let Err(error) = destination.push(component) {
+            // An existing source file may itself be the blocking parent.
+            if error.kind() == std::io::ErrorKind::NotADirectory
+                && fs::metadata(&destination.existing)?.is_file()
+            {
+                break;
+            }
+            return Err(error);
         }
     }
-    Ok(resolved)
-}
 
-fn resolved_file_location(path: &Path) -> std::io::Result<PathBuf> {
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::path::absolute(path)?
-    };
-    let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "path has no parent directory",
-        )
-    })?;
-    let file_name = path.file_name().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no file name")
-    })?;
-    Ok(resolve_missing_path(parent)?.join(file_name))
-}
-
-fn paths_alias(output: &Path, source: &Path) -> Result<bool, BranchExportError> {
-    let output_metadata = metadata_if_file(output)?;
-    let source_metadata = metadata_if_file(source)?;
-    if let (Some(output), Some(source)) = (&output_metadata, &source_metadata) {
-        if same_file_metadata(output, source) {
+    let mut reserved = ExportLocation::default();
+    for component in std::path::absolute(source)?.components() {
+        // A subsequent append must traverse even a directory left via '..'.
+        if component == Component::ParentDir
+            && destination.conflicts_with(&reserved, SourceRole::Directory)?
+        {
             return Ok(true);
         }
+        reserved.push(component)?;
     }
-    let output_location =
-        resolved_file_location(output).map_err(|error| export_io(output, error))?;
-    let source_location =
-        resolved_file_location(source).map_err(|error| export_io(source, error))?;
-    Ok(paths::paths_equal(&output_location, &source_location))
+    destination.conflicts_with(&reserved, SourceRole::File)
 }
 
 fn check_export_destination(output: &Path, source: Option<&Path>) -> Result<(), BranchExportError> {
     if let Some(source) = source {
-        if paths_alias(output, source)? {
+        if source_conflict(output, source).map_err(|error| export_io(output, error))? {
             return Err(BranchExportError::SourceConflict {
                 output: output.to_path_buf(),
                 source_file: source.to_path_buf(),
@@ -1037,11 +1067,12 @@ impl SessionManager {
     /// `cwd`. Parents are created recursively, the bytes
     /// are written to a private temporary sibling, and the destination is
     /// replaced atomically. Existing destinations must be readable
-    /// files and must not alias the source session file.
+    /// files. Even before the first append, neither file may alias the
+    /// other or occupy a directory required by the other.
     ///
     /// # Errors
     /// Returns [`BranchExportError`] for invalid trailing entries,
-    /// serialization failures, source aliases, unusable destinations, and
+    /// serialization failures, source conflicts, unusable destinations, and
     /// I/O failures. Errors before the atomic replacement leave the previous
     /// destination untouched.
     pub fn export_jsonl(
