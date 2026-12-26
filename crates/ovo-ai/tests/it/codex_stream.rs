@@ -255,8 +255,11 @@ fn normalize_dynamic_message(name: &str, mut got: Value, mut want: Value) -> (Va
         }
     }
     if let Some(mode) = name.strip_prefix("incomplete-header-") {
-        assert_eq!(want["stopReason"], "length");
-        assert_eq!(want["rawStopReason"], "incomplete.max_output_tokens");
+        assert_eq!(want["stopReason"], "length", "{name}: pi stop");
+        assert_eq!(
+            want["rawStopReason"], "incomplete.max_output_tokens",
+            "{name}: pi raw reason"
+        );
         want["rawStopReason"] =
             Value::from("incomplete.max_output_tokens".replace(mode, "<redacted>"));
     }
@@ -697,31 +700,48 @@ async fn check_diagnostics(
         if matches!(event, AssistantMessageEvent::TextStart { .. }) {
             assert_eq!(
                 stream.partial().response_id.as_deref(),
-                Some("created-<redacted>")
+                Some("created-<redacted>"),
+                "first text partial must have the sanitized created ID"
             );
         }
     }
     let message = stream.result().await;
     assert_private(&message, &markers);
-    assert_eq!(message.stop_reason, StopReason::Error);
-    assert_eq!(message.response_id.as_deref(), Some(expected_id));
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "failed or incomplete response"
+    );
+    assert_eq!(
+        message.response_id.as_deref(),
+        Some(expected_id),
+        "final sanitized response ID"
+    );
     assert_eq!(
         *capture
             .provider_events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
-        events
+        events,
+        "each original event must reach the hook once in order"
     );
     let requests = server
         .received_requests()
         .await
         .unwrap_or_else(|| panic!("request recording disabled"));
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].headers["x-diagnostic"], header);
-    assert_eq!(requests[0].headers["chatgpt-account-id"], account);
+    assert_eq!(requests.len(), 1, "streamed failures cannot retry");
+    assert_eq!(
+        requests[0].headers["x-diagnostic"], header,
+        "effective custom header"
+    );
+    assert_eq!(
+        requests[0].headers["chatgpt-account-id"], account,
+        "effective routing account"
+    );
     assert_eq!(
         requests[0].headers["authorization"],
-        format!("Bearer {access}")
+        format!("Bearer {access}"),
+        "effective bearer credential"
     );
     message
 }

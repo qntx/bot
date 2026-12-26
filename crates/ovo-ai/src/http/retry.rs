@@ -103,8 +103,8 @@ fn js_date_ms(text: &str) -> Option<f64> {
 }
 
 /// RFC 1123 `day, DD mon YYYY HH:MM:SS GMT`.
-fn httpdate_ms(text: &str) -> Option<f64> {
-    let after_comma = text.trim().split_once(',')?.1.trim();
+fn httpdate_ms(header: &str) -> Option<f64> {
+    let after_comma = header.split_once(',')?.1;
     let mut parts = after_comma.split_whitespace();
     let field = |text: &str, width: std::ops::RangeInclusive<usize>| {
         (width.contains(&text.len()) && text.as_bytes().iter().all(u8::is_ascii_digit))

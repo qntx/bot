@@ -869,7 +869,9 @@ fn apply_service_tier_pricing(
 ) {
     let tier = match provider {
         Provider::Azure => None,
-        Provider::OpenAi(request) => response_tier.or(request.copied().map(ServiceTier::as_str)),
+        Provider::OpenAi(request) => {
+            response_tier.or_else(|| request.copied().map(ServiceTier::as_str))
+        }
         Provider::Codex { tier, .. } => {
             codex_service_tier(response_tier, tier.copied().map(ServiceTier::as_str))
         }

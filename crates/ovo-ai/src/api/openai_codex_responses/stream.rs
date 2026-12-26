@@ -182,6 +182,17 @@ struct AttemptFailure {
     kind: FailureKind,
 }
 
+impl AttemptFailure {
+    fn diagnostic(self) -> String {
+        match self.kind {
+            FailureKind::IncompleteBody => {
+                String::from("Incomplete Codex error response: <redacted>")
+            }
+            FailureKind::Ordinary | FailureKind::RetryDelayCap => self.message,
+        }
+    }
+}
+
 enum FailureKind {
     /// Transport or friendly provider error; pi's `catch` can retry both.
     Ordinary,
@@ -223,12 +234,7 @@ async fn send_sse(
                     && failure.message != ABORTED
                     && !failure.message.contains("usage limit");
                 if !retry {
-                    return Err(match failure.kind {
-                        FailureKind::IncompleteBody => {
-                            String::from("Incomplete Codex error response: <redacted>")
-                        }
-                        FailureKind::Ordinary | FailureKind::RetryDelayCap => failure.message,
-                    });
+                    return Err(failure.diagnostic());
                 }
                 if !sleep(backoff_ms(attempt), input.signal).await {
                     return Err(String::from(ABORTED));
