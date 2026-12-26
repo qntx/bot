@@ -1,8 +1,8 @@
 // Parity vectors for the google-generative-ai response side (AI-API-GOOGLE):
 // scripted SSE bodies and error responses run through the published adapter's
 // `stream`; each case records the events (without `partial`, except the
-// push-time `partial` of `toolcall_start`) and the final message. Run with
-// `node scripts/parity/generate-google-stream.ts`.
+// push-time `partial` of `toolcall_start`), onResponse calls, request count
+// and the final message. Run with `node scripts/parity/generate-google-stream.ts`.
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -89,14 +89,26 @@ const thinkingPart = (text: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-type Case = {
-  name: string;
-  context?: unknown;
-  sse?: string;
+type ScriptedResponse = {
   status?: number;
   body?: string;
-  abort?: "before";
+  sse?: string;
+  headers?: Record<string, string>;
 };
+
+type Case = ScriptedResponse & {
+  name: string;
+  context?: unknown;
+  responses?: ScriptedResponse[];
+  maxRetries?: number;
+  abort?: "before" | "on-response";
+};
+
+const limited = (headers: Record<string, string>, message = "busy") => ({
+  status: 429,
+  headers,
+  body: JSON.stringify({ error: { code: 429, message, status: "RESOURCE_EXHAUSTED" } }),
+});
 
 const CASES: Case[] = [
   {
@@ -232,6 +244,26 @@ const CASES: Case[] = [
     status: 500,
     body: "Internal error",
   },
+  ...[61, 120].map((seconds) => ({
+    name: `http-429-retry-delay-over-cap-${seconds}`,
+    responses: [limited({ "retry-after": String(seconds) }), limited({}, "still busy")],
+    maxRetries: 1,
+  })),
+  { name: "http-429-no-retries", ...limited({ "retry-after": "61" }) },
+  {
+    name: "http-429-cancel-on-response",
+    ...limited({}),
+    maxRetries: 1,
+    abort: "on-response",
+  },
+  ...[false, true].map((veto) => ({
+    name: veto ? "http-429-x-should-retry-false" : "http-429-retry-then-success",
+    responses: [
+      limited(veto ? { "x-should-retry": "false" } : {}),
+      { sse: chunk([textPart("recovered")], "STOP") },
+    ],
+    maxRetries: 1,
+  })),
   { name: "abort-before", abort: "before" },
   {
     name: "empty-candidates",
@@ -246,14 +278,14 @@ const CASES: Case[] = [
   },
 ];
 
-function respond(testCase: Case): Response {
-  if (testCase.status !== undefined) {
-    return new Response(testCase.body ?? "", {
-      status: testCase.status,
-      headers: { "content-type": "application/json" },
+function respond(script: ScriptedResponse): Response {
+  if (script.status !== undefined) {
+    return new Response(script.body ?? "", {
+      status: script.status,
+      headers: { "content-type": "application/json", ...script.headers },
     });
   }
-  return new Response(testCase.sse ?? "", {
+  return new Response(script.sse ?? "", {
     status: 200,
     headers: { "content-type": "text/event-stream" },
   });
@@ -300,15 +332,25 @@ function snapshotToolcallStart(stream: StreamResult): void {
   };
 }
 
-const results: Array<Record<string, unknown>> = [];
+const results: unknown[] = [];
 for (const testCase of CASES) {
+  const scripts = testCase.responses ?? [testCase];
+  let requestCount = 0;
   // oxlint-disable-next-line require-await -- fetch must return a promise; the response is ready
-  const fetch: typeof globalThis.fetch = async () => respond(testCase);
+  const fetch: typeof globalThis.fetch = async () => {
+    const script = scripts[requestCount];
+    requestCount += 1;
+    if (!script) {
+      throw new Error(`Unexpected fetch for ${testCase.name}`);
+    }
+    return respond(script);
+  };
   const controller = new AbortController();
   if (testCase.abort === "before") {
     controller.abort();
   }
   const providerEvents: Array<Record<string, unknown>> = [];
+  const responseCalls: Array<Record<string, unknown>> = [];
   const stream = streamGoogle(
     MODEL,
     normalizeContext(
@@ -317,9 +359,15 @@ for (const testCase of CASES) {
     ),
     {
       apiKey: "google-test-key",
-      maxRetries: 0,
+      maxRetries: testCase.maxRetries ?? 0,
       fetch,
       signal: controller.signal,
+      onResponse: (response: Record<string, unknown>) => {
+        responseCalls.push(response);
+        if (testCase.abort === "on-response") {
+          controller.abort();
+        }
+      },
       onProviderStreamEvent: (data: Record<string, unknown>) => {
         providerEvents.push(data);
       },
@@ -357,8 +405,9 @@ for (const testCase of CASES) {
     }
     return value;
   };
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- scrub preserves the shape
-  results.push(scrub({ ...testCase, events, providerEvents, message }) as Record<string, unknown>);
+  results.push(
+    scrub({ ...testCase, events, providerEvents, responseCalls, requestCount, message }),
+  );
 }
 
 const document = {

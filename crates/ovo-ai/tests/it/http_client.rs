@@ -496,16 +496,14 @@ async fn small_json_error_body_is_unchanged() {
 // D9: connect failure surfaces as a typed connect error, not "request failed".
 #[tokio::test]
 async fn connect_failure_is_a_connect_error() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    let port = listener
-        .local_addr()
-        .unwrap_or_else(|e| panic!("{e}"))
-        .port();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = format!("http://{address}/v1");
     drop(listener);
     let client = client();
     let err = client
         .post_json(
-            &format!("http://127.0.0.1:{port}/v1"),
+            &url,
             &json_body(),
             &[],
             &policy(0, None),
@@ -527,6 +525,44 @@ async fn connect_failure_is_a_connect_error() {
         matches!(err, SendError::Connect(_)),
         "typed connect error: {err:?}"
     );
+
+    // Keep the request pinned in backoff until the server is listening.
+    let retry = tokio::sync::Notify::new();
+    let jitter = || {
+        retry.notify_one();
+        0.5
+    };
+    let observer: ovo_ai::http::client::ErrorResponseObserver =
+        std::sync::Arc::new(|_, _| panic!("statusless failure invoked the observer"));
+    let body = json_body();
+    let policy = policy(1, None);
+    let token = CancellationToken::new();
+    let mut request = std::pin::pin!(client.post_json_with_error_observer(
+        &url,
+        &body,
+        &[],
+        &policy,
+        &token,
+        &jitter,
+        &observer,
+    ));
+    tokio::select! {
+        result = &mut request => panic!("no connection retry: {result:?}"),
+        () = retry.notified() => {}
+    }
+    let retry_listener = tokio::net::TcpListener::bind(address)
+        .await
+        .unwrap()
+        .into_std()
+        .unwrap();
+    let server = MockServer::builder().listener(retry_listener).start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(request.await.unwrap().status(), 200);
 }
 
 // D9: a headers timeout surfaces as a typed timeout.
@@ -585,6 +621,7 @@ fn http_error_status_is_u16() {
         message: String::from("x"),
         status: Some(429u16),
         body: None,
+        body_incomplete: false,
         content_type: None,
         retry_delay_cap: None,
     };

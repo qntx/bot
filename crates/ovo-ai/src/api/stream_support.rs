@@ -32,6 +32,64 @@ pub(super) fn request_policy(options: &StreamOptions) -> RequestPolicy {
             .map_or(defaults.timeout, std::time::Duration::from_millis),
         max_retries: options.max_retries.unwrap_or(defaults.max_retries),
         max_retry_delay_ms: options.max_retry_delay_ms,
+        ..defaults
+    }
+}
+
+/// Effective outbound credentials for one request. Callbacks receive sanitized
+/// copies so the original headers and stop reasons still drive classification.
+#[derive(Clone)]
+pub(super) struct ResponseRedactor(Arc<[String]>);
+
+impl ResponseRedactor {
+    pub(super) fn new(headers: &Map<String, Value>, key_headers: &[&str]) -> Self {
+        let secrets = crate::auth::redact::key_and_bearer_header_secrets(headers, key_headers);
+        let secrets = crate::auth::redact::canonical_secret_values(secrets);
+        Self(crate::auth::redact::secret_forms(&secrets).into())
+    }
+
+    pub(super) fn text(&self, text: &str) -> String {
+        crate::auth::redact::redact_with_forms(text.to_owned(), &self.0)
+    }
+
+    fn object(&self, map: &Map<String, Value>) -> Map<String, Value> {
+        map.iter()
+            .map(|(key, value)| (self.text(key), self.value(value)))
+            .collect()
+    }
+
+    pub(super) fn value(&self, value: &Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.text(text)),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| self.value(item)).collect())
+            }
+            Value::Object(map) => Value::Object(self.object(map)),
+            other => other.clone(),
+        }
+    }
+
+    pub(super) fn hooks(&self, options: &StreamOptions) -> StreamOptions {
+        let mut guarded = options.clone();
+        if let Some(hook) = guarded.on_response.take() {
+            let redact = self.clone();
+            guarded.on_response = Some(Arc::new(move |response, model| {
+                hook(
+                    &ResponseMetadata {
+                        status: response.status,
+                        headers: redact.object(&response.headers),
+                    },
+                    model,
+                )
+            }));
+        }
+        if let Some(hook) = guarded.on_provider_stream_event.take() {
+            let redact = self.clone();
+            guarded.on_provider_stream_event = Some(Arc::new(move |event, model| {
+                hook(&redact.value(event), model)
+            }));
+        }
+        guarded
     }
 }
 

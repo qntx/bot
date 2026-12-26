@@ -525,6 +525,8 @@ async fn azure_diagnostics_redact_sensitive_url_components() {
         let debug = format!("{options:?}");
         assert!(!debug.contains(secret), "options debug: {debug}");
         assert!(!debug.contains("password"), "options debug: {debug}");
+        assert!(!debug.contains("user@"), "options debug: {debug}");
+        assert!(!debug.contains("#fragment"), "options debug: {debug}");
     }
 
     let request = ovo_ai::api::azure_openai_responses::AzureRequest {

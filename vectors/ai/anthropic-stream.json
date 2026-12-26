@@ -122,6 +122,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -293,6 +302,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -426,6 +444,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -606,6 +633,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -785,6 +821,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -964,6 +1009,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1144,6 +1198,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1322,6 +1385,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1504,6 +1576,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1687,6 +1768,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1977,6 +2067,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -2100,6 +2199,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -2210,6 +2318,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -2305,6 +2422,15 @@
           "index": 0
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -2348,6 +2474,15 @@
         }
       ],
       "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 400,
+          "headers": {
+            "content-type": "application/json"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [],
@@ -2370,6 +2505,349 @@
         },
         "stopReason": "error",
         "errorMessage": "400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"max_tokens: too large\"}}"
+      }
+    },
+    {
+      "name": "http-429-retry-delay-over-cap-61",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "retry-after": "61",
+            "x-detail": [
+              "first",
+              "second"
+            ]
+          },
+          "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "61",
+            "x-detail": "first, second"
+          }
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested 61s retry delay (max: 60s). 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}"
+      }
+    },
+    {
+      "name": "http-429-retry-delay-over-cap-120",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "retry-after": "120",
+            "x-detail": [
+              "first",
+              "second"
+            ]
+          },
+          "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "120",
+            "x-detail": "first, second"
+          }
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested 120s retry delay (max: 60s). 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}"
+      }
+    },
+    {
+      "name": "http-429-no-retries",
+      "status": 429,
+      "headers": {
+        "retry-after": "61"
+      },
+      "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}",
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "61"
+          }
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}"
+      }
+    },
+    {
+      "name": "http-429-cancel-on-response",
+      "status": 429,
+      "headers": {},
+      "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}",
+      "maxRetries": 1,
+      "abort": "on-response",
+      "events": [
+        {
+          "type": "error",
+          "reason": "aborted"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json"
+          }
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "errorMessage": "Request aborted"
+      }
+    },
+    {
+      "name": "http-429-retry-then-success",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {},
+          "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}"
+        },
+        {
+          "sse": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"recovered\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":5}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "type": "message_start",
+          "message": {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-test",
+            "content": [],
+            "usage": {
+              "input_tokens": 10,
+              "output_tokens": 1
+            }
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "text",
+            "text": ""
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "text_delta",
+            "text": "recovered"
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "end_turn",
+            "stop_sequence": null
+          },
+          "usage": {
+            "output_tokens": 5
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json"
+          }
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 10,
+          "output": 5,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 15,
+          "cost": {
+            "input": 0.00003,
+            "output": 0.000075,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0.00010499999999999999,
+            "totalFromProvider": false
+          },
+          "cacheWrite1h": 0
+        },
+        "stopReason": "stop",
+        "responseId": "msg_1",
+        "rawStopReason": "end_turn"
       }
     },
     {
@@ -2434,6 +2912,15 @@
           "index": 0
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -2541,6 +3028,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -2656,6 +3152,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -2764,6 +3269,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -2875,6 +3389,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -2990,6 +3513,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -3033,6 +3565,8 @@
         }
       ],
       "providerEvents": [],
+      "responseCalls": [],
+      "requestCount": 0,
       "message": {
         "role": "assistant",
         "content": [],
@@ -3134,6 +3668,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -3251,6 +3794,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -3381,6 +3933,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -3517,6 +4078,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -3639,6 +4209,15 @@
           "type": "message_stop"
         }
       ],
+      "responseCalls": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [

@@ -69,6 +69,8 @@ pub struct RequestPolicy {
     pub max_retries: u32,
     /// Cap on server-requested retry delays; `0` disables the cap.
     pub max_retry_delay_ms: Option<f64>,
+    /// Ignore error headers for both retry decisions and error callbacks.
+    pub ignore_response_headers: bool,
 }
 
 impl Default for RequestPolicy {
@@ -77,6 +79,7 @@ impl Default for RequestPolicy {
             timeout: Duration::from_secs(600),
             max_retries: 0,
             max_retry_delay_ms: None,
+            ignore_response_headers: false,
         }
     }
 }
@@ -114,12 +117,25 @@ pub struct HttpError {
     pub status: Option<u16>,
     /// The raw response body, for SDK-family specific error rendering.
     pub body: Option<String>,
+    /// The byte cap or a read failure cut off the body before EOF. Raw
+    /// fragments can guide classification but cannot be safely redacted.
+    pub body_incomplete: bool,
     /// The response's `content-type` — SDK error rendering branches on it
     /// (`@google/genai`'s `throwErrorIfNotOK`).
     pub content_type: Option<String>,
     /// Set when this response failed because its requested retry delay
     /// exceeded the cap; adapters render the plain upstream failover error.
     pub retry_delay_cap: Option<RetryDelayCap>,
+}
+
+impl HttpError {
+    pub(crate) fn diagnostic_body(&self) -> Option<&str> {
+        if self.body_incomplete {
+            Some("<redacted>")
+        } else {
+            self.body.as_deref()
+        }
+    }
 }
 
 impl std::fmt::Display for HttpError {
@@ -302,6 +318,7 @@ impl HttpClient {
 
     /// [`post_json`](Self::post_json), additionally observing every error
     /// response as upstream's `onErrorResponse` does inside the retry loop.
+    /// Cancellation drops a pending observer before any further attempt.
     ///
     /// # Errors
     /// As [`post_json`](Self::post_json).
@@ -327,7 +344,7 @@ impl HttpClient {
         clippy::too_many_arguments,
         reason = "the request carries upstream's full retry option set plus its observer"
     )]
-    async fn post_json_inner(
+    pub(crate) async fn post_json_inner(
         &self,
         url: &str,
         body: &Bytes,
@@ -354,16 +371,17 @@ impl HttpClient {
             };
             // Successful responses returned above; every remaining response is
             // an error response upstream's retry loop observes.
-            if let (Some(status), Some(observer)) = (sent.status, error_observer) {
-                observer(
-                    u16::try_from(status).unwrap_or(u16::MAX),
-                    sent.headers.clone(),
-                )
-                .await;
+            let error_headers = if policy.ignore_response_headers {
+                HeaderRecord::default()
+            } else {
+                sent.headers
+            };
+            if let (Some(response), Some(observer)) = (&response, error_observer) {
+                observe_error(response, observer, policy, token).await?;
             }
             let outcome = decide(
                 sent.status,
-                &sent.headers,
+                &error_headers,
                 attempt,
                 retries_remaining,
                 policy,
@@ -546,6 +564,44 @@ fn request(
     Ok(client.post(url).headers(map).body(body.clone()))
 }
 
+async fn observe_error(
+    response: &reqwest::Response,
+    observer: &ErrorResponseObserver,
+    policy: &RequestPolicy,
+    token: &CancellationToken,
+) -> Result<(), SendError> {
+    // Keep retry hints unchanged. Only the callback sees Fetch's
+    // comma-separated representation of repeated fields.
+    let headers = if policy.ignore_response_headers {
+        HeaderRecord::default()
+    } else {
+        HeaderRecord::from_record(&response_headers(response.headers()))
+    };
+    tokio::select! {
+        biased;
+        () = token.cancelled() => Err(SendError::Aborted),
+        () = observer(response.status().as_u16(), headers) => Ok(()),
+    }
+}
+
+/// Fetch combines repeated fields in wire order before exposing headers.
+pub(crate) fn response_headers(headers: &HeaderMap) -> Map<String, Value> {
+    let mut map = Map::new();
+    for (name, value) in headers {
+        let text = String::from_utf8_lossy(value.as_bytes());
+        match map.get_mut(name.as_str()) {
+            Some(Value::String(existing)) => {
+                existing.push_str(", ");
+                existing.push_str(&text);
+            }
+            _ => {
+                map.insert(name.as_str().to_owned(), Value::from(text.into_owned()));
+            }
+        }
+    }
+    map
+}
+
 fn header_record(headers: &HeaderMap) -> HeaderRecord {
     let map: Map<String, Value> = headers
         .iter()
@@ -583,11 +639,17 @@ pub(crate) async fn read_capped_body(
     cap: usize,
     token: &CancellationToken,
 ) -> Result<String, SendError> {
+    Ok(read_body(response, cap, token).await?.0)
+}
+
+async fn read_body(
+    response: &mut reqwest::Response,
+    cap: usize,
+    token: &CancellationToken,
+) -> Result<(String, bool), SendError> {
     let mut out: Vec<u8> = Vec::new();
-    loop {
-        if out.len() >= cap {
-            break;
-        }
+    let length = response.content_length();
+    let incomplete = loop {
         let next = tokio::select! {
             biased;
             () = token.cancelled() => return Err(SendError::Aborted),
@@ -597,11 +659,20 @@ pub(crate) async fn read_capped_body(
             Ok(Some(chunk)) => {
                 let remaining = cap - out.len();
                 out.extend(chunk.iter().copied().take(remaining));
+                if chunk.len() > remaining {
+                    break true;
+                }
+                if out.len() == cap
+                    && let Some(length) = length
+                {
+                    break usize::try_from(length) != Ok(cap);
+                }
             }
-            Ok(None) | Err(_) => break,
+            Ok(None) => break false,
+            Err(_) => break true,
         }
-    }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    };
+    Ok((String::from_utf8_lossy(&out).into_owned(), incomplete))
 }
 
 /// The typed transport error for a response-less attempt, when one was
@@ -646,6 +717,7 @@ async fn finish_error(
             message: String::from("request failed"),
             status: None,
             body: None,
+            body_incomplete: false,
             content_type: None,
             retry_delay_cap: None,
         });
@@ -656,13 +728,14 @@ async fn finish_error(
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
+    let (body, body_incomplete) = read_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));
     Ok(HttpError {
         message: format_provider_error(&normalized, None),
         status: Some(status),
         body: Some(body),
+        body_incomplete,
         content_type,
         retry_delay_cap: None,
     })

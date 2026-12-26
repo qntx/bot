@@ -19,12 +19,11 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    request_policy, send,
+    PayloadMerge, ResponseRedactor, STREAM_CAPACITY, closed, finish, initial_message,
+    notify_response, post_json, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, HttpError, SendError};
-use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -149,7 +148,7 @@ async fn run(
             .map_or_default(ExposeSecret::expose_secret),
     );
     let mut disable_preferred_strict_tools = false;
-    let response = loop {
+    let (response, redact, hooks) = loop {
         // `signal.throwIfAborted()` throws the signal's default reason.
         if signal.is_cancelled() {
             return Err(String::from("This operation was aborted"));
@@ -169,45 +168,53 @@ async fn run(
             request.thread.as_ref().map(|thread| ("thread", thread)),
         )
         .await?;
-        let sent = http
-            .post_json(
-                &request.url,
-                &Bytes::from(body),
-                &header_pairs(&request.headers),
-                &request_policy(base),
-                signal,
-                &jitter,
-            )
-            .await;
+        let redact =
+            ResponseRedactor::new(&request.headers, &["x-api-key", "cf-aig-authorization"]);
+        let hooks = redact.hooks(base);
+        let sent = post_json(
+            http,
+            &request.url,
+            &Bytes::from(body),
+            &request.headers,
+            &hooks,
+            signal,
+            model,
+        )
+        .await;
         match sent {
-            Ok(response) => break response,
+            Ok(response) => break (response, redact, hooks),
             // `retryProviderRequest` replaces any failure of an aborted request.
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
-            Err(SendError::Provider(error))
-                if !disable_preferred_strict_tools
+            Err(SendError::Provider(error)) => {
+                let message = sdk_error_message(&error, error.diagnostic_body());
+                let downgrade = !disable_preferred_strict_tools
                     && request.has_preferred_strict_tools
-                    && is_strict_tool_limit_rejection(&error) =>
-            {
-                // Only a rejected request is downgraded, never a started stream.
+                    && is_strict_tool_limit_rejection(&error);
+                let message = redact.text(&message);
+                if !downgrade {
+                    return Err(crate::http::client::retry_delay_cap_error_message(
+                        &error, &message,
+                    )
+                    .unwrap_or(message));
+                }
                 disable_preferred_strict_tools = true;
-                let message = sdk_error_message(&error);
                 send(
                     sender,
                     Metadata::Diagnostic(strict_fallback_diagnostic(message)),
                 )
                 .await?;
             }
-            Err(SendError::Provider(error)) => return Err(sdk_error_message(&error)),
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }
     };
-    notify_response(base, &response, model).await;
+    notify_response(&hooks, &response, model).await;
     sender.start().await.map_err(|_| closed())?;
 
     let tools = get_current_tools(context.messages());
     let claude_code_tool_names = oauth && options.claude_code_tool_names != Some(false);
-    let mut state = EventState::new(model, claude_code_tool_names, &tools);
+    let mut state = EventState::new(model, claude_code_tool_names, &tools, &redact);
+    let redact_error = |error: String| redact.text(&error);
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     let mut gate = Gate::default();
     loop {
@@ -218,18 +225,18 @@ async fn run(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        if let Some(event) = gate.admit(&sse)? {
-            if let Some(hook) = &base.on_provider_stream_event {
+        if let Some(event) = gate.admit(&sse).map_err(redact_error)? {
+            if let Some(hook) = &hooks.on_provider_stream_event {
                 hook(&event, model).await;
             }
-            state.apply(&event, sender).await?;
+            state.apply(&event, sender).await.map_err(redact_error)?;
         }
     }
     gate.finish()?;
     if signal.is_cancelled() {
         return Err(String::from("Request was aborted"));
     }
-    let reason = state.outcome()?;
+    let reason = state.outcome().map_err(redact_error)?;
     if let Some(diagnostic) = state.input_transformations_diagnostic() {
         send(sender, Metadata::Diagnostic(diagnostic)).await?;
     }
@@ -238,8 +245,8 @@ async fn run(
 
 /// The Anthropic SDK's `APIError` message (`makeMessage`): status plus the
 /// body's `message`, else the re-serialized JSON body, else the raw text.
-fn sdk_error_message(error: &HttpError) -> String {
-    let Some(body) = error.body.as_deref() else {
+fn sdk_error_message(error: &HttpError, body: Option<&str>) -> String {
+    let Some(body) = body else {
         return error.message.clone();
     };
     let message = crate::json::from_str::<Value>(body).map_or_else(
@@ -291,7 +298,7 @@ fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
     });
     error.status == Some(400)
         && kind.as_deref() == Some("invalid_request_error")
-        && is_strict_tool_limit_error_message(&sdk_error_message(error))
+        && is_strict_tool_limit_error_message(&sdk_error_message(error, error.body.as_deref()))
 }
 
 /// The diagnostic recorded when strict mode is dropped after a rejection.
@@ -377,6 +384,7 @@ struct EventState<'a> {
     usage_model: Model,
     claude_code_tool_names: bool,
     tools: &'a [Tool],
+    redact: &'a ResponseRedactor,
     usage: Usage,
     stop_reason: StopReason,
     error_message: Option<String>,
@@ -386,12 +394,18 @@ struct EventState<'a> {
 }
 
 impl<'a> EventState<'a> {
-    fn new(model: &'a Model, claude_code_tool_names: bool, tools: &'a [Tool]) -> Self {
+    fn new(
+        model: &'a Model,
+        claude_code_tool_names: bool,
+        tools: &'a [Tool],
+        redact: &'a ResponseRedactor,
+    ) -> Self {
         Self {
             model,
             usage_model: model.clone(),
             claude_code_tool_names,
             tools,
+            redact,
             usage: Usage::default(),
             stop_reason: StopReason::Pending,
             error_message: None,
@@ -427,11 +441,15 @@ impl<'a> EventState<'a> {
             self.input_transformations = Some(items.clone());
         }
         if let Some(id) = message.get("id").and_then(Value::as_str) {
-            send(sender, Metadata::ResponseId(id.to_owned())).await?;
+            send(sender, Metadata::ResponseId(self.redact.text(id))).await?;
         }
         let response_model = message.get("model").and_then(Value::as_str);
         if let Some(response_model) = response_model.filter(|m| *m != self.model.id) {
-            send(sender, Metadata::ResponseModel(response_model.to_owned())).await?;
+            send(
+                sender,
+                Metadata::ResponseModel(self.redact.text(response_model)),
+            )
+            .await?;
             if let Some(cost) = fallback_cost(self.model, response_model) {
                 response_model.clone_into(&mut self.usage_model.id);
                 self.usage_model.cost = cost;
@@ -595,7 +613,7 @@ impl<'a> EventState<'a> {
             .and_then(Value::as_str)
             .filter(|r| !r.is_empty())
         {
-            send(sender, Metadata::RawStopReason(reason.to_owned())).await?;
+            send(sender, Metadata::RawStopReason(self.redact.text(reason))).await?;
             let (stop_reason, error_message) = map_stop_reason(reason, delta.get("stop_details"))?;
             self.stop_reason = stop_reason;
             if error_message.is_some() {
@@ -653,7 +671,7 @@ impl<'a> EventState<'a> {
             .input_transformations
             .as_ref()?
             .iter()
-            .map(transformation_entry)
+            .map(|item| transformation_entry(item, self.redact))
             .collect::<Vec<_>>();
         if transformations.is_empty() {
             return None;
@@ -690,11 +708,11 @@ impl<'a> EventState<'a> {
 
 /// `input_transformations` entry → `{type?, path?, reason?}` — upstream
 /// keeps only non-null fields.
-fn transformation_entry(item: &Value) -> Value {
+fn transformation_entry(item: &Value, redact: &ResponseRedactor) -> Value {
     let mut entry = Map::new();
     for key in ["type", "path", "reason"] {
         if let Some(value) = item.get(key).filter(|v| !v.is_null()) {
-            entry.insert(String::from(key), value.clone());
+            entry.insert(String::from(key), redact.value(value));
         }
     }
     Value::Object(entry)

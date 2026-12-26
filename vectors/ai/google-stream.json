@@ -111,6 +111,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -342,6 +344,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -506,6 +510,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -657,6 +663,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -877,6 +885,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -966,6 +976,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1043,6 +1055,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1120,6 +1134,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1240,6 +1256,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1350,6 +1368,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1427,6 +1447,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1469,6 +1491,8 @@
         }
       ],
       "providerEvents": [],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [],
@@ -1518,6 +1542,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [],
@@ -1566,6 +1592,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [],
@@ -1603,6 +1631,8 @@
         }
       ],
       "providerEvents": [],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [],
@@ -1670,6 +1700,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1742,6 +1774,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -1782,6 +1816,13 @@
         }
       ],
       "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 400,
+          "headers": {}
+        }
+      ],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [],
@@ -1817,6 +1858,8 @@
         }
       ],
       "providerEvents": [],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [],
@@ -1842,6 +1885,404 @@
       }
     },
     {
+      "name": "http-429-retry-delay-over-cap-61",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "retry-after": "61"
+          },
+          "body": "{\"error\":{\"code\":429,\"message\":\"busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "status": 429,
+          "headers": {},
+          "body": "{\"error\":{\"code\":429,\"message\":\"still busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        },
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"code\":429,\"message\":\"still busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+      }
+    },
+    {
+      "name": "http-429-retry-delay-over-cap-120",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "retry-after": "120"
+          },
+          "body": "{\"error\":{\"code\":429,\"message\":\"busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "status": 429,
+          "headers": {},
+          "body": "{\"error\":{\"code\":429,\"message\":\"still busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        },
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"code\":429,\"message\":\"still busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+      }
+    },
+    {
+      "name": "http-429-no-retries",
+      "status": 429,
+      "headers": {
+        "retry-after": "61"
+      },
+      "body": "{\"error\":{\"code\":429,\"message\":\"busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}",
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"code\":429,\"message\":\"busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+      }
+    },
+    {
+      "name": "http-429-cancel-on-response",
+      "status": 429,
+      "headers": {},
+      "body": "{\"error\":{\"code\":429,\"message\":\"busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}",
+      "maxRetries": 1,
+      "abort": "on-response",
+      "events": [
+        {
+          "type": "error",
+          "reason": "aborted"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "errorMessage": "Request aborted"
+      }
+    },
+    {
+      "name": "http-429-retry-then-success",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {},
+          "body": "{\"error\":{\"code\":429,\"message\":\"busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"recovered\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "recovered"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "http-429-x-should-retry-false",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "x-should-retry": "false"
+          },
+          "body": "{\"error\":{\"code\":429,\"message\":\"busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"recovered\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "recovered"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
       "name": "abort-before",
       "abort": "before",
       "events": [
@@ -1851,6 +2292,8 @@
         }
       ],
       "providerEvents": [],
+      "responseCalls": [],
+      "requestCount": 0,
       "message": {
         "role": "assistant",
         "content": [],
@@ -1931,6 +2374,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [
@@ -2074,6 +2519,8 @@
           }
         }
       ],
+      "responseCalls": [],
+      "requestCount": 1,
       "message": {
         "role": "assistant",
         "content": [

@@ -1,7 +1,7 @@
 //! Replays the anthropic-messages response vectors: each scripted SSE body
 //! (or error response) is served by a local server and streamed through
-//! `AnthropicMessagesApi`; events and the final message must equal what the
-//! published adapter produced.
+//! `AnthropicMessagesApi`; events, response callbacks, request counts and the
+//! final message must equal what the published adapter produced.
 
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use ovo_ai::types::message::Message;
 use ovo_ai::types::model::Model;
 use ovo_testkit::support::{js_value_eq, vector};
 use serde_json::Value;
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// An event as the generator records it: terminal events keep type and reason.
@@ -48,27 +48,182 @@ fn recorded(
     }
 }
 
-async fn serve(case: &Value) -> MockServer {
+async fn anthropic_error(
+    response: ResponseTemplate,
+    marker: &str,
+    strict: bool,
+) -> ovo_ai::types::message::AssistantMessage {
     let server = MockServer::start().await;
-    let response = case["status"].as_u64().map_or_else(
-        || {
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(case["sse"].as_str().unwrap_or_default())
-        },
-        |status| {
-            ResponseTemplate::new(u16::try_from(status).unwrap_or(500))
-                .insert_header("content-type", "application/json")
-                .set_body_string(case["body"].as_str().unwrap_or_default())
-        },
-    );
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
-        .and(query_param("beta", "true"))
         .respond_with(response)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
-    server
+    let vectors = vector("vectors/ai/anthropic-stream.json");
+    let mut context = vectors["context"].clone();
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = server.uri();
+    if strict {
+        model.compat = Some(serde_json::Map::from_iter([(
+            "supportsStrictTools".into(),
+            Value::Bool(true),
+        )]));
+        context["tools"] = serde_json::json!([{
+            "name":"read", "description":"read", "parameters":{"type":"object","properties":{}},
+            "constrainedSampling":{"type":"json_schema","strict":"prefer"}
+        }]);
+        let sse = vectors["cases"][0]["sse"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing success script"));
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+            .mount(&server)
+            .await;
+    }
+    let context: Context =
+        serde_json::from_value(context).unwrap_or_else(|e| panic!("context: {e}"));
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let mut options = ovo_ai::api::anthropic_messages::AnthropicOptions::default();
+    options.base.api_key = Some("synthetic-base".into());
+    options.base.headers = Some(serde_json::Map::from_iter([(
+        "X-Api-Key".into(),
+        Value::from(format!("{marker}+suffix")),
+    )]));
+    options.base.max_retries = Some(1);
+    let callbacks = super::provider_retry::capture_callbacks(&mut options.base);
+    let stream = api.stream_with(&model, normalize_context(&context), options);
+    let result = super::provider_retry::private_result(stream, &[marker], &callbacks).await;
+    let requests = server
+        .received_requests()
+        .await
+        .unwrap_or_else(|| panic!("request recording disabled"));
+    assert_eq!(
+        requests.len(),
+        if strict { 2 } else { 1 },
+        "Anthropic request count"
+    );
+    for request in &requests {
+        assert!(
+            request.headers["x-api-key"] == format!("{marker}+suffix"),
+            "unexpected effective x-api-key"
+        );
+    }
+    if strict {
+        let first: Value = requests[0]
+            .body_json()
+            .unwrap_or_else(|e| panic!("request JSON: {e}"));
+        let retry: Value = requests[1]
+            .body_json()
+            .unwrap_or_else(|e| panic!("request JSON: {e}"));
+        assert_eq!(
+            first["tools"][0]["strict"], true,
+            "first attempt must be strict"
+        );
+        assert!(
+            retry["tools"][0].get("strict").is_none(),
+            "retry must drop strict mode"
+        );
+    }
+    result
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key() {
+    let marker = format!("synthetic-override-{}", std::process::id());
+    let response = ResponseTemplate::new(429)
+        .insert_header("retry-after", "61")
+        .insert_header("x-echo", format!("{marker}+suffix"))
+        .set_body_json(serde_json::json!({ "message": format!("busy {marker}+suffix") }));
+    let result = anthropic_error(response, &marker, false).await;
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Server requested 61s retry delay (max: 60s). 429 busy <redacted>")
+    );
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_after_disconnect() {
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let vectors = vector("vectors/ai/anthropic-stream.json");
+    let result = super::provider_retry::interrupted_error(&api, &vectors, 1).await;
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Server requested 61s retry delay (max: 60s). 429 <redacted>")
+    );
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_complete_boundary() {
+    let key = format!("synthetic-boundary-{}", std::process::id());
+    let body = "s".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES);
+    let response = ResponseTemplate::new(400).set_body_raw(body.clone(), "text/plain");
+    let result = anthropic_error(response, &key, false).await;
+    assert_eq!(result.error_message.unwrap(), format!("400 {body}"));
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_at_cut() {
+    let marker = format!("synthetic-cut-{}", std::process::id());
+    for body in super::provider_retry::cut_echoes(&marker) {
+        let response = ResponseTemplate::new(400).set_body_string(body);
+        let result = anthropic_error(response, &marker, false).await;
+        assert_eq!(result.error_message.as_deref(), Some("400 <redacted>"));
+    }
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_strict_fallback() {
+    let marker = format!("synthetic-strict-{}", std::process::id());
+    let response = ResponseTemplate::new(400).set_body_json(serde_json::json!({
+        "error": {"type":"invalid_request_error","message":format!("The compiled grammar is too large {marker}+suffix")}
+    }));
+    let result = anthropic_error(response, &marker, true).await;
+    assert_eq!(result.stop_reason, ovo_ai::types::content::StopReason::Stop);
+    let diagnostics = result.diagnostics.unwrap();
+    assert_eq!(diagnostics[0].kind, "anthropic_strict_tools_fallback");
+    assert!(
+        diagnostics[0]
+            .error
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("The compiled grammar is too large")
+    );
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_stream() {
+    let marker = format!("synthetic-stream-{}", std::process::id());
+    let sse = format!(
+        "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{marker}+suffix\"}}}}\n\n"
+    );
+    let response = ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream");
+    let result = anthropic_error(response, &marker, false).await;
+    assert_eq!(
+        result.stop_reason,
+        ovo_ai::types::content::StopReason::Error
+    );
+    assert_eq!(result.raw_stop_reason.as_deref(), Some("<redacted>"));
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Unhandled stop reason: <redacted>")
+    );
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_sse_error() {
+    let marker = format!("synthetic-sse-{}", std::process::id());
+    let start = serde_json::json!({"type":"message_start","message":{"id":format!("id-{marker}+suffix"),"model":format!("model-{marker}+suffix")}});
+    let sse = format!(
+        "event: message_start\ndata: {start}\n\nevent: error\ndata: busy {marker}+suffix\n\n"
+    );
+    let response = ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream");
+    let result = anthropic_error(response, &marker, false).await;
+    assert_eq!(result.response_id.as_deref(), Some("id-<redacted>"));
+    assert_eq!(result.response_model.as_deref(), Some("model-<redacted>"));
+    assert_eq!(result.error_message.as_deref(), Some("busy <redacted>"));
 }
 
 /// parity: AI-API-ANTHROPIC
@@ -81,7 +236,7 @@ async fn anthropic_stream_replays_upstream_events() {
     assert!(!cases.is_empty(), "no cases");
     for case in &cases {
         let name = case["name"].as_str().unwrap_or("?");
-        let server = serve(case).await;
+        let server = super::provider_retry::serve(case, "/v1/messages", ("beta", "true")).await;
         let mut model: Model = serde_json::from_value(vectors["model"].clone())
             .unwrap_or_else(|e| panic!("model: {e}"));
         model.base_url = server.uri();
@@ -104,14 +259,9 @@ async fn anthropic_stream_replays_upstream_events() {
             value.api_key = Some(secrecy::SecretString::from(String::from(
                 case["apiKey"].as_str().unwrap_or("sk-ant-api03-test"),
             )));
-            value.max_retries = Some(0);
             value
         };
-        if case["abort"].as_str() == Some("before") {
-            let signal = tokio_util::sync::CancellationToken::new();
-            signal.cancel();
-            options.signal = Some(signal);
-        }
+        let calls = super::provider_retry::observe(case, &mut options);
         let provider_events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         {
             let captured = Arc::clone(&provider_events);
@@ -137,7 +287,11 @@ async fn anthropic_stream_replays_upstream_events() {
         let mut stream =
             api.stream_with(&model, normalize_context(&case_context), anthropic_options);
         let mut events = Vec::new();
-        while let Some(event) = stream.next().await {
+        while let Some(event) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+                .await
+                .unwrap_or_else(|_| panic!("{name}: provider stalled"))
+        {
             events.push(recorded(&event, stream.partial()));
         }
         let message = Message::Assistant(Box::new(stream.result().await));
@@ -171,6 +325,20 @@ async fn anthropic_stream_replays_upstream_events() {
             js_value_eq(&provider_events, &case["providerEvents"]),
             "{name}: providerEvents\n  got:  {provider_events}\n  want: {}",
             case["providerEvents"]
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            Value::from(requests.len()),
+            case["requestCount"],
+            "{name}: request count"
+        );
+        let expected = case["responseCalls"].as_array().unwrap();
+        assert_eq!(
+            *calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            *expected,
+            "{name}: response calls"
         );
         assert!(
             js_value_eq(&message, &case["message"]),
