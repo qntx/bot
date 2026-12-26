@@ -2468,29 +2468,38 @@ async fn federation_identity_file_read_is_bounded_and_regular() {
     {
         let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
         let identity = directory.path().join("identity.jwt");
-        std::fs::write(&identity, "a".repeat(64 * 1024 + 1))
-            .unwrap_or_else(|error| panic!("oversized identity: {error}"));
         let server = serve_anthropic_federation().await;
         let models = builtin_models(federation_options_for_process_file(&identity), &http())
             .unwrap_or_else(|e| panic!("models: {e}"));
         let model = anthropic_federation_model(&server.uri());
-        let message = models
-            .stream(&model, &anthropic_federation_context(), None)
-            .result()
-            .await;
-        let error = message.error_message.unwrap_or_default();
-        assert!(
-            error.contains("exceeds the 16 KiB assertion limit"),
-            "oversized input is rejected at the file edge: {error}"
-        );
-        assert!(
-            server
-                .received_requests()
-                .await
-                .unwrap_or_default()
-                .is_empty(),
-            "oversized input sends no requests"
-        );
+        for (bytes, expected) in [
+            (
+                vec![b'a'; 64 * 1024 + 1],
+                "exceeds the 16 KiB assertion limit",
+            ),
+            (
+                vec![b'a', 0xff, b'b'],
+                "Failed to read the identity token file",
+            ),
+            (
+                vec![b'a', 0xf0, 0x9f],
+                "Failed to read the identity token file",
+            ),
+        ] {
+            std::fs::write(&identity, bytes)
+                .unwrap_or_else(|error| panic!("invalid identity: {error}"));
+            let message = models
+                .stream(&model, &anthropic_federation_context(), None)
+                .result()
+                .await;
+            assert!(
+                message
+                    .error_message
+                    .is_some_and(|error| error.contains(expected)),
+                "expected {expected}"
+            );
+        }
+        assert_no_requests(&server, "invalid assertions never reach HTTP").await;
     }
 
     #[cfg(unix)]
@@ -3579,10 +3588,6 @@ fn builtin_models_registers_every_provider() {
     assert!(models.get_model("openai", "gpt-5").is_some());
 }
 
-/// Vertex ADC reaches the adapter through the host-injected ambient env
-/// and file capabilities: auth resolution probes `file_exists`, then the
-/// token path reads the same credential file through `file_read`. The
-/// malformed PEM stops the flow locally before any network exchange.
 #[test]
 fn vertex_adc_accepts_large_host_credentials() {
     let directory = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
@@ -3604,6 +3609,10 @@ fn vertex_adc_accepts_large_host_credentials() {
     ));
 }
 
+/// Vertex ADC reaches the adapter through the host-injected ambient env
+/// and file capabilities: auth resolution probes `file_exists`, then the
+/// token path reads the same credential file through `file_read`. The
+/// malformed PEM stops the flow locally before any network exchange.
 #[tokio::test]
 async fn vertex_adc_uses_injected_env_and_file_capabilities() {
     let path = "/virtual/application_default_credentials.json";
