@@ -43,7 +43,7 @@ pub struct TreeNavigation {
     pub editor_text: Option<String>,
     /// Whether navigation was cancelled before mutating the session.
     pub cancelled: bool,
-    /// Whether an abort stopped navigation before its first writer enqueue.
+    /// Whether an abort stopped navigation before its first mutating writer enqueue.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub aborted: bool,
     /// The appended branch-summary entry.

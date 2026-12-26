@@ -1156,6 +1156,7 @@ enum Destination {
     Root,
     Branch,
     Summary(History),
+    LocalSummary,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1186,14 +1187,15 @@ async fn navigation_history(
     };
     if !tail.is_empty() {
         use tokio::io::AsyncWriteExt;
-        tokio::fs::OpenOptions::new()
+        let mut file = tokio::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .await
-            .expect("open seed")
-            .write_all(tail.as_bytes())
+            .expect("open seed");
+        file.write_all(tail.as_bytes())
             .await
             .expect("append retained history");
+        file.flush().await.expect("finish seed before reopening");
         prefix.push_str(tail);
     }
     (
@@ -1253,6 +1255,7 @@ async fn labelled_navigation() {
         Destination::Root,
         Destination::Branch,
         Destination::Summary(History::Normal),
+        Destination::LocalSummary,
         Destination::Summary(History::Repeated),
         Destination::Summary(History::Idless),
     ] {
@@ -1327,7 +1330,7 @@ async fn navigation_order(destination: Destination, labelled: bool, cancel_first
     let store = ovo_session::SessionStore::new(temp.path().join("agent"), sources.clone());
     let history = match destination {
         Destination::Summary(history) => history,
-        Destination::Root | Destination::Branch => History::Normal,
+        Destination::Root | Destination::Branch | Destination::LocalSummary => History::Normal,
     };
     let (manager, prefix) = navigation_history(&store, temp.path(), history).await;
     let options = scripted_options(
@@ -1340,11 +1343,15 @@ async fn navigation_order(destination: Destination, labelled: bool, cancel_first
     let session = &AgentSession::new(options, manager).await.expect("runtime");
     let seed = support::entries_from(session, 0).await;
     let original = support::leaf_id(session).await;
-    let target = seed[usize::from(destination != Destination::Root)]["id"]
-        .as_str()
-        .expect("target");
+    let (index, summarize) = match destination {
+        Destination::Root => (0, false),
+        Destination::Branch => (1, false),
+        Destination::Summary(_) => (1, true),
+        // Leaving only a thinking selection bypasses provider cancellation.
+        Destination::LocalSummary => (seed.len() - 2, true),
+    };
+    let target = seed[index]["id"].as_str().expect("target");
     let mut options = NavigateTreeOptions::default();
-    let summarize = matches!(destination, Destination::Summary(_));
     options.summarize = summarize;
     options.label = labelled.then(|| "selected".to_owned());
     let run = session.navigate_tree(target, options).await;
@@ -1380,7 +1387,7 @@ async fn navigation_order(destination: Destination, labelled: bool, cancel_first
         "{destination:?} suffix"
     );
     let parent = if summary {
-        check_summary(&suffix[0], &seed, target, result);
+        check_summary(&suffix[0], &seed, target, result, destination);
         suffix[0]["id"].clone()
     } else {
         assert!(result.summary_entry.is_none(), "unexpected summary");
@@ -1421,7 +1428,13 @@ async fn navigation_order(destination: Destination, labelled: bool, cancel_first
     );
 }
 
-fn check_summary(entry: &Value, seed: &[Value], target: &str, result: ovo_harness::TreeNavigation) {
+fn check_summary(
+    entry: &Value,
+    seed: &[Value],
+    target: &str,
+    result: ovo_harness::TreeNavigation,
+    destination: Destination,
+) {
     let id = entry["id"].as_str().expect("summary id");
     assert!(
         !id.is_empty() && seed.iter().all(|entry| entry["id"] != id),
@@ -1429,14 +1442,15 @@ fn check_summary(entry: &Value, seed: &[Value], target: &str, result: ovo_harnes
     );
     assert_eq!(entry["type"], "branch_summary", "new summary");
     assert_eq!(entry["parentId"], target, "summary parent");
-    assert_eq!(
-        entry["summary"],
+    let text = if destination == Destination::LocalSummary {
+        "No content to summarize"
+    } else {
         concat!(
             include_str!("../../assets/prompts/branch-summary-preamble.txt"),
             "selected branch"
-        ),
-        "scripted text"
-    );
+        )
+    };
+    assert_eq!(entry["summary"], text, "summary text");
     assert_eq!(
         &Value::Object(result.summary_entry.expect("summary")),
         entry,
