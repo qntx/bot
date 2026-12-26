@@ -1,6 +1,7 @@
 //! LF-delimited RPC over a single session and pair of byte streams.
 
 use std::io::Write;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use futures::{Stream, StreamExt as _};
@@ -120,10 +121,12 @@ impl Dispatcher {
     }
 }
 
-/// Run a session until EOF, a signal or an I/O failure. The caller owns
-/// process exit and must allow blocked stdio to be abandoned on termination.
+/// Observe shutdown through startup, service and disposal.
+///
+/// Startup must yield while blocked and can break with an early status.
+/// The caller owns process exit and abandons blocked work on a second signal.
 pub async fn run_rpc_mode(
-    runtime: AgentSessionRuntime,
+    startup: impl Future<Output = ControlFlow<u8, AgentSessionRuntime>>,
     executor: Arc<LocalExecutor>,
     handle: tokio::runtime::Handle,
     mut input: impl AsyncRead + Unpin,
@@ -131,29 +134,49 @@ pub async fn run_rpc_mode(
     signals: impl Stream<Item = ShutdownSignal> + Unpin,
     report: impl Fn(&str),
 ) -> u8 {
-    let mut dispatcher = Dispatcher {
-        runtime,
-        writer: StdoutWriter::spawn(output, &handle),
-        handle,
-        pending: JoinSet::new(),
-    };
     let mut signals = signals.fuse().inspect(|_| executor.kill_all());
+    let stdout = StdoutWriter::spawn(output, &handle);
+    let mut startup = std::pin::pin!(async { (startup.await, stdout) });
+    let mut dispatcher = None;
+    let serve = async {
+        let (started, writer) = startup.as_mut().await;
+        let live = dispatcher.insert(Dispatcher {
+            runtime: started?,
+            writer,
+            handle,
+            pending: JoinSet::new(),
+        });
+        ControlFlow::Continue(live.serve(&mut input).await)
+    };
     let (initiator, tail) = tokio::select! {
         biased;
         Some(signal) = signals.next() => (Some(signal), Ok(None)),
-        result = dispatcher.serve(&mut input) => (None, result),
+        result = serve => match result {
+            ControlFlow::Break(code) => return code,
+            ControlFlow::Continue(tail) => (None, tail),
+        },
     };
     let cleanup = async {
-        let result = match tail {
-            Ok(tail) if initiator.is_none() => dispatcher.finish(tail).await,
-            Ok(_) => Ok(()),
-            Err(error) => Err(error),
+        let (writer, result) = if let Some(mut live) = dispatcher {
+            let result = match tail {
+                Ok(tail) if initiator.is_none() => live.finish(tail).await,
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            };
+            live.pending.shutdown().await;
+            live.runtime.dispose().await;
+            (live.writer, result)
+        } else {
+            // A signal won before handoff. Reclaim a late session without reading stdin.
+            let (started, writer) = startup.await;
+            if let ControlFlow::Continue(runtime) = started {
+                runtime.dispose().await;
+            }
+            (writer, Ok(()))
         };
-        dispatcher.pending.shutdown().await;
-        dispatcher.runtime.dispose().await;
         drop(input);
         if initiator != Some(ShutdownSignal::Term) {
-            dispatcher.writer.finish().await?;
+            writer.finish().await?;
         }
         result
     };

@@ -3,6 +3,7 @@
 
 use std::io::IsTerminal;
 use std::io::Write as _;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -312,8 +313,15 @@ fn rpc_input() -> std::io::Result<Input> {
         use std::os::fd::AsFd as _;
         // A blocked RPC write must not hold Rust's global stdout lock at exit.
         let output = std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
+        let signals = ovo_rpc::rpc::shutdown_signals()?;
+        #[cfg(feature = "test-faux")]
+        let signals = futures::StreamExt::inspect(signals, |signal| {
+            if std::env::var_os("OVO_TEST_RPC_SIGNALS").is_some() {
+                stderr_line(&format!("{signal:?}"));
+            }
+        });
         Ok(Input::Rpc {
-            signals: Box::pin(ovo_rpc::rpc::shutdown_signals()?),
+            signals: Box::pin(signals),
             output: Box::new(output),
         })
     }
@@ -388,49 +396,25 @@ async fn run_session(
     let host = host_options(args, cwd, agent, build_sources(frozen_ms), frozen_ms);
     let host_executor: Arc<dyn ovo_tools::Executor> =
         Arc::<ovo_tools::LocalExecutor>::clone(&executor);
-    // The callback owns warnings. Terminal errors are also the returned
-    // value, so print that value once after startup fails.
-    let started = ovo_host::start(host, host_executor, move |diagnostic| {
-        if diagnostic.kind == ovo_harness::diagnostics::DiagnosticKind::Warning {
-            report_diagnostic(&diagnostic);
-        }
-    })
-    .await;
-    let runtime = match started {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            print_host_error(&error);
-            return Ok(ExitCode::from(1));
-        }
-    };
-    let session = runtime.session();
-
-    // `--list-models` runs after runtime creation exactly like upstream
-    // (main.ts L955-L968) and exits 0 regardless of model availability.
-    if let Some(mode) = &args.list_models {
-        let search = match mode {
-            crate::args::ListModels::Bare => None,
-            crate::args::ListModels::Query(query) => Some(query.as_str()),
-        };
-        list_models(session.models(), search).await;
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    if session.model().is_none() {
-        let message =
-            ovo_harness::model::format_no_models_available_message(&ovo_host::package_dir());
-        stderr_line(&message);
-        return Ok(ExitCode::from(1));
-    }
-    if let Some(fallback) = session.model_fallback_message() {
-        stderr_line(&format!("Warning: {fallback}"));
-    }
-
+    let startup = start_session(host, host_executor, args.list_models.clone());
     let prompts = match input {
         Input::Prompts(prompts) => prompts,
         Input::Rpc { signals, output } => {
+            // Host startup includes synchronous configuration reads.
+            let task = tokio::task::spawn_blocking(move || {
+                tokio::runtime::Handle::current().block_on(startup)
+            });
+            let ready = async {
+                match task.await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        stderr_line(&format!("Error: RPC startup task failed: {error}"));
+                        ControlFlow::Break(1)
+                    }
+                }
+            };
             let code = ovo_rpc::rpc::run_rpc_mode(
-                runtime,
+                ready,
                 executor,
                 tokio::runtime::Handle::current(),
                 tokio::io::stdin(),
@@ -441,6 +425,10 @@ async fn run_session(
             .await;
             force_exit(code);
         }
+    };
+    let runtime = match startup.await {
+        ControlFlow::Continue(runtime) => runtime,
+        ControlFlow::Break(code) => return Ok(ExitCode::from(code)),
     };
     let force_exit: ovo_rpc::ForceExit = Arc::new(|code| force_exit(code));
     let outcome = ovo_rpc::run_print_mode(ovo_rpc::PrintModeInput::new(
@@ -458,6 +446,54 @@ async fn run_session(
     ))
     .await;
     Ok(ExitCode::from(outcome.exit_code))
+}
+
+async fn start_session(
+    host: ovo_host::HostOptions,
+    executor: Arc<dyn ovo_tools::Executor>,
+    list: Option<crate::args::ListModels>,
+) -> ControlFlow<u8, ovo_harness::AgentSessionRuntime> {
+    // The callback owns warnings. Terminal errors are also the returned
+    // value, so print that value once after startup fails.
+    let started = ovo_host::start(host, executor, move |diagnostic| {
+        if diagnostic.kind == ovo_harness::diagnostics::DiagnosticKind::Warning {
+            report_diagnostic(&diagnostic);
+        }
+    })
+    .await;
+    let runtime = match started {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            print_host_error(&error);
+            return ControlFlow::Break(1);
+        }
+    };
+    let session = runtime.session();
+
+    // `--list-models` runs after runtime creation exactly like upstream
+    // (main.ts L955-L968) and exits 0 regardless of model availability.
+    if let Some(mode) = &list {
+        let search = match mode {
+            crate::args::ListModels::Bare => None,
+            crate::args::ListModels::Query(query) => Some(query.as_str()),
+        };
+        list_models(session.models(), search).await;
+        runtime.dispose().await;
+        return ControlFlow::Break(0);
+    }
+
+    if session.model().is_none() {
+        let message =
+            ovo_harness::model::format_no_models_available_message(&ovo_host::package_dir());
+        stderr_line(&message);
+        runtime.dispose().await;
+        return ControlFlow::Break(1);
+    }
+    if let Some(fallback) = session.model_fallback_message() {
+        stderr_line(&format!("Warning: {fallback}"));
+    }
+
+    ControlFlow::Continue(runtime)
 }
 
 /// RPC stdin and pending writes can block runtime teardown indefinitely.

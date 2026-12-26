@@ -132,7 +132,7 @@ mod tests {
         }
         let (tx, mut rx) = mpsc::channel(1);
         let code = run_rpc_mode(
-            runtime,
+            std::future::ready(std::ops::ControlFlow::Continue(runtime)),
             executor,
             tokio::runtime::Handle::current(),
             br#"{"type":"get_tree"}"#.as_slice(),
@@ -159,7 +159,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(2);
         let lines = b"{\"type\":\"get_state\",\"id\":\"a\"}\n{\"type\":\"unknown\",\"id\":\"z\"}\n";
         let server = run_rpc_mode(
-            runtime,
+            std::future::ready(std::ops::ControlFlow::Continue(runtime)),
             executor,
             tokio::runtime::Handle::current(),
             lines.as_slice(),

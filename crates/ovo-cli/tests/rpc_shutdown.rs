@@ -8,6 +8,7 @@ mod tests {
         clippy::panic,
         reason = "unexpected subprocess events or server diagnostics fail the test"
     )]
+    use std::ops::ControlFlow;
     use std::process::Stdio;
     use std::sync::Arc;
     use std::time::Duration;
@@ -17,8 +18,8 @@ mod tests {
     use ovo_tools::{
         ExecCommand, ExecEvent, ExecPolicy, ExecRequest, Executor as _, LocalExecutor, Shell,
     };
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-    use tokio::process::Command;
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::process::{Child, Command};
     use tokio::sync::oneshot;
 
     use super::common;
@@ -28,16 +29,24 @@ mod tests {
     /// parity: RPC-SHUTDOWN
     #[tokio::test]
     async fn shutdown_matches_pi() {
+        use First::{Eof, Serving, Starting};
         use ShutdownSignal::{Hup, Term};
+        startup(None, Handoff::Failure, 1).await;
+        for (first, code) in [("-HUP", 129), ("-TERM", 143)] {
+            startup(Some(first), Handoff::Failure, code).await;
+            startup(Some(first), Handoff::Success, code).await;
+        }
         for (first, later, code, flushes) in [
-            (None, &[][..], 0, 1),
-            (None, &[Term], 0, 1),
-            (None, &[Hup], 0, 1),
-            (Some(Term), &[], 143, 0),
-            (Some(Hup), &[], 129, 1),
-            (Some(Hup), &[Term], 143, 0),
-            (Some(Term), &[Hup], 129, 0),
-            (None, &[Hup, Term], 143, 0),
+            (Eof, &[][..], 0, 1),
+            (Eof, &[Term], 0, 1),
+            (Eof, &[Hup], 0, 1),
+            (Eof, &[Hup, Term], 143, 0),
+            (Starting(Term), &[], 143, 0),
+            (Starting(Hup), &[], 129, 1),
+            (Serving(Term), &[], 143, 0),
+            (Serving(Hup), &[], 129, 1),
+            (Serving(Hup), &[Term], 143, 0),
+            (Serving(Term), &[Hup], 129, 0),
         ] {
             tokio::time::timeout(TIMEOUT, controlled_order(first, later, code, flushes))
                 .await
@@ -61,22 +70,126 @@ mod tests {
         BrokenPipe,
     }
 
-    async fn subprocess(trigger: Trigger, code: i32) {
-        let dir = tempfile::tempdir().expect("temp");
-        let script = dir.path().join("script.json");
-        std::fs::write(&script, r#"{"models":[{"id":"faux-1"}],"responses":[]}"#).expect("script");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_ovo"))
+    const SCRIPT: &str = r#"{"models":[{"id":"faux-1"}],"responses":[]}"#;
+
+    fn rpc_child(dir: &std::path::Path) -> Child {
+        Command::new(env!("CARGO_BIN_EXE_ovo"))
             .args(["--mode", "rpc", "--model", "faux/faux-1", "--no-session"])
             .env_clear()
-            .env("HOME", dir.path())
-            .env("OVO_TEST_FAUX_SCRIPT", script)
-            .current_dir(dir.path())
+            .env("HOME", dir)
+            .env("OVO_TEST_FAUX_SCRIPT", dir.join("script.json"))
+            .env("OVO_TEST_RPC_SIGNALS", "1")
+            .current_dir(dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true)
             .spawn()
-            .expect("ovo");
+            .expect("ovo")
+    }
+
+    async fn signal(pid: u32, name: &str) {
+        assert!(
+            Command::new("kill")
+                .arg(name)
+                .arg(pid.to_string())
+                .kill_on_drop(true)
+                .status()
+                .await
+                .expect("kill")
+                .success()
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_signals_during_startup() {
+        for (first, second, code) in [("-TERM", "-HUP", 129), ("-HUP", "-TERM", 143)] {
+            startup(Some(first), Handoff::Repeat(second), code).await;
+        }
+    }
+
+    enum Handoff {
+        Repeat(&'static str),
+        Success,
+        Failure,
+    }
+
+    async fn open_script(
+        path: &std::path::Path,
+        child: &mut Child,
+    ) -> tokio::net::unix::pipe::Sender {
+        // The FIFO accepts a writer only after the host opens its script.
+        let pipe = tokio::net::unix::pipe::OpenOptions::new();
+        loop {
+            let error = match pipe.open_sender(path) {
+                Ok(writer) => return writer,
+                Err(error) => error,
+            };
+            assert!(
+                child.try_wait().expect("status").is_none(),
+                "host exited before opening script: {error}"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn startup(first: Option<&str>, handoff: Handoff, code: i32) {
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("script.json");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .kill_on_drop(true)
+                .status()
+                .await
+                .expect("mkfifo")
+                .success()
+        );
+        let mut child = rpc_child(dir.path());
+        let pid = child.id().expect("running");
+        let mut input = child.stdin.take().expect("stdin");
+        let mut errors = BufReader::new(child.stderr.take().expect("stderr")).lines();
+        let mut stdout = child.stdout.take().expect("stdout");
+        let run = async {
+            let mut script = open_script(&path, &mut child).await;
+            input
+                .write_all(b"{\"type\":\"get_state\"}\n")
+                .await
+                .expect("write");
+            if let Some(first) = first {
+                signal(pid, first).await;
+                let line = errors
+                    .next_line()
+                    .await
+                    .expect("read")
+                    .expect("first signal");
+                assert_eq!(format!("-{}", line.to_uppercase()), first);
+            }
+            match handoff {
+                Handoff::Repeat(second) => signal(pid, second).await,
+                Handoff::Success => {
+                    script.write_all(SCRIPT.as_bytes()).await.expect("release");
+                    drop(script);
+                }
+                Handoff::Failure => drop(script),
+            }
+            let status = child.wait().await.expect("exit");
+            assert_eq!(stdout.read(&mut [0]).await.expect("stdout"), 0);
+            status
+        };
+        let status = tokio::time::timeout(TIMEOUT, run).await;
+        if status.is_err() {
+            child.kill().await.expect("reap stalled host");
+        }
+        assert_eq!(status.expect("startup shutdown hung").code(), Some(code));
+        check_group(pid.into()).await;
+    }
+
+    async fn subprocess(trigger: Trigger, code: i32) {
+        let dir = tempfile::tempdir().expect("temp");
+        std::fs::write(dir.path().join("script.json"), SCRIPT).expect("script");
+        let mut child = rpc_child(dir.path());
         let pid = child.id().expect("running");
         let mut input = child.stdin.take().expect("stdin");
         let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
@@ -98,27 +211,12 @@ mod tests {
                     .await
                     .expect("write to closed output");
             }
-            Trigger::Signal(name) => {
-                assert!(
-                    Command::new("kill")
-                        .arg(name)
-                        .arg(pid.to_string())
-                        .status()
-                        .await
-                        .expect("kill")
-                        .success()
-                );
-            }
+            Trigger::Signal(name) => signal(pid, name).await,
             Trigger::Eof => drop(input),
         }
         assert_eq!(child.wait().await.expect("exit").code(), Some(code));
 
-        assert_eq!(
-            tokio::task::spawn_blocking(move || common::live_group_members(i64::from(pid)))
-                .await
-                .expect("ps"),
-            Vec::<String>::new()
-        );
+        check_group(pid.into()).await;
     }
 
     struct Output {
@@ -174,6 +272,10 @@ mod tests {
         assert!(
             matches!(child.next().await, Some(ExecEvent::Exit(Ok(exit))) if exit.code == Some(137))
         );
+        check_group(group).await;
+    }
+
+    async fn check_group(group: i64) {
         assert_eq!(
             tokio::task::spawn_blocking(move || common::live_group_members(group))
                 .await
@@ -182,12 +284,13 @@ mod tests {
         );
     }
 
-    async fn controlled_order(
-        first: Option<ShutdownSignal>,
-        later: &[ShutdownSignal],
-        code: u8,
-        flushes: usize,
-    ) {
+    enum First {
+        Starting(ShutdownSignal),
+        Serving(ShutdownSignal),
+        Eof,
+    }
+
+    async fn controlled_order(first: First, later: &[ShutdownSignal], code: u8, flushes: usize) {
         let dir = tempfile::tempdir().expect("temp");
         let cwd = dir.path().to_path_buf();
         let mut options = ovo_host::HostOptions::new(
@@ -207,8 +310,9 @@ mod tests {
         let (mut send, signals) = futures::channel::mpsc::channel(2);
         let (done, output) = oneshot::channel();
         let (client, input) = tokio::io::duplex(32);
+        let (ready, startup) = oneshot::channel();
         let mut server = std::pin::pin!(run_rpc_mode(
-            runtime,
+            async { ControlFlow::Continue(startup.await.expect("ready")) },
             Arc::clone(&executor),
             tokio::runtime::Handle::current(),
             input,
@@ -219,12 +323,22 @@ mod tests {
             signals,
             |error| panic!("{error}")
         ));
-        if let Some(signal) = first {
+        let mut pending = || assert_eq!(server.as_mut().now_or_never(), None);
+        pending();
+        if let First::Starting(signal) = first {
+            let (child, group) = tracked_child(&executor, cwd.clone()).await;
+            send.try_send(signal).expect("startup signal");
+            pending();
+            check_child(child, group).await;
+        }
+        ready.send(runtime).expect("handoff");
+        pending();
+        if let First::Serving(signal) = first {
             send.try_send(signal).expect("first");
-            assert_eq!(server.as_mut().now_or_never(), None);
+            pending();
         }
         drop(client);
-        assert_eq!(server.as_mut().now_or_never(), None);
+        pending();
 
         // A child started while disposal is pending must be caught by the next
         // signal or the final sweep after the last await.
@@ -232,11 +346,11 @@ mod tests {
         for &signal in later {
             send.try_send(signal).expect("later");
         }
-        if later.len() + usize::from(first.is_some()) == 2 {
+        if later.len() + usize::from(!matches!(first, First::Eof)) == 2 {
             assert_eq!(server.as_mut().now_or_never(), Some(code));
             release.send(()).expect("release");
         } else {
-            assert_eq!(server.as_mut().now_or_never(), None);
+            pending();
             release.send(()).expect("release");
             assert_eq!(server.await, code);
             assert!(session.read_session(|_| ()).await.is_err());

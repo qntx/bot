@@ -6,14 +6,17 @@ Print, RPC and event-stream modes for ovo front ends.
 prompt ordering, text output, process signals, session disposal and — in JSON
 mode — the typed session-event records.
 
-`rpc::run_rpc_mode` takes ownership of a started runtime and handles
+`rpc::run_rpc_mode` observes signals while the host starts and handles
 concurrent read-only queries over injected byte streams. Requests can read
 session state, messages, usage, commands and branch history. Match replies by
 the optional string `id` because they can finish out of order. `jsonl::JsonlLines` retains
 partial records until LF or EOF. `jsonl::JsonlEncoder` writes a single LF
 after each JSON value. The caller supplies signals, diagnostics and a Tokio
-handle and owns process exit. EOF drains all accepted queries. TERM skips the
-final flush and HUP waits for it. A second signal forces immediate return.
+handle and owns process exit. Startup must yield during blocking work.
+A signal before readiness stops admission. A late session is disposed and a
+late startup failure leaves the signal status intact. EOF drains all accepted
+queries. TERM skips the final flush and HUP waits for it. A second signal
+forces immediate return with its own status, even during startup.
 
 JSON mode writes the session header before subscribing, forwards subscribed
 events while each prompt runs, and reduces `message_update` to the wire shape
