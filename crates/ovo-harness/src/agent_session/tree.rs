@@ -78,7 +78,9 @@ pub enum NavigateTreeError {
 }
 
 /// The event stream and outcome of one `navigate_tree` call.
+/// Dropping the run or its pending outcome requests cancellation before mutation.
 pub struct NavigationRun {
+    guard: Option<super::RunGuard>,
     receiver: SessionEvents,
     outcome: SharedFuture<oneshot::Receiver<Result<TreeNavigation, NavigateTreeError>>>,
 }
@@ -123,6 +125,7 @@ impl NavigationRun {
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         (
             Self {
+                guard: None,
                 receiver,
                 outcome: outcome_receiver.shared(),
             },
@@ -534,7 +537,7 @@ impl AgentSession {
         options: NavigateTreeOptions,
     ) -> NavigationRun {
         let activity = self.activity_lock.read().await;
-        let (run, events, outcome) = NavigationRun::channel();
+        let (mut run, events, outcome) = NavigationRun::channel();
         let (settled_sender, settled) = Settled::new();
         let token = CancellationToken::new();
         {
@@ -552,7 +555,7 @@ impl AgentSession {
             }
             state.branch_summary_token = Some(token.clone());
             state.navigation_sender = Some(events);
-            state.settled = Some(settled);
+            state.settled = Some(settled.clone());
         }
         drop(activity);
         let occupancy = NavigationOccupancy {
@@ -623,6 +626,10 @@ impl AgentSession {
             options,
             token,
         };
+        run.guard = Some(super::RunGuard {
+            shared: Arc::clone(&self.shared),
+            settled,
+        });
         self.spawner.spawn(Box::pin(async move {
             let result = execute_navigation(context).await;
             drop(occupancy);

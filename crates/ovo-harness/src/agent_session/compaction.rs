@@ -579,7 +579,9 @@ pub enum CompactError {
 }
 
 /// Event stream of one manual compaction. It closes after `compaction_end`.
+/// Dropping the run or its pending outcome requests cancellation.
 pub struct CompactionRun {
+    _guard: super::RunGuard,
     receiver: SessionEvents,
     outcome: SharedFuture<oneshot::Receiver<Result<CompactionResult, CompactError>>>,
 }
@@ -613,7 +615,9 @@ impl CompactionRun {
         self.outcome.await.unwrap_or(Err(CompactError::Cancelled))
     }
 
-    pub(super) fn channel() -> (
+    pub(super) fn channel(
+        guard: super::RunGuard,
+    ) -> (
         Self,
         Route,
         oneshot::Sender<Result<CompactionResult, CompactError>>,
@@ -622,6 +626,7 @@ impl CompactionRun {
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         (
             Self {
+                _guard: guard,
                 receiver,
                 outcome: outcome_receiver.shared(),
             },

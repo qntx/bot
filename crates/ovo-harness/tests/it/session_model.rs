@@ -247,8 +247,27 @@ fn session_orders() {
             navigation(summarize, false).await;
         }
         close_during_navigation_read().await;
-        overlap(false).await;
-        overlap(true).await;
+        for kind in [Command::Compact, Command::Navigate, Command::Prompt] {
+            for action in [Command::Drop, Command::CancelOutcome, Command::Abort] {
+                lifetime(kind, action).await;
+            }
+        }
+        for action in [
+            Command::Abort,
+            Command::Close,
+            Command::Compact,
+            Command::Drop,
+            Command::CancelOutcome,
+        ] {
+            for cut in [
+                PromptCut::Spawn,
+                PromptCut::FirstReply,
+                PromptCut::Tool,
+                PromptCut::SecondReply,
+            ] {
+                overlap(cut, action).await;
+            }
+        }
         full_commands(false).await;
         full_commands(true).await;
         pressure(false, false).await;
@@ -557,9 +576,11 @@ enum Command {
     Close,
     Compact,
     Navigate,
+    Drop,
+    CancelOutcome,
 }
 
-const COMMANDS: [Command; 7] = [
+const COMMANDS: [Command; 9] = [
     Command::Prompt,
     Command::Steer,
     Command::FollowUp,
@@ -567,6 +588,8 @@ const COMMANDS: [Command; 7] = [
     Command::Close,
     Command::Compact,
     Command::Navigate,
+    Command::Drop,
+    Command::CancelOutcome,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -706,11 +729,96 @@ async fn abort_releases_tool_start_without_execution() {
     .expect("abort timed out");
 }
 
+enum Run {
+    Prompt(PromptRun),
+    Compact(ovo_harness::CompactionRun),
+    Navigate(ovo_harness::NavigationRun),
+}
+
+impl Run {
+    fn discard(self, action: Command) {
+        if action == Command::CancelOutcome {
+            let pending = match self {
+                Self::Prompt(run) => run.outcome().now_or_never().is_none(),
+                Self::Compact(run) => run.outcome().now_or_never().is_none(),
+                Self::Navigate(run) => run.outcome().now_or_never().is_none(),
+            };
+            assert!(pending, "outcome already ready");
+        }
+    }
+}
+
+async fn lifetime(kind: Command, action: Command) {
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let entered = Arc::new(Notify::new());
+    scenario
+        .faux
+        .set_responses(vec![waiting_step(tools(1, 1), entered.clone())]);
+    let run = match kind {
+        Command::Prompt => Run::Prompt(support::prompt_run(session, "start".into(), vec![]).await),
+        Command::Compact => Run::Compact(session.compact(None).await),
+        Command::Navigate => {
+            let mut options = NavigateTreeOptions::default();
+            options.summarize = true;
+            Run::Navigate(session.navigate_tree(&target(session).await, options).await)
+        }
+        _ => panic!("run"),
+    };
+    bounded(session, entered.notified()).await;
+    let old = if action == Command::Abort {
+        let first = session.abort();
+        let second = session.abort();
+        tokio::pin!(first, second);
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(second.as_mut().now_or_never().is_none());
+        bounded(session, async { tokio::join!(first, second) }).await;
+        Some(run)
+    } else {
+        run.discard(action);
+        None
+    };
+    bounded(session, scenario.workers.join()).await;
+    assert!(!session.is_streaming() && !session.is_compacting());
+    assert_eq!(scenario.faux.pending_count(), 0, "unused script {kind:?}");
+    assert_eq!(scenario.gate.starts.load(Ordering::Relaxed), 0);
+    let release = CancellationToken::new();
+    let resume = release.clone();
+    let ready = entered.clone();
+    scenario
+        .faux
+        .set_responses(vec![FauxResponseStep::Factory(Box::new(
+            move |_, _, _, _| {
+                let resume = resume.clone();
+                let ready = ready.clone();
+                Box::pin(async move {
+                    ready.notify_one();
+                    resume.cancelled().await;
+                    Ok(faux_assistant_message_with(
+                        vec![faux_text("restarted")],
+                        &FauxMessageOptions::default(),
+                    ))
+                })
+            },
+        ))]);
+    let mut next = support::prompt_run(session, "restart".into(), vec![]).await;
+    bounded(session, entered.notified()).await;
+    drop(old);
+    release.cancel();
+    let events = bounded(session, next.by_ref().collect::<Vec<_>>()).await;
+    assert_settled(&events, false);
+    bounded(session, next.outcome()).await.expect("next prompt");
+    bounded(session, scenario.workers.join()).await;
+    assert_eq!(session.last_assistant_text().as_deref(), Some("restarted"));
+    session.close().await;
+}
+
 struct Model<'a> {
     session: &'a AgentSession,
     gate: &'a Gate,
     faux: &'a ovo_testkit::faux::FauxProvider,
     phase: Phase,
+    run: Option<Run>,
     steering: Vec<String>,
     follow_up: Vec<String>,
 }
@@ -727,6 +835,7 @@ impl<'a> Model<'a> {
             gate,
             faux,
             phase,
+            run: None,
             steering: vec![],
             follow_up: vec![],
         }
@@ -777,17 +886,36 @@ impl<'a> Model<'a> {
             entered.clone(),
         )]);
         if command == Command::Compact {
-            self.gate.release.cancel();
-            drop(bounded(session, session.compact(None)).await);
+            let run = self.interrupt(session.compact(None)).await;
+            self.run = Some(Run::Compact(run));
             self.phase = Phase::Compacting;
         } else {
             let target = target(session).await;
             let mut options = NavigateTreeOptions::default();
             options.summarize = true;
-            drop(bounded(session, session.navigate_tree(&target, options)).await);
+            self.run = Some(Run::Navigate(
+                bounded(session, session.navigate_tree(&target, options)).await,
+            ));
             self.phase = Phase::Navigating;
         }
         bounded(session, entered.notified()).await;
+    }
+
+    async fn interrupt<T>(&self, future: impl Future<Output = T>) -> T {
+        let starts = self.gate.starts.load(Ordering::Relaxed);
+        tokio::pin!(future);
+        let ready = future.as_mut().now_or_never();
+        self.gate.release.cancel();
+        let result = match ready {
+            Some(value) => value,
+            None => bounded(self.session, future).await,
+        };
+        assert_eq!(
+            self.gate.starts.load(Ordering::Relaxed),
+            starts,
+            "late executor start"
+        );
+        result
     }
 
     async fn command(&mut self, command: Command, index: usize) {
@@ -824,22 +952,29 @@ impl<'a> Model<'a> {
                 let input = self.remember(command, index);
                 bounded(session, direct(session, command, input, vec![])).await;
             }
-            Command::Abort | Command::Close => {
-                let starts = self.gate.starts.load(Ordering::Relaxed);
-                self.phase = Phase::Cancelling;
-                self.gate.release.cancel();
-                if command == Command::Abort {
-                    bounded(session, session.abort()).await;
-                    self.phase = Phase::Settled;
-                } else {
-                    bounded(session, session.close()).await;
-                    self.phase = Phase::Closed;
+            Command::Abort => {
+                self.interrupt(session.abort()).await;
+                self.phase = Phase::Settled;
+            }
+            Command::Close => {
+                self.interrupt(session.close()).await;
+                self.phase = Phase::Closed;
+            }
+            Command::Drop | Command::CancelOutcome => {
+                if let Some(run) = self.run.take() {
+                    if self.phase == Phase::Settled {
+                        drop(run);
+                    } else {
+                        self.interrupt(async {
+                            run.discard(command);
+                            while session.is_streaming() || session.is_compacting() {
+                                tokio::task::yield_now().await;
+                            }
+                        })
+                        .await;
+                        self.phase = Phase::Settled;
+                    }
                 }
-                assert_eq!(
-                    self.gate.starts.load(Ordering::Relaxed),
-                    starts,
-                    "late executor start after {command:?}"
-                );
             }
             Command::Compact | Command::Navigate => self.summary(command).await,
         }
@@ -911,10 +1046,18 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
     if let Some(release) = post_run {
         release.release();
     }
+    model.run = Some(Run::Prompt(run));
     let check_fifo = model.phase == Phase::Streaming
-        && !order
-            .iter()
-            .any(|cmd| matches!(cmd, Command::Compact | Command::Abort | Command::Close));
+        && !order.iter().any(|cmd| {
+            matches!(
+                cmd,
+                Command::Compact
+                    | Command::Abort
+                    | Command::Close
+                    | Command::Drop
+                    | Command::CancelOutcome
+            )
+        });
     for (index, &command) in order.iter().enumerate() {
         model.command(command, index).await;
         if model.phase == Phase::Closed {
@@ -927,21 +1070,23 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
     }
     drop(sub);
     let mut delivered = Vec::new();
-    while let Some(event) = bounded(&session, run.next()).await {
-        observed += 1;
-        if let SessionEvent::MessageStart {
-            message: ovo_agent::AgentMessage::User(user),
-        } = event
-        {
-            delivered.push(
-                serde_json::to_value(user).expect("user")["content"][0]["text"]
-                    .as_str()
-                    .expect("text")
-                    .to_owned(),
-            );
+    if let Some(Run::Prompt(mut run)) = model.run.take() {
+        while let Some(event) = bounded(&session, run.next()).await {
+            observed += 1;
+            if let SessionEvent::MessageStart {
+                message: ovo_agent::AgentMessage::User(user),
+            } = event
+            {
+                delivered.push(
+                    serde_json::to_value(user).expect("user")["content"][0]["text"]
+                        .as_str()
+                        .expect("text")
+                        .to_owned(),
+                );
+            }
         }
+        bounded(&session, run.outcome()).await.expect("outcome");
     }
-    bounded(&session, run.outcome()).await.expect("outcome");
     bounded(&session, workers.join()).await;
     let starts = gate.starts.load(Ordering::Relaxed);
     assert_eq!(
@@ -1358,7 +1503,15 @@ async fn startup(action: Command) {
     }
 }
 
-async fn overlap(hold_reply: bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptCut {
+    Spawn,
+    FirstReply,
+    Tool,
+    SecondReply,
+}
+
+async fn overlap(cut: PromptCut, action: Command) {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
     let gate = Arc::new(Gate::default());
@@ -1375,55 +1528,92 @@ async fn overlap(hold_reply: bool) {
     let reply = CancellationToken::new();
     let ready = entered.clone();
     let release = reply.clone();
-    faux.set_responses(vec![
+    let late = FauxResponseStep::Factory(Box::new(move |_, _, _, _| {
+        let release = release.clone();
+        let ready = ready.clone();
+        Box::pin(async move {
+            ready.notify_one();
+            release.cancelled().await;
+            Ok(tools(2, 1))
+        })
+    }));
+    let mut responses = vec![
         FauxResponseStep::Message(Box::new(tools(1, 1))),
-        FauxResponseStep::Factory(Box::new(move |_, _, _, _| {
-            let release = release.clone();
-            let ready = ready.clone();
-            Box::pin(async move {
-                ready.notify_one();
-                release.cancelled().await;
-                Ok(tools(2, 1))
-            })
-        })),
+        late,
         text_message("done"),
-    ]);
-    let run = support::prompt_run(&session, "cancel".to_owned(), vec![]).await;
-    bounded(&session, gate.entered.notified()).await;
-    if hold_reply {
+    ];
+    if cut == PromptCut::FirstReply {
+        responses.swap(0, 1);
+    }
+    faux.set_responses(responses);
+    let hold = (cut == PromptCut::Spawn).then(|| workers.hold_after(0));
+    let mut events = session.subscribe();
+    let run = support::prompt_run(&session, "cancel".into(), vec![]).await;
+    if matches!(cut, PromptCut::Tool | PromptCut::SecondReply) {
+        bounded(&session, gate.entered.notified()).await;
+    }
+    if matches!(cut, PromptCut::FirstReply | PromptCut::SecondReply) {
         gate.release.cancel();
         bounded(&session, entered.notified()).await;
     }
     let starts = gate.starts.load(Ordering::Relaxed);
-    let first = session.abort();
-    let second = session.abort();
-    tokio::pin!(first, second);
-    assert!(
-        first.as_mut().now_or_never().is_none(),
-        "first abort returned before cleanup"
+    let interrupt = async {
+        match action {
+            Command::Drop | Command::CancelOutcome => Run::Prompt(run).discard(action),
+            Command::Abort => {
+                let first = session.abort();
+                let second = session.abort();
+                tokio::pin!(first, second);
+                assert!(
+                    first.as_mut().now_or_never().is_none(),
+                    "first abort returned before cleanup"
+                );
+                assert!(
+                    second.as_mut().now_or_never().is_none(),
+                    "second abort returned before cleanup"
+                );
+                tokio::join!(first, second);
+                run.outcome().await.expect("cancelled outcome");
+            }
+            Command::Close => session.close().await,
+            Command::Compact => drop(session.compact(None).await),
+            _ => panic!("cancel action"),
+        }
+    };
+    tokio::pin!(interrupt);
+    let pending = interrupt.as_mut().now_or_never().is_none();
+    assert_eq!(
+        pending,
+        !matches!(action, Command::Drop | Command::CancelOutcome)
     );
-    assert!(
-        second.as_mut().now_or_never().is_none(),
-        "second abort returned before cleanup"
-    );
+    if let Some(hold) = hold {
+        hold.release();
+    }
     gate.release.cancel();
     reply.cancel();
-    bounded(&session, async { tokio::join!(first, second) }).await;
-    bounded(&session, run.outcome())
-        .await
-        .expect("cancelled outcome");
+    if pending {
+        bounded(&session, interrupt).await;
+    }
     bounded(&session, workers.join()).await;
     assert_eq!(
         gate.starts.load(Ordering::Relaxed),
         starts,
-        "late executor start after [Abort, Abort], held reply = {hold_reply}"
+        "late executor start after {action:?} at {cut:?}"
     );
     assert_eq!(
         gate.exits.load(Ordering::Relaxed),
         starts,
         "worker still active"
     );
-    session.close().await;
+    events.close();
+    let settlements = events
+        .filter(|e| futures::future::ready(matches!(e, SessionEvent::AgentSettled { .. })))
+        .collect::<Vec<_>>()
+        .await;
+    assert_settled(&settlements, true);
+    if action != Command::Close {
+        session.close().await;
+    }
 }
 
 #[derive(Default)]

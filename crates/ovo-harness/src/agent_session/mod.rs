@@ -2197,8 +2197,11 @@ impl AgentSession {
     /// returned stream carries the compaction lifecycle events.
     #[must_use]
     pub async fn compact(&self, custom_instructions: Option<String>) -> CompactionRun {
-        let (run, sender, outcome) = CompactionRun::channel();
         let (settled_sender, settled) = Settled::new();
+        let (run, sender, outcome) = CompactionRun::channel(RunGuard {
+            shared: Arc::clone(&self.shared),
+            settled: settled.clone(),
+        });
         let token = CancellationToken::new();
         loop {
             let activity = self.activity_lock.read().await;
