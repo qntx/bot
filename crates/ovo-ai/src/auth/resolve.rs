@@ -1,8 +1,15 @@
 //! API key and stored OAuth resolution.
 
+#[cfg(all(unix, feature = "host"))]
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(all(unix, feature = "host"))]
+use std::sync::{Mutex, MutexGuard};
+
+#[cfg(all(unix, feature = "host"))]
+use rustix::process::Pid;
 
 use crate::auth::env::{Env, env_get};
 use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth, OAuthCredential};
@@ -24,6 +31,8 @@ pub struct ProcessCommandRunner {
     pub args_prefix: Vec<String>,
     /// Timeout in ms (upstream `timeout: 10000`).
     pub timeout_ms: u64,
+    #[cfg(unix)]
+    groups: Arc<Mutex<Option<HashSet<Pid>>>>,
 }
 
 #[cfg(feature = "host")]
@@ -37,6 +46,8 @@ impl Default for ProcessCommandRunner {
                 vec![String::from("-c")]
             },
             timeout_ms: 10_000,
+            #[cfg(unix)]
+            groups: Arc::new(Mutex::new(Some(HashSet::new()))),
         }
     }
 }
@@ -56,31 +67,21 @@ impl crate::auth::config_value::CommandRunner for ProcessCommandRunner {
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
                 .kill_on_drop(true);
-            // Run the shell in its own process group so a timeout
-            // kills grandchildren (unix only).
             #[cfg(unix)]
-            cmd.process_group(0);
-            let Ok(child) = cmd.spawn() else {
-                return None;
-            };
-            // `process_group(0)` made the child its own group
-            // leader — the pid doubles as the pgid for the kill.
-            #[cfg(unix)]
-            let pgid = child
-                .id()
-                .and_then(|id| rustix::process::RawPid::try_from(id).ok())
-                .and_then(rustix::process::Pid::from_raw);
+            let (child, mut group) = self.spawn(&mut cmd)?;
+            #[cfg(not(unix))]
+            let child = cmd.spawn().ok()?;
             let output = tokio::time::timeout(
                 std::time::Duration::from_millis(timeout_ms),
                 child.wait_with_output(),
             )
             .await;
-            let Ok(Ok(output)) = output else {
-                // Timeout — SIGKILL the group so grandchildren die too.
-                #[cfg(unix)]
-                kill_group(pgid);
-                return None;
-            };
+            let output = output.ok()?.ok()?;
+            #[cfg(unix)]
+            {
+                group.completed = true;
+                drop(group);
+            }
             if !output.status.success() {
                 return None;
             }
@@ -90,13 +91,71 @@ impl crate::auth::config_value::CommandRunner for ProcessCommandRunner {
     }
 }
 
-/// `kill_process_group(SIGKILL)` on the shell's own process group —
-/// timeout cleanup for grandchildren (unix only).
 #[cfg(all(unix, feature = "host"))]
-fn kill_group(pgid: Option<rustix::process::Pid>) {
-    if let Some(pgid) = pgid {
-        rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL).ok();
+impl ProcessCommandRunner {
+    fn groups(&self) -> MutexGuard<'_, Option<HashSet<Pid>>> {
+        self.groups
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    fn spawn(
+        &self,
+        cmd: &mut tokio::process::Command,
+    ) -> Option<(tokio::process::Child, CommandGroup<'_>)> {
+        // Shutdown must see either no launch or the registered process group.
+        let mut state = self.groups();
+        let groups = state.as_mut()?;
+        let child = cmd.process_group(0).spawn().ok()?;
+        let id = Pid::from_raw(child.id()?.try_into().ok()?)?;
+        groups.insert(id);
+        drop(state);
+        Some((
+            child,
+            CommandGroup {
+                runner: self,
+                id,
+                completed: false,
+            },
+        ))
+    }
+
+    /// Close command admission and kill all owned groups without waiting for exit.
+    /// This is idempotent and applies to all clones of this runner.
+    pub fn shutdown(&self) {
+        let mut state = self.groups();
+        if let Some(groups) = state.take() {
+            for id in groups {
+                kill_group(id);
+            }
+        }
+        drop(state);
+    }
+}
+
+#[cfg(all(unix, feature = "host"))]
+struct CommandGroup<'a> {
+    runner: &'a ProcessCommandRunner,
+    id: Pid,
+    completed: bool,
+}
+
+#[cfg(all(unix, feature = "host"))]
+impl Drop for CommandGroup<'_> {
+    fn drop(&mut self) {
+        if let Some(groups) = self.runner.groups().as_mut() {
+            groups.remove(&self.id);
+            if !self.completed {
+                kill_group(self.id);
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, feature = "host"))]
+fn kill_group(id: Pid) {
+    // The group may have already exited while its output was being collected.
+    rustix::process::kill_process_group(id, rustix::process::Signal::KILL).ok();
 }
 
 /// `getApiKeyEnvVars` for the M1 provider scope — the full table
@@ -365,5 +424,45 @@ impl std::fmt::Debug for OAuthAuth {
         f.debug_struct("OAuthAuth")
             .field("name", &self.name)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+#[cfg(all(unix, feature = "host"))]
+mod tests {
+    use std::time::Duration;
+
+    use super::ProcessCommandRunner;
+    use crate::auth::config_value::CommandRunner as _;
+
+    #[tokio::test]
+    async fn shutdown_owns_command_groups() {
+        let dir = tempfile::tempdir().expect("temp");
+        let marker = dir.path().join("late");
+        let owner = ProcessCommandRunner::default();
+        let clone = owner.clone();
+        let mut late = owner.clone();
+        late.shell = "touch".into();
+        late.args_prefix.clear();
+        let launch = late.run(marker.to_str().expect("path"));
+
+        let mut running = clone.run("exec sleep 60");
+        assert!(futures::poll!(&mut running).is_pending());
+        owner.shutdown();
+        owner.shutdown();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), running)
+                .await
+                .expect("shutdown must stop an already spawned group"),
+            None
+        );
+        assert_eq!(launch.await, None);
+        assert!(!marker.exists());
+        assert_eq!(clone.run("printf late").await, None);
+        let independent = ProcessCommandRunner::default();
+        assert_eq!(
+            independent.run("printf independent").await.as_deref(),
+            Some("independent")
+        );
     }
 }

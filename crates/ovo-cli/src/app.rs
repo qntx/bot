@@ -211,14 +211,13 @@ fn rank_compare(left: Option<f64>, right: Option<f64>) -> std::cmp::Ordering {
 /// `listModels` (cli/list-models.ts): the available models as a padded
 /// table on stdout, the no-models guidance when empty, or
 /// `No models matching "<s>"` for a fruitless search.
-async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>) {
+async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>) -> String {
     let available = models.get_available(None).await.unwrap_or_default();
     if available.is_empty() {
         let message =
             ovo_harness::model::format_no_models_available_message(&ovo_host::package_dir());
-        stdout_write(&format!("{message}\n"));
         stderr_line(&format!("Warning: {message}"));
-        return;
+        return format!("{message}\n");
     }
     let mut filtered: Vec<&Model> = available.iter().collect();
     if let Some(search) = search {
@@ -230,14 +229,9 @@ async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>)
             }
             fuzzy_matches(&text, search)
         });
-    }
-    if filtered.is_empty() {
-        // `available` is non-empty here, so an empty filtered list means a
-        // search was given.
-        if let Some(search) = search {
-            stdout_write(&format!("No models matching \"{search}\"\n"));
+        if filtered.is_empty() {
+            return format!("No models matching \"{search}\"\n");
         }
-        return;
     }
     filtered.sort_by(|a, b| {
         ovo_tools::locale_compare(a.provider.as_str(), b.provider.as_str())
@@ -296,7 +290,24 @@ async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>)
         out.push_str(&line(row, &widths));
         out.push('\n');
     }
-    stdout_write(&out);
+    out
+}
+
+enum StartupExit {
+    Failure,
+    Listing(String),
+}
+
+impl StartupExit {
+    fn finish(self) -> u8 {
+        match self {
+            Self::Failure => 1,
+            Self::Listing(text) => {
+                stdout_write(&text);
+                0
+            }
+        }
+    }
 }
 
 enum Input {
@@ -314,12 +325,6 @@ fn rpc_input() -> std::io::Result<Input> {
         // A blocked RPC write must not hold Rust's global stdout lock at exit.
         let output = std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
         let signals = ovo_rpc::rpc::shutdown_signals()?;
-        #[cfg(feature = "test-faux")]
-        let signals = futures::StreamExt::inspect(signals, |signal| {
-            if std::env::var_os("OVO_TEST_RPC_SIGNALS").is_some() {
-                stderr_line(&format!("{signal:?}"));
-            }
-        });
         Ok(Input::Rpc {
             signals: Box::pin(signals),
             output: Box::new(output),
@@ -396,24 +401,38 @@ async fn run_session(
     let host = host_options(args, cwd, agent, build_sources(frozen_ms), frozen_ms);
     let host_executor: Arc<dyn ovo_tools::Executor> =
         Arc::<ovo_tools::LocalExecutor>::clone(&executor);
+    #[cfg(unix)]
+    let commands = Arc::clone(&host.command_runner);
     let startup = start_session(host, host_executor, args.list_models.clone());
     let prompts = match input {
         Input::Prompts(prompts) => prompts,
         Input::Rpc { signals, output } => {
+            #[cfg(unix)]
+            let signals = futures::StreamExt::inspect(signals, |_| commands.shutdown());
+            #[cfg(all(unix, feature = "test-faux"))]
+            let signals = futures::StreamExt::inspect(signals, |signal| {
+                if std::env::var_os("OVO_TEST_RPC_SIGNALS").is_some() {
+                    stderr_line(&format!("{signal:?}"));
+                }
+            });
             // Host startup includes synchronous configuration reads.
             let task = tokio::task::spawn_blocking(move || {
                 tokio::runtime::Handle::current().block_on(startup)
             });
             let ready = async {
+                #[cfg(feature = "test-faux")]
+                if std::env::var_os("OVO_TEST_RPC_HOLD_HANDOFF").is_some() {
+                    std::future::pending::<()>().await;
+                }
                 match task.await {
                     Ok(result) => result,
                     Err(error) => {
                         stderr_line(&format!("Error: RPC startup task failed: {error}"));
-                        ControlFlow::Break(1)
+                        ControlFlow::Break(StartupExit::Failure)
                     }
                 }
             };
-            let code = ovo_rpc::rpc::run_rpc_mode(
+            let outcome = ovo_rpc::rpc::run_rpc_mode(
                 ready,
                 executor,
                 tokio::runtime::Handle::current(),
@@ -423,12 +442,15 @@ async fn run_session(
                 stderr_line,
             )
             .await;
-            force_exit(code);
+            force_exit(match outcome {
+                ControlFlow::Break(exit) => exit.finish(),
+                ControlFlow::Continue(status) => status,
+            });
         }
     };
     let runtime = match startup.await {
         ControlFlow::Continue(runtime) => runtime,
-        ControlFlow::Break(code) => return Ok(ExitCode::from(code)),
+        ControlFlow::Break(exit) => return Ok(ExitCode::from(exit.finish())),
     };
     let force_exit: ovo_rpc::ForceExit = Arc::new(|code| force_exit(code));
     let outcome = ovo_rpc::run_print_mode(ovo_rpc::PrintModeInput::new(
@@ -452,7 +474,7 @@ async fn start_session(
     host: ovo_host::HostOptions,
     executor: Arc<dyn ovo_tools::Executor>,
     list: Option<crate::args::ListModels>,
-) -> ControlFlow<u8, ovo_harness::AgentSessionRuntime> {
+) -> ControlFlow<StartupExit, ovo_harness::AgentSessionRuntime> {
     // The callback owns warnings. Terminal errors are also the returned
     // value, so print that value once after startup fails.
     let started = ovo_host::start(host, executor, move |diagnostic| {
@@ -465,7 +487,7 @@ async fn start_session(
         Ok(runtime) => runtime,
         Err(error) => {
             print_host_error(&error);
-            return ControlFlow::Break(1);
+            return ControlFlow::Break(StartupExit::Failure);
         }
     };
     let session = runtime.session();
@@ -477,9 +499,9 @@ async fn start_session(
             crate::args::ListModels::Bare => None,
             crate::args::ListModels::Query(query) => Some(query.as_str()),
         };
-        list_models(session.models(), search).await;
+        let listing = list_models(session.models(), search).await;
         runtime.dispose().await;
-        return ControlFlow::Break(0);
+        return ControlFlow::Break(StartupExit::Listing(listing));
     }
 
     if session.model().is_none() {
@@ -487,7 +509,7 @@ async fn start_session(
             ovo_harness::model::format_no_models_available_message(&ovo_host::package_dir());
         stderr_line(&message);
         runtime.dispose().await;
-        return ControlFlow::Break(1);
+        return ControlFlow::Break(StartupExit::Failure);
     }
     if let Some(fallback) = session.model_fallback_message() {
         stderr_line(&format!("Warning: {fallback}"));

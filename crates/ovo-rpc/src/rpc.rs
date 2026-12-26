@@ -123,17 +123,18 @@ impl Dispatcher {
 
 /// Observe shutdown through startup, service and disposal.
 ///
-/// Startup must yield while blocked and can break with an early status.
+/// Startup must yield while blocked. Only a startup that wins the handoff
+/// can return an early result to the caller for publication.
 /// The caller owns process exit and abandons blocked work on a second signal.
-pub async fn run_rpc_mode(
-    startup: impl Future<Output = ControlFlow<u8, AgentSessionRuntime>>,
+pub async fn run_rpc_mode<E>(
+    startup: impl Future<Output = ControlFlow<E, AgentSessionRuntime>>,
     executor: Arc<LocalExecutor>,
     handle: tokio::runtime::Handle,
     mut input: impl AsyncRead + Unpin,
     output: Box<dyn Write + Send>,
     signals: impl Stream<Item = ShutdownSignal> + Unpin,
     report: impl Fn(&str),
-) -> u8 {
+) -> ControlFlow<E, u8> {
     let mut signals = signals.fuse().inspect(|_| executor.kill_all());
     let stdout = StdoutWriter::spawn(output, &handle);
     let mut startup = std::pin::pin!(async { (startup.await, stdout) });
@@ -151,10 +152,7 @@ pub async fn run_rpc_mode(
     let (initiator, tail) = tokio::select! {
         biased;
         Some(signal) = signals.next() => (Some(signal), Ok(None)),
-        result = serve => match result {
-            ControlFlow::Break(code) => return code,
-            ControlFlow::Continue(tail) => (None, tail),
-        },
+        result = serve => (None, result?),
     };
     let cleanup = async {
         let (writer, result) = if let Some(mut live) = dispatcher {
@@ -188,7 +186,7 @@ pub async fn run_rpc_mode(
     };
     let code = tokio::select! {
         biased;
-        Some(signal) = repeated => return signal.code(),
+        Some(signal) = repeated => return ControlFlow::Continue(signal.code()),
         result = cleanup => match result {
             Ok(()) => initiator.map_or(0, ShutdownSignal::code),
             Err(error) => {
@@ -198,5 +196,5 @@ pub async fn run_rpc_mode(
         }
     };
     executor.kill_all();
-    code
+    ControlFlow::Continue(code)
 }

@@ -72,8 +72,9 @@ mod tests {
 
     const SCRIPT: &str = r#"{"models":[{"id":"faux-1"}],"responses":[]}"#;
 
-    fn rpc_child(dir: &std::path::Path) -> Child {
-        Command::new(env!("CARGO_BIN_EXE_ovo"))
+    fn rpc_command(dir: &std::path::Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ovo"));
+        command
             .args(["--mode", "rpc", "--model", "faux/faux-1", "--no-session"])
             .env_clear()
             .env("HOME", dir)
@@ -84,9 +85,8 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .expect("ovo")
+            .kill_on_drop(true);
+        command
     }
 
     async fn signal(pid: u32, name: &str) {
@@ -106,11 +106,21 @@ mod tests {
     async fn repeated_signals_during_startup() {
         for (first, second, code) in [("-TERM", "-HUP", 129), ("-HUP", "-TERM", 143)] {
             startup(Some(first), Handoff::Repeat(second), code).await;
+            startup(Some(first), Handoff::Helper(second), code).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn list_models_respects_startup_shutdown() {
+        for (first, code) in [(None, 0), (Some("-TERM"), 143), (Some("-HUP"), 129)] {
+            startup(first, Handoff::List, code).await;
         }
     }
 
     enum Handoff {
         Repeat(&'static str),
+        Helper(&'static str),
+        List,
         Success,
         Failure,
     }
@@ -134,19 +144,43 @@ mod tests {
         }
     }
 
-    async fn startup(first: Option<&str>, handoff: Handoff, code: i32) {
-        let dir = tempfile::tempdir().expect("temp");
-        let path = dir.path().join("script.json");
+    async fn make_fifo(path: &std::path::Path) {
         assert!(
             Command::new("mkfifo")
-                .arg(&path)
+                .arg(path)
                 .kill_on_drop(true)
                 .status()
                 .await
                 .expect("mkfifo")
                 .success()
         );
-        let mut child = rpc_child(dir.path());
+    }
+
+    async fn startup(first: Option<&str>, handoff: Handoff, code: i32) {
+        let dir = tempfile::tempdir().expect("temp");
+        let mut command = rpc_command(dir.path());
+        if matches!(handoff, Handoff::List) {
+            command.arg("--list-models");
+        }
+        let path = if matches!(handoff, Handoff::Helper(_)) {
+            std::fs::write(dir.path().join("script.json"), SCRIPT).expect("script");
+            let agent = dir.path().join("agent");
+            std::fs::create_dir(&agent).expect("agent");
+            command.env("OVO_CODING_AGENT_DIR", &agent);
+            std::fs::write(
+                agent.join("auth.json"),
+                r#"{"faux":{"type":"api_key","key":"!echo $$ > helper.pid; (read line < gate) & wait"}}"#,
+            )
+            .expect("auth");
+            // Killing the helper frees discovery. Keep the result from winning
+            // the handoff between the two signals.
+            command.env("OVO_TEST_RPC_HOLD_HANDOFF", "1");
+            dir.path().join("gate")
+        } else {
+            dir.path().join("script.json")
+        };
+        make_fifo(&path).await;
+        let mut child = command.spawn().expect("ovo");
         let pid = child.id().expect("running");
         let mut input = child.stdin.take().expect("stdin");
         let mut errors = BufReader::new(child.stderr.take().expect("stderr")).lines();
@@ -168,14 +202,35 @@ mod tests {
             }
             match handoff {
                 Handoff::Repeat(second) => signal(pid, second).await,
-                Handoff::Success => {
+                Handoff::Helper(second) => {
+                    let group = std::fs::read_to_string(dir.path().join("helper.pid"))
+                        .expect("helper")
+                        .trim()
+                        .parse()
+                        .expect("pid");
+                    check_group(group).await;
+                    signal(pid, second).await;
+                }
+                Handoff::Success | Handoff::List => {
                     script.write_all(SCRIPT.as_bytes()).await.expect("release");
                     drop(script);
                 }
                 Handoff::Failure => drop(script),
             }
             let status = child.wait().await.expect("exit");
-            assert_eq!(stdout.read(&mut [0]).await.expect("stdout"), 0);
+            if matches!(handoff, Handoff::List) && first.is_none() {
+                let mut text = String::new();
+                stdout.read_to_string(&mut text).await.expect("listing");
+                assert_eq!(
+                    text,
+                    concat!(
+                        "provider  model   context  max-out  thinking  images\n",
+                        "faux      faux-1  128K     16.4K    no        yes   \n"
+                    )
+                );
+            } else {
+                assert_eq!(stdout.read(&mut [0]).await.expect("stdout"), 0);
+            }
             status
         };
         let status = tokio::time::timeout(TIMEOUT, run).await;
@@ -189,7 +244,7 @@ mod tests {
     async fn subprocess(trigger: Trigger, code: i32) {
         let dir = tempfile::tempdir().expect("temp");
         std::fs::write(dir.path().join("script.json"), SCRIPT).expect("script");
-        let mut child = rpc_child(dir.path());
+        let mut child = rpc_command(dir.path()).spawn().expect("ovo");
         let pid = child.id().expect("running");
         let mut input = child.stdin.take().expect("stdin");
         let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
@@ -312,7 +367,7 @@ mod tests {
         let (client, input) = tokio::io::duplex(32);
         let (ready, startup) = oneshot::channel();
         let mut server = std::pin::pin!(run_rpc_mode(
-            async { ControlFlow::Continue(startup.await.expect("ready")) },
+            async { ControlFlow::<(), _>::Continue(startup.await.expect("ready")) },
             Arc::clone(&executor),
             tokio::runtime::Handle::current(),
             input,
@@ -347,12 +402,15 @@ mod tests {
             send.try_send(signal).expect("later");
         }
         if later.len() + usize::from(!matches!(first, First::Eof)) == 2 {
-            assert_eq!(server.as_mut().now_or_never(), Some(code));
+            assert_eq!(
+                server.as_mut().now_or_never(),
+                Some(ControlFlow::Continue(code))
+            );
             release.send(()).expect("release");
         } else {
             pending();
             release.send(()).expect("release");
-            assert_eq!(server.await, code);
+            assert_eq!(server.await, ControlFlow::Continue(code));
             assert!(session.read_session(|_| ()).await.is_err());
         }
         read.await.expect("join");

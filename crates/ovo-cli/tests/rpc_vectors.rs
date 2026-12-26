@@ -11,6 +11,7 @@ mod tests {
         clippy::indexing_slicing,
         reason = "wire assertions require these JSON fields"
     )]
+    use std::ops::ControlFlow;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -132,7 +133,7 @@ mod tests {
         }
         let (tx, mut rx) = mpsc::channel(1);
         let code = run_rpc_mode(
-            std::future::ready(std::ops::ControlFlow::Continue(runtime)),
+            std::future::ready(ControlFlow::<(), _>::Continue(runtime)),
             executor,
             tokio::runtime::Handle::current(),
             br#"{"type":"get_tree"}"#.as_slice(),
@@ -141,7 +142,7 @@ mod tests {
             |_| {},
         )
         .await;
-        assert_eq!(code, 0);
+        assert_eq!(code, ControlFlow::Continue(0));
         let record = String::from_utf8(rx.recv().await.expect("tree")).expect("UTF-8");
         serde_json::from_str::<serde::de::IgnoredAny>(&record).expect("JSON tree");
         assert_eq!(record.matches(r#""name":"node""#).count(), 2048);
@@ -159,7 +160,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(2);
         let lines = b"{\"type\":\"get_state\",\"id\":\"a\"}\n{\"type\":\"unknown\",\"id\":\"z\"}\n";
         let server = run_rpc_mode(
-            std::future::ready(std::ops::ControlFlow::Continue(runtime)),
+            std::future::ready(ControlFlow::<(), _>::Continue(runtime)),
             executor,
             tokio::runtime::Handle::current(),
             lines.as_slice(),
@@ -184,6 +185,6 @@ mod tests {
             assert_eq!(state["data"]["pendingMessageCount"], 2);
             assert!(state["data"].get("model").is_none());
         };
-        assert_eq!(tokio::join!(server, client).0, 0);
+        assert_eq!(tokio::join!(server, client).0, ControlFlow::Continue(0));
     }
 }

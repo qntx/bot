@@ -13,8 +13,10 @@ the optional string `id` because they can finish out of order. `jsonl::JsonlLine
 partial records until LF or EOF. `jsonl::JsonlEncoder` writes a single LF
 after each JSON value. The caller supplies signals, diagnostics and a Tokio
 handle and owns process exit. Startup must yield during blocking work.
-A signal before readiness stops admission. A late session is disposed and a
-late startup failure leaves the signal status intact. EOF drains all accepted
+A signal before readiness stops admission, including new credential helpers,
+and kills active helper groups. Only a normal handoff publishes a requested
+model listing. A late session is disposed and a late startup failure leaves
+the signal status intact. EOF drains all accepted
 queries. TERM skips the final flush and HUP waits for it. A second signal
 forces immediate return with its own status, even during startup.
 
