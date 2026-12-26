@@ -114,7 +114,7 @@ fn file_hex(path: &Path) -> Value {
 
 fn write_op(store: &CatalogStore, provider: &str, entry: &Value) -> Value {
     let entry = entry_from_vector(entry);
-    if store.write(provider, &entry).is_ok() {
+    if store.write(provider, &entry, || false).is_ok() {
         json!({"ok": true})
     } else {
         json!({"error": true})
@@ -134,7 +134,7 @@ fn parallel_writes(path: &Path, writes: &[Value]) -> Value {
                 let entry = entry_from_vector(&write["entry"]);
                 scope.spawn(move || {
                     let store = CatalogStore::new(path);
-                    store.write(&provider, &entry).is_ok()
+                    store.write(&provider, &entry, || false).is_ok()
                 })
             })
             .collect::<Vec<_>>();
@@ -164,7 +164,7 @@ fn replay_case(case: &Value, root: &Path) -> Value {
             "read" => {
                 let provider = provider.expect("provider");
                 store(&mut stores, &path, instance)
-                    .read(provider)
+                    .read(provider, || false)
                     .map_or_else(
                         |_| json!({"error": true}),
                         |entry| json!({"entry": project_entry(entry)}),
@@ -176,7 +176,10 @@ fn replay_case(case: &Value, root: &Path) -> Value {
             }
             "delete" => {
                 let provider = provider.expect("provider");
-                if store(&mut stores, &path, instance).delete(provider).is_ok() {
+                if store(&mut stores, &path, instance)
+                    .delete(provider, || false)
+                    .is_ok()
+                {
                     json!({"ok": true})
                 } else {
                     json!({"error": true})
@@ -912,7 +915,7 @@ async fn poisoned_catalog_cannot_override_the_current_account() {
         serde_json::from_value(document[REFRESH_PROVIDER].clone()).expect("rejected entry");
     assert!(
         CatalogStore::new(&path)
-            .write(REFRESH_PROVIDER, &rejected_entry)
+            .write(REFRESH_PROVIDER, &rejected_entry, || false)
             .is_err()
     );
     assert!(
