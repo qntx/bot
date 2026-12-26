@@ -140,7 +140,7 @@ type ScriptedResponse = {
   status?: number;
   body?: string;
   sse?: string;
-  headers?: Record<string, string>;
+  headers?: Record<string, string | string[]>;
 };
 
 type Case = ScriptedResponse & {
@@ -156,10 +156,10 @@ type Case = ScriptedResponse & {
   abort?: "before" | "on-response";
 };
 
-const limited = (headers: Record<string, string>, message = "busy") => ({
+const limited = (headers: Record<string, string | string[]>) => ({
   status: 429,
   headers,
-  body: JSON.stringify({ type: "error", error: { type: "rate_limit_error", message } }),
+  body: JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "busy" } }),
 });
 
 const CASES: Case[] = [
@@ -317,7 +317,7 @@ const CASES: Case[] = [
   },
   ...[61, 120].map((seconds) => ({
     name: `http-429-retry-delay-over-cap-${seconds}`,
-    responses: [limited({ "retry-after": String(seconds) })],
+    responses: [limited({ "retry-after": String(seconds), "x-detail": ["first", "second"] })],
     maxRetries: 1,
   })),
   { name: "http-429-no-retries", ...limited({ "retry-after": "61" }) },
@@ -447,10 +447,13 @@ const CASES: Case[] = [
 
 function respond(script: ScriptedResponse): Response {
   if (script.status !== undefined) {
-    return new Response(script.body ?? "", {
-      status: script.status,
-      headers: { "content-type": "application/json", ...script.headers },
-    });
+    const headers = new Headers({ "content-type": "application/json" });
+    for (const [name, values] of Object.entries(script.headers ?? {})) {
+      for (const value of Array.isArray(values) ? values : [values]) {
+        headers.append(name, value);
+      }
+    }
+    return new Response(script.body ?? "", { status: script.status, headers });
   }
   return new Response(script.sse ?? "", {
     status: 200,

@@ -1,12 +1,18 @@
 //! Local HTTP attempts and response callbacks for the pi retry replays.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use futures::StreamExt;
 use ovo_ai::options::StreamOptions;
+use ovo_ai::provider::ChatApi;
 use ovo_ai::stream::AssistantStream;
+use ovo_ai::transcript::normalize_context;
+use ovo_ai::types::context::Context;
 use ovo_ai::types::message::{AssistantMessage, Message};
+use ovo_ai::types::model::Model;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -38,7 +44,12 @@ pub(super) async fn serve(case: &Value, route: &str, query: (&str, &str)) -> Moc
         };
         if let Some(headers) = script["headers"].as_object() {
             for (name, value) in headers {
-                template = template.insert_header(name.as_str(), script_text(value));
+                let values = value
+                    .as_array()
+                    .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+                for item in values {
+                    template = template.append_header(name.as_str(), script_text(item));
+                }
             }
         }
         let mock = Mock::given(method("POST"))
@@ -78,6 +89,7 @@ pub(super) fn observe(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<Ve
             .push(json!({"status": response.status, "headers": headers}));
         if cancel {
             signal.cancel();
+            return Box::pin(std::future::pending());
         }
         Box::pin(async {})
     }));
@@ -105,9 +117,9 @@ pub(super) fn capture_callbacks(options: &mut StreamOptions) -> Arc<Mutex<Vec<Va
     values
 }
 
-/// Slide the HTTP body limit across every byte of both credential suffixes.
+/// Slide the HTTP body limit across every byte of each encoded credential suffix.
 pub(super) fn cut_echoes(marker: &str) -> impl Iterator<Item = String> {
-    ["+suffix", "%2Bsuffix"]
+    ["+suffix", "%2Bsuffix", r"\u002Bsuffix"]
         .into_iter()
         .flat_map(move |suffix| {
             (0..suffix.len()).map(move |cut| {
@@ -148,4 +160,68 @@ pub(super) async fn private_result(
     check(&format!("{calls:?}"));
     check(&ovo_ai::json::to_string(&*calls).unwrap_or_else(|e| panic!("serialization: {e}")));
     result
+}
+
+pub(super) async fn interrupted_error(
+    api: &dyn ChatApi,
+    vectors: &Value,
+    attempts: usize,
+) -> AssistantMessage {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("listen: {e}"));
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("address: {e}"));
+    let marker = format!("synthetic-interrupted-{}", addr.port());
+    let serve = async {
+        for _ in 0..attempts {
+            let (mut socket, _) = listener
+                .accept()
+                .await
+                .unwrap_or_else(|e| panic!("accept: {e}"));
+            let mut buf = vec![0; 8192];
+            let count = socket
+                .read(&mut buf)
+                .await
+                .unwrap_or_else(|e| panic!("request: {e}"));
+            assert!(count > 0, "missing provider request");
+            let reply = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 61\r\nContent-Type: text/plain\r\nContent-Length: 4096\r\nConnection: close\r\n\r\nbusy {marker}"
+            );
+            socket
+                .write_all(reply.as_bytes())
+                .await
+                .unwrap_or_else(|e| panic!("response: {e}"));
+            socket
+                .shutdown()
+                .await
+                .unwrap_or_else(|e| panic!("shutdown: {e}"));
+        }
+    };
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = format!("http://{addr}");
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut options = StreamOptions::default();
+    options.api_key = Some(format!("{marker}+suffix").into());
+    options.max_retries = Some(1);
+    let callbacks = capture_callbacks(&mut options);
+    let stream = api.stream(&model, normalize_context(&context), options);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let markers = [marker.as_str()];
+        let ((), result) = tokio::join!(serve, private_result(stream, &markers, &callbacks));
+        assert_eq!(
+            callbacks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len(),
+            attempts,
+            "failed response count"
+        );
+        result
+    })
+    .await
+    .unwrap_or_else(|_| panic!("interrupted HTTP response stalled"))
 }

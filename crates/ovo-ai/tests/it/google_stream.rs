@@ -180,7 +180,11 @@ async fn google_stream_replays_upstream_events() {
         google_options.base = options;
         let mut stream = api.stream_with(&model, normalize_context(&case_context), google_options);
         let mut events = Vec::new();
-        while let Some(event) = stream.next().await {
+        while let Some(event) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+                .await
+                .unwrap_or_else(|_| panic!("{name}: provider stalled"))
+        {
             events.push(recorded(&event, stream.partial()));
         }
         let message = Message::Assistant(Box::new(stream.result().await));
@@ -388,6 +392,25 @@ async fn google_retry_error_redacts_effective_key() {
 }
 
 #[tokio::test]
+async fn google_retry_error_redacts_effective_key_after_disconnect() {
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let vectors = vector("vectors/ai/google-stream.json");
+    let result = super::provider_retry::interrupted_error(&api, &vectors, 2).await;
+    let error = result.error_message.unwrap();
+    assert!(error.contains("<redacted>") && !error.contains("retry delay"));
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_complete_boundary() {
+    let key = format!("synthetic-boundary-{}", std::process::id());
+    let body = "s".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES);
+    let response = ResponseTemplate::new(400).set_body_raw(body.clone(), "text/plain");
+    let bearer = format!("synthetic-bearer-{}", std::process::id());
+    let result = google_error(response, &key, &bearer, 1).await;
+    assert!(result.error_message.unwrap().contains(&body));
+}
+
+#[tokio::test]
 async fn google_retry_error_redacts_effective_key_at_cut() {
     let key = format!("synthetic-cut-{}", std::process::id());
     let bearer = format!("synthetic-bearer-{}", std::process::id());
@@ -404,11 +427,12 @@ async fn google_retry_error_redacts_effective_key_at_cut() {
 async fn google_retry_error_redacts_effective_key_in_stream() {
     let key = format!("synthetic-stream-{}", std::process::id());
     let bearer = format!("synthetic-bearer-{}", std::process::id());
-    let chunk = serde_json::json!({"candidates":[{"finishReason": format!("{key}+suffix")}]});
+    let chunk = serde_json::json!({"responseId":format!("id-{bearer}+suffix"),"candidates":[{"finishReason": format!("{key}+suffix")}]});
     let response = ResponseTemplate::new(200)
         .insert_header("x-echo", format!("{bearer}+suffix"))
         .set_body_raw(format!("data: {chunk}\r\n\r\n"), "text/event-stream");
     let result = google_error(response, &key, &bearer, 1).await;
+    assert_eq!(result.response_id.as_deref(), Some("id-<redacted>"));
     assert_eq!(result.raw_stop_reason.as_deref(), Some("<redacted>"));
     assert_eq!(
         result.error_message.as_deref(),

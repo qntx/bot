@@ -186,7 +186,7 @@ async fn run(
             // `retryProviderRequest` replaces any failure of an aborted request.
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
             Err(SendError::Provider(error)) => {
-                let message = sdk_error_message(&error, redact.body(&error));
+                let message = sdk_error_message(&error, error.diagnostic_body());
                 let downgrade = !disable_preferred_strict_tools
                     && request.has_preferred_strict_tools
                     && is_strict_tool_limit_rejection(&error);
@@ -441,11 +441,15 @@ impl<'a> EventState<'a> {
             self.input_transformations = Some(items.clone());
         }
         if let Some(id) = message.get("id").and_then(Value::as_str) {
-            send(sender, Metadata::ResponseId(id.to_owned())).await?;
+            send(sender, Metadata::ResponseId(self.redact.text(id))).await?;
         }
         let response_model = message.get("model").and_then(Value::as_str);
         if let Some(response_model) = response_model.filter(|m| *m != self.model.id) {
-            send(sender, Metadata::ResponseModel(response_model.to_owned())).await?;
+            send(
+                sender,
+                Metadata::ResponseModel(self.redact.text(response_model)),
+            )
+            .await?;
             if let Some(cost) = fallback_cost(self.model, response_model) {
                 response_model.clone_into(&mut self.usage_model.id);
                 self.usage_model.cost = cost;

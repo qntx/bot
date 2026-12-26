@@ -52,23 +52,6 @@ impl ResponseRedactor {
         crate::auth::redact::redact_with_forms(text.to_owned(), &self.0)
     }
 
-    pub(super) fn body<'a>(&self, error: &'a crate::http::client::HttpError) -> Option<&'a str> {
-        let body = error.body.as_deref()?;
-        // A transport cut can leave only a prefix of a credential.
-        if body.len() >= crate::http::client::MAX_ERROR_BODY_BYTES
-            && self.0.iter().any(|form| {
-                (1..form.len()).any(|end| {
-                    form.as_bytes()
-                        .get(..end)
-                        .is_some_and(|prefix| body.as_bytes().ends_with(prefix))
-                })
-            })
-        {
-            return Some("<redacted>");
-        }
-        Some(body)
-    }
-
     fn object(&self, map: &Map<String, Value>) -> Map<String, Value> {
         map.iter()
             .map(|(key, value)| (self.text(key), self.value(value)))

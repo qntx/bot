@@ -144,6 +144,26 @@ async fn anthropic_retry_error_redacts_effective_key() {
 }
 
 #[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_after_disconnect() {
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let vectors = vector("vectors/ai/anthropic-stream.json");
+    let result = super::provider_retry::interrupted_error(&api, &vectors, 1).await;
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Server requested 61s retry delay (max: 60s). 429 <redacted>")
+    );
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_complete_boundary() {
+    let key = format!("synthetic-boundary-{}", std::process::id());
+    let body = "s".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES);
+    let response = ResponseTemplate::new(400).set_body_raw(body.clone(), "text/plain");
+    let result = anthropic_error(response, &key, false).await;
+    assert_eq!(result.error_message.unwrap(), format!("400 {body}"));
+}
+
+#[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key_at_cut() {
     let marker = format!("synthetic-cut-{}", std::process::id());
     for body in super::provider_retry::cut_echoes(&marker) {
@@ -195,9 +215,14 @@ async fn anthropic_retry_error_redacts_effective_key_in_stream() {
 #[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key_in_sse_error() {
     let marker = format!("synthetic-sse-{}", std::process::id());
-    let sse = format!("event: error\ndata: busy {marker}+suffix\n\n");
+    let start = serde_json::json!({"type":"message_start","message":{"id":format!("id-{marker}+suffix"),"model":format!("model-{marker}+suffix")}});
+    let sse = format!(
+        "event: message_start\ndata: {start}\n\nevent: error\ndata: busy {marker}+suffix\n\n"
+    );
     let response = ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream");
     let result = anthropic_error(response, &marker, false).await;
+    assert_eq!(result.response_id.as_deref(), Some("id-<redacted>"));
+    assert_eq!(result.response_model.as_deref(), Some("model-<redacted>"));
     assert_eq!(result.error_message.as_deref(), Some("busy <redacted>"));
 }
 
@@ -262,7 +287,11 @@ async fn anthropic_stream_replays_upstream_events() {
         let mut stream =
             api.stream_with(&model, normalize_context(&case_context), anthropic_options);
         let mut events = Vec::new();
-        while let Some(event) = stream.next().await {
+        while let Some(event) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+                .await
+                .unwrap_or_else(|_| panic!("{name}: provider stalled"))
+        {
             events.push(recorded(&event, stream.partial()));
         }
         let message = Message::Assistant(Box::new(stream.result().await));

@@ -2513,7 +2513,11 @@
         {
           "status": 429,
           "headers": {
-            "retry-after": "61"
+            "retry-after": "61",
+            "x-detail": [
+              "first",
+              "second"
+            ]
           },
           "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}"
         }
@@ -2531,7 +2535,8 @@
           "status": 429,
           "headers": {
             "content-type": "application/json",
-            "retry-after": "61"
+            "retry-after": "61",
+            "x-detail": "first, second"
           }
         }
       ],
@@ -2566,7 +2571,11 @@
         {
           "status": 429,
           "headers": {
-            "retry-after": "120"
+            "retry-after": "120",
+            "x-detail": [
+              "first",
+              "second"
+            ]
           },
           "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}"
         }
@@ -2584,7 +2593,8 @@
           "status": 429,
           "headers": {
             "content-type": "application/json",
-            "retry-after": "120"
+            "retry-after": "120",
+            "x-detail": "first, second"
           }
         }
       ],

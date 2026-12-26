@@ -2052,7 +2052,7 @@ pub(crate) mod stream {
                 return Err(String::from("Request aborted"));
             }
             Err(crate::http::client::SendError::Provider(error)) => {
-                return Err(sdk_error_message(&error, redact));
+                return Err(sdk_error_message(&error));
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         };
@@ -2063,19 +2063,7 @@ pub(crate) mod stream {
         // (`sdkHttpResponse` in `generateContentStreamInternal`): a plain
         // object of the lowercase names in server order, multiples
         // combined comma-space like fetch's `Headers`.
-        let mut header_map = serde_json::Map::new();
-        for (name, value) in response.headers() {
-            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            match header_map.get_mut(name.as_str()) {
-                Some(Value::String(existing)) => {
-                    existing.push_str(", ");
-                    existing.push_str(&text);
-                }
-                _ => {
-                    header_map.insert(name.as_str().to_owned(), Value::from(text));
-                }
-            }
-        }
+        let header_map = crate::http::client::response_headers(response.headers());
         let mut sdk_http_response = serde_json::Map::new();
         sdk_http_response.insert("headers".into(), Value::Object(header_map));
         let sdk_http_response = Value::Object(sdk_http_response);
@@ -2267,15 +2255,13 @@ pub(crate) mod stream {
     /// surfaces the message unchanged. A JSON parse failure inside
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
-    fn sdk_error_message(
-        error: &crate::http::client::HttpError,
-        redact: &ResponseRedactor,
-    ) -> String {
-        let body = redact.body(error).unwrap_or_default();
-        let json_content = error
-            .content_type
-            .as_deref()
-            .is_some_and(|content_type| content_type.contains("application/json"));
+    fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
+        let body = error.diagnostic_body().unwrap_or_default();
+        let json_content = !error.body_incomplete
+            && error
+                .content_type
+                .as_deref()
+                .is_some_and(|content_type| content_type.contains("application/json"));
         if json_content {
             return match crate::json::from_str::<Value>(body) {
                 Ok(parsed) => crate::json::to_string(&parsed).unwrap_or_default(),
@@ -2359,7 +2345,7 @@ pub(crate) mod stream {
             {
                 self.response_id_seen = true;
                 sender
-                    .metadata(Metadata::ResponseId(id.to_owned()))
+                    .metadata(Metadata::ResponseId(self.redact.text(id)))
                     .await
                     .map_err(|_| closed())?;
             }
