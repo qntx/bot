@@ -35,6 +35,79 @@ pub(super) fn request_policy(options: &StreamOptions) -> RequestPolicy {
     }
 }
 
+/// Effective outbound credentials for one request. Callbacks receive sanitized
+/// copies so the original headers and stop reasons still drive classification.
+#[derive(Clone)]
+pub(super) struct ResponseRedactor(Arc<[String]>);
+
+impl ResponseRedactor {
+    pub(super) fn new(headers: &Map<String, Value>, key_headers: &[&str]) -> Self {
+        let secrets = crate::auth::redact::key_and_bearer_header_secrets(headers, key_headers);
+        Self(crate::auth::redact::canonical_secret_values(secrets).into())
+    }
+
+    pub(super) fn text(&self, text: &str) -> String {
+        crate::auth::redact::redact_with_canonical_secrets(text.to_owned(), &self.0)
+    }
+
+    pub(super) fn body<'a>(&self, error: &'a crate::http::client::HttpError) -> Option<&'a str> {
+        let body = error.body.as_deref()?;
+        // A transport cut can leave only a prefix of a credential.
+        if body.len() >= crate::http::client::MAX_ERROR_BODY_BYTES
+            && self.0.iter().any(|secret| {
+                secret.char_indices().skip(1).any(|(end, _)| {
+                    secret
+                        .get(..end)
+                        .is_some_and(|prefix| body.ends_with(prefix))
+                })
+            })
+        {
+            return Some("<redacted>");
+        }
+        Some(body)
+    }
+
+    fn object(&self, map: &Map<String, Value>) -> Map<String, Value> {
+        map.iter()
+            .map(|(key, value)| (self.text(key), self.value(value)))
+            .collect()
+    }
+
+    pub(super) fn value(&self, value: &Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.text(text)),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| self.value(item)).collect())
+            }
+            Value::Object(map) => Value::Object(self.object(map)),
+            other => other.clone(),
+        }
+    }
+
+    pub(super) fn hooks(&self, options: &StreamOptions) -> StreamOptions {
+        let mut guarded = options.clone();
+        if let Some(hook) = guarded.on_response.take() {
+            let redact = self.clone();
+            guarded.on_response = Some(Arc::new(move |response, model| {
+                hook(
+                    &ResponseMetadata {
+                        status: response.status,
+                        headers: redact.object(&response.headers),
+                    },
+                    model,
+                )
+            }));
+        }
+        if let Some(hook) = guarded.on_provider_stream_event.take() {
+            let redact = self.clone();
+            guarded.on_provider_stream_event = Some(Arc::new(move |event, model| {
+                hook(&redact.value(event), model)
+            }));
+        }
+        guarded
+    }
+}
+
 /// String-valued request headers as name/value pairs.
 pub(super) fn header_pairs(headers: &Map<String, Value>) -> Vec<(&str, &str)> {
     headers

@@ -1,8 +1,8 @@
 // Parity vectors for the anthropic-messages response side (AI-API-ANTHROPIC):
 // scripted SSE bodies and error responses run through the published adapter's
 // `stream`; each case records the events (without `partial`, except the
-// push-time `partial` of `toolcall_start`) and the final message. Run with
-// `node scripts/parity/generate-anthropic-stream.ts`.
+// push-time `partial` of `toolcall_start`), onResponse calls, request count
+// and the final message. Run with `node scripts/parity/generate-anthropic-stream.ts`.
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -136,7 +136,14 @@ const toolUse = (index: number, id: string, name: string, parts: string[]) => [
   blockStop(index),
 ];
 
-type Case = {
+type ScriptedResponse = {
+  status?: number;
+  body?: string;
+  sse?: string;
+  headers?: Record<string, string>;
+};
+
+type Case = ScriptedResponse & {
   name: string;
   provider?: string;
   apiKey?: string;
@@ -144,11 +151,16 @@ type Case = {
   /** Provider-wide `AnthropicMessagesSettings`; the request option wins. */
   settings?: { claudeCodeToolNames?: boolean };
   context?: unknown;
-  sse?: string;
-  status?: number;
-  body?: string;
-  abort?: "before";
+  responses?: ScriptedResponse[];
+  maxRetries?: number;
+  abort?: "before" | "on-response";
 };
+
+const limited = (headers: Record<string, string>, message = "busy") => ({
+  status: 429,
+  headers,
+  body: JSON.stringify({ type: "error", error: { type: "rate_limit_error", message } }),
+});
 
 const CASES: Case[] = [
   {
@@ -303,6 +315,26 @@ const CASES: Case[] = [
       error: { type: "invalid_request_error", message: "max_tokens: too large" },
     }),
   },
+  ...[61, 120].map((seconds) => ({
+    name: `http-429-retry-delay-over-cap-${seconds}`,
+    responses: [limited({ "retry-after": String(seconds) })],
+    maxRetries: 1,
+  })),
+  { name: "http-429-no-retries", ...limited({ "retry-after": "61" }) },
+  {
+    name: "http-429-cancel-on-response",
+    ...limited({}),
+    maxRetries: 1,
+    abort: "on-response",
+  },
+  {
+    name: "http-429-retry-then-success",
+    responses: [
+      limited({}),
+      { sse: [start(), ...text(0, ["recovered"]), messageDelta("end_turn"), stop].join("") },
+    ],
+    maxRetries: 1,
+  },
   { name: "truncated", sse: [start(), ...text(0, ["half"])].join("") },
   {
     name: "pings-interleaved",
@@ -413,14 +445,14 @@ const CASES: Case[] = [
   },
 ];
 
-function respond(testCase: Case): Response {
-  if (testCase.status !== undefined) {
-    return new Response(testCase.body ?? "", {
-      status: testCase.status,
-      headers: { "content-type": "application/json" },
+function respond(script: ScriptedResponse): Response {
+  if (script.status !== undefined) {
+    return new Response(script.body ?? "", {
+      status: script.status,
+      headers: { "content-type": "application/json", ...script.headers },
     });
   }
-  return new Response(testCase.sse ?? "", {
+  return new Response(script.sse ?? "", {
     status: 200,
     headers: { "content-type": "text/event-stream" },
   });
@@ -469,14 +501,24 @@ function snapshotToolcallStart(stream: StreamResult): void {
 
 const results: Array<Record<string, unknown>> = [];
 for (const testCase of CASES) {
+  const scripts = testCase.responses ?? [testCase];
+  let requestCount = 0;
   // oxlint-disable-next-line require-await -- fetch must return a promise; the response is ready
-  const fetch: typeof globalThis.fetch = async () => respond(testCase);
+  const fetch: typeof globalThis.fetch = async () => {
+    const script = scripts[requestCount];
+    requestCount += 1;
+    if (!script) {
+      throw new Error(`Unexpected fetch for ${testCase.name}`);
+    }
+    return respond(script);
+  };
   const model = testCase.provider === undefined ? MODEL : { ...MODEL, provider: testCase.provider };
   const controller = new AbortController();
   if (testCase.abort === "before") {
     controller.abort();
   }
   const providerEvents: Array<Record<string, unknown>> = [];
+  const responseCalls: Array<Record<string, unknown>> = [];
   const streamFn = testCase.settings ? withSettings(testCase.settings).stream : streamAnthropic;
   const stream = streamFn(
     model,
@@ -486,12 +528,18 @@ for (const testCase of CASES) {
     ),
     {
       apiKey: testCase.apiKey ?? "sk-ant-api03-test",
-      maxRetries: 0,
+      maxRetries: testCase.maxRetries ?? 0,
       fetch,
       signal: controller.signal,
       ...(testCase.claudeCodeToolNames === undefined
         ? {}
         : { claudeCodeToolNames: testCase.claudeCodeToolNames }),
+      onResponse: (response: Record<string, unknown>) => {
+        responseCalls.push(response);
+        if (testCase.abort === "on-response") {
+          controller.abort();
+        }
+      },
       onProviderStreamEvent: (data: Record<string, unknown>) => {
         providerEvents.push(data);
       },
@@ -513,7 +561,7 @@ for (const testCase of CASES) {
       delete diagnostic["timestamp"];
     }
   }
-  results.push({ ...testCase, events, providerEvents, message });
+  results.push({ ...testCase, events, providerEvents, responseCalls, requestCount, message });
 }
 
 const document = {
