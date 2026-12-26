@@ -1,0 +1,147 @@
+import { randomUUID } from "node:crypto";
+// Replay the pinned Bedrock SDK's standard retries over an isolated HTTP/1.1 endpoint.
+import { once } from "node:events";
+import { writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+
+import { normalizeContext } from "@earendil-works/pi-ai";
+import type { Model } from "@earendil-works/pi-ai";
+import { stream } from "@earendil-works/pi-ai/api/bedrock-converse-stream";
+
+for (const name of Object.keys(process.env)) {
+  if (name.startsWith("AWS_") || name.toLowerCase().includes("proxy")) {
+    Reflect.deleteProperty(process.env, name);
+  }
+}
+process.env["AWS_CONFIG_FILE"] = process.platform === "win32" ? "NUL" : "/dev/null";
+process.env["AWS_SHARED_CREDENTIALS_FILE"] = process.env["AWS_CONFIG_FILE"];
+
+type Scenario = { status: number; code: string; attempts?: number; retryAfter?: string };
+const scenarios: Scenario[] = [
+  { status: 429, code: "Unknown" },
+  { status: 400, code: "ThrottlingException", attempts: 2 },
+  { status: 503, code: "ServiceUnavailableException" },
+  { status: 500, code: "InternalServerException", attempts: 1 },
+  { status: 400, code: "RequestTimeout", attempts: 4 },
+  { status: 400, code: "ModelNotReadyException" },
+  { status: 502, code: "Unknown", retryAfter: "0.75" },
+  { status: 504, code: "Unknown", retryAfter: "60" },
+  { status: 501, code: "Unknown" },
+  { status: 403, code: "AccessDeniedException" },
+  { status: 400, code: "ValidationException" },
+];
+
+async function replay(test: Scenario) {
+  const delays: number[] = [];
+  const responses: number[] = [];
+  const requests: Array<{ path: string; signed: boolean; temporary: boolean; custom: boolean }> =
+    [];
+  const marker = randomUUID();
+  const server = createServer((request, response) => {
+    request.resume();
+    const auth = request.headers.authorization ?? "";
+    requests.push({
+      path: request.url ?? "",
+      signed:
+        auth.startsWith("AWS4-HMAC-SHA256 ") && auth.includes("/us-west-2/bedrock/aws4_request"),
+      temporary: request.headers["x-amz-security-token"] === marker,
+      custom: request.headers["x-probe"] === "present" && auth.includes("x-probe"),
+    });
+    response.writeHead(test.status, {
+      date: new Date(Date.now()).toUTCString(),
+      "content-type": "application/json",
+      ...(test.retryAfter === undefined ? {} : { "retry-after": test.retryAfter }),
+    });
+    response.end(JSON.stringify({ __type: test.code, message: "probe" }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("Missing loopback port");
+  }
+  const model: Model<"bedrock-converse-stream"> = {
+    id: "anthropic.claude-sonnet-4-5-v1:0",
+    name: "Claude",
+    api: "bedrock-converse-stream",
+    provider: "amazon-bedrock",
+    baseUrl: `http://127.0.0.1:${address.port}/private`,
+    input: ["text"],
+    reasoning: true,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 200000,
+    maxTokens: 64000,
+  };
+  if (test.attempts === undefined) {
+    Reflect.deleteProperty(process.env, "AWS_MAX_ATTEMPTS");
+  } else {
+    process.env["AWS_MAX_ATTEMPTS"] = String(test.attempts);
+  }
+  const timer = globalThis.setTimeout;
+  globalThis.setTimeout = new Proxy(timer, {
+    apply(target, receiver, args: unknown[]): unknown {
+      const [, ms] = args;
+      if (requests.length > delays.length && typeof ms === "number" && ms > 0 && ms <= 25000) {
+        delays.push(ms);
+        args[1] = 0;
+      }
+      return Reflect.apply(target, receiver, args);
+    },
+  });
+  try {
+    const result = await stream(
+      model,
+      normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 0 }] }),
+      {
+        signal: AbortSignal.timeout(10000),
+        env: {
+          AWS_BEDROCK_FORCE_HTTP1: "1",
+          AWS_REGION: "us-west-2",
+          AWS_ACCESS_KEY_ID: randomUUID(),
+          AWS_SECRET_ACCESS_KEY: randomUUID(),
+          AWS_SESSION_TOKEN: marker,
+        },
+        headers: {
+          "x-probe": "present",
+          Authorization: "ignored",
+          "X-Amz-Date": "ignored",
+          Host: "ignored",
+        },
+        onResponse({ status }) {
+          responses.push(status);
+        },
+      },
+    ).result();
+    if (
+      result.stopReason !== "error" ||
+      requests.length === 0 ||
+      delays.length !== requests.length - 1
+    ) {
+      throw new Error(
+        `Unexpected retry trace for ${test.code}, ${requests.length} calls and delays ${delays.join(",")}`,
+      );
+    }
+    return { ...test, requests, responses, delays };
+  } finally {
+    globalThis.setTimeout = timer;
+    server.close();
+    await once(server, "close");
+  }
+}
+
+Math.random = () => 0.5;
+Date.now = () => 1700000000000;
+const cases = [];
+for (const test of scenarios) {
+  // oxlint-disable-next-line no-await-in-loop -- each scenario owns the process timer and AWS_MAX_ATTEMPTS
+  cases.push(await replay(test));
+}
+const generator = {
+  script: "scripts/parity/generate-bedrock-signing.ts",
+  node: process.version,
+  upstream: "@earendil-works/pi-ai@1.10.0",
+};
+writeFileSync(
+  "vectors/ai/bedrock-signing.json",
+  `${JSON.stringify({ generator, cases }, null, 2)}\n`,
+);

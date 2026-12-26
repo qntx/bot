@@ -1,0 +1,406 @@
+//! Bedrock `SigV4` endpoint, header and authorization integration evidence.
+
+#![expect(
+    clippy::panic_in_result_fn,
+    reason = "assertions check protocol behavior while ? propagates fixture and I/O errors"
+)]
+
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use futures::StreamExt;
+use ovo_ai::api::bedrock_converse_stream::{BedrockConverseStreamApi, BedrockOptions};
+use ovo_ai::auth::MapEnv;
+use ovo_ai::http::client::HttpClient;
+use ovo_ai::stream::AssistantMessageEvent;
+use ovo_ai::transcript::normalize_context;
+use ovo_ai::types::content::StopReason;
+use ovo_ai::types::context::Context;
+use ovo_ai::types::model::Model;
+use ovo_testkit::support::{vector, vector_cases};
+use serde_json::{Value, json};
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+fn model_and_context(base: String) -> (Model, Context) {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = base;
+    let context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    (model, context)
+}
+
+fn signed_api(id: &str, secret: &str) -> BedrockConverseStreamApi {
+    let env = MapEnv::new([
+        ("AWS_ACCESS_KEY_ID".into(), id.into()),
+        ("AWS_SECRET_ACCESS_KEY".into(), secret.into()),
+        ("AWS_REGION".into(), "us-east-1".into()),
+        ("AWS_PROFILE".into(), "ambient".into()),
+    ]);
+    BedrockConverseStreamApi::new(Arc::new(HttpClient::default()), Arc::new(env))
+}
+
+fn header<'a>(request: &'a Request, name: &str) -> &'a str {
+    request
+        .headers
+        .get(name)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_else(|| panic!("missing {name}"))
+}
+
+/// parity: AI-API-BEDROCK
+#[tokio::test]
+async fn bedrock_signed_request() -> Result<(), Box<dyn std::error::Error>> {
+    for (index, case) in vector_cases("vectors/ai/bedrock-signing.json")
+        .into_iter()
+        .enumerate()
+    {
+        let server = MockServer::start().await;
+        let (mut model, context) = model_and_context(format!("{}/private/", server.uri()));
+        let status: u16 = serde_json::from_value(case["status"].clone())?;
+        let mut response = ResponseTemplate::new(status)
+            .set_body_json(json!({"__type":case["code"],"message":"probe"}));
+        if let Some(hint) = case["retryAfter"].as_str() {
+            response = response.insert_header("retry-after", hint);
+        }
+        Mock::given(method("POST"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        let token = format!("session-{index}");
+        let api = signed_api(&format!("access-{index}"), &format!("secret-{index}"));
+        let mut options = BedrockOptions::default();
+        let mut env = serde_json::Map::from_iter([
+            ("AWS_SESSION_TOKEN".into(), Value::from(token.clone())),
+            ("AWS_REGION".into(), Value::from("us-west-2")),
+            ("AWS_BEDROCK_FORCE_HTTP1".into(), Value::from("1")),
+        ]);
+        if let Some(n) = case["attempts"].as_u64() {
+            env.insert("AWS_MAX_ATTEMPTS".into(), Value::from(n.to_string()));
+        }
+        options.base.env = Some(env);
+        options.base.max_retries = Some(8);
+        model.headers = Some(serde_json::from_value(
+            json!({"x-remove":"model","x-probe":"model"}),
+        )?);
+        options.base.headers = Some(serde_json::from_value(json!({
+            "X-Remove":null,"X-Probe":"present","Host":"ignored","Authorization":"ignored","X-Amz-Date":"ignored","X-Amz-Other":"ignored"
+        }))?);
+        let responses = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&responses);
+        options.base.on_response = Some(Arc::new(move |meta, _| {
+            let observed = Arc::clone(&observed);
+            let observed_status = meta.status;
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                observed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(observed_status);
+            })
+        }));
+        let result = api
+            .stream_with(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        assert_eq!(result.stop_reason, StopReason::Error);
+        let requests = server
+            .received_requests()
+            .await
+            .ok_or("no request capture")?;
+        let expected = case["requests"].as_array().ok_or("requests")?;
+        assert_eq!(requests.len(), expected.len(), "case {index}");
+        assert_eq!(
+            json!(*responses.lock().unwrap_or_else(PoisonError::into_inner)),
+            case["responses"]
+        );
+        for (request, trace) in requests.iter().zip(expected) {
+            let auth = header(request, "authorization");
+            assert!(auth.starts_with(&format!("AWS4-HMAC-SHA256 Credential=access-{index}/")));
+            assert!(auth.contains("SignedHeaders=") && auth.contains("Signature="));
+            assert!(header(request, "x-amz-date") != "ignored");
+            assert_eq!(header(request, "x-amz-content-sha256").len(), 64);
+            assert!(
+                !request.headers.contains_key("x-remove")
+                    && !request.headers.contains_key("x-amz-other")
+            );
+            assert!(header(request, "user-agent").starts_with("ovo/"));
+            assert_eq!(
+                json!({
+                    "path":request.url.path(),
+                    "signed":auth.contains("/us-west-2/bedrock/aws4_request"),
+                    "temporary":header(request,"x-amz-security-token")==token,
+                    "custom":header(request,"x-probe")=="present" && auth.contains("x-probe")
+                }),
+                *trace
+            );
+            let parsed: Value = serde_json::from_slice(&request.body)?;
+            assert_eq!(parsed["messages"][0]["content"][0]["text"], "hi");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bedrock_credentials_are_resolved_per_call() -> Result<(), Box<dyn std::error::Error>> {
+    let server = MockServer::start().await;
+    let (model, context) = model_and_context(server.uri());
+    let api = signed_api("ambient-id", "ambient-secret");
+    for (env, profile, expected) in [
+        (json!({}), None, Some("ambient-id")),
+        (
+            json!({"AWS_ACCESS_KEY_ID":"scoped-id"}),
+            None,
+            Some("scoped-id"),
+        ),
+        (json!({"AWS_PROFILE":"scoped"}), None, None),
+        (json!({}), Some("chosen"), None),
+        (
+            json!({"AWS_BEDROCK_SKIP_AUTH":"1","AWS_SESSION_TOKEN":"ignored","AWS_BEARER_TOKEN_BEDROCK":"ignored"}),
+            Some("chosen"),
+            Some("dummy-access-key"),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let mut options = BedrockOptions::default();
+        options.profile = profile.map(str::to_owned);
+        options.base.env = Some(serde_json::from_value(env)?);
+        let result = api
+            .stream_with(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        let requests = server.received_requests().await.ok_or("capture")?;
+        if let Some(id) = expected {
+            assert_eq!(requests.len(), 1);
+            assert!(
+                header(&requests[0], "authorization")
+                    .starts_with(&format!("AWS4-HMAC-SHA256 Credential={id}/"))
+            );
+            assert!(!requests[0].headers.contains_key("x-amz-security-token"));
+        } else {
+            assert!(requests.is_empty());
+            assert_eq!(
+                result.error_message.as_deref(),
+                Some("Could not load credentials from any providers")
+            );
+        }
+        server.reset().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bedrock_signed_echoes_are_private() -> Result<(), Box<dyn std::error::Error>> {
+    let server = MockServer::start().await;
+    let (model, context) = model_and_context(server.uri());
+    let markers: Vec<_> = (0..3).map(|n| format!("private-{n}+/%")).collect();
+    let api = signed_api(&markers[0], &markers[1]);
+    let mut options = BedrockOptions::default();
+    options.base.env = Some(serde_json::from_value(
+        json!({"AWS_SESSION_TOKEN":markers[2]}),
+    )?);
+    let echo = markers.join(" ");
+    let signature = Arc::new(Mutex::new(String::new()));
+    let observed = Arc::clone(&signature);
+    Mock::given(method("POST"))
+        .respond_with(move |req: &Request| {
+            let auth = header(req, "authorization");
+            let (_, sig) = auth
+                .rsplit_once("Signature=")
+                .unwrap_or_else(|| panic!("missing signature"));
+            sig.clone_into(&mut observed.lock().unwrap_or_else(PoisonError::into_inner));
+            let encoded: String = url::form_urlencoded::byte_serialize(auth.as_bytes()).collect();
+            let message = format!("denied {echo} {auth} {sig} {encoded}");
+            ResponseTemplate::new(403)
+                .insert_header("x-amzn-requestid", sig)
+                .set_body_json(json!({"__type":"AccessDeniedException","message":message}))
+        })
+        .mount(&server)
+        .await;
+    let mut output = format!("{options:?} {api:?}");
+    let mut stream = api.stream_with(&model, normalize_context(&context), options);
+    let mut errors = 0;
+    while let Some(event) = stream.next().await {
+        if matches!(event, AssistantMessageEvent::Error { .. }) {
+            errors += 1;
+        }
+        write!(output, "{event:?} {:?}", stream.partial())?;
+    }
+    let result = stream.result().await;
+    assert_eq!(errors, 1);
+    assert!(
+        result
+            .error_message
+            .as_deref()
+            .is_some_and(|s| s.contains("denied"))
+    );
+    output.push_str(&ovo_ai::json::to_string(&serde_json::to_value(&result)?)?);
+    assert!(!output.contains("private-"));
+    assert!(
+        !output.contains(
+            signature
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_str()
+        )
+    );
+    assert_eq!(server.received_requests().await.ok_or("capture")?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bedrock_invalid_dispatch_never_sends() -> Result<(), Box<dyn std::error::Error>> {
+    let server = MockServer::start().await;
+    let api = signed_api("access-marker", "secret-marker");
+    for (prefix, env, expected) in [
+        ("?query=private", json!({}), "Invalid Bedrock endpoint"),
+        (
+            "",
+            json!({"AWS_MAX_ATTEMPTS":"invalid"}),
+            "Invalid AWS_MAX_ATTEMPTS",
+        ),
+        (
+            "",
+            json!({"AWS_SESSION_TOKEN":"private\nmarker"}),
+            "Could not sign Bedrock request",
+        ),
+    ] {
+        let (model, context) = model_and_context(format!("{}{prefix}", server.uri()));
+        let mut options = BedrockOptions::default();
+        options.base.env = Some(serde_json::from_value(env)?);
+        let result = api
+            .stream_with(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        assert!(
+            result
+                .error_message
+                .as_deref()
+                .is_some_and(|e| e.starts_with(expected))
+        );
+        assert!(!format!("{result:?}").contains("private"));
+    }
+    assert!(
+        server
+            .received_requests()
+            .await
+            .ok_or("capture")?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn bedrock_cancels_retry_during_backoff() -> Result<(), Box<dyn std::error::Error>> {
+    let server = MockServer::start().await;
+    let (model, context) = model_and_context(server.uri());
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "60"))
+        .mount(&server)
+        .await;
+    let signal = tokio_util::sync::CancellationToken::new();
+    let mut options = BedrockOptions::default();
+    options.base.signal = Some(signal.clone());
+    let seen = Arc::new(tokio::sync::Notify::new());
+    let response = Arc::clone(&seen);
+    options.base.on_response = Some(Arc::new(move |_, _| {
+        response.notify_one();
+        Box::pin(async {})
+    }));
+    let stream = signed_api("marker-id", "marker-secret").stream_with(
+        &model,
+        normalize_context(&context),
+        options,
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(3), seen.notified()).await?;
+    signal.cancel();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(1), stream.result()).await?;
+    assert_eq!(result.stop_reason, StopReason::Aborted);
+    assert_eq!(server.received_requests().await.ok_or("capture")?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bedrock_signed_proxy_and_redirect_policy() -> Result<(), Box<dyn std::error::Error>> {
+    use ovo_ai::http::client::HttpClientConfig;
+    let proxy = MockServer::start().await;
+    let origin = MockServer::start().await;
+    let destination = MockServer::start().await;
+    let (model, context) = model_and_context(origin.uri());
+    for server in [&proxy, &origin] {
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(307).insert_header("location", destination.uri().as_str()),
+            )
+            .mount(server)
+            .await;
+    }
+    for bypass in ["", "127.0.0.1"] {
+        let mut config = HttpClientConfig::default();
+        config.env = Some(serde_json::from_value(
+            json!({"HTTP_PROXY":proxy.uri(),"NO_PROXY":bypass}),
+        )?);
+        let mut options = BedrockOptions::default();
+        options.base.env = Some(serde_json::from_value(
+            json!({"AWS_BEDROCK_FORCE_HTTP1":"1","AWS_BEDROCK_SKIP_AUTH":"1"}),
+        )?);
+        let api = BedrockConverseStreamApi::new(
+            Arc::new(HttpClient::new(config)),
+            Arc::new(MapEnv::default()),
+        );
+        let result = api
+            .stream_with(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        assert_eq!(result.stop_reason, StopReason::Error);
+        assert_eq!(proxy.received_requests().await.ok_or("proxy")?.len(), 1);
+        assert_eq!(
+            origin.received_requests().await.ok_or("origin")?.len(),
+            usize::from(!bypass.is_empty())
+        );
+        assert!(
+            destination
+                .received_requests()
+                .await
+                .ok_or("destination")?
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn bedrock_rejects_partial_credential_at_error_body_cap()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ovo_ai::http::client::MAX_ERROR_BODY_BYTES;
+    let server = MockServer::start().await;
+    let (model, context) = model_and_context(server.uri());
+    let marker = format!("private-{}", server.address().port());
+    let body = format!("{}{marker}", "x".repeat(MAX_ERROR_BODY_BYTES - 8));
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(403).set_body_string(body))
+        .mount(&server)
+        .await;
+    let result = signed_api(&marker, "secret-marker")
+        .stream_with(
+            &model,
+            normalize_context(&context),
+            BedrockOptions::default(),
+        )
+        .result()
+        .await;
+    assert_eq!(result.stop_reason, StopReason::Error);
+    assert!(!format!("{result:?}").contains("private-"));
+    assert!(
+        result
+            .error_message
+            .as_deref()
+            .is_some_and(|e| e.contains("exceeded"))
+    );
+    Ok(())
+}

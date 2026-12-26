@@ -93,6 +93,7 @@ pub type ErrorResponseObserver = Arc<
 #[derive(Default)]
 pub struct HttpClient {
     config: HttpClientConfig,
+    strict_limit_sessions: Mutex<indexmap::IndexSet<String>>,
     clients: Mutex<HashMap<(Option<String>, bool), reqwest::Client>>,
 }
 
@@ -253,7 +254,27 @@ impl HttpClient {
     pub fn new(config: HttpClientConfig) -> Self {
         Self {
             config,
-            clients: Mutex::new(HashMap::new()),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn exceeded_strict_limit(&self, session: Option<&str>) -> bool {
+        session.is_some_and(|id| {
+            self.strict_limit_sessions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(id)
+        })
+    }
+
+    pub(crate) fn mark_strict_limit(&self, session: Option<&str>) {
+        let Some(id) = session else { return };
+        let mut sessions = self
+            .strict_limit_sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if sessions.insert(id.to_owned()) && sessions.len() > 10_000 {
+            sessions.shift_remove_index(0);
         }
     }
 
@@ -577,6 +598,37 @@ fn now_ms() -> f64 {
 /// keeps enough for the JSON error object to parse.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// Read an error body whole or not at all, a stricter rule
+/// than the shared capped reader: more than `MAX_ERROR_BODY_BYTES` received
+/// is over-cap and stops the read at once, a read error anywhere is a
+/// transport failure with no part of the body, and Content-Length is not
+/// consulted. Cancellation ends the read as aborted.
+pub(crate) async fn read_error_body(
+    response: &mut reqwest::Response,
+    signal: &CancellationToken,
+) -> Result<(String, bool), SendError> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut received = 0usize;
+    loop {
+        let next = tokio::select! {
+            biased;
+            () = signal.cancelled() => return Err(SendError::Aborted),
+            next = response.chunk() => next,
+        };
+        match next {
+            Ok(Some(chunk)) => {
+                received = received.saturating_add(chunk.len());
+                if received > MAX_ERROR_BODY_BYTES {
+                    return Ok((String::new(), true));
+                }
+                out.extend(chunk.iter().copied());
+            }
+            Ok(None) => return Ok((String::from_utf8_lossy(&out).into_owned(), false)),
+            Err(source) => return Err(SendError::Request(source)),
+        }
+    }
+}
+
 /// Read at most `cap` bytes of the response body, lossy-decoded.
 pub(crate) async fn read_capped_body(
     response: &mut reqwest::Response,
@@ -666,4 +718,26 @@ async fn finish_error(
         content_type,
         retry_delay_cap: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bedrock_strict_sessions_evict_in_insertion_order() {
+        let client = HttpClient::default();
+        client.mark_strict_limit(None);
+        assert!(!client.exceeded_strict_limit(None));
+        for i in 0..10_000 {
+            client.mark_strict_limit(Some(&i.to_string()));
+        }
+        client.mark_strict_limit(Some("0"));
+        assert!(client.exceeded_strict_limit(Some("0")));
+        client.mark_strict_limit(Some("10000"));
+        assert!(!client.exceeded_strict_limit(Some("0")));
+        assert!(client.exceeded_strict_limit(Some("1")));
+        assert!(client.exceeded_strict_limit(Some("10000")));
+        assert!(!HttpClient::default().exceeded_strict_limit(Some("10000")));
+    }
 }

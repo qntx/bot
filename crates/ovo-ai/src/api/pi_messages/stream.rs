@@ -15,7 +15,7 @@ use crate::api::stream_support::{
 use crate::auth::redact::{
     canonical_secret_values, key_and_bearer_header_secrets, redact_with_canonical_secrets,
 };
-use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError};
+use crate::http::client::{SendError, read_error_body};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -241,37 +241,6 @@ fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Vec<u8>)> {
             (name, bytes)
         })
         .collect()
-}
-
-/// pi-messages reads an error body whole or not at all, a stricter rule
-/// than the shared capped reader: more than `MAX_ERROR_BODY_BYTES` received
-/// is over-cap and stops the read at once, a read error anywhere is a
-/// transport failure with no part of the body, and Content-Length is not
-/// consulted. Cancellation ends the read as aborted.
-async fn read_error_body(
-    response: &mut reqwest::Response,
-    signal: &CancellationToken,
-) -> Result<(String, bool), SendError> {
-    let mut out: Vec<u8> = Vec::new();
-    let mut received = 0usize;
-    loop {
-        let next = tokio::select! {
-            biased;
-            () = signal.cancelled() => return Err(SendError::Aborted),
-            next = response.chunk() => next,
-        };
-        match next {
-            Ok(Some(chunk)) => {
-                received = received.saturating_add(chunk.len());
-                if received > MAX_ERROR_BODY_BYTES {
-                    return Ok((String::new(), true));
-                }
-                out.extend(chunk.iter().copied());
-            }
-            Ok(None) => return Ok((String::from_utf8_lossy(&out).into_owned(), false)),
-            Err(source) => return Err(SendError::Request(source)),
-        }
-    }
 }
 
 fn transport_error(error: SendError) -> String {

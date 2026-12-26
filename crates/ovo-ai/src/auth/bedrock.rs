@@ -1,0 +1,374 @@
+//! Per-call Bedrock credentials and signing of final HTTP attempts.
+
+use std::time::SystemTime;
+
+use aws_credential_types::Credentials;
+use aws_sigv4::http_request::{
+    PayloadChecksumKind, SignableBody, SignableRequest, SigningSettings, sign,
+};
+use aws_sigv4::sign::v4;
+use secrecy::{ExposeSecret, SecretString};
+use serde_json::{Map, Value};
+
+use super::env::{Env, env_value};
+use crate::options::StreamOptions;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AuthError {
+    #[error("Invalid Bedrock endpoint or region")]
+    Endpoint,
+    #[error("Could not load credentials from any providers")]
+    Unresolved,
+    #[error("Could not sign Bedrock request")]
+    Signing,
+}
+
+pub(crate) enum Auth {
+    Bearer(SecretString),
+    SigV4(Credentials),
+}
+
+impl Auth {
+    pub(crate) fn resolve(
+        base: &StreamOptions,
+        bearer: Option<&SecretString>,
+        profile: Option<&str>,
+        ambient: &dyn Env,
+    ) -> Result<Self, AuthError> {
+        let scoped = base.env.as_ref();
+        let get = |name| env_value(name, scoped, ambient);
+        if get("AWS_BEDROCK_SKIP_AUTH").as_deref() == Some("1") {
+            return Ok(Self::SigV4(Credentials::new(
+                "dummy-access-key",
+                "dummy-secret-key",
+                None,
+                None,
+                "skip-auth",
+            )));
+        }
+        if let Some(token) = bearer
+            .into_iter()
+            .chain(base.api_key.as_ref())
+            .find(|value| !value.expose_secret().is_empty())
+            .cloned()
+            .or_else(|| get("AWS_BEARER_TOKEN_BEDROCK").map(SecretString::from))
+        {
+            return Ok(Self::Bearer(token));
+        }
+        let scoped_profile = scoped
+            .and_then(|env| env.get("AWS_PROFILE"))
+            .and_then(Value::as_str);
+        if profile
+            .into_iter()
+            .chain(scoped_profile)
+            .any(|p| !p.is_empty())
+        {
+            return Err(AuthError::Unresolved);
+        }
+        Ok(Self::SigV4(Credentials::new(
+            get("AWS_ACCESS_KEY_ID").ok_or(AuthError::Unresolved)?,
+            get("AWS_SECRET_ACCESS_KEY").ok_or(AuthError::Unresolved)?,
+            get("AWS_SESSION_TOKEN"),
+            None,
+            "environment",
+        )))
+    }
+
+    pub(crate) fn secrets(&self) -> Vec<SecretString> {
+        match self {
+            Self::Bearer(token) => vec![token.clone()],
+            Self::SigV4(keys) => [
+                Some(keys.access_key_id()),
+                Some(keys.secret_access_key()),
+                keys.session_token(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(SecretString::from)
+            .collect(),
+        }
+    }
+
+    pub(crate) fn authorize(
+        &self,
+        region: &str,
+        url: &str,
+        body: &[u8],
+        headers: &mut Map<String, Value>,
+        time: SystemTime,
+        secrets: &mut Vec<SecretString>,
+    ) -> Result<(), AuthError> {
+        let keys = match self {
+            Self::Bearer(token) => {
+                headers.insert(
+                    "authorization".into(),
+                    Value::from(format!("Bearer {}", token.expose_secret())),
+                );
+                return Ok(());
+            }
+            Self::SigV4(keys) => keys,
+        };
+        let identity = keys.clone().into();
+        let mut settings = SigningSettings::default();
+        settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
+        // Smithy excludes hop-by-hop, proxy and browser-controlled headers.
+        settings.excluded_headers = Some(
+            headers
+                .keys()
+                .map(|key| key.to_ascii_lowercase())
+                .filter(|key| {
+                    key.starts_with("proxy-")
+                        || key.starts_with("sec-")
+                        || matches!(
+                            key.as_str(),
+                            "cache-control"
+                                | "connection"
+                                | "expect"
+                                | "from"
+                                | "keep-alive"
+                                | "max-forwards"
+                                | "pragma"
+                                | "referer"
+                                | "te"
+                                | "trailer"
+                                | "transfer-encoding"
+                                | "upgrade"
+                                | "user-agent"
+                                | "x-amzn-trace-id"
+                        )
+                })
+                .map(Into::into)
+                .collect(),
+        );
+        let params = v4::SigningParams::builder()
+            .identity(&identity)
+            .region(region)
+            .name("bedrock")
+            .time(time)
+            .settings(settings)
+            .build()
+            .map_err(|_| AuthError::Signing)?
+            .into();
+        let request = SignableRequest::new(
+            "POST",
+            url,
+            headers
+                .iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.as_str(), v))),
+            SignableBody::Bytes(body),
+        )
+        .map_err(|_| AuthError::Signing)?;
+        let (instructions, signature) = sign(request, &params)
+            .map_err(|_| AuthError::Signing)?
+            .into_parts();
+        secrets.push(signature.into());
+        for (name, value) in instructions.headers() {
+            headers.insert(name.to_owned(), Value::from(value));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct Endpoint {
+    pub(crate) base: String,
+    pub(crate) region: String,
+}
+
+fn region_label(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn standard_region(host: &str) -> Option<&str> {
+    let (service, suffix) = host.split_once('.')?;
+    if !matches!(service, "bedrock-runtime" | "bedrock-runtime-fips") {
+        return None;
+    }
+    suffix
+        .strip_suffix(".amazonaws.com")
+        .or_else(|| suffix.strip_suffix(".amazonaws.com.cn"))
+        .filter(|region| region_label(region))
+}
+
+fn arn_region(id: &str) -> Option<&str> {
+    let mut parts = id.split(':');
+    let ["arn", partition, "bedrock", region] =
+        [parts.next()?, parts.next()?, parts.next()?, parts.next()?]
+    else {
+        return None;
+    };
+    parts.next()?;
+    (region_label(region)
+        && (partition == "aws" || partition.strip_prefix("aws-").is_some_and(region_label)))
+    .then_some(region)
+}
+
+fn dns_suffix(region: &str) -> &'static str {
+    for (prefix, suffix) in [
+        ("cn-", "amazonaws.com.cn"),
+        ("us-iso-", "c2s.ic.gov"),
+        ("us-isob-", "sc2s.sgov.gov"),
+        ("eu-isoe-", "cloud.adc-e.uk"),
+        ("us-isof-", "csp.hci.ic.gov"),
+        ("eusc-", "amazonaws.eu"),
+    ] {
+        if region.starts_with(prefix) {
+            return suffix;
+        }
+    }
+    "amazonaws.com"
+}
+
+impl Endpoint {
+    pub(crate) fn resolve(
+        model: &crate::types::model::Model,
+        configured: Option<&str>,
+        ambient: &dyn Env,
+    ) -> Result<Self, AuthError> {
+        let endpoint = url::Url::parse(&model.base_url).map_err(|_| AuthError::Endpoint)?;
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+            || endpoint.password().is_some()
+            || !endpoint.username().is_empty()
+        {
+            return Err(AuthError::Endpoint);
+        }
+        let standard = standard_region(endpoint.host_str().ok_or(AuthError::Endpoint)?);
+        let derive =
+            standard.is_some() && (configured.is_some() || ambient.get("AWS_PROFILE").is_some());
+        let region = arn_region(&model.id)
+            .or(configured)
+            .or_else(|| standard.filter(|_| !derive))
+            .unwrap_or("us-east-1");
+        if !region_label(region) {
+            return Err(AuthError::Endpoint);
+        }
+        let base = if derive {
+            format!("https://bedrock-runtime.{region}.{}", dns_suffix(region))
+        } else {
+            endpoint.as_str().trim_end_matches('/').to_owned()
+        };
+        Ok(Self {
+            base,
+            region: region.to_owned(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::panic_in_result_fn,
+        reason = "assertions compare results while ? propagates fixture and I/O errors"
+    )]
+
+    #[cfg(feature = "host")]
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[cfg(feature = "host")]
+    use serde_json::json;
+
+    use super::*;
+    use crate::auth::MapEnv;
+
+    /// parity: AI-API-BEDROCK
+    #[test]
+    fn bedrock_endpoints() -> Result<(), Box<dyn std::error::Error>> {
+        let vectors = ovo_testkit::support::vector("vectors/ai/bedrock-stream.json");
+        let mut model: crate::types::model::Model =
+            serde_json::from_value(vectors.get("model").ok_or("model")?.clone())?;
+        let ambient = MapEnv::default();
+        model.base_url = "https://bedrock-runtime-fips.cn-north-1.amazonaws.com.cn/prefix/".into();
+        let pinned = Endpoint::resolve(&model, None, &ambient)?;
+        assert_eq!(pinned.region, "cn-north-1");
+        assert_eq!(pinned.base, model.base_url.trim_end_matches('/'));
+        let profile = MapEnv::new([("AWS_PROFILE".into(), "ambient".into())]);
+        let derived = Endpoint::resolve(&model, None, &profile)?;
+        assert_eq!(
+            derived.base,
+            "https://bedrock-runtime.us-east-1.amazonaws.com"
+        );
+        let choice = Endpoint::resolve(&model, Some("cn-northwest-1"), &ambient)?;
+        assert_eq!(
+            choice.base,
+            "https://bedrock-runtime.cn-northwest-1.amazonaws.com.cn"
+        );
+        model.id = "arn:aws-us-gov:bedrock:us-gov-west-1:123:inference-profile/name".into();
+        model.base_url = "https://vpce.private.test/gateway".into();
+        let custom = Endpoint::resolve(&model, Some("us-west-1"), &ambient)?;
+        assert_eq!(custom.base, model.base_url);
+        assert_eq!(custom.region, "us-gov-west-1");
+        Ok(())
+    }
+
+    #[cfg(feature = "host")]
+    #[tokio::test]
+    async fn bedrock_fixed_time_smithy_signatures() -> Result<(), Box<dyn std::error::Error>> {
+        use std::process::Stdio;
+
+        use tokio::io::AsyncWriteExt;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        if !root.join("node_modules/@earendil-works/pi-ai").exists() {
+            assert!(
+                std::env::var_os("OVO_REQUIRE_NODE").is_none(),
+                "install pinned pi for live Smithy comparison"
+            );
+            return Ok(());
+        }
+        let time = Duration::from_secs(1_700_000_000);
+        let mut cases = Vec::new();
+        for i in 0..4 {
+            let id = format!("marker-id-{i}");
+            let secret = format!("marker-signing-{i}");
+            let token = (i % 2 == 1).then(|| format!("marker+session/{i}="));
+            let auth = Auth::SigV4(Credentials::new(&id, &secret, token.clone(), None, "test"));
+            let url = format!(
+                "https://example.test:9443/private/model/arn%3Aaws%2Ftest%20{i}/converse-stream"
+            );
+            let region = "eu-west-2";
+            let body = crate::json::to_string(&json!({"index":i,"messages":["\u{2603}"]}))?;
+            let headers = Map::from_iter([
+                ("content-type".into(), Value::from("application/json")),
+                ("user-agent".into(), Value::from("ovo")),
+                ("x-probe".into(), Value::from("a  b")),
+                ("cache-control".into(), Value::from("no-cache")),
+            ]);
+            let credentials =
+                json!({"accessKeyId":id,"secretAccessKey":secret,"sessionToken":token});
+            let mut expected = headers.clone();
+            auth.authorize(
+                region,
+                &url,
+                body.as_bytes(),
+                &mut expected,
+                UNIX_EPOCH + time,
+                &mut Vec::new(),
+            )?;
+            cases.push(json!({"credentials":credentials,
+                "url":url,"region":region,"body":body,"headers":headers,"time":time.as_millis(),"expected":expected}));
+        }
+        let mut child = tokio::process::Command::new("node")
+            .current_dir(root)
+            .arg("scripts/parity/verify-bedrock-signing.ts")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let input = crate::json::to_string(&Value::Array(cases))?;
+        let status = tokio::time::timeout(Duration::from_secs(15), async {
+            let mut pipe = child
+                .stdin
+                .take()
+                .ok_or_else(|| std::io::Error::other("missing verifier pipe"))?;
+            pipe.write_all(input.as_bytes()).await?;
+            drop(pipe);
+            child.wait().await
+        })
+        .await??;
+        assert!(status.success(), "pinned Smithy signing comparison failed");
+        Ok(())
+    }
+}

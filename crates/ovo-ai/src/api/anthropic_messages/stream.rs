@@ -20,8 +20,9 @@ use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claud
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
     PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    request_policy, send,
+    request_policy, send, strict_fallback_diagnostic,
 };
+use crate::auth::redact::redact_key_and_bearer_header_values;
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, HttpError, SendError};
 use crate::http::retry::jitter;
@@ -33,7 +34,7 @@ use crate::stream::accumulator::wall_ms;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::transcript::{TranscriptContext, get_current_tools};
 use crate::types::content::{StopReason, TextContent, ThinkingContent, ToolCall};
-use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticErrorInfo};
+use crate::types::diagnostic::AssistantMessageDiagnostic;
 use crate::types::model::Model;
 use crate::types::tool::Tool;
 use crate::types::usage::Usage;
@@ -148,7 +149,8 @@ async fn run(
             .as_ref()
             .map_or_default(ExposeSecret::expose_secret),
     );
-    let mut disable_preferred_strict_tools = false;
+    let session = base.session_id.as_deref();
+    let mut disable_preferred_strict_tools = http.exceeded_strict_limit(session);
     let response = loop {
         // `signal.throwIfAborted()` throws the signal's default reason.
         if signal.is_cancelled() {
@@ -183,21 +185,30 @@ async fn run(
             Ok(response) => break response,
             // `retryProviderRequest` replaces any failure of an aborted request.
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
-            Err(SendError::Provider(error))
-                if !disable_preferred_strict_tools
-                    && request.has_preferred_strict_tools
-                    && is_strict_tool_limit_rejection(&error) =>
-            {
-                // Only a rejected request is downgraded, never a started stream.
+            Err(SendError::Provider(error)) => {
+                let raw = sdk_error_message(&error);
+                let message = redact_key_and_bearer_header_values(
+                    &raw,
+                    &request.headers,
+                    &["x-api-key", "api-key", "cf-aig-authorization"],
+                );
+                if disable_preferred_strict_tools
+                    || !request.has_preferred_strict_tools
+                    || !is_strict_tool_limit_rejection(&error, &raw)
+                {
+                    return Err(message);
+                }
+                http.mark_strict_limit(session);
                 disable_preferred_strict_tools = true;
-                let message = sdk_error_message(&error);
                 send(
                     sender,
-                    Metadata::Diagnostic(strict_fallback_diagnostic(message)),
+                    Metadata::Diagnostic(strict_fallback_diagnostic(
+                        "anthropic_strict_tools_fallback",
+                        message,
+                    )),
                 )
                 .await?;
             }
-            Err(SendError::Provider(error)) => return Err(sdk_error_message(&error)),
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }
@@ -279,7 +290,7 @@ fn has_request_auth(options: &StreamOptions) -> bool {
 }
 
 /// A 400 `invalid_request_error` saying the strict tools exceed Claude's limits.
-fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
+fn is_strict_tool_limit_rejection(error: &HttpError, message: &str) -> bool {
     let Some(body) = error.body.as_deref() else {
         return false;
     };
@@ -291,27 +302,7 @@ fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
     });
     error.status == Some(400)
         && kind.as_deref() == Some("invalid_request_error")
-        && is_strict_tool_limit_error_message(&sdk_error_message(error))
-}
-
-/// The diagnostic recorded when strict mode is dropped after a rejection.
-fn strict_fallback_diagnostic(message: String) -> AssistantMessageDiagnostic {
-    let mut details = Map::new();
-    details.insert(
-        String::from("reason"),
-        Value::from("strict_tool_limits_exceeded"),
-    );
-    AssistantMessageDiagnostic {
-        kind: String::from("anthropic_strict_tools_fallback"),
-        timestamp: wall_ms(),
-        error: Some(DiagnosticErrorInfo {
-            name: None,
-            message,
-            stack: None,
-            code: None,
-        }),
-        details: Some(details),
-    }
+        && is_strict_tool_limit_error_message(message)
 }
 
 /// `iterateAnthropicEvents`: SSE records to Anthropic events.

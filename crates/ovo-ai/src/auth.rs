@@ -7,6 +7,8 @@
 //! [`env::ProcessEnv`] touches the process environment, and the host
 //! constructs it).
 
+#[cfg(feature = "bedrock")]
+pub(crate) mod bedrock;
 pub mod config_value;
 pub mod env;
 pub mod file_exists;

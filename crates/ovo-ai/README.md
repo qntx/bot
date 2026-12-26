@@ -13,7 +13,7 @@ vectors.
 | `runtime` | yes     | Everything that needs an async runtime (tokio, futures): streams, providers, models registry, auth resolution, retries, HTTP. Without it only the runtime-free half remains: `types`, `json`, `text`, `transcript`, `cost`, `estimate`, `hash`, `identity`, `models_error`.               |
 | `http`    | yes     | Implies `runtime`. HTTP adapters and the built-in providers (`reqwest`). Without it the crate keeps the non-network surface: models registry, auth, streaming fold, JSON, catalogs.                                                                                                       |
 | `host`    | yes     | Implies `runtime`. Host-side capabilities: `ProcessFileExists`/`FileRead` for credential files and `ProcessCommandRunner` for `!command` config values. Without it there is no process filesystem or command implementation — `!command` values resolve exactly as a failed command does. |
-| `bedrock` | no      | Implies `http`. Adds Amazon Bedrock `ConverseStream` request preparation, bearer-token streaming and the opt-in AWS signing/credential dependency graph. No AWS crate is enabled by default.                                                                                              |
+| `bedrock` | no      | Implies `http`. Adds Amazon Bedrock `ConverseStream` request preparation, bearer-token and SigV4 streaming, and standard AWS retries. No AWS crate is enabled by default.                                                                                                                 |
 
 ## Providers and protocols
 
@@ -78,13 +78,36 @@ payload hook. Request metadata is an insertion-ordered string map validated
 against pi's documented limits.
 
 `api::bedrock_converse_stream::BedrockConverseStreamApi` sends that payload
-through the shared HTTP client with bearer authentication. The bearer is the
-explicit `BedrockOptions::bearer_token`, then the resolved request API key,
-then `AWS_BEARER_TOKEN_BEDROCK` from scoped options before the injected
-ambient environment. Missing credentials fail before dispatch. Callers cannot
-override `authorization`, `host` or `x-amz-*` headers. The client refuses
-redirects and redacts credentials in errors and diagnostics. The
-adapter decodes AWS EventStream frames incrementally with checksum validation
+through the shared HTTP/1.1 client with its injected proxy and no-proxy
+policy. Authentication is resolved on every call. `AWS_BEDROCK_SKIP_AUTH=1`
+signs with dummy keys only. Otherwise, `BedrockOptions::bearer_token`, the
+resolved API key and `AWS_BEARER_TOKEN_BEDROCK` take precedence in that order.
+Without a bearer, the adapter signs the final escaped path, headers and body
+on every attempt with `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and optional
+`AWS_SESSION_TOKEN`. Scoped values precede the injected environment. An explicit
+profile or scoped `AWS_PROFILE` selects profile lookup ahead of keys. Ambient
+`AWS_PROFILE` does not displace complete keys. Profile discovery is unsupported,
+so unresolved credentials fail before dispatch.
+
+The signing region comes from the model ARN, region option, `AWS_REGION`,
+`AWS_DEFAULT_REGION`, pinned runtime endpoint or `us-east-1`, in order.
+A configured region or ambient profile replaces standard runtime and FIPS
+endpoints with the regional endpoint. Private endpoints and custom base
+paths are retained. Model and request headers merge case-insensitively with
+null deletion. The default user agent is `ovo/version`, with short and custom
+identity modes. Caller overrides of `host`, `authorization` and `x-amz-*` are
+ignored. Redirects are refused.
+
+Smithy standard retries apply before streaming, with three total attempts
+by default or `AWS_MAX_ATTEMPTS`. Each HTTP result awaits the response hook.
+A strict-tool limit `ValidationException` can trigger one rebuild and payload
+hook rerun, recorded as `bedrock_strict_tools_fallback`. Required tools stay
+strict. Bedrock and Anthropic remember the last 10,000 distinct rejected
+sessions in insertion order for the lifetime of their shared `HttpClient`.
+Calls without a session remember nothing. Started streams are never replayed.
+Errors and diagnostics redact signing and bearer credentials.
+
+The adapter decodes AWS EventStream frames incrementally with checksum validation
 and rejects an advertised frame over 16 MiB of payload plus 128 KiB of headers
 and 16 framing bytes. The provider hook receives modeled events before
 the adapter folds them, with canonical padded base64 for binary members.
@@ -100,8 +123,11 @@ interrupts pending hooks and reads, retains accepted partials and ends with
 `aborted`. Only failures can carry a `bedrock_response_failure` diagnostic.
 The adapter reads cache-aware usage even after the raw stop reason arrives.
 
-SigV4 signing, profiles, SDK retries, strict-tool fallback policy, custom
-fetch and provider registration are outside this bearer transport.
+For the live, fixed-time signature comparison, install the pinned Node
+dependencies and run `OVO_REQUIRE_NODE=1 cargo test -p ovo-ai --all-features bedrock`.
+The test sends only synthetic inputs to the local Smithy signer through
+standard input and checks its exit status. The frozen replay vectors contain
+sanitized loopback outcomes and retry delays.
 
 For offline Codex requests, configure a provider with only
 `auth::resolve::openai_codex_oauth()`. Each `Models::get_auth` reads the current
