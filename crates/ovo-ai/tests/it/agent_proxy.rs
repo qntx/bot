@@ -219,14 +219,18 @@ fn assert_success_capture(capture: &Capture) {
     assert_matches_vector_case(capture, &vector_case("full-flow"));
 }
 
-fn spawn_proxy(options: ProxyStreamOptions) -> AssistantStream {
+fn spawn_proxy_with_model(model: Model, options: ProxyStreamOptions) -> AssistantStream {
     stream_proxy(
         Arc::new(HttpClient::new(HttpClientConfig::default())),
-        model(),
+        model,
         normalize_context(&context()),
         options,
     )
     .unwrap_or_else(|error| panic!("proxy stream spawns: {error}"))
+}
+
+fn spawn_proxy(options: ProxyStreamOptions) -> AssistantStream {
+    spawn_proxy_with_model(model(), options)
 }
 
 async fn wiremock_capture(status: u16, body: String) -> Capture {
@@ -532,6 +536,181 @@ async fn proxy_stream_matches_pi() {
     assert_http_errors().await;
     assert_line_cap().await;
     assert_restart_isolation().await;
+}
+
+async fn assert_no_request_reaches(server: &MockServer, message: AssistantMessage) {
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("proxy request headers must not contain credentials"),
+        "credential-bearing headers are rejected before dispatch"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "a rejected credential-bearing request performs no network I/O"
+    );
+}
+
+#[tokio::test]
+async fn agent_proxy_rejects_credentials_and_insecure_urls() {
+    let server = MockServer::start().await;
+    let mut keyed_model = model();
+    keyed_model.headers = Some(object(&json!({"x-api-key":"provider-secret"})));
+    let message = capture(spawn_proxy_with_model(
+        keyed_model,
+        plain_proxy_options(&server),
+    ))
+    .await
+    .message;
+    assert_no_request_reaches(&server, message).await;
+
+    let server = MockServer::start().await;
+    let mut options = SimpleStreamOptions::default();
+    options.base.headers = Some(object(&json!({"authorization":"Bearer provider-secret"})));
+    let message = capture(spawn_proxy(proxy_options(&server, options)))
+        .await
+        .message;
+    assert_no_request_reaches(&server, message).await;
+
+    let insecure = capture(spawn_proxy_url(
+        "http://example.com",
+        SimpleStreamOptions::default(),
+    ))
+    .await
+    .message;
+    assert_eq!(
+        insecure.error_message.as_deref(),
+        Some("proxy URL must use HTTPS except for loopback HTTP"),
+        "non-loopback plaintext HTTP is rejected before dispatch"
+    );
+
+    let credentialed = capture(spawn_proxy_url(
+        "http://user:password@127.0.0.1:9",
+        SimpleStreamOptions::default(),
+    ))
+    .await
+    .message;
+    assert_eq!(
+        credentialed.error_message.as_deref(),
+        Some("proxy URL must not contain credentials"),
+        "proxy URL userinfo is rejected before dispatch"
+    );
+}
+
+#[tokio::test]
+async fn agent_proxy_redacts_auth_token_from_errors_and_debug() {
+    let terminal = format!(
+        "{}\ndata: {{\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":\"bad synthetic-proxy-token\",\"usage\":{}}}",
+        line(r#"{"type":"start"}"#),
+        usage_json()
+    );
+    let terminal = wiremock_message(200, terminal).await;
+    assert_eq!(
+        terminal.error_message.as_deref(),
+        Some("bad <redacted>"),
+        "a server-controlled terminal error cannot echo the proxy bearer token"
+    );
+    let serialized = ovo_ai::json::to_string(&terminal)
+        .unwrap_or_else(|error| panic!("serialize terminal: {error}"));
+    assert!(
+        !serialized.contains("synthetic-proxy-token"),
+        "the bearer token does not survive in serialized output"
+    );
+
+    let refusal = wiremock_message(
+        403,
+        String::from(r#"{"error":"denied synthetic-proxy-token"}"#),
+    )
+    .await;
+    assert_eq!(
+        refusal.error_message.as_deref(),
+        Some("Proxy error: denied <redacted>"),
+        "a structured proxy refusal is redacted before it becomes terminal"
+    );
+
+    let server = MockServer::start().await;
+    let debug = format!("{:?}", plain_proxy_options(&server));
+    assert!(
+        !debug.contains("synthetic-proxy-token"),
+        "Debug output does not contain the bearer token"
+    );
+    assert!(
+        debug.contains("auth_token: \"<redacted>\""),
+        "Debug output marks the bearer token redacted: {debug}"
+    );
+}
+
+#[tokio::test]
+async fn agent_proxy_offline_terminates_in_band() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap_or_else(|error| panic!("bind offline probe: {error}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("offline probe address: {error}"));
+    drop(listener);
+    let capture = capture(spawn_proxy_url(
+        &format!("http://{address}"),
+        SimpleStreamOptions::default(),
+    ))
+    .await;
+    assert_eq!(
+        capture.event_types,
+        ["error"],
+        "an offline proxy terminates as one in-band error"
+    );
+    assert!(
+        capture
+            .message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| !error.is_empty()),
+        "the offline error carries transport text"
+    );
+}
+
+async fn raw_response_server(response: &'static [u8]) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::AsyncWriteExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|error| panic!("bind raw server: {error}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("raw server address: {error}"));
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|error| panic!("accept raw request: {error}"));
+        read_request(&mut socket).await;
+        socket
+            .write_all(response)
+            .await
+            .unwrap_or_else(|error| panic!("write raw response: {error}"));
+    });
+    (format!("http://{address}"), task)
+}
+
+#[tokio::test]
+async fn agent_proxy_preserves_custom_status_reason() {
+    let (url, server) = raw_response_server(
+        b"HTTP/1.1 503 Weird Reason\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    let message = capture(spawn_proxy_url(&url, SimpleStreamOptions::default()))
+        .await
+        .message;
+    server
+        .await
+        .unwrap_or_else(|error| panic!("raw server task: {error}"));
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("Proxy error: 503 Weird Reason"),
+        "a noncanonical reason phrase is preserved byte-for-byte"
+    );
 }
 
 fn spawn_proxy_url(url: &str, options: SimpleStreamOptions) -> AssistantStream {
