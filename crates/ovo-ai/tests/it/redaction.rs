@@ -1006,7 +1006,8 @@ mod echoes {
                 text,
                 format!(
                     r#"OpenAI API error (400): {{"message":"limit","code":"<redacted>"}}{hint}"#
-                )
+                ),
+                "a visible code must select exactly one hint even when masked"
             );
         }
     }
@@ -1150,8 +1151,11 @@ mod echoes {
     async fn responses_ignore_usage_codes_outside_the_rendered_body() {
         for (code, hint) in LIMITS {
             let plain = json!({"message":"a".repeat(4100),"code":code});
-            let text = response_error(plain, "unrelatedMarker").await;
-            assert!(text.contains("[truncated ") && !text.contains('\n'));
+            let plain_text = response_error(plain, "unrelatedMarker").await;
+            assert!(
+                plain_text.contains("[truncated ") && !plain_text.contains('\n'),
+                "the plain cutoff must hide the code and suppress the hint"
+            );
 
             // The ASCII prefix through the last code character counts each
             // decoded backslash twice in the original JSON body.
