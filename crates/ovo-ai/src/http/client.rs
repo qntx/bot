@@ -604,6 +604,24 @@ pub(crate) async fn read_capped_body(
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
+/// Preserve the response reason phrase as fetch's `ByteString` `statusText`:
+/// one Unicode character per byte for a noncanonical HTTP/1 phrase.
+pub(crate) fn response_status_text(response: &reqwest::Response) -> String {
+    response
+        .extensions()
+        .get::<hyper::ext::ReasonPhrase>()
+        .map(|phrase| {
+            phrase
+                .as_bytes()
+                .iter()
+                .copied()
+                .map(char::from)
+                .collect::<String>()
+        })
+        .or_else(|| response.status().canonical_reason().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 /// The typed transport error for a response-less attempt, when one was
 /// recorded.
 fn transport_failure(failure: Option<AttemptFailure>) -> Option<SendError> {

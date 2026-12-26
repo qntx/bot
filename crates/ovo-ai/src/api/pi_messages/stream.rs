@@ -15,7 +15,7 @@ use crate::api::stream_support::{
 use crate::auth::redact::{
     canonical_secret_values, key_and_bearer_header_secrets, redact_with_canonical_secrets,
 };
-use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError};
+use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError, response_status_text};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -397,24 +397,6 @@ async fn finish_stream(
         }
     };
     sent.ok();
-}
-
-/// Preserve the response reason phrase as fetch's `ByteString` `statusText`:
-/// one Unicode character per byte for a noncanonical HTTP/1 phrase.
-fn response_status_text(response: &reqwest::Response) -> String {
-    response
-        .extensions()
-        .get::<hyper::ext::ReasonPhrase>()
-        .map(|phrase| {
-            phrase
-                .as_bytes()
-                .iter()
-                .copied()
-                .map(char::from)
-                .collect::<String>()
-        })
-        .or_else(|| response.status().canonical_reason().map(str::to_owned))
-        .unwrap_or_default()
 }
 
 fn truncate_diagnostic_string(value: &str) -> String {

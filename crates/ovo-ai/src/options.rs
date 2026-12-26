@@ -56,6 +56,24 @@ pub type TransformHeaders = Arc<dyn Fn(ProviderHeaders) -> TransformHeadersFutur
 /// `ProviderEnv = Record<string, string>`.
 pub type ProviderEnv = Map<String, Value>;
 
+/// Preferred transport for providers that support more than one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub enum Transport {
+    /// Server-sent events.
+    #[serde(rename = "sse")]
+    Sse,
+    /// WebSocket transport.
+    #[serde(rename = "websocket")]
+    Websocket,
+    /// WebSocket transport with cached continuation state.
+    #[serde(rename = "websocket-cached")]
+    WebsocketCached,
+    /// Provider-selected transport.
+    #[serde(rename = "auto")]
+    Auto,
+}
+
 /// `StreamOptions` — every data field upstream carries.
 #[derive(Clone, Default)]
 #[non_exhaustive]
@@ -66,6 +84,10 @@ pub struct StreamOptions {
     pub sampling_params: Option<Map<String, Value>>,
     /// `maxTokens`.
     pub max_tokens: Option<u64>,
+    /// `transport` — preferred transport for providers that support several.
+    pub transport: Option<Transport>,
+    /// `disableContinuation` — do not use or record server-side continuation state.
+    pub disable_continuation: Option<bool>,
     /// `apiKey` — `Debug` redacts it.
     pub api_key: Option<secrecy::SecretString>,
     /// `env` — provider-scoped environment overrides.
@@ -182,6 +204,8 @@ pub fn build_base_options(
         temperature: options.and_then(|o| o.base.temperature),
         sampling_params,
         max_tokens: Some(max_tokens),
+        transport: options.and_then(|o| o.base.transport),
+        disable_continuation: options.and_then(|o| o.base.disable_continuation),
         env: base.env,
         headers: base.headers,
         identity: base.identity,

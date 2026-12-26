@@ -49,6 +49,8 @@ use tempfile as _;
 #[cfg(test)]
 use wiremock as _;
 
+#[cfg(feature = "http")]
+pub mod agent_proxy;
 #[cfg(feature = "runtime")]
 pub mod api;
 pub mod auth;
