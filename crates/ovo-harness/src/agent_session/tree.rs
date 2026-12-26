@@ -405,16 +405,15 @@ async fn mutate_navigation(
         }
         NavigationSummary::None => {
             let leaf = context.new_leaf.clone();
-            let Some(reply) = context.admit(|| {
-                context.shared.writer.mutate(move |session| {
-                    if let Some(id) = leaf {
-                        session.branch(&id)
-                    } else {
-                        session.reset_leaf();
-                        Ok(())
-                    }
-                })
-            }) else {
+            let select = move |session: &mut SessionManager| {
+                if let Some(id) = leaf {
+                    session.branch(&id)
+                } else {
+                    session.reset_leaf();
+                    Ok(())
+                }
+            };
+            let Some(reply) = context.admit(|| context.shared.writer.mutate(select)) else {
                 return Ok(TreeNavigation::cancelled());
             };
             reply

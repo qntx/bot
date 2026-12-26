@@ -1379,31 +1379,33 @@ async fn navigation_order(destination: Destination, labelled: bool, cancel_first
         usize::from(summary) + usize::from(label),
         "{destination:?} suffix"
     );
-    let mut leaf = if cancel_first {
-        original
-    } else if destination == Destination::Root {
-        Value::Null
-    } else {
-        Value::from(target)
-    };
-    if summary {
+    let parent = if summary {
         check_summary(&suffix[0], &seed, target, result);
-        leaf = suffix[0]["id"].clone();
+        suffix[0]["id"].clone()
     } else {
         assert!(result.summary_entry.is_none(), "unexpected summary");
-    }
-    if label {
+        if cancel_first {
+            original
+        } else if destination == Destination::Root {
+            Value::Null
+        } else {
+            Value::from(target)
+        }
+    };
+    let leaf = if label {
         let entry = suffix.last().expect("label");
         assert_eq!(entry["type"], "label", "new label");
         assert_eq!(entry["label"], "selected", "requested label");
-        assert_eq!(entry.get("parentId"), Some(&leaf), "label parent");
+        assert_eq!(entry.get("parentId"), Some(&parent), "label parent");
         assert_eq!(
             entry["targetId"],
-            if summary { leaf } else { Value::from(target) },
+            if summary { parent } else { Value::from(target) },
             "label target"
         );
-        leaf = entry["id"].clone();
-    }
+        entry["id"].clone()
+    } else {
+        parent
+    };
     assert_eq!(support::leaf_id(session).await, leaf, "final leaf");
     session.close().await;
     let reopened = store
