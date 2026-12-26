@@ -30,6 +30,7 @@ mod tests {
     async fn shutdown_matches_pi() {
         use First::{Eof, Serving, Starting};
         use ShutdownSignal::{Hup, Term};
+        signal_at_handoff(|| Startup::Failure).await;
         startup(None, Handoff::Failure, 1).await;
         tokio::time::timeout(TIMEOUT, broken_listing())
             .await
@@ -117,6 +118,14 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_signals_during_startup() {
+        tokio::time::timeout(TIMEOUT, async {
+            let (mut child, fixture, _, waiting) = start_helpers().await;
+            child.kill().await.expect("interrupted fixture");
+            drop(fixture);
+            await_group_exit(waiting).await;
+        })
+        .await
+        .expect("fixture cleanup hung");
         for (first, second, code) in [("-TERM", "-HUP", 129), ("-HUP", "-TERM", 143)] {
             startup(Some(first), Handoff::Repeat(second), code).await;
             tokio::time::timeout(TIMEOUT, helpers(first, second, code))
@@ -127,23 +136,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_models_respects_startup_shutdown() {
-        // Both futures are ready on the same poll. Any attempted write fails.
-        let (done, output) = oneshot::channel();
-        let queued = run_rpc_mode(
-            std::future::ready(Startup::Listing("queued".into())),
-            Arc::new(LocalExecutor::new()),
-            tokio::runtime::Handle::current(),
-            tokio::io::empty(),
-            Box::new(Output {
-                flushes: 0,
-                done: Some(done),
-            }),
-            futures::stream::iter([ShutdownSignal::Hup]),
-            |error| panic!("{error}"),
-        )
-        .await;
-        assert_eq!(queued, 129);
-        assert_eq!(output.await.expect("flushes"), 1);
+        signal_at_handoff(|| Startup::Listing("late".into())).await;
         for (first, code) in [(None, 0), (Some("-TERM"), 143), (Some("-HUP"), 129)] {
             startup(first, Handoff::List, code).await;
         }
@@ -157,6 +150,53 @@ mod tests {
                 .await
                 .expect("stalled listing did not exit");
         }
+    }
+
+    async fn signal_at_handoff(result: fn() -> Startup) {
+        use ShutdownSignal::{Hup, Term};
+
+        for (signal, expected, flushes) in [(Hup, 129, 1), (Term, 143, 0)] {
+            let (mut send, signals) = futures::channel::mpsc::channel(2);
+            let during_poll = async move {
+                send.try_send(signal).expect("signal");
+                result()
+            };
+            check_handoff(during_poll, signals, expected, flushes).await;
+            check_handoff(
+                std::future::ready(result()),
+                futures::stream::iter([signal]),
+                expected,
+                flushes,
+            )
+            .await;
+        }
+    }
+
+    async fn check_handoff(
+        startup: impl Future<Output = Startup>,
+        signals: impl futures::Stream<Item = ShutdownSignal> + Unpin,
+        expected: u8,
+        flushes: usize,
+    ) {
+        // Any attempted write fails.
+        let (done, output) = oneshot::channel();
+        let server = Box::pin(run_rpc_mode(
+            startup,
+            Arc::new(LocalExecutor::new()),
+            tokio::runtime::Handle::current(),
+            tokio::io::empty(),
+            Box::new(Output {
+                flushes: 0,
+                done: Some(done),
+            }),
+            signals,
+            |error| panic!("{error}"),
+        ));
+        let (code, count) = tokio::time::timeout(TIMEOUT, async { tokio::join!(server, output) })
+            .await
+            .expect("handoff stalled");
+        assert_eq!(code, expected);
+        assert_eq!(count.expect("flushes"), flushes);
     }
 
     async fn broken_listing() {
@@ -224,10 +264,34 @@ mod tests {
         }
     }
 
-    async fn verified_group(leader: &str, readers: &[&str]) -> i64 {
+    struct HelperFixture {
+        dir: tempfile::TempDir,
+        _reader: std::fs::File,
+        _gate: std::fs::File,
+    }
+
+    async fn hold_fifo(path: &std::path::Path) -> std::fs::File {
+        make_fifo(path).await;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .expect("hold FIFO")
+    }
+
+    async fn ready_group(path: &std::path::Path, child: &mut Child) -> i64 {
+        while !path.exists() {
+            assert!(
+                child.try_wait().expect("status").is_none(),
+                "host exited before helper"
+            );
+            tokio::task::yield_now().await;
+        }
+        let report = std::fs::read_to_string(path).expect("helper");
+        let (leader, reader) = report.trim().split_once(' ').expect("leader and reader");
         let group = leader.parse().expect("group");
         let members = group_members(group).await;
-        for id in std::iter::once(leader).chain(readers.iter().copied()) {
+        for id in [leader, reader] {
             assert!(
                 members
                     .iter()
@@ -237,57 +301,53 @@ mod tests {
         group
     }
 
-    async fn spawn_helpers(root: &std::path::Path) -> Child {
+    async fn start_helpers() -> (Child, HelperFixture, i64, i64) {
+        let dir = tempfile::tempdir().expect("temp");
+        // Open every gate before spawn. Unlink the paths before closing the
+        // writers on unwind so a late opener cannot get stuck.
+        let exit = hold_fifo(&dir.path().join("exit")).await;
+        let fixture = HelperFixture {
+            _reader: hold_fifo(&dir.path().join("reader")).await,
+            _gate: hold_fifo(&dir.path().join("gate")).await,
+            dir,
+        };
+        let root = fixture.dir.path();
         let agent = root.join("agent");
         std::fs::create_dir(&agent).expect("agent");
         std::fs::write(root.join("script.json"), SCRIPT).expect("script");
         std::fs::write(
             agent.join("auth.json"),
             r#"{
-                "faux":{"type":"api_key","key":"!(read line < reader) >/dev/null & echo $$ $! > failed.pid; read line < exit; exit 1"},
-                "openai":{"type":"api_key","key":"!echo $$ > waiting.pid; (read line < gate) & wait"}
+                "faux":{"type":"api_key","key":"!exec 3<reader 4<exit; (read line <&3) >/dev/null & echo $$ $! > ids; mv ids failed.pid; read line <&4; exit 1"},
+                "openai":{"type":"api_key","key":"!exec 3<gate; (read line <&3) & echo $$ $! > ids; mv ids waiting.pid; wait"}
             }"#,
         ).expect("auth");
-        for name in ["reader", "exit", "gate"] {
-            make_fifo(&root.join(name)).await;
-        }
-        rpc_command(root)
+        let mut child = rpc_command(root)
             .env("OVO_CODING_AGENT_DIR", agent)
             .env("OVO_TEST_RPC_HOLD_HANDOFF", "1")
             .spawn()
-            .expect("ovo")
+            .expect("ovo");
+        let failed = ready_group(&root.join("failed.pid"), &mut child).await;
+        drop(exit);
+        let waiting = ready_group(&root.join("waiting.pid"), &mut child).await;
+        assert_ne!(failed, waiting);
+        (child, fixture, failed, waiting)
     }
 
-    async fn fail_first_shell(
-        root: &std::path::Path,
-        child: &mut Child,
-    ) -> (i64, tokio::net::unix::pipe::Sender) {
-        let held = open_script(&root.join("reader"), child).await;
-        let exit = open_script(&root.join("exit"), child).await;
-        let report = std::fs::read_to_string(root.join("failed.pid")).expect("failed shell");
-        let (leader, reader) = report.trim().split_once(' ').expect("leader and reader");
-        let group = verified_group(leader, &[reader]).await;
-        drop(exit);
-        while group_members(group)
-            .await
-            .iter()
-            .any(|line| line.split_whitespace().next() == Some(leader))
-        {
-            tokio::task::yield_now().await;
-        }
-        (group, held)
+    async fn await_group_exit(group: i64) {
+        // Observe termination before the runner's ten-second timeout.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !group_members(group).await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("helper group still alive");
     }
 
     async fn helpers(first: &str, second: &str, code: i32) {
-        let dir = tempfile::tempdir().expect("temp");
-        let root = dir.path();
-        let mut child = spawn_helpers(root).await;
+        let (mut child, _fixture, failed, waiting) = start_helpers().await;
         let pid = child.id().expect("running");
-        let (group, _reader) = fail_first_shell(root, &mut child).await;
-        let _gate = open_script(&root.join("gate"), &mut child).await;
-        let pid_file = std::fs::read_to_string(root.join("waiting.pid")).expect("waiting shell");
-        let waiting = verified_group(pid_file.trim(), &[]).await;
-        assert_ne!(group, waiting);
         child
             .stdin
             .as_mut()
@@ -296,18 +356,11 @@ mod tests {
             .await
             .expect("write");
         acknowledge(&mut child, first).await;
-        // Observe SIGKILL taking effect before the runner's ten-second timeout.
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while !group_members(waiting).await.is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("first signal left the waiting helper alive");
+        await_group_exit(waiting).await;
         signal(pid, second).await;
         let output = child.wait_with_output().await.expect("exit");
         assert_eq!(output.status.code(), Some(code));
-        check_group(group).await;
+        check_group(failed).await;
         check_group(waiting).await;
         check_group(pid.into()).await;
         assert_eq!(output.stdout, Vec::<u8>::new());

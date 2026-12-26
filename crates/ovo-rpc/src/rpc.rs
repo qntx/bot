@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use futures::{Stream, StreamExt as _};
+use futures::{FutureExt as _, Stream, StreamExt as _};
 use ovo_harness::AgentSessionRuntime;
 use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -147,8 +147,22 @@ pub async fn run_rpc_mode(
     let mut signals = signals.fuse().inspect(|_| executor.kill_all());
     let (stop, mut shutdown) = tokio::sync::watch::channel(None);
     let mut writer = StdoutWriter::spawn(output, &handle);
+    let mut repeated = std::pin::pin!(
+        async {
+            stop.send_replace(Some(signals.next().await?));
+            signals.next().await
+        }
+        .fuse()
+    );
+    // A signal can arrive inside the poll that produces the startup result.
+    // Give the same signal owner priority again before committing that result.
+    let started = tokio::select! {
+        biased;
+        Some(signal) = &mut repeated => return signal.code(),
+        result = startup => result,
+    };
     let run = async {
-        let service_result = match startup.await {
+        let service_result = match started {
             Startup::Failure if shutdown.borrow().is_none() => return Ok(1),
             Startup::Listing(text) if shutdown.borrow().is_none() => {
                 writer.write(text).await?;
@@ -186,10 +200,6 @@ pub async fn run_rpc_mode(
             || Ok(shutdown.borrow().map_or(0, ShutdownSignal::code)),
             |result| result.map(|()| 0),
         )
-    };
-    let repeated = async {
-        stop.send_replace(Some(signals.next().await?));
-        signals.next().await
     };
     let code = tokio::select! {
         biased;

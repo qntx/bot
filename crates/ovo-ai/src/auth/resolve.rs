@@ -34,7 +34,7 @@ pub struct ProcessCommandRunner {
     #[cfg(unix)]
     groups: Arc<Mutex<Option<HashSet<Pid>>>>,
     #[cfg(unix)]
-    kill_on_exit: bool,
+    scoped: bool,
 }
 
 #[cfg(feature = "host")]
@@ -51,7 +51,7 @@ impl Default for ProcessCommandRunner {
             #[cfg(unix)]
             groups: Arc::new(Mutex::new(Some(HashSet::new()))),
             #[cfg(unix)]
-            kill_on_exit: false,
+            scoped: false,
         }
     }
 }
@@ -87,11 +87,12 @@ impl crate::auth::config_value::CommandRunner for ProcessCommandRunner {
 #[cfg(all(unix, feature = "host"))]
 impl ProcessCommandRunner {
     /// Own command groups through shell exit, including descendants that close stdout.
+    /// Reject command output larger than 1 MiB without returning a partial value.
     /// The default runner leaves background work alone after a completed command.
     #[must_use]
     pub fn scoped() -> Self {
         Self {
-            kill_on_exit: true,
+            scoped: true,
             ..Self::default()
         }
     }
@@ -137,17 +138,40 @@ impl ProcessCommandRunner {
         });
         let exit = async {
             wait.await.map_err(std::io::Error::other)??;
-            if self.kill_on_exit {
+            if self.scoped {
                 drop(group.take());
             }
             std::io::Result::Ok(())
         };
-        let ((), bytes) = tokio::try_join!(exit, read_stdout(stdout)).ok()?;
+        let ((), bytes) = tokio::try_join!(exit, self.read_stdout(stdout)).ok()?;
         if let Some(mut group) = group {
             group.completed = true;
         }
         let status = Arc::into_inner(child)?.wait().await.ok()?;
         status.success().then_some(bytes)
+    }
+
+    async fn read_stdout(
+        &self,
+        mut stdout: tokio::process::ChildStdout,
+    ) -> std::io::Result<Vec<u8>> {
+        use tokio::io::{AsyncRead as _, ReadBuf};
+
+        // pi's execSync rejects the entire command above its 1 MiB maxBuffer.
+        const MAX_BUFFER: usize = 1024 * 1024;
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 8192];
+        loop {
+            let mut chunk = ReadBuf::new(&mut buffer);
+            std::future::poll_fn(|cx| Pin::new(&mut stdout).poll_read(cx, &mut chunk)).await?;
+            if chunk.filled().is_empty() {
+                return Ok(bytes);
+            }
+            if self.scoped && bytes.len() + chunk.filled().len() > MAX_BUFFER {
+                return Err(std::io::ErrorKind::FileTooLarge.into());
+            }
+            bytes.extend_from_slice(chunk.filled());
+        }
     }
 
     /// Close command admission and kill all owned groups without waiting for exit.
@@ -160,22 +184,6 @@ impl ProcessCommandRunner {
             }
         }
         drop(state);
-    }
-}
-
-#[cfg(all(unix, feature = "host"))]
-async fn read_stdout(mut stdout: tokio::process::ChildStdout) -> std::io::Result<Vec<u8>> {
-    use tokio::io::{AsyncRead as _, ReadBuf};
-
-    let mut bytes = Vec::new();
-    let mut buffer = [0; 8192];
-    loop {
-        let mut chunk = ReadBuf::new(&mut buffer);
-        std::future::poll_fn(|cx| Pin::new(&mut stdout).poll_read(cx, &mut chunk)).await?;
-        if chunk.filled().is_empty() {
-            return Ok(bytes);
-        }
-        bytes.extend_from_slice(chunk.filled());
     }
 }
 
@@ -510,7 +518,19 @@ mod tests {
             independent.run("printf independent").await.as_deref(),
             Some("independent")
         );
-        for end in [End::Cancel, End::Timeout, End::Success, End::Failure] {
+        let scoped = ProcessCommandRunner::scoped();
+        for (size, expected) in [(1_048_576, Some(1_048_576)), (1_048_577, None)] {
+            let command = format!("head -c {size} /dev/zero");
+            assert_eq!(scoped.run(&command).await.map(|s| s.len()), expected);
+            assert_eq!(independent.run(&command).await.map(|s| s.len()), Some(size));
+        }
+        for end in [
+            End::Cancel,
+            End::Timeout,
+            End::Success,
+            End::Failure,
+            End::Overflow,
+        ] {
             tokio::time::timeout(Duration::from_secs(5), descendant(end))
                 .await
                 .expect("command stalled");
@@ -522,6 +542,7 @@ mod tests {
         Timeout,
         Success,
         Failure,
+        Overflow,
     }
 
     async fn descendant(end: End) {
@@ -546,9 +567,13 @@ mod tests {
             .open(&gate)
             .expect("gate");
         let mut owner = ProcessCommandRunner::scoped();
-        owner.timeout_ms = 1000;
         let tail = match end {
-            End::Cancel | End::Timeout => "wait",
+            End::Timeout => {
+                owner.timeout_ms = 1000;
+                "wait"
+            }
+            End::Cancel => "wait",
+            End::Overflow => "head -c 1048577 /dev/zero; wait",
             End::Success => "printf value",
             End::Failure => "exit 1",
         };
