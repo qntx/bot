@@ -350,7 +350,6 @@ pub(super) async fn post_run_loop(
     shared: Arc<Shared>,
     mut handle: ovo_agent::RunHandle,
     context_window: u64,
-    settled: oneshot::Sender<()>,
     outcome: oneshot::Sender<Result<(), PromptError>>,
 ) {
     let mut projection = BashProjection::Unchanged;
@@ -381,11 +380,6 @@ pub(super) async fn post_run_loop(
             }
         }
     };
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the last settlement waiter may have gone away"
-    )]
-    let _ = settled.send(());
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the prompt stream may be dropped before outcome() is awaited"

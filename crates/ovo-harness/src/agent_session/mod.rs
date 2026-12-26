@@ -306,6 +306,30 @@ impl Drop for PromptPreflight<'_> {
     }
 }
 
+// Until the agent takes over, the caller owns the startup future. If it
+// disappears, keep the settlement waiter alive through the pending bash flush.
+struct PromptStartup<'a> {
+    session: &'a AgentSession,
+    settled: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for PromptStartup<'_> {
+    fn drop(&mut self) {
+        if let Some(settled) = self.settled.take() {
+            let shared = Arc::clone(&self.session.shared);
+            {
+                let mut state = shared.lock();
+                state.request_cancel(&shared);
+                state.compaction_token = None;
+            }
+            self.session.spawner.spawn(Box::pin(async move {
+                release_unstarted_run(&shared).await;
+                drop(settled);
+            }));
+        }
+    }
+}
+
 struct RunGuard {
     shared: Arc<Shared>,
     settled: Settled,
@@ -1810,6 +1834,10 @@ impl AgentSession {
             state.settled = Some(settled.clone());
             state.active_sender = Some(sender);
         }
+        let mut startup = PromptStartup {
+            session: self,
+            settled: Some(settled_sender),
+        };
         drop(preflight);
         drop(activity);
         if let Some(assistant) = compaction::run_last_assistant(&self.shared)
@@ -1818,6 +1846,7 @@ impl AgentSession {
             // `_prepareRun` throwing propagates through `_startRun`'s catch
             // (agent-session.ts L2010-L2017): same release as the Agent path.
             release_unstarted_run(&self.shared).await;
+            drop(startup.settled.take());
             return Err(PromptError::Settings(error));
         }
 
@@ -1857,21 +1886,17 @@ impl AgentSession {
         };
         let Ok(handle) = admission else {
             release_unstarted_run(&self.shared).await;
+            drop(startup.settled.take());
             return Err(PromptError::Agent);
         };
         let shared = Arc::clone(&self.shared);
         let agent = Arc::clone(&self.agent);
         let model_context_window = model.context_window;
+        let completion = startup.settled.take();
         self.spawner.spawn(Box::pin(async move {
-            recovery::post_run_loop(
-                agent,
-                shared,
-                handle,
-                model_context_window,
-                settled_sender,
-                outcome_sender,
-            )
-            .await;
+            recovery::post_run_loop(agent, shared, handle, model_context_window, outcome_sender)
+                .await;
+            drop(completion);
         }));
         Ok(PromptOutcome::Started(PromptRun {
             _guard: RunGuard {

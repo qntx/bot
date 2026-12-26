@@ -229,6 +229,7 @@ fn session_orders() {
             Command::Abort,
             Command::Close,
             Command::Compact,
+            Command::Drop,
             Command::Prompt,
         ] {
             startup(action).await;
@@ -1660,10 +1661,21 @@ async fn startup(action: Command) {
     tokio::pin!(read);
     assert!(read.as_mut().now_or_never().is_none());
     entered.await.expect("writer paused");
-    let prompt = support::prompt_run(&session, "start".into(), vec![]);
-    tokio::pin!(prompt);
+    let mut prompt = Box::pin(support::prompt_run(&session, "start".into(), vec![]));
     assert!(prompt.as_mut().now_or_never().is_none());
     assert!(session.is_streaming());
+    if action == Command::Drop {
+        drop(prompt);
+        release.send(()).expect("writer release");
+        read.await.expect("read");
+        bounded(&session, workers.join()).await;
+        assert!(
+            !session.is_streaming(),
+            "dropped startup still owns the session"
+        );
+        session.close().await;
+        return;
+    }
     let interrupt = async {
         match action {
             Command::Abort => session.abort().await,
