@@ -59,9 +59,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `ProcessEnv` is an explicit capability: library code does not read the process
-environment unless the host injects it. Credential files and `!command` values
-use the separate injected capabilities described by the `host` feature.
-API keys and OAuth tokens are redacted in `Debug` output.
+environment unless the host injects it. Credential files and `!command`
+values use separate injected capabilities; the `host` feature provides the
+process implementations.
+API keys and OAuth tokens are stored as `SecretString`s with redacted `Debug`
+output. Prepared requests can carry those credentials in plain header maps,
+so keep prepared headers out of logs.
 
 [`examples/stream.rs`](examples/stream.rs) is the supported end-to-end example.
 It declares one tool, handles `StopReason::ToolUse`, appends the tool result

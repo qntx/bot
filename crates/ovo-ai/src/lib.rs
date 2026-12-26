@@ -37,11 +37,10 @@
 //!   `openai-responses`, `google-generative-ai`, `google-vertex`,
 //!   `mistral-conversations`). With `runtime` but without `http`, the crate
 //!   keeps the non-network models registry, auth, streaming fold, JSON and catalogs.
-//! - `host` (default, implies `runtime`) — host process integration:
-//!   `ProcessFileExists`/`FileRead` for credential files and
-//!   `ProcessCommandRunner` for `!command` config values. Without it there is
-//!   no process filesystem or command implementation, and `!command` values
-//!   resolve exactly as a failed command does.
+//! - `host` (default, implies `runtime`) — the process implementations of the
+//!   host capabilities: `ProcessFileExists`/`FileRead` for credential files
+//!   and `ProcessCommandRunner` for `!command` config values. Without it the
+//!   crate ships no process filesystem or command implementation.
 //! - `bedrock` (optional, implies `http`) — Amazon Bedrock
 //!   `ConverseStream` request preparation and bearer-token streaming. `SigV4`
 //!   signing, profiles, AWS SDK retries, strict-tool fallback policy, custom

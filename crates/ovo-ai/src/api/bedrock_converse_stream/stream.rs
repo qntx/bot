@@ -59,19 +59,20 @@ const MAX_SIGNATURE_BYTES: usize = 16 * 1024 * 1024;
 /// values are redacted in errors and diagnostics.
 ///
 /// AWS `EventStream` frames are decoded incrementally with checksum validation
-/// and bounded at 16 MiB of payload plus 128 KiB of headers and framing. Text,
-/// tool calls and reasoning can interleave across at most 1024 open blocks;
-/// signed and redacted reasoning share a 16 MiB response budget, counted in
-/// UTF-8 and decoded bytes respectively and including closed blocks. Unknown
-/// events are skipped. A union with one unknown member uses the SDK's
-/// `$unknown` representation; multiple unknown members alone yield `{}`.
-/// Provider hooks receive modeled events before folding, with canonical
-/// padded base64 for binary members. Images, tool results and traces reach
-/// the hook without creating assistant blocks. Signatures become
-/// available at block stop or stream settlement. Cancellation retains accepted
-/// partials and ends as `aborted`, cache-aware usage is still read after the
-/// raw stop reason arrives, and only failures carry `bedrock_response_failure`
-/// diagnostics.
+/// and bounded at 16 MiB of payload plus 128 KiB of headers and 16 framing
+/// bytes. Text, tool calls and reasoning can interleave across at most 1024
+/// open blocks; signed and redacted reasoning share a 16 MiB response budget,
+/// counted in UTF-8 and decoded bytes respectively and including closed
+/// blocks. Unknown events are skipped. A union whose only member is unknown
+/// keeps the SDK's `$unknown` representation, a recognized member wins a
+/// mixed union, and multiple unknown members alone yield `{}`. Provider hooks
+/// receive modeled events before folding, with canonical padded base64 for
+/// binary members. Images, tool results and traces reach the hook without
+/// creating assistant blocks. Signatures become available at block stop or
+/// stream settlement. Cancellation interrupts pending hooks and reads,
+/// retains accepted partials and ends as `aborted`; cache-aware usage is
+/// still read after the raw stop reason arrives, and only failures carry
+/// `bedrock_response_failure` diagnostics.
 #[derive(Clone)]
 pub struct BedrockConverseStreamApi {
     http: Arc<HttpClient>,

@@ -78,7 +78,11 @@ impl std::fmt::Debug for PiMessagesRequest {
 /// Radius/pi-messages request preparation and streaming. Register it on a
 /// custom provider through [`crate::provider::ApiDispatch::Single`].
 ///
-/// HTTP errors prefer the provider's original `error.message` and `error.code`.
+/// The adapter sends one POST; request headers are serialized as fetch
+/// `ByteString`s — one byte per UTF-16 code unit, with units above 255
+/// rejected during preparation — so non-ASCII values are not UTF-8 on the
+/// wire. HTTP errors prefer the provider's original `error.message` and
+/// `error.code`.
 /// Server-controlled failure text and diagnostics are redacted for
 /// credential-bearing request-header values before they become terminal output.
 /// Nested JSON spellings that decode to a credential, and text still changing
