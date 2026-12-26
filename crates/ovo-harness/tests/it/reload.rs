@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
+use ovo_agent::QueueMode;
+use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::types::content::{ImageContent, UserContentBlock};
 use ovo_ai::types::message::Message;
 use ovo_config::SettingsManager;
@@ -15,13 +17,15 @@ use ovo_harness::{
 };
 use ovo_session::{CreateOptions, SessionManager, SessionStore};
 use ovo_testkit::faux::{
-    FauxMessageOptions, FauxProvider, FauxResponseStep, faux_assistant_message_with, faux_text,
+    FauxMessageOptions, FauxOptions, FauxProvider, FauxResponseStep, FauxTokenSize,
+    faux_assistant_message_with, faux_provider, faux_text,
 };
 use ovo_tools::LocalExecutor;
 
-use super::support::TokioSpawn;
+use super::support::{TokioSpawn, bounded};
 use super::{
     RecordedContexts, collect, models_with, provider, recording_step, seed_history, sources,
+    text_message,
 };
 
 const PNG_1X1_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -76,6 +80,78 @@ fn write_project_settings(cwd: &std::path::Path, json: &str) {
     let project = cwd.join(".ovo");
     std::fs::create_dir_all(&project).expect("project settings dir");
     std::fs::write(project.join("settings.json"), json).expect("write project settings");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn reload_live_then_idle() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = faux_provider(FauxOptions {
+        token_size: Some(FauxTokenSize {
+            min: Some(1),
+            max: Some(1),
+        }),
+        ..FauxOptions::default()
+    })
+    .expect("provider");
+    faux.set_responses(vec![text_message(&"text".repeat(257))]);
+    let session = file_backed_runtime(temp.path(), &faux, None, |_| {}).await;
+    write_project_settings(
+        temp.path(),
+        r#"{"steeringMode":"all","followUpMode":"all"}"#,
+    );
+
+    let exercise = async {
+        let slow = session.subscribe();
+        let mut run = super::support::prompt_run(&session, "long".to_owned(), vec![]).await;
+        while !matches!(
+            run.next().await.expect("first delta"),
+            SessionEvent::MessageUpdate {
+                assistant_message_event: AssistantMessageEvent::TextDelta { .. },
+                ..
+            }
+        ) {}
+        assert!(session.steer("first".to_owned(), vec![]).await.is_none());
+        assert!(
+            session
+                .follow_up("second".to_owned(), vec![])
+                .await
+                .is_none()
+        );
+        let tools = session.active_tool_names();
+        let prompt = session.system_prompt();
+        let modes = || (session.steering_mode(), session.follow_up_mode());
+        let initial = modes();
+        assert_eq!(initial, (QueueMode::OneAtATime, QueueMode::OneAtATime));
+        for _ in 0..2 {
+            let error = session.reload().expect_err("still streaming");
+            assert!(matches!(error, ovo_harness::ReloadError::Streaming));
+            assert_eq!(
+                error.to_string(),
+                "Wait for the current response to finish before reloading."
+            );
+            assert_eq!(modes(), initial);
+            assert_eq!(session.steering_messages(), ["first"]);
+            assert_eq!(session.follow_up_messages(), ["second"]);
+            assert_eq!(session.active_tool_names(), tools);
+            assert_eq!(session.system_prompt(), prompt);
+        }
+        session.clear_queue().await;
+        drop(slow);
+        let mut settlements = Vec::new();
+        while let Some(event) = run.next().await {
+            if let SessionEvent::AgentSettled { aborted } = event {
+                settlements.push(aborted);
+            }
+        }
+        assert_eq!(settlements, [false]);
+        run.outcome().await.expect("completed");
+        for _ in 0..2 {
+            session.reload().expect("idle");
+            assert_eq!(modes(), (QueueMode::All, QueueMode::All));
+        }
+        session.close().await;
+    };
+    bounded(&session, Box::pin(exercise)).await;
 }
 
 fn image_blocks(messages: &[Message]) -> usize {
