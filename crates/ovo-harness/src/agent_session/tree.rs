@@ -802,9 +802,11 @@ mod tests {
         std::thread::scope(|scope| {
             let loader = session.resource_loader.lock().expect("loader");
             let queued = scope.spawn(|| {
-                let mut options = crate::PromptOptions::default();
-                options.streaming_behavior = Some(crate::StreamingBehavior::Steer);
-                futures::executor::block_on(session.prompt("queued".into(), options))
+                let options = crate::PromptOptions {
+                    streaming_behavior: Some(crate::StreamingBehavior::Steer),
+                    ..crate::PromptOptions::default()
+                };
+                futures::executor::block_on(session.prompt("/skill:queued".into(), options))
             });
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while session.shared.lock().prompt_preflight == 0 {

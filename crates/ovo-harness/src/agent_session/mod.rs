@@ -845,8 +845,8 @@ impl PromptRun {
     }
 }
 
-// Tools can await filesystem work and create independent process tokens
-// after their agent-level cancellation check. Admit execution at the backend.
+// Tools may await filesystem work after the agent checks cancellation.
+// Serialize the actual backend call with the owning run’s cancellation.
 struct ToolExecutor {
     state: Arc<Mutex<MutableState>>,
     backend: Arc<dyn Executor>,

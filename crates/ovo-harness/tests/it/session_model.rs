@@ -251,6 +251,7 @@ fn session_orders() {
             Command::Compact,
             Command::Drop,
             Command::CancelOutcome,
+            Command::Prompt,
         ] {
             for cut in [
                 PromptCut::Spawn,
@@ -271,7 +272,10 @@ fn session_orders() {
             startup(action).await;
         }
         for action in [Command::Abort, Command::Close, Command::Compact] {
-            auth_preflight(action).await;
+            auth_preflight(action, false).await;
+            if action != Command::Compact {
+                auth_preflight(action, true).await;
+            }
         }
         retry_cancellation().await;
         for navigate in [false, true] {
@@ -305,6 +309,9 @@ fn session_orders() {
         summary_pressure(false).await;
         summary_pressure(true).await;
         let gaps = trace(&[], 0, Reader::Fast, 1).await;
+        for gap in 0..=gaps {
+            trace(&[], gap, Reader::Fast, 1).await;
+        }
         for command in COMMANDS {
             for gap in 0..=gaps {
                 trace(&[command], gap, Reader::Fast, 1).await;
@@ -770,11 +777,9 @@ const COMMANDS: [Command; 10] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    Idle,
     Streaming,
     Compacting,
     Navigating,
-    Cancelling,
     Settled,
     Closed,
 }
@@ -1026,13 +1031,12 @@ impl<'a> Model<'a> {
         session: &'a AgentSession,
         gate: &'a Gate,
         faux: &'a ovo_testkit::faux::FauxProvider,
-        phase: Phase,
     ) -> Self {
         Self {
             session,
             gate,
             faux,
-            phase,
+            phase: Phase::Streaming,
             run: None,
             post_run: None,
             steering: vec![],
@@ -1124,7 +1128,7 @@ impl<'a> Model<'a> {
         let session = self.session;
         match command {
             Command::Prompt => {
-                if matches!(self.phase, Phase::Idle | Phase::Settled) {
+                if self.phase == Phase::Settled {
                     self.faux
                         .set_responses((0..16).map(|_| text_message("again")).collect());
                 }
@@ -1638,6 +1642,13 @@ async fn dispatched_summary(navigate: bool, discard: bool) {
     journal.reopen(session).await;
 }
 
+async fn old_handle(session: &AgentSession, workers: &Workers) -> ovo_harness::CompactionRun {
+    let old = session.compact(None).await;
+    session.abort().await;
+    workers.join().await;
+    old
+}
+
 async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> usize {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = faux_provider(FauxOptions {
@@ -1664,13 +1675,15 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
     )
     .await;
     let mut journal = Journal::new(&session).await;
-    let mut model = Model::new(&session, &gate, &faux, Phase::Idle);
+    let old = if order.is_empty() {
+        Some(old_handle(&session, &workers).await)
+    } else {
+        None
+    };
+    let mut model = Model::new(&session, &gate, &faux);
     let mut post_run = Some(workers.hold_after(1));
     let mut sub = Some(session.subscribe());
     let mut run = support::prompt_run(&session, "start".to_owned(), vec![]).await;
-    bounded(&session, gate.entered.notified()).await;
-    model.phase = Phase::Streaming;
-    while let Some(Some(_)) = run.next().now_or_never() {}
     if matches!(reader, Reader::Dropped) {
         drop(sub.take());
     }
@@ -1682,9 +1695,10 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
         let Some(event) = bounded(&session, run.next()).await else {
             break;
         };
-        if matches!(event, SessionEvent::AgentEnd { .. }) {
+        if matches!(event, SessionEvent::AgentEnd { .. }) && observed + 1 < gap {
             post_run.take().expect("first end").release();
-            bounded(&session, workers.join()).await;
+        }
+        if matches!(event, SessionEvent::AgentSettled { .. }) {
             model.phase = Phase::Settled;
         }
         journal.drain();
@@ -1702,6 +1716,7 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
             }
         }
     }
+    drop(old);
     model.post_run = post_run;
     model.run = Some(Run::Prompt(run));
     let check_fifo = model.phase == Phase::Streaming
@@ -1716,9 +1731,11 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
                     | Command::CancelOutcome
             )
         });
-    journal
-        .barrier(&session, model.phase == Phase::Settled)
-        .await;
+    if observed > 0 {
+        journal
+            .barrier(&session, model.phase == Phase::Settled)
+            .await;
+    }
     for (index, &command) in order.iter().enumerate() {
         model.command(command, index).await;
         if command == Command::Reopen {
@@ -1769,6 +1786,7 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
     );
     if check_fifo {
         model.steering.extend(model.follow_up);
+        delivered.retain(|text| text != "start");
         assert_eq!(delivered, model.steering, "FIFO {order:?} at gap {gap}");
         assert_eq!(starts, 1 + batch, "executor entries {order:?} at gap {gap}");
     }
@@ -1814,7 +1832,7 @@ impl CredentialStore for Credentials {
     }
 }
 
-async fn auth_preflight(action: Command) {
+async fn auth_preflight(action: Command, streaming_input: bool) {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
     let credentials = Arc::new(Credentials::default());
@@ -1835,7 +1853,12 @@ async fn auth_preflight(action: Command) {
     let mut events = session.subscribe();
     let (release, hold) = oneshot::channel();
     *credentials.hold.lock().expect("auth") = Some(hold);
-    let mut prompt = Box::pin(support::prompt_started(&session, "start".into(), vec![]));
+    let input = if streaming_input {
+        streaming(Command::Steer)
+    } else {
+        PromptOptions::default()
+    };
+    let mut prompt = Box::pin(session.prompt("start".into(), input));
     assert!(
         prompt.as_mut().now_or_never().is_none(),
         "auth did not block"
@@ -1845,13 +1868,28 @@ async fn auth_preflight(action: Command) {
         "credential read was not reached"
     );
     assert!(!session.is_streaming(), "active before auth");
-    let compact = match action {
-        Command::Close => {
-            bounded(&session, session.close()).await;
-            None
+    let active = if streaming_input {
+        let hold = workers.hold_after(0);
+        let run = support::prompt_run(&session, "first".into(), vec![]).await;
+        Some((hold, run))
+    } else {
+        None
+    };
+    let stop = async {
+        if action == Command::Close {
+            session.close().await;
+        } else {
+            session.abort().await;
         }
-        Command::Abort => {
-            bounded(&session, session.abort()).await;
+    };
+    tokio::pin!(stop);
+    let compact = match action {
+        Command::Close | Command::Abort => {
+            if streaming_input {
+                assert!(stop.as_mut().now_or_never().is_none(), "cleanup not held");
+            } else {
+                bounded(&session, &mut stop).await;
+            }
             None
         }
         Command::Compact => Some((
@@ -1861,9 +1899,9 @@ async fn auth_preflight(action: Command) {
         _ => panic!("action"),
     };
     release.send(()).expect("release auth");
-    let error = bounded(&session, prompt)
-        .await
-        .expect_err("preflight must not activate");
+    let Err(error) = bounded(&session, prompt).await else {
+        panic!("preflight must not activate or queue")
+    };
     if action == Command::Close {
         assert!(
             matches!(
@@ -1892,6 +1930,15 @@ async fn auth_preflight(action: Command) {
         events.next().now_or_never().is_none(),
         "preflight emitted events"
     );
+    assert_eq!(session.pending_message_count(), 0, "late queue entry");
+    if let Some((hold, run)) = active {
+        hold.release();
+        bounded(&session, stop).await;
+        bounded(&session, run.outcome())
+            .await
+            .expect("aborted active");
+        bounded(&session, workers.join()).await;
+    }
     if let Some((hold, run)) = compact {
         drop(run);
         hold.release();
@@ -2346,6 +2393,7 @@ async fn overlap(cut: PromptCut, action: Command) {
         responses.swap(0, 1);
     }
     faux.set_responses(responses);
+    let old = old_handle(&session, &workers).await;
     let hold = (cut == PromptCut::Spawn).then(|| workers.hold_after(0));
     let mut journal = Journal::new(&session).await;
     let mut events = session.subscribe();
@@ -2358,8 +2406,10 @@ async fn overlap(cut: PromptCut, action: Command) {
         bounded(&session, entered.notified()).await;
     }
     let starts = gate.starts.load(Ordering::Relaxed);
+    drop(old);
     let interrupt = async {
         match action {
+            Command::Prompt => run.outcome().await.expect("control outcome"),
             Command::Drop | Command::CancelOutcome => Run::Prompt(run).discard(action),
             Command::Abort => {
                 let first = session.abort();
@@ -2397,14 +2447,15 @@ async fn overlap(cut: PromptCut, action: Command) {
         bounded(&session, interrupt).await;
     }
     bounded(&session, workers.join()).await;
+    let expected = if action == Command::Prompt { 2 } else { starts };
     assert_eq!(
         gate.starts.load(Ordering::Relaxed),
-        starts,
+        expected,
         "late executor start after {action:?} at {cut:?}"
     );
     assert_eq!(
         gate.exits.load(Ordering::Relaxed),
-        starts,
+        expected,
         "worker still active"
     );
     events.close();
@@ -2412,7 +2463,18 @@ async fn overlap(cut: PromptCut, action: Command) {
         .filter(|e| futures::future::ready(matches!(e, SessionEvent::AgentSettled { .. })))
         .collect::<Vec<_>>()
         .await;
-    assert_settled(&settlements, true);
+    assert_settled(&settlements, action != Command::Prompt);
+    if matches!(action, Command::Drop | Command::CancelOutcome) {
+        journal.barrier(&session, true).await;
+        faux.set_responses(vec![text_message("restart")]);
+        let mut next = support::prompt_run(&session, "restart".into(), vec![]).await;
+        assert_settled(
+            &bounded(&session, next.by_ref().collect::<Vec<_>>()).await,
+            false,
+        );
+        bounded(&session, next.outcome()).await.expect("restart");
+        bounded(&session, workers.join()).await;
+    }
     if action != Command::Close {
         journal.barrier(&session, true).await;
         session.close().await;
@@ -2695,8 +2757,15 @@ async fn queue_orders() {
                 }
             }
             if matches!(cut, Cut::BeforePostRun | Cut::Flush) {
-                for cancel in [Command::Abort, Command::Close] {
-                    queue_trace(cut, &[first], 0, Some(cancel)).await;
+                for cancel in [
+                    Command::Abort,
+                    Command::Close,
+                    Command::Drop,
+                    Command::CancelOutcome,
+                ] {
+                    for gap in 0..=gaps {
+                        queue_trace(cut, &[first], gap, Some(cancel)).await;
+                    }
                 }
             }
         }
@@ -2706,14 +2775,17 @@ async fn queue_orders() {
 async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Command>) -> usize {
     let scenario = Scenario::new().await;
     let session = &scenario.session;
+    let mut journal = Journal::new(session).await;
+    let old = old_handle(session, &scenario.workers).await;
     let mut subscription = session.subscribe();
     let (mut run, post_run) = scenario.held().await;
     let mut events = vec![];
-    let mut model = Model::new(session, &scenario.gate, &scenario.faux, Phase::Streaming);
+    let mut model = Model::new(session, &scenario.gate, &scenario.faux);
     let release: Box<dyn FnOnce() + Send> = match cut {
         Cut::BeforePostRun => Box::new(move || post_run.release()),
         Cut::Flush => {
             let writer = scenario.flush(post_run).await;
+            journal.shell("shell");
             Box::new(move || writer.send(()).expect("writer"))
         }
         Cut::SettledUnread | Cut::SettledRead => {
@@ -2775,9 +2847,36 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
             available += 1;
         }
     }
+    if cancel.is_some() {
+        for _ in 0..gap {
+            events.push(run.next().await.expect("event before cancel"));
+        }
+    }
+    drop(old);
     let idle = model.phase == Phase::Settled;
+    if let Some(action @ (Command::Drop | Command::CancelOutcome)) = cancel {
+        Run::Prompt(run).discard(action);
+        release();
+        scenario.workers.join().await;
+        assert_eq!(
+            scenario.calls(),
+            1,
+            "continued queued work after {action:?} during {cut:?}"
+        );
+        subscription.close();
+        assert_settled(&subscription.collect::<Vec<_>>().await, true);
+        journal.barrier(session, true).await;
+        let mut restart = support::prompt_run(session, "restart".into(), vec![]).await;
+        let restarted = super::collect(&mut restart).await;
+        assert_settled(&restarted, false);
+        restart.outcome().await.expect("restart");
+        scenario.workers.join().await;
+        journal.barrier(session, true).await;
+        session.close().await;
+        journal.reopen(session).await;
+        return available;
+    }
     if let Some(command) = cancel {
-        model.phase = Phase::Cancelling;
         let stop = async {
             if command == Command::Close {
                 session.close().await;
@@ -2850,8 +2949,10 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
         "delivery {cut:?} {order:?} gap {gap}"
     );
     if model.phase != Phase::Closed {
+        journal.barrier(session, true).await;
         session.close().await;
     }
+    journal.reopen(session).await;
     available
 }
 
