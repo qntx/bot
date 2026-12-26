@@ -6,13 +6,14 @@ use std::sync::Arc;
 use bytes::Bytes;
 use tokio_util::sync::CancellationToken;
 
-use super::shared::{ResponsesState, catch_message, process};
+use super::shared::{ResponsesState, catch_message, format_error, process};
 use super::{OpenAiResponsesOptions, build_request, configuration_update_effort};
-use crate::api::openai_sdk::status_error;
+use crate::api::openai_sdk::{SdkError, status_error};
 use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json, send,
 };
 use crate::http::client::{HttpClient, SendError};
+use crate::http::error_body::normalize_provider_error;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
@@ -134,14 +135,7 @@ async fn run(
             {
                 return Err(with_usage_limit_hint(message));
             }
-            // Classify exactly the bounded SDK rendering, even when the
-            // limit code itself is a credential.
-            let original = catch_message(
-                &sdk_error,
-                model,
-                &crate::auth::redact::CredentialRedactor::empty(),
-            );
-            let hint = usage_limit_hint(&original);
+            let hint = status_usage_limit_hint(&sdk_error, model);
             let mut message = catch_message(&sdk_error, model, sender.redactor());
             message.push_str(hint);
             return Err(message);
@@ -175,6 +169,14 @@ async fn run(
         StopReason::Stop | StopReason::Deferred => Ok(DoneReason::Stop),
     }
     .map_err(with_usage_limit_hint)
+}
+
+// Even with unrelated credentials, withholding deep escapes can move a
+// usage code inside the display limit. Only the original rendering counts.
+fn status_usage_limit_hint(error: &SdkError, model: &Model) -> &'static str {
+    let fields = serde_json::json!({"status": error.status, "error": error.error});
+    let original = normalize_provider_error(&error.message, Some(&fields));
+    usage_limit_hint(&format_error(&original, model))
 }
 
 fn with_usage_limit_hint(mut message: String) -> String {

@@ -956,19 +956,28 @@ mod echoes {
         }
     }
 
-    /// parity: AI-API-OPENAI-RESPONSES
-    async fn response_hint() {
+    const LIMITS: [(&str, &str); 2] = [
+        (
+            "subscription_sharing_usage_limit_exceeded",
+            "\nCheck your ChatGPT usage: https://chatgpt.com/settings/usage",
+        ),
+        (
+            "subscription_sharing_workplace_individual_usage_limit_exceeded",
+            "\nYou've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.",
+        ),
+    ];
+
+    async fn response_error(error: Value, marker: &str) -> String {
         use ovo_ai::api::openai_responses::OpenAiResponsesApi;
-        let marker = "subscription_sharing_usage_limit_exceeded";
+
         let fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
         let api = OpenAiResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
         let server = MockServer::start().await;
         let (model, context) = local_fixture(&server, fixture);
         let mut options = StreamOptions::default();
         options.api_key = Some(marker.to_owned().into());
-        let error = json!({"error":{"message":"limit","code":marker}});
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(error))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error":error})))
             .mount(&server)
             .await;
         let result = observe(
@@ -984,13 +993,22 @@ mod echoes {
             format!("Bearer {marker}"),
             "usage credential on wire"
         );
-        let message = result
+        result
             .error_message
-            .unwrap_or_else(|| panic!("missing usage message"));
-        assert!(
-            message.contains("<redacted>") && message.contains("Check your ChatGPT usage"),
-            "usage hint lost"
-        );
+            .unwrap_or_else(|| panic!("missing usage message"))
+    }
+
+    /// parity: AI-API-OPENAI-RESPONSES
+    async fn response_hint() {
+        for (code, hint) in LIMITS {
+            let text = response_error(json!({"message":"limit","code":code}), code).await;
+            assert_eq!(
+                text,
+                format!(
+                    r#"OpenAI API error (400): {{"message":"limit","code":"<redacted>"}}{hint}"#
+                )
+            );
+        }
     }
 
     #[cfg(feature = "bedrock")]
@@ -1130,34 +1148,35 @@ mod echoes {
 
     #[tokio::test]
     async fn responses_ignore_usage_codes_outside_the_rendered_body() {
-        use ovo_ai::api::openai_responses::OpenAiResponsesApi;
-        let server = MockServer::start().await;
-        let (model, context) = local_fixture(
-            &server,
-            &vector("vectors/ai/openai-responses-stream.json")["cases"][0],
-        );
-        let api = OpenAiResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
-        let error = json!({"error":{"message":"a".repeat(4100),"code":"subscription_sharing_usage_limit_exceeded"}});
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(error))
-            .mount(&server)
-            .await;
-        let result = observe(
-            api.stream(
-                &model,
-                normalize_context(&context),
-                options("unrelatedMarker"),
-            ),
-            "unrelatedMarker",
-            StopReason::Error,
-        )
-        .await;
-        assert_eq!(captured(&server).await.len(), 1, "one 400");
-        let text = result.error_message.unwrap_or_default();
-        assert!(
-            text.contains("[truncated ") && !text.contains("Check your ChatGPT usage"),
-            "hidden code must not trigger the hint"
-        );
+        for (code, hint) in LIMITS {
+            let plain = json!({"message":"a".repeat(4100),"code":code});
+            let text = response_error(plain, "unrelatedMarker").await;
+            assert!(text.contains("[truncated ") && !text.contains('\n'));
+
+            // The ASCII prefix through the last code character counts each
+            // decoded backslash twice in the original JSON body.
+            let fixed = r#"{"message":"limit","padding":"","code":""#.len() + code.len();
+            let boundary = [64, 512, 1024].into_iter().flat_map(|slashes| {
+                (3999..=4001).map(move |end| (slashes, end - fixed - 2 * slashes))
+            });
+            for (slashes, fill) in std::iter::once((2048, 0)).chain(boundary) {
+                let padding = format!("{}{}", "a".repeat(fill), "\\".repeat(slashes));
+                let error = json!({"message":"limit","padding":padding,"code":code});
+                let text = response_error(error, "unrelatedMarker").await;
+                let code_end = fixed + fill + 2 * slashes;
+                let expected = if code_end <= 4000 { hint } else { "" };
+                let suffix = &text[text.find('\n').unwrap_or(text.len())..];
+                assert_eq!(
+                    suffix, expected,
+                    "{slashes} backslashes, code ends at {code_end}"
+                );
+                if slashes == 64 {
+                    assert!(text.contains("[truncated "));
+                } else {
+                    assert!(text.contains(&format!(r#""padding":"<redacted>","code":"{code}""#)));
+                }
+            }
+        }
     }
 
     pub(super) async fn matrix(marker: &str) {

@@ -44,6 +44,9 @@ Incomplete HTTP error bodies are transport failures. At byte 65,537 the
 entire body becomes `response body exceeded 65536 bytes`. Masking precedes
 the 4,000 UTF-16 unit limit on normalized error bodies. Escaped JSON with
 masked fields is rendered compactly, except for pi-messages.
+OpenAI Responses selects usage hints from the original bounded error
+before masking, so a shorter replacement cannot bring a hidden code
+into view for classification.
 
 GitHub Copilot chat models use `COPILOT_GITHUB_TOKEN` and dispatch the
 Anthropic Messages, OpenAI Completions and OpenAI Responses protocols. The

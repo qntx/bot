@@ -1844,12 +1844,7 @@ fn stream_exception_error(
 ) -> BedrockStreamError {
     let (code, message) = match exception {
         StreamException::Modeled { code, message } => {
-            let message = format_bedrock_error(
-                &message,
-                Some(exception_prefix(&code).unwrap_or(&code)),
-                None,
-                None,
-            );
+            let message = format_bedrock_error(&message, exception_prefix(&code), None, None);
             (code, message)
         }
         StreamException::Unknown {
