@@ -218,7 +218,7 @@ fn replay_options_suppress_anthropic_thread() {
 }
 
 #[test]
-fn unknown_or_overflowing_ttl_disables_scheduling() {
+fn ttl_conversion_boundaries() {
     let case = |seconds: f64| {
         let mut model: Model = decode(
             "model",
@@ -238,6 +238,7 @@ fn unknown_or_overflowing_ttl_disables_scheduling() {
     for seconds in [f64::NAN, f64::INFINITY, -1.0, 18_446_744_073_709_551_616.0] {
         assert_eq!(get_prompt_cache_ttl_ms(&case(seconds), None), None);
     }
+    assert_eq!(get_prompt_cache_ttl_ms(&case(10.0005), None), Some(10_000));
 }
 
 proptest! {

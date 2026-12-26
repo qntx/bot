@@ -93,7 +93,8 @@ fn seconds_to_ms(seconds: f64) -> Option<u64> {
 /// `cacheRetention` on the request wins; otherwise the request environment's
 /// `PI_CACHE_RETENTION=long` selects the long tier and every other value the
 /// short tier. Unknown, negative, non-finite or unrepresentable lifetimes
-/// produce no TTL.
+/// produce no TTL. Fractional milliseconds round down, so a scheduled
+/// refresh is slightly ahead of expiry rather than behind it.
 #[must_use]
 pub fn get_prompt_cache_ttl_ms(
     model: &Model,
