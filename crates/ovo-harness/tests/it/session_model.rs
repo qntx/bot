@@ -217,6 +217,18 @@ fn session_orders() {
         .build()
         .expect("runtime");
     let (gaps, long_gaps) = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            navigation().await;
+            for destination in [Destination::Root, Destination::Branch, Destination::Summary] {
+                for labelled in [true, false] {
+                    for cancel_first in [true, false] {
+                        labelled_navigation(destination, labelled, cancel_first).await;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("navigation orders");
         tokio::time::timeout(Duration::from_secs(60), queue_orders())
             .await
             .expect("queue orders");
@@ -291,7 +303,7 @@ async fn scripted(
     cwd: &std::path::Path,
     faux: &ovo_testkit::faux::FauxProvider,
     executor: Arc<dyn Executor>,
-    workers: Arc<Workers>,
+    workers: Arc<dyn ovo_agent::Spawn>,
     sources: Arc<dyn Sources>,
 ) -> AgentSession {
     let store = ovo_session::SessionStore::new(cwd.join("agent"), sources.clone());
@@ -1044,6 +1056,226 @@ impl Sources for TestSources {
     fn uuid_v7(&self) -> String {
         SystemSources.uuid_v7()
     }
+}
+
+async fn hold_writer(session: &AgentSession) -> mpsc::Sender<()> {
+    let pause = Pause::default();
+    let (entered, release) = pause.arm();
+    let read = session.read_session(move |_| pause.hit());
+    assert!(read.now_or_never().is_none(), "writer must pause");
+    entered.await.expect("writer held");
+    release
+}
+
+async fn check_projection(session: &AgentSession) {
+    let messages = session
+        .read_session(|manager| {
+            manager
+                .session()
+                .build_session_context()
+                .messages
+                .iter()
+                .map(|m| m.to_agent_message().expect("message"))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .expect("projection");
+    assert_eq!(session.messages(), messages, "live branch projection");
+}
+
+async fn navigation() {
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let seed = support::entries_from(session, 0).await;
+    let assistant = seed[1]["id"].as_str().expect("assistant");
+    session
+        .navigate_tree(assistant, NavigateTreeOptions::default())
+        .await
+        .outcome()
+        .await
+        .expect("select assistant");
+    assert_eq!(support::leaf_id(session).await, assistant, "assistant leaf");
+    let release = hold_writer(session).await;
+    let read = session.navigate_tree(assistant, NavigateTreeOptions::default());
+    let abort = session.abort();
+    tokio::pin!(read, abort);
+    assert!(
+        read.as_mut().now_or_never().is_none(),
+        "initial read must wait"
+    );
+    assert!(
+        abort.as_mut().now_or_never().is_none(),
+        "abort skipped preparation"
+    );
+    release.send(()).expect("read current leaf");
+    let run = read.await;
+    abort.await;
+    let result = run.outcome().await.expect("no-op navigation");
+    assert!(
+        result.cancelled && result.aborted,
+        "abort during no-op read"
+    );
+    assert!(result.summary_entry.is_none(), "unexpected summary");
+    assert_eq!(support::leaf_id(session).await, assistant, "assistant leaf");
+    assert_eq!(
+        support::entries_from(session, 0).await,
+        seed,
+        "no-op history"
+    );
+    check_projection(session).await;
+    scenario.workers.join().await;
+    session.close().await;
+}
+
+#[derive(Default)]
+struct NavigationWorker(Mutex<Option<futures::future::BoxFuture<'static, ()>>>);
+
+impl ovo_agent::Spawn for NavigationWorker {
+    fn spawn(&self, task: futures::future::BoxFuture<'static, ()>) {
+        assert!(
+            self.0.lock().expect("worker").replace(task).is_none(),
+            "unexpected second worker"
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Destination {
+    Root,
+    Branch,
+    Summary,
+}
+
+async fn labelled_navigation(destination: Destination, labelled: bool, cancel_first: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("selected branch")]);
+    let sources = Arc::new(TestSources::default());
+    let workers = Arc::new(NavigationWorker::default());
+    let session = &scripted(
+        temp.path(),
+        &faux,
+        Arc::new(Shell),
+        workers.clone(),
+        sources.clone(),
+    )
+    .await;
+    let seed = support::entries_from(session, 0).await;
+    let original = support::leaf_id(session).await;
+    let target = seed[usize::from(destination != Destination::Root)]["id"]
+        .as_str()
+        .expect("target");
+    let mut options = NavigateTreeOptions::default();
+    options.summarize = destination == Destination::Summary;
+    options.label = labelled.then(|| "selected".to_owned());
+    let run = session.navigate_tree(target, options).await;
+    let mut worker = workers.0.lock().expect("worker").take().expect("prepared");
+    let abort = session.abort();
+    tokio::pin!(abort);
+    if cancel_first {
+        assert!(
+            abort.as_mut().now_or_never().is_none(),
+            "abort skipped preparation"
+        );
+    } else {
+        let release = if destination == Destination::Summary {
+            let (entered, release) = sources.append.arm();
+            tokio::select! {
+                () = &mut worker => panic!("summary append skipped"),
+                result = entered => result.expect("summary pending"),
+            }
+            release
+        } else {
+            let release = hold_writer(session).await;
+            assert!(
+                worker.as_mut().now_or_never().is_none(),
+                "pending mutation reply"
+            );
+            release
+        };
+        assert!(
+            abort.as_mut().now_or_never().is_none(),
+            "abort skipped writer"
+        );
+        release.send(()).expect("allow mutation");
+    }
+    tokio::select! {
+        biased;
+        () = &mut abort => panic!("abort returned before settlement"),
+        () = worker => {}
+    }
+    abort.await;
+    check_projection(session).await;
+    let result = run.outcome().await.expect("navigation");
+    assert_eq!(
+        (result.cancelled, result.aborted),
+        (cancel_first, cancel_first),
+        "{destination:?}"
+    );
+    let history = support::entries_from(session, 0).await;
+    assert_eq!(&history[..seed.len()], seed, "seed history");
+    let suffix = &history[seed.len()..];
+    let summary = !cancel_first && destination == Destination::Summary;
+    let label = !cancel_first && labelled;
+    assert_eq!(
+        suffix.len(),
+        usize::from(summary) + usize::from(label),
+        "{destination:?} suffix"
+    );
+    let mut leaf = if cancel_first {
+        original
+    } else if destination == Destination::Root {
+        Value::Null
+    } else {
+        Value::from(target)
+    };
+    if summary {
+        assert_eq!(suffix[0]["type"], "branch_summary", "new summary");
+        assert_eq!(suffix[0]["parentId"], target, "summary parent");
+        assert_eq!(
+            suffix[0]["summary"],
+            concat!(
+                include_str!("../../assets/prompts/branch-summary-preamble.txt"),
+                "selected branch"
+            ),
+            "scripted text"
+        );
+        assert_eq!(
+            Value::Object(result.summary_entry.expect("summary")),
+            suffix[0],
+            "returned summary"
+        );
+        leaf = suffix[0]["id"].clone();
+    } else {
+        assert!(result.summary_entry.is_none(), "unexpected summary");
+    }
+    if label {
+        let entry = suffix.last().expect("label");
+        assert_eq!(entry["type"], "label", "new label");
+        assert_eq!(entry["label"], "selected", "requested label");
+        assert_eq!(entry.get("parentId"), Some(&leaf), "label parent");
+        assert_eq!(
+            entry["targetId"],
+            if summary { leaf } else { Value::from(target) },
+            "label target"
+        );
+        leaf = entry["id"].clone();
+    }
+    assert_eq!(support::leaf_id(session).await, leaf, "final leaf");
+    let path = session.session_file().expect("path");
+    session.close().await;
+    let store = ovo_session::SessionStore::new(temp.path().join("agent"), sources);
+    let reopened = store
+        .open(&path, ovo_session::OpenOptions::default())
+        .expect("reopen");
+    assert!(
+        reopened
+            .session()
+            .entries()
+            .map(|entry| Value::Object(entry.as_map().clone()))
+            .eq(history),
+        "reopened history"
+    );
 }
 
 fn recorded_answers(faux: &ovo_testkit::faux::FauxProvider) -> Arc<Mutex<Vec<Value>>> {

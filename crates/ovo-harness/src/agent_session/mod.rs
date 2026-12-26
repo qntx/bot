@@ -428,23 +428,23 @@ impl Shared {
         self.settings().block_images()
     }
 
-    async fn append(
+    fn append(
         &self,
         entry: NewEntry,
-    ) -> Result<Vec<Map<String, Value>>, crate::writer::WriteError> {
-        let result = self.writer.append(entry).await;
-        if let Err(error) = &result {
-            self.lock().persist_error = Some(error.clone());
-            if let Some(agent) = self
-                .agent
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-            {
-                agent.abort();
+    ) -> impl Future<Output = Result<Vec<Map<String, Value>>, crate::writer::WriteError>> {
+        self.writer.append(entry).inspect(|result| {
+            if let Err(error) = result {
+                self.lock().persist_error = Some(error.clone());
+                if let Some(agent) = self
+                    .agent
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                {
+                    agent.abort();
+                }
             }
-        }
-        result
+        })
     }
 }
 

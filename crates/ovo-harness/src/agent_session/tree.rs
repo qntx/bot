@@ -51,6 +51,17 @@ pub struct TreeNavigation {
     pub summary_entry: Option<Map<String, Value>>,
 }
 
+impl TreeNavigation {
+    const fn cancelled() -> Self {
+        Self {
+            editor_text: None,
+            cancelled: true,
+            aborted: true,
+            summary_entry: None,
+        }
+    }
+}
+
 /// Why navigation failed (Display = upstream message, exact).
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -317,6 +328,14 @@ struct NavigationContext {
     token: CancellationToken,
 }
 
+impl NavigationContext {
+    fn admit<T>(&self, enqueue: impl FnOnce() -> T) -> Option<T> {
+        // Abort takes this same lock. Only the enqueue belongs inside it.
+        let _state = self.shared.lock();
+        (!self.token.is_cancelled()).then(enqueue)
+    }
+}
+
 enum NavigationSummary {
     None,
     Aborted,
@@ -364,80 +383,79 @@ async fn summarize_navigation(
 }
 
 async fn mutate_navigation(
-    context: &NavigationContext,
-    summary: Option<(String, Option<ovo_ai::types::usage::Usage>, Value)>,
-) -> Result<Option<Map<String, Value>>, NavigateTreeError> {
-    let label = context
+    context: NavigationContext,
+) -> Result<TreeNavigation, NavigateTreeError> {
+    let summary_entry = match summarize_navigation(&context).await? {
+        NavigationSummary::Aborted => return Ok(TreeNavigation::cancelled()),
+        NavigationSummary::Summary(summary) => {
+            let (summary, usage, details) = *summary;
+            let entry = NewEntry::BranchSummary {
+                branch_from_id: context.new_leaf.clone(),
+                summary,
+                details: Some(details),
+                from_hook: Some(false),
+                usage,
+            };
+            let Some(reply) = context.admit(|| context.shared.append(entry)) else {
+                return Ok(TreeNavigation::cancelled());
+            };
+            Some(reply.await?.into_iter().next().ok_or(WriteError::Closed)?)
+        }
+        NavigationSummary::None => {
+            let leaf = context.new_leaf.clone();
+            let Some(reply) = context.admit(|| {
+                context.shared.writer.mutate(move |session| {
+                    if let Some(id) = leaf {
+                        session.branch(&id)
+                    } else {
+                        session.reset_leaf();
+                        Ok(())
+                    }
+                })
+            }) else {
+                return Ok(TreeNavigation::cancelled());
+            };
+            reply
+                .await
+                .ok_or(WriteError::Closed)?
+                .map_err(|error| match error {
+                    ovo_session::BranchError::EntryNotFound(id) => {
+                        NavigateTreeError::EntryNotFound(id)
+                    }
+                    other => NavigateTreeError::Summary(other.to_string()),
+                })?;
+            None
+        }
+    };
+    if let Some(label) = context
         .options
         .label
         .as_ref()
         .filter(|label| !label.is_empty())
-        .cloned();
-    if let Some((summary_text, usage, details)) = summary {
-        let appended = context
-            .shared
-            .append(NewEntry::BranchSummary {
-                branch_from_id: context.new_leaf.clone(),
-                summary: summary_text,
-                details: Some(details),
-                from_hook: Some(false),
-                usage,
-            })
-            .await?;
-        let summary_entry = appended.into_iter().next().unwrap_or_default();
-        if let Some(label) = label {
-            let target = summary_entry
+    {
+        let target_id = match &summary_entry {
+            Some(entry) => entry
                 .get("id")
                 .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            context
-                .shared
-                .append(NewEntry::Label {
-                    target_id: target,
-                    label: Some(label),
-                })
-                .await?;
-        }
-        return Ok(Some(summary_entry));
-    }
-
-    if let Some(new_leaf) = context.new_leaf.clone() {
-        let branch_result = context
-            .shared
-            .writer
-            .mutate(move |session| session.branch(&new_leaf))
-            .await;
-        match branch_result {
-            Some(Ok(())) => {}
-            Some(Err(error)) => match error {
-                ovo_session::BranchError::EntryNotFound(id) => {
-                    return Err(NavigateTreeError::EntryNotFound(id));
-                }
-                other => return Err(NavigateTreeError::Summary(other.to_string())),
-            },
-            None => return Err(NavigateTreeError::Persist(WriteError::Closed)),
-        }
-    } else {
-        let reset = context
-            .shared
-            .writer
-            .mutate(SessionManager::reset_leaf)
-            .await;
-        if reset.is_none() {
-            return Err(NavigateTreeError::Persist(WriteError::Closed));
-        }
-    }
-    if let Some(label) = label {
+                .ok_or(WriteError::Closed)?
+                .to_owned(),
+            None => context.target_id.clone(),
+        };
         context
             .shared
             .append(NewEntry::Label {
-                target_id: context.target_id.clone(),
-                label: Some(label),
+                target_id,
+                label: Some(label.clone()),
             })
             .await?;
     }
-    Ok(None)
+    refresh_after_navigation(&context).await?;
+    Ok(TreeNavigation {
+        editor_text: context.editor_text,
+        cancelled: false,
+        aborted: false,
+        summary_entry,
+    })
 }
 
 async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), NavigateTreeError> {
@@ -471,32 +489,6 @@ async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), Nav
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = active_names;
     Ok(())
-}
-
-async fn execute_navigation(
-    context: NavigationContext,
-) -> Result<TreeNavigation, NavigateTreeError> {
-    let summary = summarize_navigation(&context).await?;
-    if matches!(summary, NavigationSummary::Aborted) {
-        return Ok(TreeNavigation {
-            editor_text: None,
-            cancelled: true,
-            aborted: true,
-            summary_entry: None,
-        });
-    }
-    let summary = match summary {
-        NavigationSummary::Summary(summary) => Some(*summary),
-        NavigationSummary::None | NavigationSummary::Aborted => None,
-    };
-    let summary_entry = mutate_navigation(&context, summary).await?;
-    refresh_after_navigation(&context).await?;
-    Ok(TreeNavigation {
-        editor_text: context.editor_text.clone(),
-        cancelled: false,
-        aborted: false,
-        summary_entry,
-    })
 }
 
 /// The tree-navigation occupancy. Dropping it clears the cancellation token and
@@ -568,6 +560,9 @@ impl AgentSession {
                 (old_leaf, entry)
             })
             .await;
+        if token.is_cancelled() {
+            return NavigationRun::finished(Ok(TreeNavigation::cancelled()));
+        }
         let Some((old_leaf, target_entry)) = read else {
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
@@ -622,7 +617,7 @@ impl AgentSession {
             token,
         };
         self.spawner.spawn(Box::pin(async move {
-            let result = execute_navigation(context).await;
+            let result = mutate_navigation(context).await;
             drop(occupancy);
             #[expect(
                 clippy::let_underscore_must_use,

@@ -103,23 +103,23 @@ impl SessionWriter {
         })
     }
 
-    /// Append one entry and await the completed filesystem write.
-    pub(crate) async fn append(
+    /// Enqueue immediately and return the pending filesystem write result.
+    pub(crate) fn append(
         &self,
         entry: NewEntry,
-    ) -> Result<Vec<Map<String, Value>>, WriteError> {
+    ) -> impl Future<Output = Result<Vec<Map<String, Value>>, WriteError>> {
         let (reply, response) = oneshot::channel();
-        if self
+        let sent = self
             .sender
             .send(WriterCommand::Append {
                 entry: Box::new(entry),
                 reply,
             })
-            .is_err()
-        {
-            return closed();
+            .map_err(|_| WriteError::Closed);
+        async move {
+            sent?;
+            response.await.unwrap_or_else(|_| closed())
         }
-        response.await.unwrap_or_else(|_| closed())
     }
 
     /// Read the session manager on the writer thread.
@@ -145,27 +145,31 @@ impl SessionWriter {
             .map(|boxed| *boxed)
     }
 
-    /// Mutate the session manager on the writer thread.
-    pub(crate) async fn mutate<R>(
+    /// Enqueue a mutation immediately and return its pending reply.
+    pub(crate) fn mutate<R>(
         &self,
         mutate: impl FnOnce(&mut SessionManager) -> R + Send + 'static,
-    ) -> Option<R>
+    ) -> impl Future<Output = Option<R>>
     where
         R: Send + 'static,
     {
         let (reply, response) = oneshot::channel();
-        self.sender
+        let sent = self
+            .sender
             .send(WriterCommand::Mutate {
                 mutate: Box::new(move |session| Box::new(mutate(session))),
                 reply,
             })
-            .ok()?;
-        response
-            .await
-            .ok()?
-            .downcast::<R>()
-            .ok()
-            .map(|boxed| *boxed)
+            .ok();
+        async move {
+            sent?;
+            response
+                .await
+                .ok()?
+                .downcast::<R>()
+                .ok()
+                .map(|boxed| *boxed)
+        }
     }
 
     /// Read branch entries, oldest to newest.
