@@ -311,8 +311,19 @@
         "packages/ai/src/utils/openrouter-cost.ts"
       ],
       "vectors": ["vectors/ai/anthropic-request.json", "vectors/ai/anthropic-stream.json"],
-      "rust": ["crates/ovo-ai/tests/it/anthropic.rs", "crates/ovo-ai/tests/it/anthropic_stream.rs"],
-      "classes": ["sdk-headers", "key-order", "wall-clock"],
+      "rust": [
+        "crates/ovo-ai/tests/it/anthropic.rs",
+        "crates/ovo-ai/tests/it/anthropic_stream.rs",
+        "crates/ovo-ai/tests/it/redaction.rs"
+      ],
+      "classes": [
+        "sdk-headers",
+        "key-order",
+        "wall-clock",
+        "credential-redaction",
+        "error-body-over-cap",
+        "error-body-withheld"
+      ],
       "audit": {
         "round": 1,
         "status": "missing",
@@ -576,8 +587,17 @@
         "packages/ai/src/utils/provider-retry.ts"
       ],
       "vectors": ["vectors/ai/openai-completions-stream.json"],
-      "rust": ["crates/ovo-ai/tests/it/openai_completions_stream.rs"],
-      "classes": ["engine-error-text", "wall-clock"],
+      "rust": [
+        "crates/ovo-ai/tests/it/openai_completions_stream.rs",
+        "crates/ovo-ai/tests/it/redaction.rs"
+      ],
+      "classes": [
+        "engine-error-text",
+        "wall-clock",
+        "credential-redaction",
+        "error-body-over-cap",
+        "error-body-withheld"
+      ],
       "audit": {
         "round": 1,
         "status": "proven",
@@ -599,9 +619,17 @@
       ],
       "rust": [
         "crates/ovo-ai/tests/it/openai_responses.rs",
-        "crates/ovo-ai/tests/it/openai_responses_stream.rs"
+        "crates/ovo-ai/tests/it/openai_responses_stream.rs",
+        "crates/ovo-ai/tests/it/redaction.rs"
       ],
-      "classes": ["sdk-headers", "engine-error-text", "wall-clock"],
+      "classes": [
+        "sdk-headers",
+        "engine-error-text",
+        "wall-clock",
+        "credential-redaction",
+        "error-body-over-cap",
+        "error-body-withheld"
+      ],
       "audit": {
         "round": 1,
         "status": "proven",
@@ -623,7 +651,14 @@
         "crates/ovo-ai/tests/it/azure_stream.rs",
         "crates/ovo-ai/tests/it/providers.rs"
       ],
-      "classes": ["sdk-headers", "engine-error-text", "wall-clock"],
+      "classes": [
+        "sdk-headers",
+        "engine-error-text",
+        "wall-clock",
+        "credential-redaction",
+        "error-body-over-cap",
+        "error-body-withheld"
+      ],
       "audit": {
         "round": 1,
         "status": "proven",
@@ -655,7 +690,14 @@
       ],
       "vectors": ["vectors/ai/google-request.json", "vectors/ai/google-stream.json"],
       "rust": ["crates/ovo-ai/tests/it/google.rs", "crates/ovo-ai/tests/it/google_stream.rs"],
-      "classes": ["sdk-headers", "engine-error-text", "wall-clock"],
+      "classes": [
+        "sdk-headers",
+        "engine-error-text",
+        "wall-clock",
+        "credential-redaction",
+        "error-body-over-cap",
+        "error-body-withheld"
+      ],
       "audit": {
         "round": 1,
         "status": "divergent",
@@ -671,7 +713,14 @@
         "crates/ovo-ai/tests/it/vertex.rs",
         "crates/ovo-ai/tests/it/vertex_stream.rs"
       ],
-      "classes": ["sdk-headers", "engine-error-text", "wall-clock"],
+      "classes": [
+        "sdk-headers",
+        "engine-error-text",
+        "wall-clock",
+        "credential-redaction",
+        "error-body-over-cap",
+        "error-body-withheld"
+      ],
       "audit": {
         "round": 1,
         "status": "divergent",
@@ -682,8 +731,19 @@
       "id": "AI-API-BEDROCK",
       "upstream": ["packages/ai/src/api/bedrock-converse-stream.ts"],
       "vectors": ["vectors/ai/bedrock-request.json", "vectors/ai/bedrock-stream.json"],
-      "rust": ["crates/ovo-ai/tests/it/bedrock.rs", "crates/ovo-ai/tests/it/bedrock_stream.rs"],
-      "classes": ["engine-error-text", "sdk-headers", "wall-clock"],
+      "rust": [
+        "crates/ovo-ai/tests/it/bedrock.rs",
+        "crates/ovo-ai/tests/it/bedrock_stream.rs",
+        "crates/ovo-ai/tests/it/redaction.rs"
+      ],
+      "classes": [
+        "engine-error-text",
+        "sdk-headers",
+        "wall-clock",
+        "credential-redaction",
+        "error-body-over-cap",
+        "error-body-withheld"
+      ],
       "audit": {
         "round": 1,
         "status": "partial",
@@ -711,7 +771,10 @@
         "mistral-redirects",
         "wall-clock",
         "engine-error-text",
-        "lone-surrogates"
+        "lone-surrogates",
+        "credential-redaction",
+        "error-body-over-cap",
+        "error-body-withheld"
       ],
       "audit": {
         "round": 1,
@@ -725,7 +788,8 @@
       "vectors": ["vectors/ai/pi-messages-request.json", "vectors/ai/pi-messages-stream.json"],
       "rust": [
         "crates/ovo-ai/tests/it/pi_messages.rs",
-        "crates/ovo-ai/tests/it/pi_messages_stream.rs"
+        "crates/ovo-ai/tests/it/pi_messages_stream.rs",
+        "crates/ovo-ai/tests/it/redaction.rs"
       ],
       "classes": [
         "sdk-headers",
@@ -1728,7 +1792,7 @@
     "terminal-error-message": "OVO-019: AssistantMessageEvent::Error carries a String, so a terminal pi-messages error without errorMessage surfaces as empty text instead of an absent property.",
     "error-stacks": "JavaScript Error.stack strings embed engine and installation paths; frozen vectors omit them and ovo does not synthesize them.",
     "credential-redaction": "Provider-controlled error text and diagnostic data are redacted for echoed request credentials before storage or truncation; upstream reproduces the server's text unchanged.",
-    "error-body-over-cap": "OVO-019: a pi-messages error body with bytes beyond the 65536-byte transport cap is never reproduced, even in part; the body text is the fixed string `response body exceeded 65536 bytes`.",
+    "error-body-over-cap": "OVO-019: an HTTP chat error body with bytes beyond the 65536-byte transport cap is never reproduced, even in part; the body text is the fixed string `response body exceeded 65536 bytes`.",
     "error-body-withheld": "OVO-019: when undoing JSON escapes over server-controlled text reveals a request credential at any of up to eight levels, or the text still changes after the eighth, the whole string is withheld as `<redacted>` rather than partially edited; upstream reproduces the server's text unchanged.",
     "no-migrations": "Session files of version 1 or 2 (or without version) are rejected with an unsupported-version error; upstream migrates them in memory and rewrites the file. Likewise legacy oauth.json credentials are not migrated into auth.json; ovo only warns about the legacy layout.",
     "missing-cwd": "Opening a session without a usable cwd (header without a string cwd, empty or missing file) needs an explicit cwd; upstream falls back to process.cwd().",

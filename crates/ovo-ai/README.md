@@ -83,7 +83,7 @@ explicit `BedrockOptions::bearer_token`, then the resolved request API key,
 then `AWS_BEARER_TOKEN_BEDROCK` from scoped options before the injected
 ambient environment. Missing credentials fail before dispatch. Callers cannot
 override `authorization`, `host` or `x-amz-*` headers. The client refuses
-redirects and redacts credentials in errors and diagnostics. The
+redirects. The stream masks echoed credentials in errors and diagnostics. The
 adapter decodes AWS EventStream frames incrementally with checksum validation
 and rejects an advertised frame over 16 MiB of payload plus 128 KiB of headers
 and 16 framing bytes. The provider hook receives modeled events before

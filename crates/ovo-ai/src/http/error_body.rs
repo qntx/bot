@@ -4,9 +4,43 @@
 
 use serde_json::Value;
 
+#[cfg(feature = "http")]
+use crate::auth::redact::CredentialRedactor;
 use crate::text::{js_len, owned_slice};
 
-/// `MAX_PROVIDER_ERROR_BODY_CHARS`.
+/// Render before applying any UTF-16 limit. Retain raw formatting unless
+/// decoded escapes require replacing keys or string values.
+#[cfg(feature = "http")]
+pub(crate) fn display_body(
+    redactor: &CredentialRedactor,
+    body: &Value,
+) -> Result<String, crate::json::JsonError> {
+    let mut text = if let Value::String(text) = body {
+        let mut rendered = text.clone();
+        if text.contains('\\')
+            && let Ok(parsed) = crate::json::from_str::<Value>(text)
+        {
+            let mut masked = parsed.clone();
+            redactor.redact_json(&mut masked);
+            if masked != parsed {
+                rendered = crate::json::to_string(&masked)?;
+            }
+        }
+        rendered
+    } else {
+        let mut masked = body.clone();
+        redactor.redact_json(&mut masked);
+        crate::json::to_string(&masked)?
+    };
+    // Serialization can restore a credential containing a literal JSON escape.
+    redactor.redact_text(&mut text);
+    Ok(text)
+}
+
+/// Normalized error body limit in UTF-16 units, excluding the truncation notice.
+///
+/// HTTP adapters mask credentials before cutting the display text. They
+/// compact escaped JSON when masking changes decoded keys or values.
 pub const MAX_PROVIDER_ERROR_BODY_CHARS: usize = 4000;
 
 /// `NormalizedProviderError`: the struct each provider composes into
@@ -99,7 +133,7 @@ fn pick_body_text(f: &serde_json::Map<String, Value>) -> Option<String> {
     None
 }
 
-fn is_plain_non_empty_object(value: &Value) -> bool {
+pub(crate) fn is_plain_non_empty_object(value: &Value) -> bool {
     value.as_object().is_some_and(|m| !m.is_empty())
 }
 

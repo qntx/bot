@@ -6,6 +6,8 @@
 //! renderings before error text is stored or surfaced.
 
 #[cfg(feature = "http")]
+use secrecy::{ExposeSecret, SecretString};
+#[cfg(feature = "http")]
 use serde_json::Value;
 
 /// One uppercase hex digit of a nibble (0–15).
@@ -41,19 +43,7 @@ pub(crate) fn form_encode(input: &str) -> String {
 /// secret values in text that came from a server or transport. Longest
 /// values first so overlapping credentials cannot partially survive.
 #[cfg(feature = "http")]
-pub(crate) fn redact_secret_values<I, S>(text: String, secrets: I) -> String
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let secrets = canonical_secret_values(secrets);
-    redact_with_canonical_secrets(text, &secrets)
-}
-
-/// A server can echo a trimmed credential. Keep both forms longest-first
-/// so a shorter match cannot leave part of the original behind.
-#[cfg(feature = "http")]
-pub(crate) fn canonical_secret_values<I, S>(secrets: I) -> Vec<String>
+pub(crate) fn redact_secret_values<I, S>(mut text: String, secrets: I) -> String
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -61,68 +51,145 @@ where
     let mut values = Vec::new();
     for secret in secrets {
         let original = secret.as_ref();
-        if !original.is_empty() {
-            values.push(original.to_owned());
-        }
-        let trimmed = crate::text::js_trim(original);
-        if !trimmed.is_empty() && trimmed != original {
-            values.push(trimmed.to_owned());
-        }
+        values.extend([
+            original.to_owned(),
+            crate::text::js_trim(original).to_owned(),
+        ]);
     }
-    values.sort();
-    values.dedup();
-    values.sort_by_key(String::len);
-    values.reverse();
-    values
+    CredentialRedactor::new(values).redact_text(&mut text);
+    text
 }
 
-/// Replace exact, form-encoded and JSON-string-encoded occurrences of an
-/// already canonicalized secret list, then search for escaped spellings:
-/// undo one level of JSON escapes at a time, at most eight, and withhold
-/// the whole string when a known form appears at any level or the text
-/// still changes after the eighth. The search never depends on a JSON
-/// parser, so prose, nested string levels and inputs a parser refuses are
-/// all covered by the same rule.
+/// Only the credential spellings of the current outgoing request survive.
 #[cfg(feature = "http")]
-pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]) -> String {
-    let mut forms: Vec<String> = Vec::new();
-    for secret in secrets {
-        forms.push(secret.clone());
-        let encoded = form_encode(secret);
-        if encoded != *secret {
-            forms.push(encoded);
-        }
-        if let Ok(json) = crate::json::to_string(&Value::String(secret.clone()))
-            && json.len() >= 2
-        {
-            let json_encoded = &json[1..json.len() - 1];
-            if json_encoded != secret {
-                forms.push(json_encoded.to_owned());
+#[derive(Debug)]
+pub(crate) struct CredentialRedactor {
+    forms: Vec<SecretString>,
+}
+
+#[cfg(feature = "http")]
+impl CredentialRedactor {
+    pub(crate) const fn empty() -> Self {
+        Self { forms: Vec::new() }
+    }
+
+    pub(crate) fn from_headers<'a>(headers: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        const NAMES: [&str; 5] = [
+            "authorization",
+            "api-key",
+            "x-api-key",
+            "x-goog-api-key",
+            "cf-aig-authorization",
+        ];
+        let mut values = Vec::new();
+        for (name, value) in headers {
+            if NAMES.iter().any(|key| name.eq_ignore_ascii_case(key)) {
+                push_header_value_variants(value, &mut values);
             }
         }
+        Self::new(values)
     }
-    for form in &forms {
-        text = text.replace(form.as_str(), "<redacted>");
-    }
-    if !text.contains('\\') {
-        return text;
-    }
-    let mut probe = text.clone();
-    for _ in 0..8 {
-        let unescaped = unescape_json_level(&probe);
-        if unescaped == probe {
-            return text;
+
+    fn new(values: Vec<String>) -> Self {
+        let mut forms = Vec::new();
+        for value in values.into_iter().filter(|value| !value.is_empty()) {
+            forms.push(form_encode(&value));
+            if let Ok(json) = crate::json::to_string(&value)
+                && let Some(escaped) = quoted_payload(&json)
+            {
+                forms.push(escaped.to_owned());
+            }
+            forms.push(value);
         }
-        probe = unescaped;
-        if forms.iter().any(|form| probe.contains(form.as_str())) {
-            return String::from("<redacted>");
+        forms.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        forms.dedup();
+        Self {
+            forms: forms.into_iter().map(SecretString::from).collect(),
         }
     }
-    if unescape_json_level(&probe) == probe {
-        text
-    } else {
-        String::from("<redacted>")
+
+    /// Withhold the whole string for noncanonical escapes, even in prose
+    /// or JSON the parser rejects. Never decode more than eight levels.
+    pub(crate) fn redact_text(&self, text: &mut String) {
+        for form in &self.forms {
+            *text = text.replace(form.expose_secret(), "<redacted>");
+        }
+        if !text.contains('\\') {
+            return;
+        }
+        let mut probe = text.clone();
+        for _ in 0..8 {
+            let unescaped = unescape_json_level(&probe);
+            if unescaped == probe {
+                return;
+            }
+            probe = unescaped;
+            if self.contains_form(&probe) {
+                *text = String::from("<redacted>");
+                return;
+            }
+        }
+        if unescape_json_level(&probe) != probe {
+            *text = String::from("<redacted>");
+        }
     }
+
+    fn contains_form(&self, text: &str) -> bool {
+        self.forms
+            .iter()
+            .any(|form| text.contains(form.expose_secret()))
+    }
+
+    /// A decoded control character can recreate a credential only when
+    /// printed. Withhold its field without treating the control as an alias.
+    pub(crate) fn redact_field(&self, text: &mut String) {
+        self.redact_text(text);
+        if self.forms.is_empty() {
+            return;
+        }
+        let matches = |quoted: &str| {
+            quoted_payload(quoted).is_some_and(|payload| self.contains_form(payload))
+        };
+        match crate::json::to_string(text) {
+            Ok(json) if matches(&json) || matches(&format!("{text:?}")) => {
+                *text = String::from("<redacted>");
+            }
+            Ok(_) => {}
+            Err(error) => *text = error.to_string(),
+        }
+    }
+
+    pub(crate) fn redact_json(&self, value: &mut Value) {
+        self.redact_strings(value, Self::redact_text);
+    }
+
+    pub(crate) fn redact_diagnostic_value(&self, value: &mut Value) {
+        self.redact_strings(value, Self::redact_field);
+    }
+
+    fn redact_strings(&self, value: &mut Value, redact: fn(&Self, &mut String)) {
+        match value {
+            Value::String(text) => redact(self, text),
+            Value::Array(items) => {
+                for item in items {
+                    self.redact_strings(item, redact);
+                }
+            }
+            Value::Object(entries) => {
+                for (mut key, mut entry) in std::mem::take(entries) {
+                    self.redact_strings(&mut entry, redact);
+                    redact(self, &mut key);
+                    entries.insert(key, entry);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+fn quoted_payload(quoted: &str) -> Option<&str> {
+    quoted.strip_prefix('"')?.strip_suffix('"')
 }
 
 /// Undo one level of JSON string escapes over the whole text, wherever they
@@ -225,52 +292,6 @@ fn push_header_value_variants(value: &str, secrets: &mut Vec<String>) {
             secrets.push(crate::http::headers::trim_http_whitespace(token).to_owned());
         }
     }
-}
-
-/// Redact credential-bearing key and bearer headers from provider-controlled
-/// error text. The full `Authorization` value, its bearer token, and every
-/// named API-key header are secrets; custom endpoints can echo any of them.
-#[cfg(feature = "http")]
-pub(crate) fn redact_key_and_bearer_header_values(
-    error: &str,
-    headers: &serde_json::Map<String, Value>,
-    key_header_names: &[&str],
-) -> String {
-    let secrets = key_and_bearer_header_secrets(headers, key_header_names);
-    redact_secret_values(error.to_owned(), secrets.iter().map(String::as_str))
-}
-
-/// Collect the full and normalized forms of credential-bearing key and
-/// bearer headers without redacting anything yet.
-#[cfg(feature = "http")]
-pub(crate) fn key_and_bearer_header_secrets(
-    headers: &serde_json::Map<String, Value>,
-    key_header_names: &[&str],
-) -> Vec<String> {
-    let mut secrets = Vec::new();
-    for (name, value) in headers {
-        let Some(value) = value.as_str().filter(|value| !value.is_empty()) else {
-            continue;
-        };
-        if key_header_names
-            .iter()
-            .any(|key_name| name.eq_ignore_ascii_case(key_name))
-            || name.eq_ignore_ascii_case("authorization")
-        {
-            push_header_value_variants(value, &mut secrets);
-        }
-    }
-    secrets
-}
-
-/// Redact the common `api-key`/`x-api-key` headers and bearer credentials
-/// from provider-controlled error text.
-#[cfg(feature = "http")]
-pub(crate) fn redact_api_key_and_bearer_header_values(
-    error: &str,
-    headers: &serde_json::Map<String, Value>,
-) -> String {
-    redact_key_and_bearer_header_values(error, headers, &["api-key", "x-api-key"])
 }
 
 #[cfg(test)]

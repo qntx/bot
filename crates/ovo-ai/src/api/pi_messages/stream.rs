@@ -12,10 +12,8 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, closed, header_pairs, initial_message, notify_response,
     on_provider_stream_event, send,
 };
-use crate::auth::redact::{
-    canonical_secret_values, key_and_bearer_header_secrets, redact_with_canonical_secrets,
-};
-use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError};
+use crate::auth::redact::CredentialRedactor;
+use crate::http::client::{SendError, read_error_body};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -98,6 +96,11 @@ impl ChatApi for PiMessagesApi {
 
 impl PiMessagesApi {
     /// Stream one pi-messages request without retries.
+    ///
+    /// HTTP failures select `error.message` and `error.code` before masking.
+    /// Without a structured error, the diagnostic keeps the original body
+    /// formatting, masks echoes and appends `…` after 8,192 UTF-16 units
+    /// on overflow.
     #[must_use]
     pub fn stream_with(
         &self,
@@ -135,10 +138,10 @@ impl PiMessagesApi {
             () = signal.cancelled() => return Err(LocalFailure::new("This operation was aborted")),
             result = self.prepare(model, context, options) => result.map_err(LocalFailure::new)?,
         };
-        let redactor = CredentialRedactor::new(&request.headers);
-        self.exchange(&request, model, options, signal, sender, &redactor)
+        sender.set_request_headers(&request.headers);
+        self.exchange(&request, model, options, signal, sender)
             .await
-            .map_err(|failure| local_failure(failure, model, &request.url, &redactor))
+            .map_err(|failure| local_failure(failure, model, &request.url, sender.redactor()))
     }
 
     /// The post-prepare exchange: every failure after preparation originates
@@ -151,12 +154,11 @@ impl PiMessagesApi {
         options: &PiMessagesOptions,
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
-        redactor: &CredentialRedactor,
     ) -> Result<ServerTerminal, RawFailure> {
         tokio::select! {
             biased;
             () = signal.cancelled() => Err(RawFailure::Local(String::from("This operation was aborted"))),
-            result = self.exchange_records(request, model, options, signal, sender, redactor) => result,
+            result = self.exchange_records(request, model, options, signal, sender) => result,
         }
     }
 
@@ -167,7 +169,6 @@ impl PiMessagesApi {
         options: &PiMessagesOptions,
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
-        redactor: &CredentialRedactor,
     ) -> Result<ServerTerminal, RawFailure> {
         let timeout = options.base.timeout_ms.unwrap_or(60_000);
         let mut response = self
@@ -185,14 +186,13 @@ impl PiMessagesApi {
         let status = response.status();
         if !status.is_success() {
             let reason = response_status_text(&response);
-            let (body, truncated) = read_error_body(&mut response, signal)
+            let body = read_error_body(&mut response, signal)
                 .await
                 .map_err(|error| RawFailure::Local(transport_error(error)))?;
             return Err(RawFailure::Http(RawHttpFailure {
                 status: status.as_u16(),
                 reason,
                 body,
-                truncated,
             }));
         }
         if matches!(status.as_u16(), 204 | 205) {
@@ -214,7 +214,7 @@ impl PiMessagesApi {
             on_provider_stream_event(&options.base, &raw, model).await;
             let wire_event = decode_wire_event(&raw).map_err(RawFailure::Local)?;
             if let Some(terminal) = converter
-                .apply(wire_event, sender, redactor)
+                .apply(wire_event, sender)
                 .await
                 .map_err(RawFailure::Local)?
             {
@@ -243,37 +243,6 @@ fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Vec<u8>)> {
         .collect()
 }
 
-/// pi-messages reads an error body whole or not at all, a stricter rule
-/// than the shared capped reader: more than `MAX_ERROR_BODY_BYTES` received
-/// is over-cap and stops the read at once, a read error anywhere is a
-/// transport failure with no part of the body, and Content-Length is not
-/// consulted. Cancellation ends the read as aborted.
-async fn read_error_body(
-    response: &mut reqwest::Response,
-    signal: &CancellationToken,
-) -> Result<(String, bool), SendError> {
-    let mut out: Vec<u8> = Vec::new();
-    let mut received = 0usize;
-    loop {
-        let next = tokio::select! {
-            biased;
-            () = signal.cancelled() => return Err(SendError::Aborted),
-            next = response.chunk() => next,
-        };
-        match next {
-            Ok(Some(chunk)) => {
-                received = received.saturating_add(chunk.len());
-                if received > MAX_ERROR_BODY_BYTES {
-                    return Ok((String::new(), true));
-                }
-                out.extend(chunk.iter().copied());
-            }
-            Ok(None) => return Ok((String::from_utf8_lossy(&out).into_owned(), false)),
-            Err(source) => return Err(SendError::Request(source)),
-        }
-    }
-}
-
 fn transport_error(error: SendError) -> String {
     match error {
         SendError::InvalidProxy { .. } => String::from("Invalid proxy URL"),
@@ -295,46 +264,6 @@ struct RawHttpFailure {
     status: u16,
     reason: String,
     body: String,
-    truncated: bool,
-}
-
-/// Credential forms canonicalized once from the prepared request headers.
-struct CredentialRedactor {
-    secrets: Vec<String>,
-}
-
-impl CredentialRedactor {
-    fn new(headers: &Map<String, Value>) -> Self {
-        let secrets = key_and_bearer_header_secrets(headers, &["api-key", "x-api-key"]);
-        Self {
-            secrets: canonical_secret_values(secrets.iter().map(String::as_str)),
-        }
-    }
-
-    /// Redact one server-controlled string. The canonical replacement and
-    /// the escape-level search inside it never depend on a JSON parser.
-    fn redact_text(&self, text: &str) -> String {
-        redact_with_canonical_secrets(text.to_owned(), &self.secrets)
-    }
-
-    fn redact_json(&self, value: &mut Value) {
-        match value {
-            Value::String(text) => *text = self.redact_text(text),
-            Value::Array(entries) => {
-                for entry in entries {
-                    self.redact_json(entry);
-                }
-            }
-            Value::Object(entries) => {
-                let entries_vec = std::mem::take(entries);
-                for (key, mut entry) in entries_vec {
-                    self.redact_json(&mut entry);
-                    entries.insert(self.redact_text(&key), entry);
-                }
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
-        }
-    }
 }
 
 /// The terminal server record after its message metadata has been applied.
@@ -425,8 +354,6 @@ fn truncate_diagnostic_string(value: &str) -> String {
     }
 }
 
-const ERROR_BODY_TOO_LARGE: &str = "response body exceeded 65536 bytes";
-
 /// Select by protocol field names before redaction can rename those keys.
 fn structured_error(body: &str) -> Option<Value> {
     crate::json::from_str::<Map<String, Value>>(body)
@@ -435,9 +362,6 @@ fn structured_error(body: &str) -> Option<Value> {
         .filter(Value::is_object)
 }
 
-/// The single post-prepare failure exit. Every server-controlled string in
-/// the raw failure is redacted here, before it can reach a message,
-/// diagnostic, serialized output or `Debug` representation.
 fn local_failure(
     failure: RawFailure,
     model: &Model,
@@ -446,22 +370,19 @@ fn local_failure(
 ) -> LocalFailure {
     let http = match failure {
         RawFailure::Local(message) => {
-            return LocalFailure::new(redactor.redact_text(&message));
+            return LocalFailure::new(message);
         }
         RawFailure::Http(http) => http,
     };
     let RawHttpFailure {
         status,
-        reason,
-        body,
-        truncated,
+        reason: mut status_text,
+        mut body,
     } = http;
-    let status_text = redactor.redact_text(&reason);
-    let (body, error) = if truncated {
-        (String::from(ERROR_BODY_TOO_LARGE), None)
-    } else {
-        (redactor.redact_text(&body), structured_error(&body))
-    };
+    let error = structured_error(&body);
+    // Withholding an escaped reason phrase must preserve the status and suffix.
+    redactor.redact_text(&mut status_text);
+    redactor.redact_text(&mut body);
     let error_message = error
         .as_ref()
         .and_then(|error| error.get("message"))
@@ -470,32 +391,28 @@ fn local_failure(
         .as_ref()
         .and_then(|error| error.get("code"))
         .and_then(Value::as_str)
-        .map(|code| redactor.redact_text(code));
+        .map(str::to_owned);
     let suffix = error_message.unwrap_or(&body);
     let code_suffix = code
         .as_deref()
         .filter(|code| !code.is_empty())
         .map_or_else(String::new, |code| format!(" ({code})"));
-    let message = redactor.redact_text(&format!("{status} {status_text}: {suffix}{code_suffix}"));
+    let message = format!("{status} {status_text}: {suffix}{code_suffix}");
 
     let mut details = Map::new();
     details.insert(String::from("version"), Value::from(1));
     details.insert(
         String::from("provider"),
-        Value::from(redactor.redact_text(model.provider.as_str())),
+        Value::from(model.provider.as_str()),
     );
-    details.insert(
-        String::from("model"),
-        Value::from(redactor.redact_text(&model.id)),
-    );
+    details.insert(String::from("model"), Value::from(model.id.as_str()));
     details.insert(
         String::from("url"),
-        Value::from(redactor.redact_text(&redact_url_for_diagnostics(url))),
+        Value::from(redact_url_for_diagnostics(url)),
     );
     details.insert(String::from("status"), Value::from(status));
     details.insert(String::from("statusText"), Value::from(status_text));
-    if let Some(mut error) = error {
-        redactor.redact_json(&mut error);
+    if let Some(error) = error {
         details.insert(String::from("error"), error);
     } else {
         details.insert(
@@ -565,7 +482,7 @@ enum WireContentIndex {
 
 /// Terminal metadata common to pi's `done` and `error` records. The error
 /// message is present only for `error` records in practice, but keeping it
-/// in this one shape lets one destructuring function redact every terminal
+/// in this one shape lets one destructuring function publish every terminal
 /// string.
 struct TerminalFields {
     usage: Usage,
@@ -925,7 +842,6 @@ impl EventConverter {
         &mut self,
         event: PiMessagesEvent,
         sender: &mut AssistantStreamSender,
-        redactor: &CredentialRedactor,
     ) -> Result<Option<ServerTerminal>, String> {
         let stream_start = matches!(event, PiMessagesEvent::Indexed(IndexedEvent::Start { .. }));
         let type_name = event.type_name();
@@ -942,16 +858,13 @@ impl EventConverter {
                 self.indexed(sender, event).await?;
                 Ok(None)
             }
-            PiMessagesEvent::Terminal(event) => {
-                Self::terminal(sender, event, redactor).await.map(Some)
-            }
+            PiMessagesEvent::Terminal(event) => Self::terminal(sender, event).await.map(Some),
         }
     }
 
     async fn terminal(
         sender: &mut AssistantStreamSender,
         event: TerminalEvent,
-        redactor: &CredentialRedactor,
     ) -> Result<ServerTerminal, String> {
         match event {
             TerminalEvent::Done {
@@ -959,7 +872,7 @@ impl EventConverter {
                 content_index: _,
                 fields,
             } => {
-                terminal_metadata(sender, fields, redactor).await?;
+                terminal_metadata(sender, fields).await?;
                 Ok(ServerTerminal::Done {
                     reason: DoneReason::from(reason),
                 })
@@ -969,9 +882,7 @@ impl EventConverter {
                 content_index: _,
                 fields,
             } => {
-                let error_message = terminal_metadata(sender, fields, redactor)
-                    .await?
-                    .unwrap_or_default();
+                let error_message = terminal_metadata(sender, fields).await?.unwrap_or_default();
                 Ok(ServerTerminal::Error {
                     reason,
                     error_message,
@@ -1375,7 +1286,6 @@ fn invalid_content_index<T>(raw: &WireContentIndex, event_type: &str) -> Result<
 async fn terminal_metadata(
     sender: &mut AssistantStreamSender,
     fields: TerminalFields,
-    redactor: &CredentialRedactor,
 ) -> Result<Option<String>, String> {
     let TerminalFields {
         usage,
@@ -1387,25 +1297,13 @@ async fn terminal_metadata(
     } = fields;
     send(sender, Metadata::Usage(usage)).await?;
     if let Some(response_id) = response_id {
-        send(
-            sender,
-            Metadata::ResponseId(redactor.redact_text(&response_id)),
-        )
-        .await?;
+        send(sender, Metadata::ResponseId(response_id)).await?;
     }
     if let Some(response_model) = response_model {
-        send(
-            sender,
-            Metadata::ResponseModel(redactor.redact_text(&response_model)),
-        )
-        .await?;
+        send(sender, Metadata::ResponseModel(response_model)).await?;
     }
     if let Some(level) = provider_thinking_level {
-        send(
-            sender,
-            Metadata::ProviderThinkingLevel(redactor.redact_text(&level)),
-        )
-        .await?;
+        send(sender, Metadata::ProviderThinkingLevel(level)).await?;
     }
     if let Some(rewrite) = rewrite {
         let PiMessagesRewriteImpact {
@@ -1417,10 +1315,7 @@ async fn terminal_metadata(
             system_prompt_changed,
         } = rewrite;
         let mut details = Map::new();
-        details.insert(
-            String::from("policyId"),
-            Value::from(redactor.redact_text(&policy_id)),
-        );
+        details.insert(String::from("policyId"), Value::from(policy_id));
         details.insert(String::from("policyVersion"), Value::Number(policy_version));
         details.insert(String::from("changed"), Value::from(changed));
         details.insert(
@@ -1446,5 +1341,5 @@ async fn terminal_metadata(
         )
         .await?;
     }
-    Ok(error_message.map(|message| redactor.redact_text(&message)))
+    Ok(error_message)
 }

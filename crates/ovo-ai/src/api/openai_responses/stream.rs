@@ -6,13 +6,14 @@ use std::sync::Arc;
 use bytes::Bytes;
 use tokio_util::sync::CancellationToken;
 
-use super::shared::{ResponsesState, catch_message, process};
+use super::shared::{ResponsesState, catch_message, format_error, process};
 use super::{OpenAiResponsesOptions, build_request, configuration_update_effort};
-use crate::api::openai_sdk::status_error;
+use crate::api::openai_sdk::{SdkError, status_error};
 use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json, send,
 };
 use crate::http::client::{HttpClient, SendError};
+use crate::http::error_body::normalize_provider_error;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
@@ -21,12 +22,16 @@ use crate::types::content::StopReason;
 use crate::types::model::Model;
 
 /// Where Sign in with `ChatGPT` users check their usage.
-const CHATGPT_USAGE_URL: &str = "https://chatgpt.com/settings/usage";
+const CHATGPT_USAGE_HINT: &str = "\nCheck your ChatGPT usage: https://chatgpt.com/settings/usage";
 
 /// Shown when a `ChatGPT` workspace's per-user limit is reached.
-const CHATGPT_WORKSPACE_LIMIT_HINT: &str = "You've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.";
+const CHATGPT_WORKSPACE_LIMIT_HINT: &str = "\nYou've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.";
 
 /// The `openai-responses` chat API.
+///
+/// HTTP usage hints depend on the original formatted SDK error, including
+/// the normalized body limit. Masking a visible usage code preserves its
+/// hint. Shortening other fields cannot make a hidden code select a hint.
 #[derive(Clone, Debug)]
 pub struct OpenAiResponsesApi {
     http: Arc<HttpClient>,
@@ -53,9 +58,7 @@ impl OpenAiResponsesApi {
         let fallback = base.clone();
         AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
             let signal = options.base.signal.clone().unwrap_or_default();
-            let outcome = run(&http, &model, &context, &options, &signal, &mut sender)
-                .await
-                .map_err(with_usage_limit_hint);
+            let outcome = run(&http, &model, &context, &options, &signal, &mut sender).await;
             finish(sender, outcome, signal.is_cancelled()).await;
         })
         .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
@@ -114,6 +117,7 @@ async fn run(
     )
     .await?;
     let body = Bytes::from(body);
+    sender.set_request_headers(&request.headers);
     let sent = post_json(
         http,
         &request.url,
@@ -133,9 +137,12 @@ async fn run(
             if let Some(message) =
                 crate::http::client::retry_delay_cap_error_message(&error, &sdk_error.message)
             {
-                return Err(message);
+                return Err(with_usage_limit_hint(message));
             }
-            return Err(catch_message(&sdk_error, model));
+            let hint = status_usage_limit_hint(&sdk_error, model);
+            let mut message = catch_message(&sdk_error, model, sender.redactor());
+            message.push_str(hint);
+            return Err(message);
         }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
         Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
@@ -148,7 +155,9 @@ async fn run(
         &request.grammar_tool_input_properties,
         options.service_tier,
     );
-    process(&mut state, response, signal, sender, base).await?;
+    process(&mut state, response, signal, sender, base)
+        .await
+        .map_err(with_usage_limit_hint)?;
     if signal.is_cancelled() {
         return Err(String::from("Request was aborted"));
     }
@@ -163,22 +172,30 @@ async fn run(
         StopReason::ToolUse => Ok(DoneReason::ToolUse),
         StopReason::Stop | StopReason::Deferred => Ok(DoneReason::Stop),
     }
+    .map_err(with_usage_limit_hint)
+}
+
+// Even with unrelated credentials, withholding deep escapes can move a
+// usage code inside the display limit. Only the original rendering counts.
+fn status_usage_limit_hint(error: &SdkError, model: &Model) -> &'static str {
+    let fields = serde_json::json!({"status": error.status, "error": error.error});
+    let original = normalize_provider_error(&error.message, Some(&fields));
+    usage_limit_hint(&format_error(&original, model))
+}
+
+fn with_usage_limit_hint(mut message: String) -> String {
+    message.push_str(usage_limit_hint(&message));
+    message
 }
 
 /// The hint pi appends when Sign in with `ChatGPT` hits a usage limit
 /// shared with other apps or set by a workspace admin.
-fn with_usage_limit_hint(message: String) -> String {
+fn usage_limit_hint(message: &str) -> &'static str {
     if message.contains("subscription_sharing_usage_limit_exceeded") {
-        format!(
-            "{message}
-Check your ChatGPT usage: {CHATGPT_USAGE_URL}"
-        )
+        CHATGPT_USAGE_HINT
     } else if message.contains("subscription_sharing_workplace_individual_usage_limit_exceeded") {
-        format!(
-            "{message}
-{CHATGPT_WORKSPACE_LIMIT_HINT}"
-        )
+        CHATGPT_WORKSPACE_LIMIT_HINT
     } else {
-        message
+        ""
     }
 }

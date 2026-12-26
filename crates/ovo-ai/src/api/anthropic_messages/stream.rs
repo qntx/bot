@@ -169,6 +169,7 @@ async fn run(
             request.thread.as_ref().map(|thread| ("thread", thread)),
         )
         .await?;
+        sender.set_request_headers(&request.headers);
         let sent = http
             .post_json(
                 &request.url,
@@ -664,7 +665,7 @@ impl<'a> EventState<'a> {
             Value::Array(transformations),
         );
         Some(AssistantMessageDiagnostic {
-            kind: String::from("anthropic_input_transformations"),
+            kind: String::from(crate::stream::sender::INPUT_TRANSFORMATIONS),
             timestamp: wall_ms(),
             error: None,
             details: Some(details),

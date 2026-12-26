@@ -13,10 +13,9 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
     on_provider_stream_event, send,
 };
-use crate::auth::redact::redact_api_key_and_bearer_header_values;
 use crate::cost::calculate_cost;
-use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError, read_capped_body};
-use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, truncate_error_text};
+use crate::http::client::{SendError, read_error_body};
+use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, display_body, truncate_error_text};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
@@ -95,6 +94,7 @@ impl MistralConversationsApi {
     ) -> Result<DoneReason, String> {
         let request = self.prepare(model, context, options).await?;
         let timeout = options.base.timeout_ms.unwrap_or(60_000);
+        sender.set_request_headers(&request.headers);
         let mut response = self
             .http
             .send_single(
@@ -115,10 +115,12 @@ impl MistralConversationsApi {
         notify_response(&options.base, &response, model).await;
         let status = response.status();
         if !status.is_success() {
-            let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
+            let body = read_error_body(&mut response, signal)
                 .await
                 .map_err(|error| error.to_string())?;
-            let detail = error_detail(&response, &body, &request.headers);
+            let body = display_body(sender.redactor(), &Value::String(body))
+                .map_err(|error| error.to_string())?;
+            let detail = error_detail(&response, js_trim(&body));
             return Err(format!("Mistral API error ({}): {detail}", status.as_u16()));
         }
         if matches!(status.as_u16(), 204 | 205) {
@@ -139,17 +141,14 @@ impl MistralConversationsApi {
                 return Err(invalid_event());
             }
             on_provider_stream_event(&options.base, &chunk, model).await;
-            state
-                .apply(&mut chunk, model, sender, &request.headers)
-                .await?;
+            state.apply(&mut chunk, model, sender).await?;
         }
         state.finish(sender).await
     }
 }
 
-fn error_detail(response: &reqwest::Response, body: &str, headers: &Map<String, Value>) -> String {
+fn error_detail(response: &reqwest::Response, body: &str) -> String {
     let status = response.status();
-    let body = redact_api_key_and_bearer_header_values(js_trim(body), headers);
     if body.is_empty() {
         // Hyper stores only noncanonical HTTP/1 reason phrases. Fetch
         // exposes statusText as a ByteString, one character per byte.
@@ -166,10 +165,10 @@ fn error_detail(response: &reqwest::Response, body: &str, headers: &Map<String, 
             });
         match phrase.as_deref().or_else(|| status.canonical_reason()) {
             None | Some("") => format!("Request failed with status {}", status.as_u16()),
-            Some(text) => redact_api_key_and_bearer_header_values(text, headers),
+            Some(text) => text.to_owned(),
         }
     } else {
-        truncate_error_text(&body, MAX_PROVIDER_ERROR_BODY_CHARS)
+        truncate_error_text(body, MAX_PROVIDER_ERROR_BODY_CHARS)
     }
 }
 
@@ -227,7 +226,6 @@ impl State {
         chunk: &mut Value,
         model: &Model,
         sender: &mut AssistantStreamSender,
-        headers: &Map<String, Value>,
     ) -> Result<(), String> {
         if !self.response_id_seen
             && let Some(id) = chunk
@@ -249,17 +247,13 @@ impl State {
         };
         let choice: Choice = serde_json::from_value(choice.take()).map_err(|_| invalid_event())?;
         if let Some(reason) = choice.finish_reason.filter(|reason| !reason.is_empty()) {
-            let (raw, outcome) = match reason.as_str() {
-                "stop" => (reason, Ok(DoneReason::Stop)),
-                "length" | "model_length" => (reason, Ok(DoneReason::Length)),
-                "tool_calls" => (reason, Ok(DoneReason::ToolUse)),
-                other => {
-                    let raw = redact_api_key_and_bearer_header_values(other, headers);
-                    let message = format!("Provider stopped with: {raw}");
-                    (raw, Err(message))
-                }
+            let outcome = match reason.as_str() {
+                "stop" => Ok(DoneReason::Stop),
+                "length" | "model_length" => Ok(DoneReason::Length),
+                "tool_calls" => Ok(DoneReason::ToolUse),
+                other => Err(format!("Provider stopped with: {other}")),
             };
-            send(sender, Metadata::RawStopReason(raw)).await?;
+            send(sender, Metadata::RawStopReason(reason)).await?;
             self.outcome = Some(outcome);
         }
         match choice.delta.content {
