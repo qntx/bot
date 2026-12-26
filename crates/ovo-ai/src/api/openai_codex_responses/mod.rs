@@ -1,4 +1,4 @@
-//! Offline request preparation for the Codex Responses SSE endpoint.
+//! Codex Responses request preparation and SSE transport.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,7 +28,25 @@ use crate::transcript::{TranscriptContext, get_declared_tools, resolve_transcrip
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevelMapValue};
 use crate::types::tool::ToolChoice;
 
+mod stream;
+
 const INVALID_TOKEN: &str = "Failed to extract accountId from token";
+const ABORTED: &str = "Request was aborted";
+
+/// Race a callback wait with cancellation. The future arm is biased first so
+/// a hook that completes in the same poll as it cancels the signal still
+/// observes pi's completion ordering; an already-aborted signal also lets an
+/// immediately-ready hook complete, matching pi's pre-abort `onPayload`.
+async fn cancellable<T>(
+    future: impl Future<Output = T>,
+    signal: &tokio_util::sync::CancellationToken,
+) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        output = future => Ok(output),
+        () = signal.cancelled() => Err(String::from(ABORTED)),
+    }
+}
 
 /// Codex reasoning summary mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -178,14 +196,14 @@ impl std::fmt::Debug for CodexRequest {
 /// Codex Responses adapter over the shared client.
 #[derive(Clone, Debug)]
 pub struct OpenAiCodexResponsesApi {
-    _http: Arc<HttpClient>,
+    http: Arc<HttpClient>,
 }
 
 impl OpenAiCodexResponsesApi {
     /// Construct the adapter without opening a connection.
     #[must_use]
     pub const fn new(http: Arc<HttpClient>) -> Self {
-        Self { _http: http }
+        Self { http }
     }
 
     /// Prepare an SSE request from one resolved credential snapshot, without I/O.
@@ -223,8 +241,7 @@ impl OpenAiCodexResponsesApi {
         );
         let headers = request_headers(model, base, token, &account, session.as_deref())?;
         let effort = resolve_effort(model, options.reasoning_effort);
-        let current = effort
-            .filter(|_| compat.supports_mid_convo_effort && options.reasoning_effort.is_some());
+        let current = configuration_update_effort(model, options.reasoning_effort);
         let prompt = prepare_responses_prompt(
             model,
             &transcript,
@@ -253,10 +270,15 @@ impl OpenAiCodexResponsesApi {
             effort,
             compat.supports_max_output_tokens,
         );
-        if let Some(hook) = &base.on_payload
-            && let Some(next) = hook(&body, model).await
-        {
-            body = next;
+        if let Some(hook) = &base.on_payload {
+            let next = if let Some(signal) = &base.signal {
+                cancellable(hook(&body, model), signal).await?
+            } else {
+                hook(&body, model).await
+            };
+            if let Some(next) = next {
+                body = next;
+            }
         }
         Ok(CodexRequest {
             url,
@@ -266,6 +288,16 @@ impl OpenAiCodexResponsesApi {
             provider_thinking_level: current.map(str::to_owned),
         })
     }
+}
+
+/// Effort reported as `providerThinkingLevel` for the reply, independent of
+/// the initial request effort.
+pub(crate) fn configuration_update_effort(
+    model: &Model,
+    level: Option<ModelThinkingLevel>,
+) -> Option<&str> {
+    let compat = OpenAiResponsesCompat::with_strict_default(model, true);
+    resolve_effort(model, level).filter(|_| compat.supports_mid_convo_effort && level.is_some())
 }
 
 fn resolve_effort(model: &Model, level: Option<ModelThinkingLevel>) -> Option<&str> {

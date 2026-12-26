@@ -227,6 +227,21 @@ fn push_header_value_variants(value: &str, secrets: &mut Vec<String>) {
     }
 }
 
+/// Redact every request header value from provider-controlled error text.
+/// Use this when caller-controlled custom headers may carry credentials or
+/// when a routing header is sensitive even though it is not an API key.
+#[cfg(feature = "http")]
+pub(crate) fn redact_header_values(
+    error: String,
+    headers: &serde_json::Map<String, Value>,
+) -> String {
+    let mut secrets = Vec::new();
+    for value in headers.values().filter_map(Value::as_str) {
+        push_header_value_variants(value, &mut secrets);
+    }
+    redact_secret_values(error, secrets)
+}
+
 /// Redact credential-bearing key and bearer headers from provider-controlled
 /// error text. The full `Authorization` value, its bearer token, and every
 /// named API-key header are secrets; custom endpoints can echo any of them.

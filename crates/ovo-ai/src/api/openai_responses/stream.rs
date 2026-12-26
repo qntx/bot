@@ -146,7 +146,7 @@ async fn run(
     let mut state = ResponsesState::new(
         model,
         &request.grammar_tool_input_properties,
-        options.service_tier,
+        options.service_tier.as_ref(),
     );
     process(&mut state, response, signal, sender, base).await?;
     if signal.is_cancelled() {

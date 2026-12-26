@@ -638,13 +638,18 @@
         "packages/ai/src/auth/oauth/openai-codex.ts",
         "packages/ai/src/auth/resolve.ts"
       ],
-      "vectors": ["vectors/ai/codex-request.json"],
-      "rust": ["crates/ovo-ai/tests/it/codex.rs", "crates/ovo-ai/tests/it/models.rs"],
-      "classes": ["product-identity"],
+      "vectors": ["vectors/ai/codex-request.json", "vectors/ai/codex-stream.json"],
+      "rust": [
+        "crates/ovo-ai/tests/it/codex.rs",
+        "crates/ovo-ai/tests/it/codex_stream.rs",
+        "crates/ovo-ai/tests/it/models.rs",
+        "crates/ovo-ai/tests/it/providers.rs"
+      ],
+      "classes": ["product-identity", "engine-error-text", "wall-clock"],
       "audit": {
         "round": 1,
         "status": "partial",
-        "issues": [251, 252, 253]
+        "issues": [252, 253]
       }
     },
     {

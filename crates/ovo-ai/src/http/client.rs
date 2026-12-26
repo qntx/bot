@@ -257,14 +257,15 @@ impl HttpClient {
         }
     }
 
-    /// One POST without redirects or retries. The deadline covers headers only.
-    /// All statuses leave the body unread for the adapter's response hook.
+    /// One POST without redirects or retries. `Some` deadline covers headers
+    /// only; `None` waits without a transport deadline. All statuses leave the
+    /// body unread for the adapter's response hook.
     pub(crate) async fn send_single(
         &self,
         url: &str,
         body: &Bytes,
         headers: &[(&str, impl AsRef<[u8]> + Sync)],
-        timeout: Duration,
+        timeout: Option<Duration>,
         token: &CancellationToken,
     ) -> Result<reqwest::Response, SendError> {
         let client = self.client_for(url, true)?;
@@ -347,7 +348,7 @@ impl HttpClient {
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
-            let sent = send_once(&client, url, body, headers, policy.timeout, token).await?;
+            let sent = send_once(&client, url, body, headers, Some(policy.timeout), token).await?;
             let response = match sent.response {
                 Some(response) if response.status().is_success() => return Ok(response),
                 response => response,
@@ -466,14 +467,20 @@ async fn send_once(
     url: &str,
     body: &Bytes,
     headers: &[(&str, impl AsRef<[u8]> + Sync)],
-    timeout: Duration,
+    timeout: Option<Duration>,
     token: &CancellationToken,
 ) -> Result<Attempt, SendError> {
     let builder = request(client, url, body, headers)?;
-    let send = tokio::time::timeout(timeout, builder.send());
-    let outcome = tokio::select! {
-        outcome = send => outcome,
-        () = token.cancelled() => return Err(SendError::Aborted),
+    let outcome = if let Some(timeout) = timeout {
+        tokio::select! {
+            outcome = tokio::time::timeout(timeout, builder.send()) => outcome,
+            () = token.cancelled() => return Err(SendError::Aborted),
+        }
+    } else {
+        tokio::select! {
+            outcome = builder.send() => Ok(outcome),
+            () = token.cancelled() => return Err(SendError::Aborted),
+        }
     };
     match outcome {
         Ok(Ok(response)) => Ok(Attempt {
@@ -577,16 +584,23 @@ fn now_ms() -> f64 {
 /// keeps enough for the JSON error object to parse.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// A partial body can end inside a credential echo. Preserve the prefix for
+/// retry classification independently of whether it can be shown.
+pub(crate) struct CappedBody {
+    pub(crate) text: String,
+    pub(crate) complete: bool,
+}
+
 /// Read at most `cap` bytes of the response body, lossy-decoded.
 pub(crate) async fn read_capped_body(
     response: &mut reqwest::Response,
     cap: usize,
     token: &CancellationToken,
-) -> Result<String, SendError> {
+) -> Result<CappedBody, SendError> {
     let mut out: Vec<u8> = Vec::new();
-    loop {
+    let complete = loop {
         if out.len() >= cap {
-            break;
+            break false;
         }
         let next = tokio::select! {
             biased;
@@ -598,10 +612,14 @@ pub(crate) async fn read_capped_body(
                 let remaining = cap - out.len();
                 out.extend(chunk.iter().copied().take(remaining));
             }
-            Ok(None) | Err(_) => break,
+            Ok(None) => break true,
+            Err(_) => break false,
         }
-    }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    };
+    Ok(CappedBody {
+        text: String::from_utf8_lossy(&out).into_owned(),
+        complete,
+    })
 }
 
 /// The typed transport error for a response-less attempt, when one was
@@ -656,7 +674,9 @@ async fn finish_error(
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
+    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token)
+        .await?
+        .text;
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));
     Ok(HttpError {

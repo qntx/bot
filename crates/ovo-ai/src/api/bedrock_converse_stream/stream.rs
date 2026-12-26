@@ -125,7 +125,7 @@ impl BedrockConverseStreamApi {
                 &url,
                 &bytes::Bytes::from(payload.body),
                 &header_pairs(&headers),
-                request_policy(&options.base).timeout,
+                Some(request_policy(&options.base).timeout),
                 signal,
             )
             .await
@@ -142,7 +142,7 @@ impl BedrockConverseStreamApi {
                 .map_err(|error| transport_exit(error, &headers))?;
             return Err(http_error(
                 response.status().as_u16(),
-                &error_body,
+                &error_body.text,
                 request_id.as_deref(),
                 response
                     .headers()

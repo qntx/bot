@@ -2,12 +2,11 @@
 
 use ovo_agent::AgentMessage;
 use ovo_ai::json::{self, JsonError};
+use ovo_ai::text::js_iso_date_parse;
 use ovo_ai::types::content::TextOrBlocksWithImages;
 use ovo_ai::types::message::SystemMessage;
 use ovo_ai::types::usage::Usage;
 use serde_json::{Map, Value};
-
-use crate::js::parse_date;
 
 /// A session header line (`type: "session"`), kept as its parsed object.
 ///
@@ -113,7 +112,7 @@ impl Entry {
     /// The entry timestamp in milliseconds since the Unix epoch.
     #[must_use]
     pub fn timestamp_ms(&self) -> Option<i64> {
-        self.timestamp().and_then(parse_date)
+        self.timestamp().and_then(js_iso_date_parse)
     }
 
     /// Typed view; malformed known entries are an error value, never a panic.

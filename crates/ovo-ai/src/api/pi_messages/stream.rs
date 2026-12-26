@@ -176,7 +176,7 @@ impl PiMessagesApi {
                 &request.url,
                 &request.body.clone().into(),
                 &byte_string_headers(&request.headers),
-                Duration::from_millis(timeout),
+                Some(Duration::from_millis(timeout)),
                 signal,
             )
             .await

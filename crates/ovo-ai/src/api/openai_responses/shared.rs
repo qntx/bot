@@ -2,8 +2,7 @@
 //! `openai-responses-shared.ts`): SDK record iteration, raw event hooks,
 //! output blocks, usage, signatures and terminal errors.
 //!
-//! Both the `OpenAI` Responses adapter and the Azure `OpenAI` Responses adapter
-//! fold the same wire events through this state.
+//! `OpenAI`, Azure and Codex fold Responses events through the same state.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,8 +14,10 @@ use super::ServiceTier;
 use crate::api::constrained_sampling::GrammarToolInputJsonBuffer;
 use crate::api::openai_sdk::{SdkError, SdkRecord, read_record};
 use crate::api::stream_support::{closed, send};
+use crate::auth::redact::redact_header_values;
 use crate::cost::calculate_cost;
 use crate::http::error_body::format_provider_error;
+use crate::http::headers::ProviderHeaders;
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::json::is_truthy;
 use crate::json::streaming::ToolCallArgumentsStream;
@@ -54,21 +55,7 @@ pub(crate) async fn process(
         crate::api::stream_support::on_provider_stream_event(base, &event, state.model).await;
         state.apply(&event, sender).await?;
     }
-    if !state.saw_terminal {
-        return Err(String::from(
-            "OpenAI Responses stream ended before a terminal response event",
-        ));
-    }
-    // The agent runs every tool call in the final message; one whose
-    // `output_item.done` never arrived may carry cut-off arguments.
-    if state.stop_reason == StopReason::ToolUse
-        && let Some((name, id)) = state.unfinished.first()
-    {
-        return Err(format!(
-            "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
-        ));
-    }
-    Ok(())
+    state.finish_checks()
 }
 
 /// pi's `catch` for an SDK error: `formatProviderError` with the provider's
@@ -128,12 +115,43 @@ struct Reasoning {
     signature: String,
 }
 
+#[derive(Clone, Copy)]
+enum Provider<'a> {
+    OpenAi(Option<&'a ServiceTier>),
+    Azure,
+    Codex {
+        tier: Option<&'a ServiceTier>,
+        headers: &'a ProviderHeaders,
+    },
+}
+
+impl Provider<'_> {
+    fn diagnostic(self, text: String) -> String {
+        match self {
+            Self::Codex { headers, .. } => redact_header_values(text, headers),
+            Self::OpenAi(_) | Self::Azure => text,
+        }
+    }
+}
+
+fn codex_service_tier<'a>(
+    response_tier: Option<&'a str>,
+    request_tier: Option<&'a str>,
+) -> Option<&'a str> {
+    let preserve_request =
+        response_tier == Some("default") && matches!(request_tier, Some("flex" | "priority"));
+    if preserve_request {
+        request_tier
+    } else {
+        response_tier.or(request_tier)
+    }
+}
+
 /// Upstream's `output` fields plus the streaming slots.
 pub(crate) struct ResponsesState<'a> {
     model: &'a Model,
     grammar_properties: &'a BTreeMap<String, String>,
-    service_tier: Option<ServiceTier>,
-    service_tier_pricing: bool,
+    provider: Provider<'a>,
     /// Keyed like upstream's `Map`: a missing `output_index` is a key too.
     slots: HashMap<Option<u64>, Slot>,
     /// Tool calls whose `output_item.done` has not arrived, in start order.
@@ -149,9 +167,9 @@ impl<'a> ResponsesState<'a> {
     pub(crate) fn new(
         model: &'a Model,
         grammar_properties: &'a BTreeMap<String, String>,
-        service_tier: Option<ServiceTier>,
+        service_tier: Option<&'a ServiceTier>,
     ) -> Self {
-        Self::with_pricing(model, grammar_properties, service_tier, true)
+        Self::with_provider(model, grammar_properties, Provider::OpenAi(service_tier))
     }
 
     /// Azure shares the fold without upstream's service-tier pricing callback.
@@ -159,20 +177,28 @@ impl<'a> ResponsesState<'a> {
         model: &'a Model,
         grammar_properties: &'a BTreeMap<String, String>,
     ) -> Self {
-        Self::with_pricing(model, grammar_properties, None, false)
+        Self::with_provider(model, grammar_properties, Provider::Azure)
     }
 
-    fn with_pricing(
+    /// Codex shares the fold, with its response-tier fallback rule.
+    pub(crate) fn codex(
         model: &'a Model,
         grammar_properties: &'a BTreeMap<String, String>,
-        service_tier: Option<ServiceTier>,
-        service_tier_pricing: bool,
+        tier: Option<&'a ServiceTier>,
+        headers: &'a ProviderHeaders,
+    ) -> Self {
+        Self::with_provider(model, grammar_properties, Provider::Codex { tier, headers })
+    }
+
+    fn with_provider(
+        model: &'a Model,
+        grammar_properties: &'a BTreeMap<String, String>,
+        provider: Provider<'a>,
     ) -> Self {
         Self {
             model,
             grammar_properties,
-            service_tier,
-            service_tier_pricing,
+            provider,
             slots: HashMap::new(),
             unfinished: Vec::new(),
             reasoning_by_id: HashMap::new(),
@@ -184,7 +210,7 @@ impl<'a> ResponsesState<'a> {
     }
 
     /// Fold one Responses stream event.
-    async fn apply(
+    pub(crate) async fn apply(
         &mut self,
         event: &Value,
         sender: &mut AssistantStreamSender,
@@ -194,7 +220,11 @@ impl<'a> ResponsesState<'a> {
         match event.get("type").and_then(Value::as_str) {
             Some("response.created") => {
                 if let Some(id) = event.pointer("/response/id").and_then(Value::as_str) {
-                    send(sender, Metadata::ResponseId(id.to_owned())).await?;
+                    send(
+                        sender,
+                        Metadata::ResponseId(self.provider.diagnostic(id.to_owned())),
+                    )
+                    .await?;
                 }
             }
             Some("response.output_item.added") => {
@@ -521,20 +551,19 @@ impl<'a> ResponsesState<'a> {
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
         {
-            send(sender, Metadata::ResponseId(id.to_owned())).await?;
+            send(
+                sender,
+                Metadata::ResponseId(self.provider.diagnostic(id.to_owned())),
+            )
+            .await?;
         }
         let mut usage = response
             .get("usage")
             .filter(|usage| is_truthy(usage))
             .map_or_default(parse_usage);
         calculate_cost(self.model, &mut usage);
-        if self.service_tier_pricing {
-            let tier = response
-                .get("service_tier")
-                .and_then(Value::as_str)
-                .or_else(|| self.service_tier.map(ServiceTier::as_str));
-            apply_service_tier_pricing(&mut usage, tier, self.model);
-        }
+        let response_tier = response.get("service_tier").and_then(Value::as_str);
+        apply_service_tier_pricing(&mut usage, response_tier, self.model, self.provider);
         send(sender, Metadata::Usage(usage)).await?;
 
         // An incomplete response keeps the provider's reason, so output
@@ -550,7 +579,11 @@ impl<'a> ResponsesState<'a> {
             (None, None) => None,
         };
         if let Some(raw) = raw {
-            send(sender, Metadata::RawStopReason(raw)).await?;
+            send(
+                sender,
+                Metadata::RawStopReason(self.provider.diagnostic(raw)),
+            )
+            .await?;
         }
         let (stop_reason, error_message) = map_stop_reason(status, reason)?;
         self.stop_reason = if stop_reason == StopReason::Stop && self.has_tool_calls {
@@ -559,6 +592,25 @@ impl<'a> ResponsesState<'a> {
             stop_reason
         };
         self.error_message = error_message;
+        Ok(())
+    }
+
+    /// Terminal-event and unfinished-tool-call validation.
+    pub(crate) fn finish_checks(&self) -> Result<(), String> {
+        if !self.saw_terminal {
+            return Err(String::from(
+                "OpenAI Responses stream ended before a terminal response event",
+            ));
+        }
+        // The agent runs every tool call in the final message; one whose
+        // `output_item.done` never arrived may carry cut-off arguments.
+        if self.stop_reason == StopReason::ToolUse
+            && let Some((name, id)) = self.unfinished.first()
+        {
+            return Err(format!(
+                "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
+            ));
+        }
         Ok(())
     }
 
@@ -806,13 +858,30 @@ fn parse_usage(raw: &Value) -> Usage {
     }
 }
 
-/// `applyServiceTierPricing`: flex costs half, priority and fast double
-/// (2.5x on `gpt-5.5`).
-fn apply_service_tier_pricing(usage: &mut Usage, tier: Option<&str>, model: &Model) {
+/// `applyServiceTierPricing`: flex costs half and priority doubles
+/// (2.5x on `gpt-5.5`). `OpenAI` Responses prices `fast` like priority;
+/// Codex leaves `fast` and every other tier unchanged.
+fn apply_service_tier_pricing(
+    usage: &mut Usage,
+    response_tier: Option<&str>,
+    model: &Model,
+    provider: Provider<'_>,
+) {
+    let tier = match provider {
+        Provider::Azure => None,
+        Provider::OpenAi(request) => {
+            response_tier.or_else(|| request.copied().map(ServiceTier::as_str))
+        }
+        Provider::Codex { tier, .. } => {
+            codex_service_tier(response_tier, tier.copied().map(ServiceTier::as_str))
+        }
+    };
+    let priority_like = matches!(tier, Some("priority"))
+        || (matches!(provider, Provider::OpenAi(_)) && matches!(tier, Some("fast")));
     let multiplier = match tier {
         Some("flex") => 0.5,
-        Some("priority" | "fast") if model.id == "gpt-5.5" => 2.5,
-        Some("priority" | "fast") => 2.0,
+        _ if priority_like && model.id == "gpt-5.5" => 2.5,
+        _ if priority_like => 2.0,
         _ => return,
     };
     let cost = &mut usage.cost;

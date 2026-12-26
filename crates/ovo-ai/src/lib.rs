@@ -28,8 +28,8 @@
 //!   [`cost`], [`estimate`], [`hash`], [`identity`] and [`models_error`].
 //! - `http` (default, implies `runtime`) — the HTTP adapters and built-in providers
 //!   (`anthropic-messages`, `azure-openai-responses`, `openai-completions`,
-//!   `openai-responses`, `google-generative-ai`, `google-vertex`,
-//!   `mistral-conversations`).
+//!   `openai-responses`, `openai-codex-responses`, `google-generative-ai`,
+//!   `google-vertex`, `mistral-conversations`).
 //! - `host` (default, implies `runtime`) — host process integration:
 //!   `ProcessFileExists`/`FileRead` for credential files and
 //!   `ProcessCommandRunner` for `!command` config values. Without it
