@@ -916,7 +916,9 @@ for (const [name, base, modelMax, level, custom] of [
 Reflect.deleteProperty(process.env, "PI_CACHE_RETENTION");
 const cacheWarmingCases: Case[] = [];
 const undefinedAsNull = (value: unknown) => value ?? null;
-for (const ttl of [0, 9999, 10_000, 10_001, 10_002, 20_000, 300_000] as const) {
+for (const ttl of [
+  0, 9999, 10_000, 10_001, 10_002, 20_000, 300_000, 9_007_199_254_739_892,
+] as const) {
   push(
     cacheWarmingCases,
     `delay-${ttl}`,

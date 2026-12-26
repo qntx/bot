@@ -48,6 +48,12 @@
       "result": 270000
     },
     {
+      "name": "delay-9007199254739892",
+      "kind": "getCacheWarmingDelayMs",
+      "args": 9007199254739892,
+      "result": 8106479329265903
+    },
+    {
       "name": "ttl-missing-cache",
       "kind": "getPromptCacheTtlMs",
       "args": [

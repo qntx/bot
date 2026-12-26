@@ -58,16 +58,21 @@ pub struct CacheWarmingDecision {
 /// Delay before refreshing a cache entry with `ttl_ms` milliseconds left.
 ///
 /// No delay exists at or below the ten-second safety floor. Above it the
-/// delay is the floor of `min(ttl * 0.9, ttl - 10_000)` milliseconds.
+/// delay is the floor of `min(ttl * 0.9, ttl - 10_000)` milliseconds,
+/// preserving JavaScript floating-point rounding.
 #[must_use]
 pub fn get_cache_warming_delay_ms(ttl_ms: u64) -> Option<u64> {
     if ttl_ms <= 10_000 {
         return None;
     }
-    // `ttl - ceil(ttl / 10)` is `floor(ttl * 0.9)` for integer input and
-    // cannot overflow, unlike multiplying a large `ttl_ms` by nine first.
-    let ninety_percent = ttl_ms - ttl_ms.div_ceil(10);
-    Some(ninety_percent.min(ttl_ms - 10_000))
+    let ttl = ttl_ms as f64;
+    let delay = (ttl * 0.9).min(ttl - 10_000.0).floor().max(1.0);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the floor is finite, positive and below the u64 range for every u64 input"
+    )]
+    Some(delay as u64)
 }
 
 fn seconds_to_ms(seconds: f64) -> Option<u64> {
