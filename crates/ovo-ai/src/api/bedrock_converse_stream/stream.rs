@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
+use aws_smithy_types::date_time::{DateTime, Format};
 use aws_smithy_types::event_stream::Message;
 use base64::Engine as _;
 use bytes::{Buf, BytesMut};
@@ -132,7 +133,7 @@ impl BedrockConverseStreamApi {
         let headers = request_headers(base, model);
         let mut secrets = auth.secrets();
         secrets.extend(
-            key_and_bearer_header_secrets(&headers, &["api-key", "x-api-key"])
+            key_and_bearer_header_secrets(&headers, crate::auth::redact::CREDENTIAL_HEADERS)
                 .into_iter()
                 .map(SecretString::from),
         );
@@ -149,6 +150,7 @@ impl BedrockConverseStreamApi {
             secrets,
             max_attempts,
             capacity: 500,
+            clock_offset_ms: 0,
         };
         let response = loop {
             let payload = wait(
@@ -399,6 +401,7 @@ struct Dispatch<'a> {
     secrets: Vec<SecretString>,
     max_attempts: u32,
     capacity: u32,
+    clock_offset_ms: i64,
 }
 
 impl Dispatch<'_> {
@@ -408,13 +411,14 @@ impl Dispatch<'_> {
         let mut attempt = 1;
         loop {
             let mut headers = self.headers.clone();
+            let sent_at = SystemTime::now();
             self.auth
                 .authorize(
                     &self.endpoint.region,
                     &url,
                     &body,
                     &mut headers,
-                    SystemTime::now(),
+                    signing_time(sent_at, self.clock_offset_ms)?,
                     &mut self.secrets,
                 )
                 .map_err(|e| BedrockStreamError::plain(e.to_string()))?;
@@ -438,8 +442,7 @@ impl Dispatch<'_> {
             let mut response = match sent {
                 Ok(response) => response,
                 Err(error) => {
-                    let retry = matches!(error, SendError::Timeout { .. } | SendError::Connect(_))
-                        .then_some(Retry::Transient);
+                    let retry = transient_transport(&error).then_some(Retry::Transient);
                     self.backoff(attempt, retry, None, transport_exit(error, &self.secrets))
                         .await?;
                     attempt += 1;
@@ -459,6 +462,13 @@ impl Dispatch<'_> {
                 .map_err(|e| transport_exit(e, &self.secrets))?;
             let status = response.status().as_u16();
             let error = ServiceError::parse(&response, &error_body);
+            let corrected = matches!(self.auth, Auth::SigV4(_))
+                && update_clock(
+                    &mut self.clock_offset_ms,
+                    response.headers(),
+                    sent_at,
+                    SystemTime::now(),
+                );
             if payload.has_preferred_strict_tools
                 && error.code.as_deref() == Some("ValidationException")
                 && is_strict_tool_limit_error_message(&error.core)
@@ -468,12 +478,8 @@ impl Dispatch<'_> {
                     &self.secrets,
                 )));
             }
-            let retry = Retry::classify(status, error.code.as_deref(), &error.core);
-            let hint = response
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(retry_after);
+            let retry = Retry::classify(status, error.code.as_deref(), &error.core, corrected);
+            let hint = retry_after(response.headers());
             let failure = error.render(
                 status,
                 request_id(&response).as_deref(),
@@ -514,7 +520,7 @@ enum Retry {
 }
 
 impl Retry {
-    fn classify(status: u16, code: Option<&str>, message: &str) -> Option<Self> {
+    fn classify(status: u16, code: Option<&str>, message: &str, corrected: bool) -> Option<Self> {
         if status == 429
             || matches!(
                 code,
@@ -539,7 +545,8 @@ impl Retry {
             return Some(Self::Throttle);
         }
         (code != Some("AbortError")
-            && (matches!(status, 500 | 502..=504)
+            && (corrected
+                || matches!(status, 500 | 502..=504)
                 || matches!(
                     code,
                     Some(
@@ -569,8 +576,83 @@ impl Retry {
     }
 }
 
-fn retry_after(value: &str) -> Option<Duration> {
-    use aws_smithy_types::date_time::{DateTime, Format};
+fn transient_transport(error: &SendError) -> bool {
+    use std::error::Error as _;
+    use std::io::ErrorKind;
+    let SendError::Request(request) = error else {
+        return matches!(error, SendError::Timeout { .. } | SendError::Connect(_));
+    };
+    let mut source = request.source();
+    while let Some(cause) = source {
+        if cause
+            .downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_incomplete_message)
+            || cause.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionRefused
+                        | ErrorKind::TimedOut
+                        | ErrorKind::BrokenPipe
+                        | ErrorKind::HostUnreachable
+                        | ErrorKind::NetworkUnreachable
+                )
+            })
+        {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
+}
+
+fn signing_time(now: SystemTime, offset: i64) -> Result<SystemTime, BedrockStreamError> {
+    let delta = Duration::from_millis(offset.unsigned_abs());
+    if offset < 0 {
+        now.checked_sub(delta)
+    } else {
+        now.checked_add(delta)
+    }
+    .ok_or_else(|| BedrockStreamError::plain("Could not sign Bedrock request"))
+}
+
+fn update_clock(
+    offset: &mut i64,
+    headers: &reqwest::header::HeaderMap,
+    sent_at: SystemTime,
+    received: SystemTime,
+) -> bool {
+    if headers.contains_key("age")
+        || received
+            .duration_since(sent_at)
+            .is_ok_and(|d| d > Duration::from_mins(15))
+    {
+        return false;
+    }
+    let Some(server) = headers
+        .get("date")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| DateTime::from_str(v, Format::HttpDate).ok())
+    else {
+        return false;
+    };
+    let (Ok(server), Ok(now)) = (server.to_millis(), DateTime::from(received).to_millis()) else {
+        return false;
+    };
+    let next = server.saturating_sub(now);
+    let changed = next != *offset;
+    *offset = next;
+    changed && next.unsigned_abs() >= 240_000
+}
+
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let (name, value) = headers
+        .iter()
+        .find(|(k, _)| matches!(k.as_str(), "retry-after" | "x-amz-retry-after"))?;
+    let value = value.to_str().ok()?;
+    if name == "x-amz-retry-after" {
+        return Duration::try_from_secs_f64(value.parse::<f64>().ok()? / 1000.0).ok();
+    }
     if let Ok(seconds) = value.parse::<f64>() {
         return Duration::try_from_secs_f64(seconds).ok();
     }
@@ -2188,27 +2270,50 @@ mod tests {
 
     /// parity: AI-API-BEDROCK
     #[test]
+    fn bedrock_standard_retry_delays() -> Result<(), Box<dyn std::error::Error>> {
+        for case in ovo_testkit::support::vector_cases("vectors/ai/bedrock-signing.json") {
+            check_retry_delays(&case)?;
+        }
+        Ok(())
+    }
+
     #[expect(
         clippy::panic_in_result_fn,
         reason = "assertions compare delays while ? propagates fixture errors"
     )]
-    fn bedrock_standard_retry_delays() -> Result<(), Box<dyn std::error::Error>> {
-        for case in ovo_testkit::support::vector_cases("vectors/ai/bedrock-signing.json") {
-            let status = serde_json::from_value(case.get("status").ok_or("status")?.clone())?;
-            let code = case.get("code").and_then(Value::as_str);
-            let hint = case
-                .get("retryAfter")
-                .and_then(Value::as_str)
-                .and_then(retry_after);
-            let delays: Vec<u64> =
-                serde_json::from_value(case.get("delays").ok_or("delays")?.clone())?;
-            for (i, expected) in delays.into_iter().enumerate() {
-                let retry = Retry::classify(status, code, "probe").ok_or("expected retry")?;
-                assert_eq!(
-                    retry.delay(u32::try_from(i)? + 1, hint, 0.5),
-                    Duration::from_millis(expected)
-                );
+    fn check_retry_delays(case: &Value) -> Result<(), Box<dyn std::error::Error>> {
+        let status = serde_json::from_value(case.get("status").ok_or("status")?.clone())?;
+        let code = case.get("code").and_then(Value::as_str);
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (key, name) in [
+            ("retryAfter", "retry-after"),
+            ("amzRetryAfter", "x-amz-retry-after"),
+        ] {
+            if let Some(value) = case.get(key).and_then(Value::as_str) {
+                headers.insert(name, value.parse()?);
             }
+        }
+        let mut corrected = false;
+        if let Some(skew) = case.get("skewSeconds").and_then(Value::as_i64) {
+            let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let server = DateTime::from_secs(1_700_000_000 + skew).fmt(Format::HttpDate)?;
+            headers.insert("date", server.parse()?);
+            let mut offset = 0;
+            corrected = update_clock(&mut offset, &headers, now, now);
+            assert!(!update_clock(&mut offset, &headers, now, now));
+        }
+        let hint = retry_after(&headers);
+        let delays: Vec<u64> = serde_json::from_value(case.get("delays").ok_or("delays")?.clone())?;
+        for (i, expected) in delays.into_iter().enumerate() {
+            let retry = if case.get("reset") == Some(&Value::Bool(true)) {
+                Retry::Transient
+            } else {
+                Retry::classify(status, code, "probe", corrected).ok_or("expected retry")?
+            };
+            assert_eq!(
+                retry.delay(u32::try_from(i)? + 1, hint, 0.5),
+                Duration::from_millis(expected)
+            );
         }
         Ok(())
     }

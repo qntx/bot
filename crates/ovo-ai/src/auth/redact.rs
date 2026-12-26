@@ -53,7 +53,7 @@ where
 /// A server can echo a trimmed credential. Keep both forms longest-first
 /// so a shorter match cannot leave part of the original behind.
 #[cfg(feature = "http")]
-pub(crate) fn canonical_secret_values<I, S>(secrets: I) -> Vec<String>
+fn canonical_secret_values<I, S>(secrets: I) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -84,7 +84,7 @@ where
 /// parser, so prose, nested string levels and inputs a parser refuses are
 /// all covered by the same rule.
 #[cfg(feature = "http")]
-pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]) -> String {
+fn redact_with_canonical_secrets(mut text: String, secrets: &[String]) -> String {
     let mut forms: Vec<String> = Vec::new();
     for secret in secrets {
         forms.push(secret.clone());
@@ -261,6 +261,50 @@ pub(crate) fn key_and_bearer_header_secrets(
         }
     }
     secrets
+}
+
+#[cfg(feature = "http")]
+pub(crate) const CREDENTIAL_HEADERS: &[&str] = &["api-key", "x-api-key", "cf-aig-authorization"];
+
+/// Credential forms canonicalized once from the prepared request headers.
+#[cfg(feature = "http")]
+pub(crate) struct CredentialRedactor {
+    secrets: Vec<String>,
+}
+
+#[cfg(feature = "http")]
+impl CredentialRedactor {
+    pub(crate) fn new(headers: &serde_json::Map<String, Value>) -> Self {
+        let secrets = key_and_bearer_header_secrets(headers, CREDENTIAL_HEADERS);
+        Self {
+            secrets: canonical_secret_values(secrets),
+        }
+    }
+
+    /// Redact one server-controlled string. The canonical replacement and
+    /// the escape-level search inside it never depend on a JSON parser.
+    pub(crate) fn redact_text(&self, text: &str) -> String {
+        redact_with_canonical_secrets(text.to_owned(), &self.secrets)
+    }
+
+    pub(crate) fn redact_json(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => *text = self.redact_text(text),
+            Value::Array(entries) => {
+                for entry in entries {
+                    self.redact_json(entry);
+                }
+            }
+            Value::Object(entries) => {
+                let entries_vec = std::mem::take(entries);
+                for (key, mut entry) in entries_vec {
+                    self.redact_json(&mut entry);
+                    entries.insert(self.redact_text(&key), entry);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
 }
 
 /// Redact the common `api-key`/`x-api-key` headers and bearer credentials

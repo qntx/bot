@@ -22,7 +22,7 @@ use crate::api::stream_support::{
     PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
     request_policy, send, strict_fallback_diagnostic,
 };
-use crate::auth::redact::redact_key_and_bearer_header_values;
+use crate::auth::redact::CredentialRedactor;
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, HttpError, SendError};
 use crate::http::retry::jitter;
@@ -151,7 +151,7 @@ async fn run(
     );
     let session = base.session_id.as_deref();
     let mut disable_preferred_strict_tools = http.exceeded_strict_limit(session);
-    let response = loop {
+    let (response, redactor) = loop {
         // `signal.throwIfAborted()` throws the signal's default reason.
         if signal.is_cancelled() {
             return Err(String::from("This operation was aborted"));
@@ -181,19 +181,15 @@ async fn run(
                 &jitter,
             )
             .await;
+        let redactor = CredentialRedactor::new(&request.headers);
         match sent {
-            Ok(response) => break response,
+            Ok(response) => break (response, redactor),
             // `retryProviderRequest` replaces any failure of an aborted request.
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
             Err(SendError::Provider(error)) => {
                 let raw = sdk_error_message(&error);
-                let message = redact_key_and_bearer_header_values(
-                    &raw,
-                    &request.headers,
-                    &["x-api-key", "api-key", "cf-aig-authorization"],
-                );
-                if disable_preferred_strict_tools
-                    || !request.has_preferred_strict_tools
+                let message = redactor.redact_text(&raw);
+                if !request.has_preferred_strict_tools
                     || !is_strict_tool_limit_rejection(&error, &raw)
                 {
                     return Err(message);
@@ -210,15 +206,31 @@ async fn run(
                 .await?;
             }
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
-            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
+            Err(error) => {
+                return Err(
+                    redactor.redact_text(&crate::http::error_body::with_cause_detail(&error))
+                );
+            }
         }
     };
-    notify_response(base, &response, model).await;
-    sender.start().await.map_err(|_| closed())?;
-
     let tools = get_current_tools(context.messages());
     let claude_code_tool_names = oauth && options.claude_code_tool_names != Some(false);
-    let mut state = EventState::new(model, claude_code_tool_names, &tools);
+    let mut state = EventState::new(model, claude_code_tool_names, &tools, &redactor);
+    fold(response, &mut state, base, signal, sender)
+        .await
+        .map_err(|error| redactor.redact_text(&error))
+}
+
+async fn fold(
+    response: reqwest::Response,
+    state: &mut EventState<'_>,
+    base: &StreamOptions,
+    signal: &CancellationToken,
+    sender: &mut AssistantStreamSender,
+) -> Result<DoneReason, String> {
+    let model = state.model;
+    notify_response(base, &response, model).await;
+    sender.start().await.map_err(|_| closed())?;
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     let mut gate = Gate::default();
     loop {
@@ -364,6 +376,7 @@ enum OpenBlock {
 
 /// The response state upstream keeps on `output` plus the open blocks.
 struct EventState<'a> {
+    redactor: &'a CredentialRedactor,
     model: &'a Model,
     usage_model: Model,
     claude_code_tool_names: bool,
@@ -377,8 +390,14 @@ struct EventState<'a> {
 }
 
 impl<'a> EventState<'a> {
-    fn new(model: &'a Model, claude_code_tool_names: bool, tools: &'a [Tool]) -> Self {
+    fn new(
+        model: &'a Model,
+        claude_code_tool_names: bool,
+        tools: &'a [Tool],
+        redactor: &'a CredentialRedactor,
+    ) -> Self {
         Self {
+            redactor,
             model,
             usage_model: model.clone(),
             claude_code_tool_names,
@@ -418,11 +437,15 @@ impl<'a> EventState<'a> {
             self.input_transformations = Some(items.clone());
         }
         if let Some(id) = message.get("id").and_then(Value::as_str) {
-            send(sender, Metadata::ResponseId(id.to_owned())).await?;
+            send(sender, Metadata::ResponseId(self.redactor.redact_text(id))).await?;
         }
         let response_model = message.get("model").and_then(Value::as_str);
         if let Some(response_model) = response_model.filter(|m| *m != self.model.id) {
-            send(sender, Metadata::ResponseModel(response_model.to_owned())).await?;
+            send(
+                sender,
+                Metadata::ResponseModel(self.redactor.redact_text(response_model)),
+            )
+            .await?;
             if let Some(cost) = fallback_cost(self.model, response_model) {
                 response_model.clone_into(&mut self.usage_model.id);
                 self.usage_model.cost = cost;
@@ -586,7 +609,11 @@ impl<'a> EventState<'a> {
             .and_then(Value::as_str)
             .filter(|r| !r.is_empty())
         {
-            send(sender, Metadata::RawStopReason(reason.to_owned())).await?;
+            send(
+                sender,
+                Metadata::RawStopReason(self.redactor.redact_text(reason)),
+            )
+            .await?;
             let (stop_reason, error_message) = map_stop_reason(reason, delta.get("stop_details"))?;
             self.stop_reason = stop_reason;
             if error_message.is_some() {
@@ -640,7 +667,7 @@ impl<'a> EventState<'a> {
     /// `appendAssistantMessageDiagnostic` at stream end — emitted only when
     /// transformations were reported (upstream :902-912).
     fn input_transformations_diagnostic(&self) -> Option<AssistantMessageDiagnostic> {
-        let transformations = self
+        let mut transformations = self
             .input_transformations
             .as_ref()?
             .iter()
@@ -648,6 +675,9 @@ impl<'a> EventState<'a> {
             .collect::<Vec<_>>();
         if transformations.is_empty() {
             return None;
+        }
+        for item in &mut transformations {
+            self.redactor.redact_json(item);
         }
         let mut details = Map::new();
         details.insert(

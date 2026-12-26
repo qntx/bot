@@ -1796,3 +1796,179 @@ async fn bedrock_signed_stream_never_retries_or_exposes_a_signature() {
     );
     assert_eq!(server.received_requests().await.map(|r| r.len()), Some(1));
 }
+
+#[tokio::test]
+async fn bedrock_strict_limit_requires_both_exception_and_message() {
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let vectors = vector("vectors/ai/bedrock-request.json");
+    let case = vector_case(&vectors, "tools-strict-auto");
+    let api =
+        BedrockConverseStreamApi::new(Arc::new(HttpClient::default()), Arc::new(MapEnv::default()));
+    for (code, message) in [
+        ("OtherException", "Too many strict tools (21)"),
+        ("ValidationException", "unrelated failure"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                ResponseTemplate::new(400).set_body_json(json!({"__type":code,"message":message})),
+            )
+            .mount(&server)
+            .await;
+        let model = test_model(case, server.uri());
+        let mut options = transport_options(Some("marker"), None);
+        options.session_id = Some(code.into());
+        for count in 1..=2 {
+            let result = api
+                .stream(&model, test_transcript(case), options.clone())
+                .result()
+                .await;
+            let requests = server
+                .received_requests()
+                .await
+                .unwrap_or_else(|| panic!("capture"));
+            assert_eq!(requests.len(), count, "{code}");
+            assert_eq!(result.stop_reason, StopReason::Error);
+            assert!(
+                result
+                    .diagnostics
+                    .iter()
+                    .flatten()
+                    .all(|d| d.kind != "bedrock_strict_tools_fallback")
+            );
+            let body: Value = serde_json::from_slice(&requests[count - 1].body)
+                .unwrap_or_else(|e| panic!("body: {e}"));
+            assert_eq!(body["toolConfig"]["tools"][0]["toolSpec"]["strict"], true);
+        }
+    }
+}
+
+#[tokio::test]
+async fn bedrock_shared_strict_fallback_protects_anthropic_responses() {
+    use ovo_ai::api::anthropic_messages::AnthropicMessagesApi;
+    use ovo_ai::http::client::MAX_ERROR_BODY_BYTES;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let vectors = vector("vectors/ai/bedrock-request.json");
+    let mut case = vector_case(&vectors, "tools-strict-auto").clone();
+    case["model"]["api"] = json!("anthropic-messages");
+    case["model"]["provider"] = json!("anthropic");
+    case["model"]["compat"] = json!({"supportsStrictTools":true});
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    let mut leaks = Vec::new();
+    for scenario in ["stream", "stop", "cap", "clean"] {
+        let server = MockServer::start().await;
+        let marker = format!("private-{}+/%", server.address().port());
+        let mut options = transport_options(Some("initial"), None);
+        options.headers = Some(JsonMap::from_iter([("X-Api-Key".into(), json!(marker))]));
+        let model = test_model(&case, server.uri());
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error":{"type":"invalid_request_error","message":format!("Too many strict tools (21) {marker}")}})))
+            .up_to_n_times(1)
+            .mount(&server).await;
+        let response = match scenario {
+            "cap" => ResponseTemplate::new(403)
+                .set_body_string(format!("{}{marker}", "x".repeat(MAX_ERROR_BODY_BYTES - 8))),
+            "stream" => ResponseTemplate::new(200)
+                .set_body_string(format!("event: error\ndata: denied {marker}\n\n")),
+            _ => {
+                let reason = if scenario == "stop" {
+                    &marker
+                } else {
+                    "end_turn"
+                };
+                let start = json!({"type":"message_start","message":{"id":marker,"model":marker,"input_transformations":[{"reason":marker}]}});
+                let delta = json!({"type":"message_delta","delta":{"stop_reason":reason}});
+                ResponseTemplate::new(200).set_body_string(format!("event: message_start\ndata: {start}\n\nevent: message_delta\ndata: {delta}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"))
+            }
+        };
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        let mut stream = api.stream(&model, test_transcript(&case), options);
+        let mut exposed = false;
+        while let Some(event) = stream.next().await {
+            exposed |= format!("{event:?} {:?}", stream.partial()).contains("private-");
+        }
+        let result = stream.result().await;
+        let requests = server
+            .received_requests()
+            .await
+            .unwrap_or_else(|| panic!("capture"));
+        assert_eq!(requests.len(), 2, "{scenario}");
+        assert!(requests.iter().all(|r| r.headers["x-api-key"] == marker));
+        assert_eq!(
+            result.stop_reason,
+            if scenario == "clean" {
+                StopReason::Stop
+            } else {
+                StopReason::Error
+            }
+        );
+        assert_eq!(
+            result
+                .diagnostics
+                .iter()
+                .flatten()
+                .filter(|d| d.kind == "anthropic_strict_tools_fallback")
+                .count(),
+            1
+        );
+        if exposed || format!("{result:?} {}", json!(result)).contains("private-") {
+            leaks.push(scenario);
+        }
+    }
+    assert!(leaks.is_empty(), "exposed in {leaks:?}");
+}
+
+#[tokio::test]
+async fn bedrock_reset_before_headers() {
+    let case = ovo_testkit::support::vector_cases("vectors/ai/bedrock-signing.json")
+        .into_iter()
+        .find(|case| case["reset"] == true)
+        .unwrap_or_else(|| panic!("missing reset trace"));
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let address = listener.local_addr().unwrap_or_else(|e| panic!("{e}"));
+    let model = test_model(&vectors, format!("http://{address}/private"));
+    let api = BedrockConverseStreamApi::new(
+        Arc::new(HttpClient::default()),
+        Arc::new(map_env(&[("AWS_BEDROCK_SKIP_AUTH", "1")])),
+    );
+    let mut options = transport_options(None, None);
+    let statuses = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&statuses);
+    options.on_response = Some(Arc::new(move |meta, _| {
+        lock(&observed).push(meta.status);
+        Box::pin(async {})
+    }));
+    let stream = api.stream(&model, test_transcript(&vectors), options);
+    let mut count = 0;
+    let serve = async {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap_or_else(|e| panic!("{e}"));
+            let request = read_request(&mut socket)
+                .await
+                .unwrap_or_else(|| panic!("request"));
+            assert!(request.headers["authorization"].starts_with("AWS4-HMAC-SHA256 "));
+            count += 1;
+            if count > 1 {
+                socket
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap_or_else(|e| panic!("{e}"));
+            }
+        }
+    };
+    let result = tokio::select! {
+        ()=serve=> unreachable!(),
+        result=timeout(Duration::from_secs(3),stream.result())=>result.unwrap_or_else(|e|panic!("{e}")),
+    };
+    assert_eq!(result.stop_reason, StopReason::Error);
+    assert_eq!(count, case["requests"].as_array().map_or(0, Vec::len));
+    assert_eq!(json!(*lock(&statuses)), case["responses"]);
+}

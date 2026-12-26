@@ -349,6 +349,7 @@ mod tests {
             cases.push(json!({"credentials":credentials,
                 "url":url,"region":region,"body":body,"headers":headers,"time":time.as_millis(),"expected":expected}));
         }
+        cases.extend(captured_strict_attempts().await?);
         let mut child = tokio::process::Command::new("node")
             .current_dir(root)
             .arg("scripts/parity/verify-bedrock-signing.ts")
@@ -370,5 +371,74 @@ mod tests {
         .await??;
         assert!(status.success(), "pinned Smithy signing comparison failed");
         Ok(())
+    }
+
+    #[cfg(feature = "host")]
+    async fn captured_strict_attempts() -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        use std::sync::Arc;
+
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        use crate::api::bedrock_converse_stream::{BedrockConverseStreamApi, BedrockOptions};
+        use crate::http::client::HttpClient;
+        use crate::transcript::normalize_context;
+        use crate::types::model::Model;
+        let case = ovo_testkit::support::vector_cases("vectors/ai/bedrock-request.json")
+            .into_iter()
+            .find(|c| c.get("name").and_then(Value::as_str) == Some("tools-strict-auto"))
+            .ok_or("strict case")?;
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(
+                json!({"__type":"ValidationException","message":"Too many strict tools (21)"}),
+            ))
+            .mount(&server)
+            .await;
+        let mut model: Model = serde_json::from_value(case.get("model").ok_or("model")?.clone())?;
+        model.base_url = format!("{}/private", server.uri());
+        let context = serde_json::from_value(case.get("context").ok_or("context")?.clone())?;
+        let id = format!("marker-{}", server.address().port());
+        let secret = format!("{id}-signing");
+        let api = BedrockConverseStreamApi::new(
+            Arc::new(HttpClient::default()),
+            Arc::new(MapEnv::new([
+                ("AWS_ACCESS_KEY_ID".into(), id.clone()),
+                ("AWS_SECRET_ACCESS_KEY".into(), secret.clone()),
+            ])),
+        );
+        let mut options = BedrockOptions::default();
+        options.base.on_payload = Some(Arc::new(|payload, _| {
+            let mut next = payload.clone();
+            Box::pin(async move {
+                *next.pointer_mut("/inferenceConfig/maxTokens")? = json!(137);
+                Some(next)
+            })
+        }));
+        api.stream_with(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        let requests = server.received_requests().await.ok_or("capture")?;
+        assert_eq!(requests.len(), 2);
+        let mut cases = Vec::new();
+        for (index, request) in requests.into_iter().enumerate() {
+            let body = String::from_utf8(request.body)?;
+            let parsed: Value = serde_json::from_str(&body)?;
+            assert_eq!(
+                parsed.pointer("/inferenceConfig/maxTokens"),
+                Some(&json!(137))
+            );
+            assert_eq!(
+                parsed.pointer("/toolConfig/tools/0/toolSpec/strict") == Some(&Value::Bool(true)),
+                index == 0
+            );
+            let expected = request
+                .headers
+                .iter()
+                .map(|(name, value)| Ok((name.as_str().to_owned(), Value::from(value.to_str()?))))
+                .collect::<Result<Map<_, _>, reqwest::header::ToStrError>>()?;
+            cases.push(json!({"credentials":{"accessKeyId":id,"secretAccessKey":secret,"sessionToken":null},
+                "url":format!("{}{}",server.uri(),request.url.path()),"region":"us-east-1","body":body,"headers":{"content-type":expected.get("content-type")},"time":expected.get("x-amz-date"),"expected":expected}));
+        }
+        Ok(cases)
     }
 }

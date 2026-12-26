@@ -39,12 +39,20 @@ pub type OnPayload = Arc<dyn Fn(&Value, &Model) -> OnPayloadFuture + Send + Sync
 pub type OnProviderStreamEvent = Arc<dyn Fn(&Value, &Model) -> OnResponseFuture + Send + Sync>;
 
 /// `{status, headers}` — the response metadata `onResponse` sees.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ResponseMetadata {
     /// HTTP status.
     pub status: u16,
-    /// Response headers.
+    /// Raw response headers. Debug formatting omits them to protect echoed credentials.
     pub headers: ProviderHeaders,
+}
+
+impl std::fmt::Debug for ResponseMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResponseMetadata")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
 }
 
 /// `transformHeaders` — a Models-layer header transform.

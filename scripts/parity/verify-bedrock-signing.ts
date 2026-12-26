@@ -38,7 +38,7 @@ async function check(input: unknown) {
     typeof url !== "string" ||
     typeof body !== "string" ||
     !strings(headers) ||
-    typeof time !== "number" ||
+    (typeof time !== "number" && typeof time !== "string") ||
     !strings(expected)
   ) {
     throw new TypeError("Invalid signing input");
@@ -70,7 +70,12 @@ async function check(input: unknown) {
     headers: { ...headers, host: target.host },
     body,
   });
-  const signed = await signer.sign(request, { signingDate: new Date(time) });
+  const signingDate = new Date(
+    typeof time === "number"
+      ? time
+      : time.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, "$1-$2-$3T$4:$5:$6Z"),
+  );
+  const signed = await signer.sign(request, { signingDate });
   for (const name of [
     "authorization",
     "x-amz-date",

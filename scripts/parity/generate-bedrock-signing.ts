@@ -4,9 +4,7 @@ import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 
-import { normalizeContext } from "@earendil-works/pi-ai";
 import type { Model } from "@earendil-works/pi-ai";
-import { stream } from "@earendil-works/pi-ai/api/bedrock-converse-stream";
 
 for (const name of Object.keys(process.env)) {
   if (name.startsWith("AWS_") || name.toLowerCase().includes("proxy")) {
@@ -16,7 +14,19 @@ for (const name of Object.keys(process.env)) {
 process.env["AWS_CONFIG_FILE"] = process.platform === "win32" ? "NUL" : "/dev/null";
 process.env["AWS_SHARED_CREDENTIALS_FILE"] = process.env["AWS_CONFIG_FILE"];
 
-type Scenario = { status: number; code: string; attempts?: number; retryAfter?: string };
+process.env["SMITHY_NEW_RETRIES_2026"] = "false";
+const { normalizeContext } = await import("@earendil-works/pi-ai");
+const { stream } = await import("@earendil-works/pi-ai/api/bedrock-converse-stream");
+
+type Scenario = {
+  status: number;
+  code: string;
+  attempts?: number;
+  retryAfter?: string;
+  amzRetryAfter?: string;
+  reset?: boolean;
+  skewSeconds?: number;
+};
 const scenarios: Scenario[] = [
   { status: 429, code: "Unknown" },
   { status: 400, code: "ThrottlingException", attempts: 2 },
@@ -29,26 +39,48 @@ const scenarios: Scenario[] = [
   { status: 501, code: "Unknown" },
   { status: 403, code: "AccessDeniedException" },
   { status: 400, code: "ValidationException" },
+  { status: 502, code: "Unknown", amzRetryAfter: "750" },
+  { status: 403, code: "AccessDeniedException", reset: true },
+  { status: 403, code: "AccessDeniedException", skewSeconds: 600 },
+  { status: 403, code: "AccessDeniedException", skewSeconds: -600 },
 ];
 
 async function replay(test: Scenario) {
   const delays: number[] = [];
   const responses: number[] = [];
-  const requests: Array<{ path: string; signed: boolean; temporary: boolean; custom: boolean }> =
-    [];
+  const requests: Array<{
+    path: string;
+    signed: boolean;
+    temporary: boolean;
+    custom: boolean;
+    signingOffset?: number;
+  }> = [];
   const marker = randomUUID();
   const server = createServer((request, response) => {
     request.resume();
     const auth = request.headers.authorization ?? "";
+    const signedAt = String(request.headers["x-amz-date"]).replace(
+      /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/,
+      "$1-$2-$3T$4:$5:$6Z",
+    );
     requests.push({
       path: request.url ?? "",
+      ...(test.skewSeconds === undefined
+        ? {}
+        : { signingOffset: (Date.parse(signedAt) - Date.now()) / 1000 }),
       signed:
         auth.startsWith("AWS4-HMAC-SHA256 ") && auth.includes("/us-west-2/bedrock/aws4_request"),
       temporary: request.headers["x-amz-security-token"] === marker,
       custom: request.headers["x-probe"] === "present" && auth.includes("x-probe"),
     });
+    if (test.reset === true && requests.length === 1) {
+      request.socket.destroy();
+      return;
+    }
     response.writeHead(test.status, {
-      date: new Date(Date.now()).toUTCString(),
+      ...(test.amzRetryAfter === undefined ? {} : { "x-amz-retry-after": test.amzRetryAfter }),
+      ...(test.skewSeconds !== undefined && requests.length > 1 ? { age: "0" } : {}),
+      date: new Date(Date.now() + (test.skewSeconds ?? 0) * 1000).toUTCString(),
       "content-type": "application/json",
       ...(test.retryAfter === undefined ? {} : { "retry-after": test.retryAfter }),
     });

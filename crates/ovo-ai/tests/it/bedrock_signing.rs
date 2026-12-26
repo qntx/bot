@@ -57,6 +57,9 @@ async fn bedrock_signed_request() -> Result<(), Box<dyn std::error::Error>> {
         .into_iter()
         .enumerate()
     {
+        if case["reset"] == true {
+            continue;
+        }
         let server = MockServer::start().await;
         let (mut model, context) = model_and_context(format!("{}/private/", server.uri()));
         let status: u16 = serde_json::from_value(case["status"].clone())?;
@@ -64,6 +67,21 @@ async fn bedrock_signed_request() -> Result<(), Box<dyn std::error::Error>> {
             .set_body_json(json!({"__type":case["code"],"message":"probe"}));
         if let Some(hint) = case["retryAfter"].as_str() {
             response = response.insert_header("retry-after", hint);
+        }
+        if let Some(hint) = case["amzRetryAfter"].as_str() {
+            response = response.insert_header("x-amz-retry-after", hint);
+        }
+        let before = aws_smithy_types::DateTime::from(std::time::SystemTime::now()).secs();
+        if let Some(seconds) = case["skewSeconds"].as_i64() {
+            let date = aws_smithy_types::DateTime::from_secs(before + seconds)
+                .fmt(aws_smithy_types::date_time::Format::HttpDate)?;
+            response = response.insert_header("date", date.as_str());
+            Mock::given(method("POST"))
+                .respond_with(response.clone())
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            response = response.insert_header("age", "0");
         }
         Mock::given(method("POST"))
             .respond_with(response)
@@ -127,15 +145,28 @@ async fn bedrock_signed_request() -> Result<(), Box<dyn std::error::Error>> {
                     && !request.headers.contains_key("x-amz-other")
             );
             assert!(header(request, "user-agent").starts_with("ovo/"));
-            assert_eq!(
-                json!({
-                    "path":request.url.path(),
-                    "signed":auth.contains("/us-west-2/bedrock/aws4_request"),
-                    "temporary":header(request,"x-amz-security-token")==token,
-                    "custom":header(request,"x-probe")=="present" && auth.contains("x-probe")
-                }),
-                *trace
-            );
+            let mut actual = json!({
+                "path":request.url.path(),
+                "signed":auth.contains("/us-west-2/bedrock/aws4_request"),
+                "temporary":header(request,"x-amz-security-token")==token,
+                "custom":header(request,"x-probe")=="present" && auth.contains("x-probe")
+            });
+            if let Some(offset) = trace["signingOffset"].as_i64() {
+                use aws_smithy_types::date_time::{DateTime, Format};
+                let after = DateTime::from(std::time::SystemTime::now()).secs();
+                let compact = |secs| {
+                    DateTime::from_secs(secs)
+                        .fmt(Format::DateTime)
+                        .map(|s| s.replace(['-', ':'], ""))
+                };
+                let signed = header(request, "x-amz-date");
+                assert!(
+                    (compact(before + offset)?..=compact(after + offset)?)
+                        .contains(&signed.to_owned())
+                );
+                actual["signingOffset"] = json!(offset);
+            }
+            assert_eq!(actual, *trace);
             let parsed: Value = serde_json::from_slice(&request.body)?;
             assert_eq!(parsed["messages"][0]["content"][0]["text"], "hi");
         }
@@ -204,6 +235,19 @@ async fn bedrock_signed_echoes_are_private() -> Result<(), Box<dyn std::error::E
     options.base.env = Some(serde_json::from_value(
         json!({"AWS_SESSION_TOKEN":markers[2]}),
     )?);
+    let gateway = format!("gateway-{}", server.address().port());
+    options.base.headers = Some(serde_json::from_value(
+        json!({"cf-aig-authorization":format!("Bearer {gateway}")}),
+    )?);
+    let callback = Arc::new(Mutex::new(None));
+    let recorded = Arc::clone(&callback);
+    options.base.on_response = Some(Arc::new(move |meta, _| {
+        *recorded.lock().unwrap_or_else(PoisonError::into_inner) = Some((
+            meta.headers["x-amzn-requestid"].clone(),
+            format!("{meta:?}"),
+        ));
+        Box::pin(async {})
+    }));
     let echo = markers.join(" ");
     let signature = Arc::new(Mutex::new(String::new()));
     let observed = Arc::clone(&signature);
@@ -215,7 +259,8 @@ async fn bedrock_signed_echoes_are_private() -> Result<(), Box<dyn std::error::E
                 .unwrap_or_else(|| panic!("missing signature"));
             sig.clone_into(&mut observed.lock().unwrap_or_else(PoisonError::into_inner));
             let encoded: String = url::form_urlencoded::byte_serialize(auth.as_bytes()).collect();
-            let message = format!("denied {echo} {auth} {sig} {encoded}");
+            let token = header(req, "cf-aig-authorization").trim_start_matches("Bearer ");
+            let message = format!("denied {token} {echo} {auth} {sig} {encoded}");
             ResponseTemplate::new(403)
                 .insert_header("x-amzn-requestid", sig)
                 .set_body_json(json!({"__type":"AccessDeniedException","message":message}))
@@ -240,15 +285,22 @@ async fn bedrock_signed_echoes_are_private() -> Result<(), Box<dyn std::error::E
             .is_some_and(|s| s.contains("denied"))
     );
     output.push_str(&ovo_ai::json::to_string(&serde_json::to_value(&result)?)?);
-    assert!(!output.contains("private-"));
-    assert!(
-        !output.contains(
-            signature
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_str()
-        )
+    let (raw, debug) = callback
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .ok_or("missing callback")?;
+    let sig = signature
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(raw.as_str().is_some_and(|value| value == sig));
+    assert_eq!(
+        (output.contains(&gateway), debug.contains(&sig)),
+        (false, false)
     );
+    assert!(!output.contains("private-"));
+    assert!(!output.contains(&sig));
     assert_eq!(server.received_requests().await.ok_or("capture")?.len(), 1);
     Ok(())
 }

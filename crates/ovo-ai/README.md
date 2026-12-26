@@ -99,13 +99,18 @@ identity modes. Caller overrides of `host`, `authorization` and `x-amz-*` are
 ignored. Redirects are refused.
 
 Smithy standard retries apply before streaming, with three total attempts
-by default or `AWS_MAX_ATTEMPTS`. Each HTTP result awaits the response hook.
+by default or `AWS_MAX_ATTEMPTS`. Delays honor `retry-after` in seconds or
+as an HTTP date and `x-amz-retry-after` in milliseconds. Signed requests use
+the server date to correct clock skew within a call. Each HTTP result awaits
+the response hook. A connection reset before headers has no response hook.
 A strict-tool limit `ValidationException` can trigger one rebuild and payload
 hook rerun, recorded as `bedrock_strict_tools_fallback`. Required tools stay
 strict. Bedrock and Anthropic remember the last 10,000 distinct rejected
 sessions in insertion order for the lifetime of their shared `HttpClient`.
 Calls without a session remember nothing. Started streams are never replayed.
-Errors and diagnostics redact signing and bearer credentials.
+Errors and diagnostics redact signing, bearer and gateway credentials.
+Response hooks receive raw headers, which the metadata debug format omits.
+Over-limit HTTP error bodies are withheld to avoid exposing credential fragments.
 
 The adapter decodes AWS EventStream frames incrementally with checksum validation
 and rejects an advertised frame over 16 MiB of payload plus 128 KiB of headers

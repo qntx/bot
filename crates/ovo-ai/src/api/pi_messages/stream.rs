@@ -12,9 +12,7 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, closed, header_pairs, initial_message, notify_response,
     on_provider_stream_event, send,
 };
-use crate::auth::redact::{
-    canonical_secret_values, key_and_bearer_header_secrets, redact_with_canonical_secrets,
-};
+use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{SendError, read_error_body};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
@@ -265,45 +263,6 @@ struct RawHttpFailure {
     reason: String,
     body: String,
     truncated: bool,
-}
-
-/// Credential forms canonicalized once from the prepared request headers.
-struct CredentialRedactor {
-    secrets: Vec<String>,
-}
-
-impl CredentialRedactor {
-    fn new(headers: &Map<String, Value>) -> Self {
-        let secrets = key_and_bearer_header_secrets(headers, &["api-key", "x-api-key"]);
-        Self {
-            secrets: canonical_secret_values(secrets.iter().map(String::as_str)),
-        }
-    }
-
-    /// Redact one server-controlled string. The canonical replacement and
-    /// the escape-level search inside it never depend on a JSON parser.
-    fn redact_text(&self, text: &str) -> String {
-        redact_with_canonical_secrets(text.to_owned(), &self.secrets)
-    }
-
-    fn redact_json(&self, value: &mut Value) {
-        match value {
-            Value::String(text) => *text = self.redact_text(text),
-            Value::Array(entries) => {
-                for entry in entries {
-                    self.redact_json(entry);
-                }
-            }
-            Value::Object(entries) => {
-                let entries_vec = std::mem::take(entries);
-                for (key, mut entry) in entries_vec {
-                    self.redact_json(&mut entry);
-                    entries.insert(self.redact_text(&key), entry);
-                }
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
-        }
-    }
 }
 
 /// The terminal server record after its message metadata has been applied.

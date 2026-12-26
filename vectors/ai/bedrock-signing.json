@@ -304,6 +304,121 @@
         400
       ],
       "delays": []
+    },
+    {
+      "status": 502,
+      "code": "Unknown",
+      "amzRetryAfter": "750",
+      "requests": [
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        }
+      ],
+      "responses": [
+        502,
+        502,
+        502
+      ],
+      "delays": [
+        750,
+        750
+      ]
+    },
+    {
+      "status": 403,
+      "code": "AccessDeniedException",
+      "reset": true,
+      "requests": [
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        }
+      ],
+      "responses": [
+        403
+      ],
+      "delays": [
+        50
+      ]
+    },
+    {
+      "status": 403,
+      "code": "AccessDeniedException",
+      "skewSeconds": 600,
+      "requests": [
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signingOffset": 0,
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signingOffset": 600,
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        }
+      ],
+      "responses": [
+        403,
+        403
+      ],
+      "delays": [
+        50
+      ]
+    },
+    {
+      "status": 403,
+      "code": "AccessDeniedException",
+      "skewSeconds": -600,
+      "requests": [
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signingOffset": 0,
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signingOffset": -600,
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        }
+      ],
+      "responses": [
+        403,
+        403
+      ],
+      "delays": [
+        50
+      ]
     }
   ]
 }
