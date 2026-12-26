@@ -154,6 +154,10 @@ fn cache_read_cost(model: &Model, prompt_tokens: u64, output_tokens: u64) -> f64
 
 /// Evaluate warming economics for a prompt of `prompt_tokens` tokens.
 #[must_use]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "JavaScript rounds the multiplication and subtraction separately"
+)]
 pub fn evaluate_cache_warming(
     model: &Model,
     prompt_tokens: u64,
