@@ -70,7 +70,7 @@ fn scripted_assistant(value: &Value) -> AssistantMessage {
 
 /// Normalize exactly like the vector generator: `durationMs` numbers and
 /// wall-clock `timestamp` numbers become zero, recursively.
-fn normalized(value: &Value, key: &str) -> Value {
+fn normalized(value: &Value, key: &str, ids: &[(String, String)]) -> Value {
     if key == "durationMs" && value.is_number() {
         return json!(0);
     }
@@ -82,13 +82,20 @@ fn normalized(value: &Value, key: &str) -> Value {
         return json!(0);
     }
     match value {
+        Value::String(text) => {
+            let mut replaced = text.clone();
+            for (actual, alias) in ids {
+                replaced = replaced.replace(actual, &format!("handle:{alias}"));
+            }
+            Value::String(replaced)
+        }
         Value::Array(items) => {
-            Value::Array(items.iter().map(|item| normalized(item, "")).collect())
+            Value::Array(items.iter().map(|item| normalized(item, "", ids)).collect())
         }
         Value::Object(object) => Value::Object(
             object
                 .iter()
-                .map(|(name, child)| (name.clone(), normalized(child, name)))
+                .map(|(name, child)| (name.clone(), normalized(child, name, ids)))
                 .collect(),
         ),
         _ => value.clone(),
@@ -179,12 +186,13 @@ async fn faux_replays_upstream_stream_vectors() {
             events.push(normalized(
                 &recorded_faux_event(&event, stream.partial()),
                 "",
+                &[],
             ));
         }
         let events = Value::Array(events);
-        let message = normalized(&message_value(stream.result().await), "");
-        let want_events = normalized(&case["events"], "");
-        let want_message = normalized(&case["message"], "");
+        let message = normalized(&message_value(stream.result().await), "", &[]);
+        let want_events = normalized(&case["events"], "", &[]);
+        let want_message = normalized(&case["message"], "", &[]);
         assert!(
             js_value_eq(&events, &want_events),
             "{name}: events\n  got:  {events}\n  want: {want_events}"
@@ -193,41 +201,6 @@ async fn faux_replays_upstream_stream_vectors() {
             js_value_eq(&message, &want_message),
             "{name}: message\n  got:  {message}\n  want: {want_message}"
         );
-    }
-}
-
-fn normalize_deferred_ids(value: &Value, key: &str, ids: &[(String, String)]) -> Value {
-    if key == "durationMs" && value.is_number() {
-        return json!(0);
-    }
-    if key == "timestamp"
-        && value
-            .as_i64()
-            .is_some_and(|number| number >= 1_000_000_000_000)
-    {
-        return json!(0);
-    }
-    match value {
-        Value::String(text) => {
-            let mut replaced = text.clone();
-            for (actual, alias) in ids {
-                replaced = replaced.replace(actual, &format!("handle:{alias}"));
-            }
-            Value::String(replaced)
-        }
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| normalize_deferred_ids(item, "", ids))
-                .collect(),
-        ),
-        Value::Object(object) => Value::Object(
-            object
-                .iter()
-                .map(|(name, child)| (name.clone(), normalize_deferred_ids(child, name, ids)))
-                .collect(),
-        ),
-        _ => value.clone(),
     }
 }
 
@@ -325,7 +298,10 @@ fn deferred_vector_faux(case: &Value) -> FauxProvider {
             definitions
                 .iter()
                 .map(|definition| FauxModelDefinition {
-                    id: definition["id"].as_str().unwrap_or("faux-1").to_owned(),
+                    id: definition["id"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("model id required"))
+                        .to_owned(),
                     name: definition
                         .get("name")
                         .and_then(Value::as_str)
@@ -353,36 +329,6 @@ fn deferred_vector_faux(case: &Value) -> FauxProvider {
         vector_account_auth(),
     )
     .unwrap_or_else(|error| panic!("deferred vector faux: {error}"))
-}
-
-fn deferred_state_value(faux: &FauxProvider) -> Value {
-    let state = faux
-        .state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    json!({
-        "callCount": state.call_count,
-        "deferredFetchCount": state.deferred_fetch_count,
-        "cancelledDeferred": state.cancelled_deferred,
-    })
-}
-
-fn deferred_operation_output(
-    operation: &Value,
-    extra: Vec<(&str, Value)>,
-    faux: &FauxProvider,
-    ids: &[(String, String)],
-) -> Value {
-    let mut output = operation
-        .as_object()
-        .cloned()
-        .unwrap_or_else(|| panic!("operation object"));
-    for (key, value) in extra {
-        output.insert(key.to_owned(), value);
-    }
-    output.insert(String::from("state"), deferred_state_value(faux));
-    normalize_deferred_ids(&Value::Object(output), "", ids)
 }
 
 fn deferred_request(value: &Value) -> Option<DeferredRequest> {
@@ -490,6 +436,7 @@ struct DeferredVectorReplay {
     handles: std::collections::HashMap<String, DeferredHandle>,
     handle_ids: Vec<(String, String)>,
     operations: Vec<Value>,
+    factories: Vec<Arc<AtomicUsize>>,
 }
 
 impl DeferredVectorReplay {
@@ -510,42 +457,67 @@ impl DeferredVectorReplay {
             handles: std::collections::HashMap::new(),
             handle_ids: Vec::new(),
             operations: Vec::new(),
+            factories: Vec::new(),
         }
     }
 
     fn observe(&mut self, operation: &Value, extra: Vec<(&str, Value)>) {
-        let output = deferred_operation_output(operation, extra, &self.faux, &self.handle_ids);
-        self.operations.push(output);
+        let mut output = operation
+            .as_object()
+            .cloned()
+            .unwrap_or_else(|| panic!("operation object"));
+        for (key, value) in extra {
+            output.insert(key.to_owned(), value);
+        }
+        let state = self
+            .faux
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let calls: Vec<_> = self
+            .factories
+            .iter()
+            .map(|count| count.load(Ordering::SeqCst))
+            .collect();
+        output.insert(
+            String::from("state"),
+            json!({
+                "callCount": state.call_count,
+                "deferredFetchCount": state.deferred_fetch_count,
+                "cancelledDeferred": state.cancelled_deferred,
+                "factoryCalls": calls,
+            }),
+        );
+        self.operations
+            .push(normalized(&Value::Object(output), "", &self.handle_ids));
     }
 
     fn queue(&mut self, operation: &Value) {
-        let count = Arc::new(Mutex::new(0usize));
-        let text = operation["text"]
-            .as_str()
-            .unwrap_or_else(|| panic!("queue text"))
-            .to_owned();
-        let count_factory = operation
-            .get("countFactory")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let count = Arc::new(AtomicUsize::new(0));
+        self.factories.push(Arc::clone(&count));
+        let response = match (operation["text"].as_str(), operation["throws"].as_str()) {
+            (Some(text), None) => Ok(text.to_owned()),
+            (None, Some(error)) => Err(error.to_owned()),
+            _ => panic!("expected one queued text or factory error"),
+        };
+        let count_factory = operation.get("countFactory").is_some_and(|value| {
+            value
+                .as_bool()
+                .unwrap_or_else(|| panic!("expected boolean countFactory"))
+        });
         self.faux
             .append_responses(vec![FauxResponseStep::Factory(Box::new(
-                move |_context, _options, _state, _model| {
-                    let count = Arc::clone(&count);
-                    let text = text.clone();
+                move |_, _, _, _| {
+                    let calls = count.fetch_add(1, Ordering::SeqCst) + 1;
+                    let response = response.clone();
                     Box::pin(async move {
-                        let mut executions = count
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        *executions += 1;
-                        let suffix = if count_factory {
-                            format!("-{executions}")
-                        } else {
-                            String::new()
-                        };
-                        drop(executions);
+                        let mut text = response?;
+                        if count_factory {
+                            text = format!("{text}-{calls}");
+                        }
                         Ok(faux_assistant_message_with(
-                            vec![faux_text(&format!("{text}{suffix}"))],
+                            vec![faux_text(&text)],
                             &FauxMessageOptions {
                                 timestamp: Some(1234),
                                 ..FauxMessageOptions::default()
@@ -1876,7 +1848,7 @@ async fn fetch_twice_with_step(
     (first, second)
 }
 
-fn timestamped_deferred_step(timestamp: Arc<Mutex<Option<i64>>>) -> FauxResponseStep {
+fn timestamped_step(timestamp: Arc<Mutex<Option<i64>>>) -> FauxResponseStep {
     FauxResponseStep::Factory(Box::new(move |_context, _options, _state, _model| {
         let timestamp = Arc::clone(&timestamp);
         Box::pin(async move {
@@ -1894,7 +1866,7 @@ fn timestamped_deferred_step(timestamp: Arc<Mutex<Option<i64>>>) -> FauxResponse
 #[tokio::test]
 async fn deferred_terminal_duration_stays_absent_when_message_predates_setup() {
     let timestamp = Arc::new(Mutex::new(Some(wall_ms() - 1_000)));
-    let (first, second) = fetch_twice_with_step(timestamped_deferred_step(timestamp), None).await;
+    let (first, second) = fetch_twice_with_step(timestamped_step(timestamp), None).await;
     assert_eq!(first.duration_ms, None, "{first:?}");
     assert_eq!(second.duration_ms, None, "{second:?}");
 }
@@ -1915,7 +1887,7 @@ async fn deferred_terminal_duration_is_cached_when_message_is_timestamped_during
         })
     }));
     let (first, second) =
-        fetch_twice_with_step(timestamped_deferred_step(timestamp), Some(fetch_options)).await;
+        fetch_twice_with_step(timestamped_step(timestamp), Some(fetch_options)).await;
     assert!(first.duration_ms.is_some(), "{first:?}");
     assert_eq!(second.duration_ms, first.duration_ms, "{second:?}");
 }
@@ -1923,7 +1895,7 @@ async fn deferred_terminal_duration_is_cached_when_message_is_timestamped_during
 #[tokio::test]
 async fn deferred_terminal_duration_is_cached_when_message_is_timestamped_after_setup() {
     let timestamp = Arc::new(Mutex::new(None));
-    let (first, second) = fetch_twice_with_step(timestamped_deferred_step(timestamp), None).await;
+    let (first, second) = fetch_twice_with_step(timestamped_step(timestamp), None).await;
     assert!(first.duration_ms.is_some(), "{first:?}");
     assert_eq!(second.duration_ms, first.duration_ms, "{second:?}");
 }
@@ -2108,34 +2080,40 @@ fn assert_shutdown(poll_factory: bool) {
 }
 
 #[tokio::test]
-async fn panicking_deferred_factory_becomes_one_cached_error_terminal() {
-    let (models, faux) = seeded();
-    let executions = Arc::new(AtomicUsize::new(0));
-    let factory_executions = Arc::clone(&executions);
-    faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
-        move |_context, _options, _state, _model| {
-            let execution_count = Arc::clone(&factory_executions);
-            Box::pin(async move {
-                execution_count.fetch_add(1, Ordering::SeqCst);
-                panic!("deferred factory failure");
-            })
-        },
-    ))]);
-    let model = faux.get_model().clone();
-    let handle = submit_deferred(&models, &model, deferred_submission_options()).await;
-    let first = tokio::time::timeout(
-        Duration::from_millis(200),
-        models.fetch_deferred(&model, &handle, None),
-    )
-    .await
-    .unwrap_or_else(|_| panic!("factory panic must not strand later fetches"));
-    assert_eq!(
-        first.error_message.as_deref(),
-        Some("Faux deferred response resolution was interrupted")
-    );
-    let second = models.fetch_deferred(&model, &handle, None).await;
-    assert_eq!(second, first, "the panic terminal is cached");
-    assert_eq!(executions.load(Ordering::SeqCst), 1);
+async fn deferred_factory_failures_keep_distinct_cached_terminals() {
+    for (panics, expected) in [
+        (false, "scripted factory error"),
+        (true, "Faux deferred response resolution was interrupted"),
+    ] {
+        let (models, faux) = seeded();
+        let executions = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&executions);
+        faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+            move |_, _, _, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    assert!(!panics, "deferred factory failure");
+                    Err(String::from("scripted factory error"))
+                })
+            },
+        ))]);
+        let model = faux.get_model();
+        let handle = submit_deferred(&models, model, deferred_submission_options()).await;
+        let fetch = || async {
+            tokio::time::timeout(
+                Duration::from_millis(200),
+                drain_deferred_stream(models.stream_deferred(model, &handle, None)),
+            )
+            .await
+            .expect("factory failure must not strand fetches")
+        };
+        let (events, first) = fetch().await;
+        assert_eq!(events, [json!({"type": "error", "reason": "error"})]);
+        assert_eq!(first.stop_reason, StopReason::Error);
+        assert_eq!(first.error_message.as_deref(), Some(expected));
+        assert_eq!(fetch().await, (events, first), "cached error snapshot");
+        assert_eq!(executions.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[tokio::test]
@@ -2393,7 +2371,7 @@ async fn deferred_terminal_timing_is_final() {
 
     let (models, faux) = seeded();
     let timestamp = Arc::new(Mutex::new(None));
-    faux.set_responses(vec![timestamped_deferred_step(Arc::clone(&timestamp))]);
+    faux.set_responses(vec![timestamped_step(Arc::clone(&timestamp))]);
     let model = faux.get_model();
     let handle = submit_deferred(&models, model, deferred_submission_options()).await;
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -2457,4 +2435,90 @@ async fn cancellation_survives_late_deferred_completion() {
         Some(cancelled)
     );
     assert_eq!(gate.executions.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn deferred_shutdown_at_queue_boundary_cannot_commit_timing() {
+    // Five setup and text boundary items leave eleven slots for deltas
+    // and the deferred terminal in the outer 16-item queue.
+    for chunks in [9, 10, 11] {
+        let idle = Arc::new(tokio::sync::Notify::new());
+        let parked = Arc::clone(&idle);
+        let first = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_park(move || parked.notify_waiters())
+            .build()
+            .expect("first runtime");
+        let (models, faux) = seeded_with(FauxOptions {
+            frozen_now_ms: Some(1000),
+            token_size: Some(FauxTokenSize {
+                min: Some(1),
+                max: Some(1),
+            }),
+            ..FauxOptions::default()
+        });
+        let text = "abcd".repeat(chunks);
+        let mut message = faux_assistant_message(vec![faux_text(&text)]);
+        message.timestamp = 1000;
+        faux.set_responses(vec![FauxResponseStep::Message(Box::new(message))]);
+        let model = faux.get_model();
+        let (handle, stream) = first.block_on(bounded(async {
+            let handle = submit_deferred(&models, model, deferred_submission_options()).await;
+            let stream = models.stream_deferred(model, &handle, None);
+            idle.notified().await;
+            (handle, stream)
+        }));
+        drop(first);
+        runtime().block_on(bounded(async {
+            let (events, partial) = drain_deferred_stream(stream).await;
+            assert_eq!(
+                text_of(&partial),
+                text,
+                "{chunks} chunks reached the stalled queue"
+            );
+            let retry = models.fetch_deferred(model, &handle, None).await;
+            if chunks == 11 {
+                assert_eq!(events, Vec::<Value>::new());
+                assert_eq!(partial.stop_reason, StopReason::Error, "incomplete stream");
+            } else {
+                assert_eq!(events.len(), 1);
+                assert_eq!(partial, retry);
+            }
+            assert_eq!(retry.stop_reason, StopReason::Stop);
+            assert_eq!(retry.duration_ms, Some(0), "{chunks} chunks");
+            assert_eq!(text_of(&retry), text);
+        }));
+    }
+}
+
+#[tokio::test]
+async fn ordinary_duration_includes_header_setup() {
+    let (models, faux) = seeded();
+    faux.set_responses(vec![timestamped_step(Arc::new(Mutex::new(None)))]);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let entered = Arc::clone(&started);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::clone(&release);
+    let mut options = SimpleStreamOptions::default();
+    options.base.transform_headers = Some(Arc::new(move |headers| {
+        entered.notify_one();
+        let resume = Arc::clone(&resume);
+        Box::pin(async move {
+            resume.notified().await;
+            headers
+        })
+    }));
+    let stream = models.stream_simple(faux.get_model(), &user_context("ordinary"), Some(options));
+    bounded(started.notified()).await;
+    let setup = std::time::Instant::now();
+    bounded(async {
+        while setup.elapsed() < Duration::from_millis(20) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    release.notify_one();
+    let result = bounded(stream.result()).await;
+    assert_eq!(result.stop_reason, StopReason::Stop);
+    assert!(result.duration_ms.is_some_and(|ms| ms >= 20), "{result:?}");
 }

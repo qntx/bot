@@ -743,16 +743,16 @@ struct StreamShape {
     min_token_size: u32,
     max_token_size: u32,
     tokens_per_second: Option<f64>,
-    timing: StreamTimingChain,
+    timing: Option<StreamTimingChain>,
     frozen_now_ms: Option<i64>,
 }
 
 /// `stampTerminal` — pi's stream timing rule. `frozen_now_ms` is the
-/// deterministic harness clock used by vector replay; otherwise a response
-/// timestamped after stream creation receives the elapsed terminal time.
+/// deterministic harness clock used by vector replay. Only deferred fetches
+/// need nested timing. Ordinary streams use the caller's accumulator.
 fn stamp_terminal(
     mut terminal: AssistantMessage,
-    timing: &StreamTimingChain,
+    timing: Option<&StreamTimingChain>,
     frozen_now_ms: Option<i64>,
 ) -> AssistantMessage {
     if terminal.duration_ms.is_some() {
@@ -762,8 +762,8 @@ fn stamp_terminal(
         if terminal.timestamp >= frozen {
             terminal.duration_ms = Some(0);
         }
-    } else if let Some(duration) = timing.duration_ms(terminal.timestamp) {
-        terminal.duration_ms = Some(duration);
+    } else if let Some(timing) = timing {
+        terminal.duration_ms = timing.duration_ms(terminal.timestamp);
     }
     terminal
 }
@@ -862,14 +862,8 @@ async fn stream_with_deltas(
         .await;
         return;
     }
-    if let Some(shared) = deferred_timing {
-        let timing = ovo_ai::stream::Metadata::DeferredTiming(shared);
-        if sender.metadata(timing).await.is_err() {
-            return;
-        }
-    }
-    let terminal = stamp_terminal(message.clone(), &shape.timing, shape.frozen_now_ms);
-    finish_message(sender, terminal).await;
+    let terminal = stamp_terminal(message.clone(), shape.timing.as_ref(), shape.frozen_now_ms);
+    sender.finish_message(terminal, deferred_timing).await.ok();
 }
 
 /// One thinking block: `thinking_start`, paced chunks, `thinking_end`.
@@ -1044,7 +1038,7 @@ impl ChatApi for FauxChatApi {
         let fallback = base.clone();
         let request_model = model.clone();
         let handle = handle.clone();
-        let timing = timing.nested();
+        let timing = Some(timing.nested());
         Some(
             AssistantStream::spawn(base, 16, move |sender| async move {
                 if let Some(on_response) = &options.base.on_response {
@@ -1171,7 +1165,6 @@ impl ChatApi for FauxChatApi {
         let frozen_now_ms = self.frozen_now_ms;
         let base = base_message(&model);
         let fallback = base.clone();
-        let timing = StreamTimingChain::new();
         AssistantStream::spawn(base, 16, move |sender| async move {
             if let Some(on_response) = &options.base.on_response {
                 let metadata = ovo_ai::options::ResponseMetadata {
@@ -1238,7 +1231,7 @@ impl ChatApi for FauxChatApi {
                     min_token_size,
                     max_token_size,
                     tokens_per_second,
-                    timing,
+                    timing: None,
                     frozen_now_ms,
                 },
                 signal,
@@ -1540,47 +1533,6 @@ async fn fetch_response(
         .await
         .map(DeferredFetch::Ready)
         .map_err(|error| error.to_string())
-}
-
-/// `streamWithDeltas`'s terminal event — the message's usage and deferred
-/// handle, then `done`/`error` from its `stopReason`.
-async fn finish_message(
-    mut sender: ovo_ai::stream::AssistantStreamSender,
-    message: AssistantMessage,
-) {
-    sender.replace(message.clone()).await.ok();
-    sender
-        .metadata(ovo_ai::stream::Metadata::Usage(message.usage))
-        .await
-        .ok();
-    if let Some(handle) = message.deferred.clone() {
-        sender
-            .metadata(ovo_ai::stream::Metadata::Deferred(handle))
-            .await
-            .ok();
-    }
-    match message.stop_reason {
-        StopReason::Error | StopReason::Aborted => {
-            let reason = if message.stop_reason == StopReason::Aborted {
-                ovo_ai::stream::event::ErrorReason::Aborted
-            } else {
-                ovo_ai::stream::event::ErrorReason::Error
-            };
-            sender
-                .error(reason, message.error_message.clone().unwrap_or_default())
-                .await
-                .ok();
-        }
-        reason => {
-            let done = match reason {
-                StopReason::Length => ovo_ai::stream::event::DoneReason::Length,
-                StopReason::ToolUse => ovo_ai::stream::event::DoneReason::ToolUse,
-                StopReason::Deferred => ovo_ai::stream::event::DoneReason::Deferred,
-                _ => ovo_ai::stream::event::DoneReason::Stop,
-            };
-            sender.done(done).await.ok();
-        }
-    }
 }
 
 impl FauxRequest {

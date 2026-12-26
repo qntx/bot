@@ -144,19 +144,30 @@ const CASES: Case[] = [
 ];
 
 /** Date.now() values and durations become 0 (presence only), recursively. */
-function normalize(value: unknown, key = ""): unknown {
+function normalize(
+  value: unknown,
+  ids: ReadonlyMap<string, string> = new Map(),
+  key = "",
+): unknown {
   if (key === "durationMs" && typeof value === "number") {
     return 0;
   }
   if (key === "timestamp" && typeof value === "number" && value >= 1e12) {
     return 0;
   }
+  if (typeof value === "string") {
+    let replaced = value;
+    for (const [actual, alias] of ids) {
+      replaced = replaced.replaceAll(actual, `handle:${alias}`);
+    }
+    return replaced;
+  }
   if (Array.isArray(value)) {
-    return value.map((item) => normalize(item));
+    return value.map((item) => normalize(item, ids));
   }
   if (typeof value === "object" && value !== null) {
     return Object.fromEntries(
-      Object.entries(value).map(([name, child]) => [name, normalize(child, name)]),
+      Object.entries(value).map(([name, child]) => [name, normalize(child, ids, name)]),
     );
   }
   return value;
@@ -240,6 +251,7 @@ type DeferredHandleRequest =
 
 type DeferredOperation =
   | { op: "queue"; text: string; countFactory?: boolean }
+  | { op: "queue"; throws: string }
   | {
       op: "submit";
       as: string;
@@ -334,35 +346,6 @@ function accountFaux(testCase: DeferredCase): VectorFaux {
     appendResponses: (responses) => core.appendResponses(responses),
     getModel,
   };
-}
-
-function deferredState(faux: VectorFaux): unknown {
-  return structuredClone(faux.state);
-}
-
-function replaceHandleIds(value: unknown, ids: Map<string, string>, key = ""): unknown {
-  if (key === "durationMs" && typeof value === "number") {
-    return 0;
-  }
-  if (key === "timestamp" && typeof value === "number" && value >= 1e12) {
-    return 0;
-  }
-  if (typeof value === "string") {
-    let replaced = value;
-    for (const [actual, alias] of ids) {
-      replaced = replaced.replaceAll(actual, `handle:${alias}`);
-    }
-    return replaced;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => replaceHandleIds(item, ids));
-  }
-  if (typeof value === "object" && value !== null) {
-    return Object.fromEntries(
-      Object.entries(value).map(([name, child]) => [name, replaceHandleIds(child, ids, name)]),
-    );
-  }
-  return value;
 }
 
 function requireModel(faux: VectorFaux, id: string | undefined): Model<string> {
@@ -551,6 +534,15 @@ const DEFERRED_CASES: DeferredCase[] = [
       },
     ],
   },
+  {
+    name: "factory-error-repeat",
+    operations: [
+      { op: "queue", throws: "scripted factory error" },
+      { op: "submit", as: "first", deferred: true },
+      { op: "fetch", handle: "first" },
+      { op: "fetch", handle: "first" },
+    ],
+  },
   ...MATRIX_CASES,
 ];
 
@@ -564,20 +556,32 @@ for (const testCase of DEFERRED_CASES) {
   models.setProvider(faux.provider);
   const handles = new Map<string, DeferredHandle>();
   const handleIds = new Map<string, string>();
+  const factories: Array<{ calls: number }> = [];
   const operations: unknown[] = [];
 
   const observe = (operation: Record<string, unknown>, extra: Record<string, unknown>) => {
     operations.push(
-      replaceHandleIds({ ...operation, ...extra, state: deferredState(faux) }, handleIds),
+      normalize(
+        {
+          ...operation,
+          ...extra,
+          state: { ...faux.state, factoryCalls: factories.map((factory) => factory.calls) },
+        },
+        handleIds,
+      ),
     );
   };
 
   for (const operation of testCase.operations) {
     if (operation.op === "queue") {
-      let count = 0;
+      const factory = { calls: 0 };
+      factories.push(factory);
       const step = () => {
-        count += 1;
-        const suffix = operation.countFactory === true ? `-${count}` : "";
+        factory.calls += 1;
+        if ("throws" in operation) {
+          throw new Error(operation.throws);
+        }
+        const suffix = operation.countFactory === true ? `-${factory.calls}` : "";
         return fauxAssistantMessage([fauxText(`${operation.text}${suffix}`)], {
           timestamp: TIMESTAMP,
         });
@@ -621,15 +625,8 @@ for (const testCase of DEFERRED_CASES) {
         deferred: operation.deferred,
         signal: controller.signal,
       });
-      const terminals: unknown[] = [];
       // oxlint-disable-next-line no-await-in-loop -- one stream at a time
-      for await (const event of stream) {
-        if (event.type === "done" || event.type === "error") {
-          terminals.push({ type: event.type, reason: event.reason });
-        }
-      }
-      // oxlint-disable-next-line no-await-in-loop -- one stream at a time
-      const message = await stream.result();
+      const { terminals, message } = await drainDeferredStream(stream);
       if (message.deferred !== undefined) {
         handles.set(operation.as, structuredClone(message.deferred));
         handleIds.set(message.deferred.id, operation.as);

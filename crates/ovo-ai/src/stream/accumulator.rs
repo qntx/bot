@@ -17,7 +17,6 @@
 //! `toolcall_delta` events sees the transient pre-`toolcall_end` state, same
 //! as upstream's wire clients.
 
-use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
@@ -60,7 +59,6 @@ pub struct AssistantMessageAccumulator {
     tool_calls: std::collections::HashMap<usize, FoldToolCall>,
     created: Instant,
     created_wall: i64,
-    deferred_timing: Option<Arc<OnceLock<Option<u64>>>>,
 }
 
 impl AssistantMessageAccumulator {
@@ -72,7 +70,6 @@ impl AssistantMessageAccumulator {
             tool_calls: std::collections::HashMap::new(),
             created: Instant::now(),
             created_wall: wall_ms(),
-            deferred_timing: None,
         }
     }
 
@@ -188,7 +185,6 @@ impl AssistantMessageAccumulator {
             }
             Metadata::Deferred(handle) => self.message.deferred = Some(handle),
             Metadata::Timestamp(timestamp) => self.message.timestamp = timestamp,
-            Metadata::DeferredTiming(timing) => self.deferred_timing = Some(timing),
         }
     }
 
@@ -238,10 +234,7 @@ impl AssistantMessageAccumulator {
     /// future relative to stream creation; `Math.round`, clamped ≥ 0).
     /// parity: AI-STREAM-DURATION
     pub(crate) fn time(&mut self) {
-        if let Some(shared) = &self.deferred_timing {
-            self.message.duration_ms = *shared.get_or_init(|| self.message.duration_ms);
-        } else if self.message.duration_ms.is_none() && self.message.timestamp >= self.created_wall
-        {
+        if self.message.duration_ms.is_none() && self.message.timestamp >= self.created_wall {
             let elapsed = self.created.elapsed().as_millis();
             self.message.duration_ms = Some(u64::try_from(elapsed).unwrap_or(u64::MAX));
         }

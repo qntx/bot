@@ -189,6 +189,15 @@ impl AssistantStream {
                 .acc
                 .toolcall_replace(index, &text)
                 .map(|delta| toolcall_delta_event(index, delta)),
+            Item::DeferredTerminal {
+                mut message,
+                timing,
+                event,
+            } => {
+                message.duration_ms = *timing.get_or_init(|| message.duration_ms);
+                self.acc.replace(*message);
+                Some(event)
+            }
             Item::Event(event) => {
                 self.acc.apply(&event);
                 Some(event)

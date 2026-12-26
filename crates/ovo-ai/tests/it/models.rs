@@ -2977,10 +2977,94 @@ async fn deferred_by_api_capability_detection_and_per_api_errors() {
     assert!(recorder.cancel_calls.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn deferred_dispatch_keeps_the_provider_that_resolved_auth() {
+    let models = models();
+    let model = test_model("replaced", "model-a");
+    let handle = DeferredHandle::new("replaced", "model-a", "test-api", "response-1");
+    let second = Arc::new(RecordingDeferredApi::new());
+    let auth = |name: &'static str| {
+        ApiKeyAuth::custom(
+            "snapshot",
+            Arc::new(move |_| {
+                Box::pin(async move {
+                    Ok(Some(AuthResult {
+                        auth: ModelAuth {
+                            api_key: Some(secrecy::SecretString::from(format!("marker-{name}"))),
+                            base_url: Some(format!("https://{name}.test")),
+                            ..ModelAuth::default()
+                        },
+                        env: None,
+                        source: None,
+                    }))
+                })
+            }),
+        )
+    };
+    let replacement: Arc<dyn Provider> = Arc::new(recording_deferred_provider(
+        "replaced",
+        &model,
+        &second,
+        auth("second"),
+    ));
+    let registry = Arc::downgrade(&models);
+    let first = Arc::new(RecordingDeferredApi {
+        on_capability: Some(Box::new(move || {
+            registry
+                .upgrade()
+                .expect("registry")
+                .set_provider(Arc::clone(&replacement));
+        })),
+        ..RecordingDeferredApi::new()
+    });
+    let original: Arc<dyn Provider> = Arc::new(recording_deferred_provider(
+        "replaced",
+        &model,
+        &first,
+        auth("first"),
+    ));
+    models.set_provider(Arc::clone(&original));
+    for _ in 0..2 {
+        let result = models.fetch_deferred(&model, &handle, None).await;
+        assert_eq!(result.stop_reason, StopReason::Stop);
+    }
+    models.set_provider(original);
+    for _ in 0..2 {
+        models
+            .cancel_deferred(&model, &handle, None)
+            .await
+            .expect("cancel");
+    }
+    for (recorder, name) in [(first, "first"), (second, "second")] {
+        let fetches = recorder.fetch_calls.lock().unwrap().clone();
+        let cancels = recorder.cancel_calls.lock().unwrap().clone();
+        assert_eq!((fetches.len(), cancels.len()), (1, 1));
+        let observed = [
+            (&fetches[0].0, &fetches[0].1.base),
+            (&cancels[0].0, &cancels[0].1),
+        ]
+        .map(|(applied, options)| {
+            (
+                applied.base_url == format!("https://{name}.test"),
+                options
+                    .api_key
+                    .as_ref()
+                    .is_some_and(|key| key.expose_secret() == format!("marker-{name}")),
+            )
+        });
+        assert_eq!(
+            observed,
+            [(true, true); 2],
+            "{name} fetch and cancel URL/key ownership"
+        );
+    }
+}
+
 fn recording_deferred_provider(
     provider_id: &str,
     model: &Model,
     recorder: &Arc<RecordingDeferredApi>,
+    auth: ApiKeyAuth,
 ) -> ovo_ai::provider::SpecProvider {
     create_provider(ProviderSpec {
         id: provider_id.to_owned(),
@@ -2988,7 +3072,7 @@ fn recording_deferred_provider(
         base_url: None,
         headers: None,
         auth: ProviderAuth {
-            api_key: Some(env_key_auth(Some("ambient-key"))),
+            api_key: Some(auth),
             oauth: None,
         },
         models: vec![AnyModel::Chat(Box::new(model.clone()))],
@@ -3015,7 +3099,12 @@ async fn deferred_fetch_and_cancel_capabilities_are_independent() {
             cancel_supported,
         ));
         let model = test_model(provider_id, "model-a");
-        let provider = recording_deferred_provider(provider_id, &model, &recorder);
+        let provider = recording_deferred_provider(
+            provider_id,
+            &model,
+            &recorder,
+            env_key_auth(Some("ambient-key")),
+        );
         models.set_provider(Arc::new(provider));
         let handle = DeferredHandle::new(provider_id, "model-a", "test-api", "response-1");
 
@@ -3063,7 +3152,12 @@ async fn deferred_offline_adapter_errors_use_ordinary_dispatch_paths() {
     let models = models();
     let recorder = Arc::new(RecordingDeferredApi::offline());
     let model = test_model(PROVIDER, "model-a");
-    let provider = recording_deferred_provider(PROVIDER, &model, &recorder);
+    let provider = recording_deferred_provider(
+        PROVIDER,
+        &model,
+        &recorder,
+        env_key_auth(Some("ambient-key")),
+    );
     models.set_provider(Arc::new(provider));
     let handle = DeferredHandle::new(PROVIDER, "model-a", "test-api", "response-1");
 
@@ -3690,6 +3784,7 @@ impl ChatApi for NoopChat {
 }
 
 struct RecordingDeferredApi {
+    on_capability: Option<Box<dyn Fn() + Send + Sync>>,
     fetch_calls: Arc<Mutex<Vec<(Model, DeferredFetchOptions)>>>,
     cancel_calls: Arc<Mutex<Vec<(Model, RequestOptions)>>>,
     fetch_supported: bool,
@@ -3706,6 +3801,7 @@ impl RecordingDeferredApi {
         Self {
             fetch_calls: Arc::new(Mutex::new(Vec::new())),
             cancel_calls: Arc::new(Mutex::new(Vec::new())),
+            on_capability: None,
             fetch_supported,
             cancel_supported,
             offline: false,
@@ -3743,10 +3839,16 @@ impl ChatApi for RecordingDeferredApi {
     }
 
     fn supports_fetch_deferred(&self) -> bool {
+        if let Some(hook) = &self.on_capability {
+            hook();
+        }
         self.fetch_supported
     }
 
     fn supports_cancel_deferred(&self) -> bool {
+        if let Some(hook) = &self.on_capability {
+            hook();
+        }
         self.cancel_supported
     }
 

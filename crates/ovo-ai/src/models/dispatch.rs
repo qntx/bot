@@ -150,6 +150,7 @@ impl Models {
             async move {
                 let (applied_model, parts) = models
                     .apply_auth(
+                        provider.as_ref(),
                         &AnyModel::Chat(Box::new(request_model)),
                         auth_options.as_ref(),
                     )
@@ -271,6 +272,7 @@ impl Models {
                 }
                 let (applied_model, parts) = models
                     .apply_auth(
+                        provider.as_ref(),
                         &AnyModel::Chat(Box::new(base_model)),
                         options.as_ref().map(|options| &options.base),
                     )
@@ -335,7 +337,9 @@ impl Models {
                 ),
             ));
         }
-        let (applied_model, parts) = self.apply_auth(&any_model, options.as_ref()).await?;
+        let (applied_model, parts) = self
+            .apply_auth(provider.as_ref(), &any_model, options.as_ref())
+            .await?;
         let AnyModel::Chat(applied) = applied_model else {
             return Err(ModelsError::new(
                 ModelsErrorCode::Provider,
@@ -374,15 +378,17 @@ impl Models {
         options: Option<ImagesOptions>,
     ) -> AssistantImages {
         let any = AnyModel::Image(model.clone());
-        let parts = self.apply_auth(&any, options.as_ref()).await;
+        let Some(provider) = self.get_provider(model.provider.as_str()) else {
+            return error_images(model, &format!("Unknown provider: {}", model.provider));
+        };
+        let parts = self
+            .apply_auth(provider.as_ref(), &any, options.as_ref())
+            .await;
         let parts = match parts {
             Ok((_, parts)) => parts,
             Err(error) => {
                 return error_images(model, &error.to_string());
             }
-        };
-        let Some(provider) = self.get_provider(model.provider.as_str()) else {
-            return error_images(model, &format!("Unknown provider: {}", model.provider));
         };
         let mut image_options = options.unwrap_or_default();
         image_options.api_key = parts.api_key;
@@ -412,15 +418,17 @@ impl Models {
         options: Option<ClassifierOptions>,
     ) -> ClassifierResult {
         let any = AnyModel::Classifier(model.clone());
-        let parts = self.apply_auth(&any, options.as_ref()).await;
+        let Some(provider) = self.get_provider(model.provider.as_str()) else {
+            return error_classifier(model, &format!("Unknown provider: {}", model.provider));
+        };
+        let parts = self
+            .apply_auth(provider.as_ref(), &any, options.as_ref())
+            .await;
         let parts = match parts {
             Ok((_, parts)) => parts,
             Err(error) => {
                 return error_classifier(model, &error.to_string());
             }
-        };
-        let Some(provider) = self.get_provider(model.provider.as_str()) else {
-            return error_classifier(model, &format!("Unknown provider: {}", model.provider));
         };
         let mut classifier_options = options.unwrap_or_default();
         classifier_options.api_key = parts.api_key;

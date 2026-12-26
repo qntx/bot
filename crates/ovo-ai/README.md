@@ -100,10 +100,11 @@ Keep the `DeferredHandle` from the submission terminal.
 
 Use `Models::stream_deferred` to resume the response as an `AssistantStream`,
 `Models::fetch_deferred` to await its terminal message, or
-`Models::cancel_deferred` to cancel it. Each call routes by the supplied
-`Model`, checks provider support before resolving current authentication,
-and forwards the effective model, headers, identity, environment, signal
-and response callback. Fetch errors arrive in the stream or final message.
+`Models::cancel_deferred` to cancel it. Each call selects a provider from the supplied
+`Model` and checks support before resolving current authentication. The
+same provider resolves credentials and receives the effective model, headers,
+identity, environment, signal and response hook. Replacing the provider
+affects subsequent calls. Fetch errors arrive in the stream or final message.
 Cancellation returns a typed error. The optional `DeferredFetchOptions::wait`
 is in milliseconds. Zero or omitted means one status check. Models never
 polls automatically.
