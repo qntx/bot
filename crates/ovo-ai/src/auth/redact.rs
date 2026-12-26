@@ -76,15 +76,10 @@ where
     values
 }
 
-/// Replace exact, form-encoded and JSON-string-encoded occurrences of an
-/// already canonicalized secret list, then search for escaped spellings:
-/// undo one level of JSON escapes at a time, at most eight, and withhold
-/// the whole string when a known form appears at any level or the text
-/// still changes after the eighth. The search never depends on a JSON
-/// parser, so prose, nested string levels and inputs a parser refuses are
-/// all covered by the same rule.
+/// The exact, form-encoded and JSON-string-encoded spellings of an
+/// already canonicalized secret list, longest first.
 #[cfg(feature = "http")]
-pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]) -> String {
+pub(crate) fn canonical_secret_spellings(secrets: &[String]) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
     for secret in secrets {
         forms.push(secret.clone());
@@ -101,7 +96,29 @@ pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]
             }
         }
     }
-    for form in &forms {
+    forms.sort();
+    forms.dedup();
+    forms.sort_by_key(String::len);
+    forms.reverse();
+    forms
+}
+
+/// Replace exact, form-encoded and JSON-string-encoded occurrences of an
+/// already canonicalized secret list, then search for escaped spellings:
+/// undo one level of JSON escapes at a time, at most eight, and withhold
+/// the whole string when a known form appears at any level or the text
+/// still changes after the eighth. The search never depends on a JSON
+/// parser, so prose, nested string levels and inputs a parser refuses are
+/// all covered by the same rule.
+#[cfg(feature = "http")]
+pub(crate) fn redact_with_canonical_secrets(text: String, secrets: &[String]) -> String {
+    redact_with_spellings(text, &canonical_secret_spellings(secrets))
+}
+
+/// Reuse the same spellings for every event of one response.
+#[cfg(feature = "http")]
+pub(crate) fn redact_with_spellings(mut text: String, forms: &[String]) -> String {
+    for form in forms {
         text = text.replace(form.as_str(), "<redacted>");
     }
     if !text.contains('\\') {

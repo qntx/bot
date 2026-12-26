@@ -383,15 +383,22 @@ impl HttpClient {
         }
     }
 
+    /// Resolve the configured forward proxy for `url` from the injected
+    /// environment snapshot, without consulting process or platform proxy
+    /// settings.
+    pub(crate) fn configured_proxy_for(&self, url: &str) -> Result<Option<url::Url>, SendError> {
+        self.config.env.as_ref().map_or_else(
+            || Ok(None),
+            |env| resolve_http_proxy_url_for_target(url, env).map_err(SendError::ProxyResolution),
+        )
+    }
+
     /// The pooled client for `url`'s proxy decision and redirect mode,
     /// built on first use.
     fn client_for(&self, url: &str, disable_redirects: bool) -> Result<reqwest::Client, SendError> {
-        let proxy = match &self.config.env {
-            Some(env) => resolve_http_proxy_url_for_target(url, env)
-                .map_err(SendError::ProxyResolution)?
-                .map(|proxy| proxy.to_string()),
-            None => None,
-        };
+        let proxy = self
+            .configured_proxy_for(url)?
+            .map(|proxy| proxy.to_string());
         let key = (proxy.clone(), disable_redirects);
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(client) = clients.get(&key) {
@@ -602,6 +609,24 @@ pub(crate) async fn read_capped_body(
         }
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Preserve the response reason phrase as fetch's `ByteString` `statusText`:
+/// one Unicode character per byte for a noncanonical HTTP/1 phrase.
+pub(crate) fn response_status_text(response: &reqwest::Response) -> String {
+    response
+        .extensions()
+        .get::<hyper::ext::ReasonPhrase>()
+        .map(|phrase| {
+            phrase
+                .as_bytes()
+                .iter()
+                .copied()
+                .map(char::from)
+                .collect::<String>()
+        })
+        .or_else(|| response.status().canonical_reason().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 /// The typed transport error for a response-less attempt, when one was

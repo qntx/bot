@@ -116,6 +116,35 @@ uncompressed JSON bytes, grammar map and current provider effort. The token
 claim selects the account for routing only. Preparation performs no login,
 network request or credential write.
 
+## Proxy-backed stream functions
+
+With `http`, `agent_proxy::{ProxyStreamOptions, stream_proxy}` builds an
+`AssistantStream` through a pi-compatible proxy server that owns provider
+credentials. It sends one bearer-authenticated JSON POST to
+`<proxy_url>/api/stream` (HTTPS except loopback HTTP) without retries,
+redirects or provider auth resolution. The loopback plaintext exception is
+direct only: when the injected environment selects a forward proxy for that
+endpoint, the exchange is refused before network I/O. The envelope carries
+the model, normalized transcript and pi's twelve serializable simple-option
+fields in their upstream order. API keys, environments, hooks, signals and
+the proxy bearer token are never serialized into that body; credential-bearing
+model or option headers are rejected before dispatch.
+
+The receiver uses the shared line decoder with its 16 MiB line cap, processes
+every nonempty `data: ` line independently (including an unterminated final
+line), validates proxy event order and content indexes before the stream
+sender, and rebuilds text, thinking, signatures and tool-argument partials
+through the standard stream accumulator. At most 32 MiB of response body
+bytes are accepted before the first terminal record, counting SSE framing,
+heartbeats and other non-data lines; a terminal record inside the accepted
+prefix still wins, while input after it is ignored. Successful completion
+requires every streamed tool call to have an authoritative `toolcall_end`.
+Server-controlled strings are redacted with the shared credential redactor,
+and structured tool data carrying a credential is rejected. Cancellation or
+dropping the stream aborts the in-flight exchange, including work blocked by
+stream backpressure. `crates/ovo-host` proves that the function can be
+injected through `AgentOptions::new` without linking HTTP into `ovo-agent`.
+
 ## Quick start
 
 ```rust,no_run
@@ -193,11 +222,12 @@ follow-up. `examples/stream.rs` runs a complete single-round loop.
 ## Parity
 
 Every adapter, the models registry, auth and the stream fold are verified
-against the published `@earendil-works/pi-ai` dist: `bun run vectors`
-regenerates `vectors/ai/*.json` under Node (pi's own runtime semantics),
-`parity.json` maps each capability to its vector file and the Rust replay
-test, and `bun run lint` validates the mapping. Vectors are byte-frozen;
-regenerate only when upstream or Node changes.
+against the published `@earendil-works/pi-ai` and
+`@earendil-works/pi-agent-core` dists: `bun run vectors` regenerates the
+vector tree under Node (pi's own runtime semantics), `parity.json` maps each
+capability to its vector file and the Rust replay test, and `bun run lint`
+validates the mapping. Vectors are byte-frozen; regenerate only when upstream
+or Node changes.
 
 ## License
 
