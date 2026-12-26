@@ -680,7 +680,7 @@ fn persist_file(
     nested: &[(String, Vec<String>)],
 ) -> Result<(), SettingsWriteError> {
     let exists = path.exists();
-    let mut lock = if exists {
+    let lock = if exists {
         Some(FileLock::acquire(path, &settings_lock_options()).map_err(SettingsWriteError::Lock)?)
     } else {
         None
@@ -717,16 +717,17 @@ fn persist_file(
             source,
         })?;
     }
-    if lock.is_none() {
-        lock = Some(
-            FileLock::acquire(path, &settings_lock_options()).map_err(SettingsWriteError::Lock)?,
-        );
-    }
+    let lock = match lock {
+        Some(lock) => lock,
+        None => {
+            FileLock::acquire(path, &settings_lock_options()).map_err(SettingsWriteError::Lock)?
+        }
+    };
+    lock.verify().map_err(SettingsWriteError::Lock)?;
     write_atomic(path, &text, Create::Default).map_err(|source| SettingsWriteError::Write {
         path: path.to_path_buf(),
         source,
     })?;
-    drop(lock);
     Ok(())
 }
 

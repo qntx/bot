@@ -13,7 +13,7 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
     on_provider_stream_event, send,
 };
-use crate::auth::redact::redact_key_and_bearer_header_values;
+use crate::auth::redact::redact_api_key_and_bearer_header_values;
 use crate::cost::calculate_cost;
 use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError, read_capped_body};
 use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, truncate_error_text};
@@ -149,7 +149,7 @@ impl MistralConversationsApi {
 
 fn error_detail(response: &reqwest::Response, body: &str, headers: &Map<String, Value>) -> String {
     let status = response.status();
-    let body = redact(js_trim(body), headers);
+    let body = redact_api_key_and_bearer_header_values(js_trim(body), headers);
     if body.is_empty() {
         // Hyper stores only noncanonical HTTP/1 reason phrases. Fetch
         // exposes statusText as a ByteString, one character per byte.
@@ -166,15 +166,11 @@ fn error_detail(response: &reqwest::Response, body: &str, headers: &Map<String, 
             });
         match phrase.as_deref().or_else(|| status.canonical_reason()) {
             None | Some("") => format!("Request failed with status {}", status.as_u16()),
-            Some(text) => redact(text, headers),
+            Some(text) => redact_api_key_and_bearer_header_values(text, headers),
         }
     } else {
         truncate_error_text(&body, MAX_PROVIDER_ERROR_BODY_CHARS)
     }
-}
-
-fn redact(text: &str, headers: &Map<String, Value>) -> String {
-    redact_key_and_bearer_header_values(text, headers, &["api-key", "x-api-key"])
 }
 
 fn invalid_event() -> String {
@@ -258,7 +254,7 @@ impl State {
                 "length" | "model_length" => (reason, Ok(DoneReason::Length)),
                 "tool_calls" => (reason, Ok(DoneReason::ToolUse)),
                 other => {
-                    let raw = redact(other, headers);
+                    let raw = redact_api_key_and_bearer_header_values(other, headers);
                     let message = format!("Provider stopped with: {raw}");
                     (raw, Err(message))
                 }

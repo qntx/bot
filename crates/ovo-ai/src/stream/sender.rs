@@ -439,6 +439,29 @@ impl AssistantStreamSender {
         self.send_item(Item::ToolcallEnd { index }).await
     }
 
+    /// Close the tool call at `index` with the provider-supplied complete
+    /// call. Unlike `toolcall_end`, the supplied call — not the accumulated
+    /// argument text — is authoritative.
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    #[cfg(feature = "http")]
+    pub(crate) async fn toolcall_end_direct(
+        &mut self,
+        index: usize,
+        call: ToolCall,
+    ) -> Result<(), StreamClosed> {
+        self.check(
+            self.is_open(index, BlockKind::ToolCall),
+            "toolcall_end for a non-open tool call",
+        );
+        self.close(index);
+        self.emit(AssistantMessageEvent::ToolcallEnd {
+            content_index: index,
+            tool_call: call,
+        })
+        .await
+    }
+
     /// Replace the live message with one the adapter built itself, without a
     /// wire event. No block may be open; the replacement's content length
     /// becomes the next content index. Upstream faux uses this for its
@@ -460,6 +483,23 @@ impl AssistantStreamSender {
             })
             .collect();
         self.send(Item::Replace(Box::new(message))).await
+    }
+
+    /// Replace the live message even when a provider stream ended in the
+    /// middle of an open block, then emit the terminal error. This bypasses
+    /// `replace`'s no-open-blocks rule because a read failure can interrupt
+    /// a delta; the terminal event ends the stream immediately afterwards.
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    #[cfg(feature = "http")]
+    pub(crate) async fn replace_then_error(
+        mut self,
+        message: AssistantMessage,
+        reason: ErrorReason,
+        error_message: String,
+    ) -> Result<(), StreamClosed> {
+        self.send_item(Item::Replace(Box::new(message))).await?;
+        self.error(reason, error_message).await
     }
 
     /// Mutate a non-event field of the message (usage, response id, …).

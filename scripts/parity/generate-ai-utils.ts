@@ -4,7 +4,12 @@ import { writeFileSync } from "node:fs";
 import {
   calculateCost,
   clampThinkingLevel,
+  evaluateCacheWarming,
+  getCacheWarmingDelayMs,
+  getCacheWarmingRequestOptions,
+  getPromptCacheTtlMs,
   getSupportedThinkingLevels,
+  isCacheWarmingReplayable,
   isContextOverflow,
   isRecoverableLength,
   isRetryableAssistantError,
@@ -12,6 +17,7 @@ import {
   retryDelayMs,
 } from "@earendil-works/pi-ai";
 import type {
+  Api,
   AssistantMessage,
   ImageContent,
   TextContent,
@@ -19,6 +25,7 @@ import type {
   Message,
   Model,
   ModelThinkingLevel,
+  SimpleStreamOptions,
   Usage,
 } from "@earendil-works/pi-ai";
 
@@ -81,7 +88,6 @@ const modelBase: Model<"openai-completions"> = {
   maxTokens: 8000,
 };
 
-// ---------------- AI-ESTIMATE ----------------
 const estimateCases: Case[] = [];
 push(
   estimateCases,
@@ -236,7 +242,6 @@ for (const [name, context] of estCases) {
   );
 }
 
-// ---------------- AI-OVERFLOW ----------------
 const overflowCases: Case[] = [];
 const errMsg = (
   errorMessage: string,
@@ -441,7 +446,6 @@ for (const [name, msg, desired] of rlCases) {
   );
 }
 
-// ---------------- AI-RETRY-POLICY ----------------
 const retryCases: Case[] = [];
 const retryable: Array<[string, string]> = [
   [
@@ -632,7 +636,6 @@ for (const [name, policy, attempt] of [
   );
 }
 
-// ---------------- AI-COST ----------------
 const costCases: Case[] = [];
 const costModel = (
   cost: Model<"openai-completions">["cost"],
@@ -765,7 +768,6 @@ for (const [name, model, level] of clampCases) {
   );
 }
 
-// ---------------- AI-SIMPLE-OPTIONS ----------------
 const simpleCases: Case[] = [];
 const ctxArg = (messages: Message[]) => normalizeContext({ messages });
 push(
@@ -903,6 +905,140 @@ for (const [name, base, modelMax, level, custom] of [
     "adjustMaxTokensForThinking",
     [base ?? null, modelMax, level, custom ?? null],
     adjustMaxTokensForThinking(base, modelMax, level, custom),
+  );
+}
+
+Reflect.deleteProperty(process.env, "PI_CACHE_RETENTION");
+const cacheWarmingCases: Case[] = [];
+const undefinedAsNull = (value: unknown) => value ?? null;
+for (const ttl of [
+  0, 9999, 10_000, 10_001, 10_002, 20_000, 300_000, 9_007_199_254_739_892,
+] as const) {
+  push(
+    cacheWarmingCases,
+    `delay-${ttl}`,
+    "getCacheWarmingDelayMs",
+    ttl,
+    undefinedAsNull(getCacheWarmingDelayMs(ttl)),
+  );
+}
+
+const cacheTtlModel = {
+  ...modelBase,
+  promptCache: { short: 300, long: 3600 },
+} as Model<Api>;
+const longOnlyTtlModel = {
+  ...modelBase,
+  promptCache: { long: 3600 },
+} as Model<Api>;
+for (const [name, model, options] of [
+  ["missing-cache", modelBase, undefined],
+  ["default-short", cacheTtlModel, undefined],
+  ["missing-short-tier", longOnlyTtlModel, undefined],
+  ["option-none", cacheTtlModel, { cacheRetention: "none" }],
+  ["option-long", cacheTtlModel, { cacheRetention: "long" }],
+  [
+    "option-short-beats-env-long",
+    cacheTtlModel,
+    { cacheRetention: "short", env: { PI_CACHE_RETENTION: "long" } },
+  ],
+  ["env-long", cacheTtlModel, { env: { PI_CACHE_RETENTION: "long" } }],
+  ["env-other-short", cacheTtlModel, { env: { PI_CACHE_RETENTION: "yes" } }],
+] as Array<[string, Model<Api>, SimpleStreamOptions | undefined]>) {
+  push(
+    cacheWarmingCases,
+    `ttl-${name}`,
+    "getPromptCacheTtlMs",
+    [model, options],
+    undefinedAsNull(getPromptCacheTtlMs(model, options ?? undefined)),
+  );
+}
+
+const anthropicCacheModel = {
+  ...modelBase,
+  api: "anthropic-messages",
+} as Model<Api>;
+const adaptiveAnthropicModel = {
+  ...anthropicCacheModel,
+  compat: { forceAdaptiveThinking: true },
+} as Model<Api>;
+for (const [name, model, options] of [
+  ["non-anthropic-reasoning", modelBase, { reasoning: "low" }],
+  ["anthropic-without-reasoning", anthropicCacheModel, undefined],
+  ["anthropic-budget-thinking", anthropicCacheModel, { reasoning: "low" }],
+  [
+    "anthropic-compat-false",
+    { ...anthropicCacheModel, compat: { forceAdaptiveThinking: false } },
+    { reasoning: "low" },
+  ],
+  ["anthropic-adaptive", adaptiveAnthropicModel, { reasoning: "low" }],
+] as Array<[string, Model<Api>, SimpleStreamOptions | undefined]>) {
+  push(
+    cacheWarmingCases,
+    `replayable-${name}`,
+    "isCacheWarmingReplayable",
+    [model, options],
+    isCacheWarmingReplayable(model, options ?? undefined),
+  );
+}
+
+const replayOptions = {
+  temperature: 0.5,
+  maxTokens: 8000,
+  maxRetries: 3,
+  cacheRetention: "long",
+  sessionId: "session-1",
+  disableContinuation: false,
+  env: { PI_CACHE_RETENTION: "short" },
+  metadata: { caller: "vector" },
+  toolChoice: "auto",
+  reasoning: "high",
+} as SimpleStreamOptions;
+const replayResult = getCacheWarmingRequestOptions(replayOptions, new AbortController().signal);
+push(cacheWarmingCases, "request-options-replay", "getCacheWarmingRequestOptions", replayOptions, {
+  temperature: undefinedAsNull(replayResult.temperature),
+  maxTokens: undefinedAsNull(replayResult.maxTokens),
+  maxRetries: undefinedAsNull(replayResult.maxRetries),
+  cacheRetention: undefinedAsNull(replayResult.cacheRetention),
+  sessionId: undefinedAsNull(replayResult.sessionId),
+  disableContinuation: undefinedAsNull(replayResult.disableContinuation),
+  env: undefinedAsNull(replayResult.env),
+  metadata: undefinedAsNull(replayResult.metadata),
+  toolChoice: undefinedAsNull(replayResult.toolChoice),
+  reasoning: undefinedAsNull(replayResult.reasoning),
+});
+
+const writePricedModel = {
+  ...modelBase,
+  cost: { input: 3, output: 6, cacheRead: 0.5, cacheWrite: 4 },
+} as Model<Api>;
+const thresholdModel = {
+  ...modelBase,
+  cost: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0 },
+} as Model<Api>;
+const zeroPricedModel = {
+  ...modelBase,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+} as Model<Api>;
+const negativePremiumModel = {
+  ...modelBase,
+  cost: { input: 0.4, output: 2, cacheRead: 1, cacheWrite: 0 },
+} as Model<Api>;
+for (const [name, model, promptTokens, phase] of [
+  ["write-priced-streaming", writePricedModel, 1_000_000, "streaming"],
+  ["write-priced-idle", writePricedModel, 1_000_000, "idle"],
+  ["threshold-streaming", thresholdModel, 10_000, "streaming"],
+  ["threshold-idle", thresholdModel, 10_000, "idle"],
+  ["zero-prompt", writePricedModel, 0, "streaming"],
+  ["zero-prices", zeroPricedModel, 1_000_000, "streaming"],
+  ["negative-miss-clamped", negativePremiumModel, 1_000_000, "streaming"],
+] as Array<[string, Model<Api>, number, "streaming" | "idle"]>) {
+  push(
+    cacheWarmingCases,
+    `evaluate-${name}`,
+    "evaluateCacheWarming",
+    [model, promptTokens, phase],
+    evaluateCacheWarming(model, promptTokens, phase),
   );
 }
 
@@ -1074,6 +1210,7 @@ for (const [file, cases] of [
   ["vectors/ai/retry.json", retryCases],
   ["vectors/ai/cost.json", costCases],
   ["vectors/ai/simple-options.json", simpleCases],
+  ["vectors/ai/cache-warming.json", cacheWarmingCases],
   ["vectors/ai/hash.json", hashCases],
   ["vectors/ai/openrouter-cost.json", openRouterCases],
 ] as const) {

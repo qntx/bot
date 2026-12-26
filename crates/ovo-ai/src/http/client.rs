@@ -264,7 +264,7 @@ impl HttpClient {
         &self,
         url: &str,
         body: &Bytes,
-        headers: &[(&str, &str)],
+        headers: &[(&str, impl AsRef<[u8]> + Sync)],
         timeout: Option<Duration>,
         token: &CancellationToken,
     ) -> Result<reqwest::Response, SendError> {
@@ -466,7 +466,7 @@ async fn send_once(
     client: &reqwest::Client,
     url: &str,
     body: &Bytes,
-    headers: &[(&str, &str)],
+    headers: &[(&str, impl AsRef<[u8]> + Sync)],
     timeout: Option<Duration>,
     token: &CancellationToken,
 ) -> Result<Attempt, SendError> {
@@ -529,7 +529,7 @@ fn request(
     client: &reqwest::Client,
     url: &str,
     body: &Bytes,
-    headers: &[(&str, &str)],
+    headers: &[(&str, impl AsRef<[u8]>)],
 ) -> Result<reqwest::RequestBuilder, SendError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
@@ -539,11 +539,12 @@ fn request(
                 source,
             }
         })?;
-        let header_value =
-            HeaderValue::from_str(value).map_err(|source| SendError::InvalidHeaderValue {
+        let header_value = HeaderValue::from_bytes(value.as_ref()).map_err(|source| {
+            SendError::InvalidHeaderValue {
                 name: (*name).to_owned(),
                 source,
-            })?;
+            }
+        })?;
         map.insert(header_name, header_value);
     }
     if !map.contains_key(CONTENT_TYPE) {

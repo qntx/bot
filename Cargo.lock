@@ -3263,6 +3263,7 @@ dependencies = [
  "aws-credential-types",
  "aws-sigv4",
  "aws-smithy-eventstream",
+ "aws-smithy-types",
  "base64 0.22.1",
  "bytes",
  "futures",
@@ -3309,6 +3310,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -3327,6 +3329,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -3403,6 +3406,7 @@ name = "ovo-rpc"
 version = "0.10.0"
 dependencies = [
  "futures",
+ "libc",
  "ovo-agent",
  "ovo-ai",
  "ovo-config",

@@ -27,13 +27,16 @@
     reason = "vector replay tests use only part of the dependency set, index fixed-shape case tables, and fail by panicking"
 )]
 
-use ovo_config::{AgentDir, CONFIG_DIR_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR};
+use ovo_config::auth::AuthStoreError;
+use ovo_config::{AgentDir, CONFIG_DIR_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR, LockError};
 
 mod auth_ai_vectors;
 mod auth_vectors;
 mod interop_live;
 mod interop_vectors;
 mod keybindings_vectors;
+mod mcp;
+mod mcp_vectors;
 mod models_overlay;
 mod models_vectors;
 mod paths_vectors;
@@ -41,6 +44,22 @@ mod robustness;
 mod settings_migrate;
 mod settings_vectors;
 mod trust_vectors;
+
+#[test]
+fn lock_error_lost_is_publicly_matchable() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let path = temp.path().join("auth.json");
+    std::fs::write(&path, "not json").expect("write malformed auth");
+    let store = ovo_config::AuthStore::new(&path);
+    let error = store.read("provider").expect_err("malformed auth");
+    assert!(!matches!(
+        error,
+        AuthStoreError::Lock {
+            source: LockError::Lost { .. },
+            ..
+        }
+    ));
+}
 
 #[test]
 fn agent_dir_round_trips_through_a_temp_home() {

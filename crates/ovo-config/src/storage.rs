@@ -19,6 +19,19 @@ pub(crate) fn read_text(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(text.trim_prefix('\u{feff}').to_owned()))
 }
 
+/// Read a text file that will be rewritten: invalid UTF-8 is an error
+/// because lossy decoding would silently replace the bytes on write.
+pub(crate) fn read_text_strict(path: &Path) -> io::Result<Option<String>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let text = String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(Some(text.trim_prefix('\u{feff}').to_owned()))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Create {
     Private,
@@ -47,14 +60,21 @@ fn set_dir_mode(_path: &Path, _mode: DirMode) -> io::Result<()> {
 }
 
 pub(crate) fn ensure_dir(path: &Path, mode: DirMode) -> io::Result<()> {
-    if path.as_os_str().is_empty() || path.is_dir() {
+    if path.as_os_str().is_empty() {
         return Ok(());
     }
-    if path.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "directory path exists and is not a directory",
-        ));
+    // One stat decides: separate is_dir/exists probes disagree when a
+    // concurrent creator makes the directory between them.
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => return Ok(()),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "directory path exists and is not a directory",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     let mut missing = Vec::new();
     let mut cursor = path;
@@ -296,30 +316,80 @@ pub(crate) const fn auth_lock_options() -> LockOptions {
     }
 }
 
+/// A lock-directory failure shared by the configuration stores.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LockError {
+    /// The lock directory is already held by another writer.
     #[error("lock file is already being held: {}", lock.display())]
-    Held { lock: PathBuf },
+    Held {
+        /// The lock directory.
+        lock: PathBuf,
+    },
+    /// Lock acquisition was cancelled.
     #[error("lock acquisition was cancelled")]
     Cancelled,
+    /// The lock directory was removed or replaced while this writer held it.
+    #[error("lock was lost: {}", lock.display())]
+    Lost {
+        /// The lock directory.
+        lock: PathBuf,
+    },
+    /// Lock-directory I/O failed.
     #[error("failed to acquire lock {}: {source}", lock.display())]
     Io {
+        /// The lock directory.
         lock: PathBuf,
+        /// The I/O error.
         #[source]
         source: io::Error,
     },
 }
 
 enum Acquire {
-    Acquired,
+    Acquired(SystemTime),
     Held,
     RetryNow,
 }
 
+fn lock_mtime(lock: &Path) -> io::Result<SystemTime> {
+    fs::metadata(lock)?.modified()
+}
+
+#[cfg(test)]
+pub(crate) fn lock_path(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn set_epoch_time(path: &Path) -> io::Result<()> {
+    let times = rustix::fs::Timestamps {
+        last_access: rustix::fs::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+        last_modification: rustix::fs::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+    };
+    rustix::fs::utimensat(rustix::fs::CWD, path, &times, rustix::fs::AtFlags::empty())
+        .map_err(io::Error::from)
+}
+
 fn acquire_once(lock: &Path, stale: Duration) -> io::Result<Acquire> {
     match fs::create_dir(lock) {
-        Ok(()) => return Ok(Acquire::Acquired),
+        Ok(()) => {
+            return match lock_mtime(lock) {
+                Ok(mtime) => Ok(Acquire::Acquired(mtime)),
+                Err(error) => {
+                    drop(fs::remove_dir(lock));
+                    Err(error)
+                }
+            };
+        }
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
         Err(_) => {}
     }
@@ -345,6 +415,7 @@ fn acquire_once(lock: &Path, stale: Duration) -> io::Result<Acquire> {
 #[derive(Debug)]
 pub(crate) struct FileLock {
     lock: PathBuf,
+    mtime: SystemTime,
 }
 
 impl FileLock {
@@ -399,7 +470,9 @@ impl FileLock {
                 source,
             })?;
             match outcome {
-                Acquire::Acquired => return Ok(Self { lock }),
+                Acquire::Acquired(mtime) => {
+                    return Ok(Self { lock, mtime });
+                }
                 Acquire::RetryNow => continue,
                 Acquire::Held => {}
             }
@@ -437,11 +510,35 @@ impl FileLock {
     pub(crate) fn path(&self) -> &Path {
         &self.lock
     }
+
+    /// Verifies that the lock directory still has the time this guard recorded.
+    ///
+    /// Verification and the atomic rename it guards are separate system calls, so a
+    /// takeover exactly between them cannot be excluded. A takeover that completes
+    /// while a suspended creator has not yet read the first directory time also
+    /// cannot be distinguished.
+    pub(crate) fn verify(&self) -> Result<(), LockError> {
+        match lock_mtime(&self.lock) {
+            Ok(mtime) if mtime == self.mtime => Ok(()),
+            Ok(_) => Err(LockError::Lost {
+                lock: self.lock.clone(),
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(LockError::Lost {
+                lock: self.lock.clone(),
+            }),
+            Err(source) => Err(LockError::Io {
+                lock: self.lock.clone(),
+                source,
+            }),
+        }
+    }
 }
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        drop(fs::remove_dir(&self.lock));
+        if self.verify().is_ok() {
+            drop(fs::remove_dir(&self.lock));
+        }
     }
 }
 
@@ -553,6 +650,24 @@ mod tests {
     }
 
     #[test]
+    fn ensure_dir_creates_accepts_dirs_and_refuses_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let nested = temp.path().join("a/b/c");
+        ensure_dir(&nested, DirMode::Default).unwrap();
+        assert!(nested.is_dir());
+        ensure_dir(&nested, DirMode::Default).unwrap();
+
+        let file = temp.path().join("file");
+        fs::write(&file, "x").unwrap();
+        let error = ensure_dir(&file, DirMode::Default).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            error.to_string(),
+            "directory path exists and is not a directory"
+        );
+    }
+
+    #[test]
     fn write_atomic_creates_private_file_and_parent() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("a/b/settings.json");
@@ -619,12 +734,6 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    fn lock_path(file: &Path) -> PathBuf {
-        let mut name = file.as_os_str().to_os_string();
-        name.push(".lock");
-        PathBuf::from(name)
-    }
-
     #[test]
     fn file_lock_acquires_and_releases() {
         let temp = tempfile::tempdir().unwrap();
@@ -657,25 +766,51 @@ mod tests {
         fs::write(&file, "{}").unwrap();
         let lock_path = lock_path(&file);
         fs::create_dir(&lock_path).unwrap();
-        let times = rustix::fs::Timestamps {
-            last_access: rustix::fs::Timespec {
-                tv_sec: 1,
-                tv_nsec: 0,
-            },
-            last_modification: rustix::fs::Timespec {
-                tv_sec: 1,
-                tv_nsec: 0,
-            },
-        };
-        rustix::fs::utimensat(
-            rustix::fs::CWD,
-            &lock_path,
-            &times,
-            rustix::fs::AtFlags::empty(),
-        )
-        .unwrap();
+        set_epoch_time(&lock_path).unwrap();
         let lock = FileLock::acquire(&file, &settings_lock_options()).unwrap();
         drop(lock);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaced_lock_is_lost_and_left_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("settings.json");
+        fs::write(&file, "{}").unwrap();
+        let lock = FileLock::acquire(&file, &settings_lock_options()).unwrap();
+        let lock_path = lock_path(&file);
+        fs::remove_dir(&lock_path).unwrap();
+        fs::create_dir(&lock_path).unwrap();
+        set_epoch_time(&lock_path).unwrap();
+
+        let error = lock.verify().unwrap_err();
+        assert!(
+            matches!(&error, LockError::Lost { lock: lost } if lost == &lock_path),
+            "expected lost lock at {}, got {error:?}",
+            lock_path.display()
+        );
+        drop(lock);
+        assert!(lock_path.is_dir());
+        fs::remove_dir(lock_path).unwrap();
+    }
+
+    #[test]
+    fn removed_lock_is_lost() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("settings.json");
+        fs::write(&file, "{}").unwrap();
+        let lock = FileLock::acquire(&file, &settings_lock_options()).unwrap();
+        let lock_path = lock_path(&file);
+        fs::remove_dir(&lock_path).unwrap();
+
+        let error = lock.verify().unwrap_err();
+        assert!(
+            matches!(&error, LockError::Lost { lock: lost } if lost == &lock_path),
+            "expected lost lock at {}, got {error:?}",
+            lock_path.display()
+        );
+        drop(lock);
+        assert!(!lock_path.exists());
     }
 
     #[test]

@@ -29,5 +29,8 @@ pub mod openai_prompt_cache;
 /// `openai-responses` — the OpenAI Responses API adapter.
 pub mod openai_responses;
 pub(crate) mod openai_sdk;
+/// `pi-messages` — the Radius/pi message protocol adapter.
+#[cfg(feature = "http")]
+pub mod pi_messages;
 #[cfg(feature = "http")]
 mod stream_support;

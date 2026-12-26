@@ -100,18 +100,7 @@ pub(crate) async fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let stdin_is_terminal = std::io::stdin().is_terminal();
-    let stdout_is_terminal = std::io::stdout().is_terminal();
-    if args.mode == Some(Mode::Rpc) {
-        stderr_line("Error: RPC mode is not supported by ovo yet");
-        return ExitCode::from(1);
-    }
-    if !print_mode(args.mode, args.print, stdin_is_terminal, stdout_is_terminal) {
-        stderr_line(INTERACTIVE_MESSAGE);
-        return ExitCode::from(1);
-    }
-
-    match run_print(&args, stdin_is_terminal, &agent, &cwd).await {
+    match run_session(&args, &agent, &cwd).await {
         Ok(code) => code,
         Err(error) => {
             stderr_line(&format!("Error: {error}"));
@@ -309,16 +298,39 @@ async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>)
     stdout_write(&out);
 }
 
-async fn run_print(
+enum Input {
+    Prompts(Vec<ovo_rpc::PrintPrompt>),
+    Rpc {
+        signals: futures::stream::BoxStream<'static, ovo_rpc::rpc::ShutdownSignal>,
+        output: Box<dyn std::io::Write + Send>,
+    },
+}
+
+fn rpc_input() -> std::io::Result<Input> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd as _;
+        // A blocked RPC write must not hold Rust's global stdout lock at exit.
+        let output = std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
+        Ok(Input::Rpc {
+            signals: Box::pin(ovo_rpc::rpc::shutdown_signals()?),
+            output: Box::new(output),
+        })
+    }
+    #[cfg(not(unix))]
+    Ok(Input::Rpc {
+        signals: Box::pin(futures::stream::pending()),
+        output: Box::new(std::io::stdout()),
+    })
+}
+
+async fn prepare_prompts(
     args: &Args,
     stdin_is_terminal: bool,
-    agent: &ovo_config::AgentDir,
     cwd: &Path,
-) -> Result<ExitCode, RunError> {
-    let cwd = cwd.to_path_buf();
-
+) -> Result<Vec<ovo_rpc::PrintPrompt>, RunError> {
     let stdin_content = read_piped_stdin(stdin_is_terminal);
-    let processed = process_file_arguments(&args.file_args, &cwd)
+    let processed = process_file_arguments(&args.file_args, cwd)
         .await
         .map_err(|e| fatal(e.to_string()))?;
     let mut messages = args.messages.clone();
@@ -332,6 +344,40 @@ async fn run_print(
         &mut messages,
     );
 
+    let mut prompts = Vec::new();
+    if let Some(initial) = initial {
+        prompts.push(ovo_rpc::PrintPrompt::new(initial, processed.images));
+    }
+    for message in &messages {
+        prompts.push(ovo_rpc::PrintPrompt::new(message.clone(), Vec::new()));
+    }
+    Ok(prompts)
+}
+
+async fn run_session(
+    args: &Args,
+    agent: &ovo_config::AgentDir,
+    cwd: &Path,
+) -> Result<ExitCode, RunError> {
+    let input = if args.mode == Some(Mode::Rpc) {
+        if !args.file_args.is_empty() {
+            return Err(fatal("@file arguments are not supported in RPC mode"));
+        }
+        rpc_input().map_err(|error| fatal(error.to_string()))?
+    } else {
+        let terminal = std::io::stdin().is_terminal();
+        if !print_mode(
+            args.mode,
+            args.print,
+            terminal,
+            std::io::stdout().is_terminal(),
+        ) {
+            stderr_line(INTERACTIVE_MESSAGE);
+            return Ok(ExitCode::from(1));
+        }
+        Input::Prompts(prepare_prompts(args, terminal, cwd).await?)
+    };
+
     #[cfg(feature = "test-faux")]
     let frozen_ms = std::env::var("OVO_TEST_CLOCK_MS")
         .ok()
@@ -339,7 +385,7 @@ async fn run_print(
     #[cfg(not(feature = "test-faux"))]
     let frozen_ms: Option<i64> = None;
     let executor = Arc::new(ovo_tools::LocalExecutor::new());
-    let host = host_options(args, &cwd, agent, build_sources(frozen_ms), frozen_ms);
+    let host = host_options(args, cwd, agent, build_sources(frozen_ms), frozen_ms);
     let host_executor: Arc<dyn ovo_tools::Executor> =
         Arc::<ovo_tools::LocalExecutor>::clone(&executor);
     // The callback owns warnings. Terminal errors are also the returned
@@ -357,7 +403,7 @@ async fn run_print(
             return Ok(ExitCode::from(1));
         }
     };
-    let session = Arc::clone(runtime.session());
+    let session = runtime.session();
 
     // `--list-models` runs after runtime creation exactly like upstream
     // (main.ts L955-L968) and exits 0 regardless of model availability.
@@ -380,13 +426,22 @@ async fn run_print(
         stderr_line(&format!("Warning: {fallback}"));
     }
 
-    let mut prompts = Vec::new();
-    if let Some(initial) = initial {
-        prompts.push(ovo_rpc::PrintPrompt::new(initial, processed.images));
-    }
-    for message in &messages {
-        prompts.push(ovo_rpc::PrintPrompt::new(message.clone(), Vec::new()));
-    }
+    let prompts = match input {
+        Input::Prompts(prompts) => prompts,
+        Input::Rpc { signals, output } => {
+            let code = ovo_rpc::rpc::run_rpc_mode(
+                runtime,
+                executor,
+                tokio::runtime::Handle::current(),
+                tokio::io::stdin(),
+                output,
+                signals,
+                stderr_line,
+            )
+            .await;
+            force_exit(code);
+        }
+    };
     let force_exit: ovo_rpc::ForceExit = Arc::new(|code| force_exit(code));
     let outcome = ovo_rpc::run_print_mode(ovo_rpc::PrintModeInput::new(
         runtime,
@@ -405,16 +460,14 @@ async fn run_print(
     Ok(ExitCode::from(outcome.exit_code))
 }
 
-/// A second signal exits immediately without unwinding, like upstream's
-/// repeated-signal force exit. The binary owns this process exit; library
-/// modes only report the request through their callback.
+/// RPC stdin and pending writes can block runtime teardown indefinitely.
 #[expect(
     clippy::exit,
-    reason = "a repeated signal must terminate the process even mid-cleanup"
+    reason = "exit on repeated signals or after RPC teardown without joining blocked stdio"
 )]
 #[expect(
     clippy::disallowed_methods,
-    reason = "a repeated signal must terminate the process even mid-cleanup"
+    reason = "exit on repeated signals or after RPC teardown without joining blocked stdio"
 )]
 fn force_exit(code: u8) -> ! {
     std::process::exit(i32::from(code));
