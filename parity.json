@@ -470,7 +470,7 @@
       "audit": {
         "round": 1,
         "status": "missing",
-        "issues": [221, 250, 256, 270, 271]
+        "issues": [221, 250, 256, 270]
       }
     },
     {
@@ -643,6 +643,24 @@
         "round": 1,
         "status": "divergent",
         "issues": [323]
+      }
+    },
+    {
+      "id": "AI-API-GOOGLE-ULTRA",
+      "upstream": [
+        "packages/ai/src/api/google-interactions.ts",
+        "packages/ai/src/api/google-interactions-errors.ts"
+      ],
+      "vectors": [
+        "vectors/ai/google-interactions-request.json",
+        "vectors/ai/google-interactions-stream.json"
+      ],
+      "rust": ["crates/ovo-ai/tests/it/google_interactions.rs"],
+      "classes": ["key-order", "engine-error-text", "wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
       }
     },
     {
@@ -1883,18 +1901,9 @@
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
     },
-    "packages/ai/test/google-interactions-errors.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE-ULTRA"
-    },
-    "packages/ai/test/google-interactions-replay.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE-ULTRA"
-    },
-    "packages/ai/test/google-interactions.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE-ULTRA"
-    },
+    "packages/ai/test/google-interactions-errors.test.ts": ["AI-API-GOOGLE-ULTRA"],
+    "packages/ai/test/google-interactions-replay.test.ts": ["AI-API-GOOGLE-ULTRA"],
+    "packages/ai/test/google-interactions.test.ts": ["AI-API-GOOGLE-ULTRA"],
     "packages/ai/test/google-raw-stop-reason.test.ts": ["AI-API-GOOGLE"],
     "packages/ai/test/google-shared-convert-tools.test.ts": ["AI-API-GOOGLE"],
     "packages/ai/test/google-shared-gemini3-unsigned-tool-call.test.ts": ["AI-API-GOOGLE"],

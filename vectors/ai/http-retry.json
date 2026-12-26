@@ -170,6 +170,23 @@
       }
     },
     {
+      "name": "retry-after-ms-trailing",
+      "status": 429,
+      "headers": {
+        "retry-after-ms": "2500ms"
+      },
+      "max_retries": 1,
+      "no_retry_statuses": [],
+      "now_ms": 1700000000000,
+      "expected": {
+        "outcome": "gave_up",
+        "message": "429 failure",
+        "delays": [
+          2500
+        ]
+      }
+    },
+    {
       "name": "retry-after-seconds",
       "status": 429,
       "headers": {
@@ -183,6 +200,40 @@
         "message": "429 failure",
         "delays": [
           3000
+        ]
+      }
+    },
+    {
+      "name": "retry-after-trailing",
+      "status": 429,
+      "headers": {
+        "retry-after": "3 seconds"
+      },
+      "max_retries": 1,
+      "no_retry_statuses": [],
+      "now_ms": 1700000000000,
+      "expected": {
+        "outcome": "gave_up",
+        "message": "429 failure",
+        "delays": [
+          3000
+        ]
+      }
+    },
+    {
+      "name": "retry-after-infinite",
+      "status": 429,
+      "headers": {
+        "retry-after": "Infinity"
+      },
+      "max_retries": 1,
+      "no_retry_statuses": [],
+      "now_ms": 1700000000000,
+      "expected": {
+        "outcome": "gave_up",
+        "message": "429 failure",
+        "delays": [
+          437.5
         ]
       }
     },

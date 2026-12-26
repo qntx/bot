@@ -15,7 +15,7 @@ use crate::api::stream_support::{
 };
 use crate::auth::redact::redact_api_key_and_bearer_header_values;
 use crate::cost::calculate_cost;
-use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError, read_capped_body};
+use crate::http::client::{MAX_ERROR_BODY_BYTES, RedirectMode, SendError, read_capped_body};
 use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, truncate_error_text};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -101,8 +101,9 @@ impl MistralConversationsApi {
                 &request.url,
                 &request.body.into(),
                 &header_pairs(&request.headers),
-                Duration::from_millis(timeout),
+                Some(Duration::from_millis(timeout)),
                 signal,
+                RedirectMode::Manual,
             )
             .await
             .map_err(|error| match error {

@@ -14,6 +14,11 @@ pub mod constrained_sampling;
 pub mod github_copilot;
 /// `google-generative-ai` — the Gemini Developer API adapter.
 pub mod google_generative_ai;
+/// `google-interactions` — the Google AI Ultra Interactions API adapter.
+#[cfg(feature = "http")]
+pub mod google_interactions;
+#[cfg(feature = "http")]
+mod google_interactions_error_scan;
 pub mod google_shared;
 /// `google-vertex` — the Vertex AI adapter.
 pub mod google_vertex;

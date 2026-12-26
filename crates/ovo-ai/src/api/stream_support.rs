@@ -7,6 +7,9 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::http::client::{ErrorResponseObserver, HttpClient, RequestPolicy, SendError};
+use crate::http::headers::{
+    byte_string_error, normalized_header_value, trim_http_whitespace, validate_header_name,
+};
 use crate::http::retry::jitter;
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
@@ -35,11 +38,57 @@ pub(super) fn request_policy(options: &StreamOptions) -> RequestPolicy {
     }
 }
 
-/// String-valued request headers as name/value pairs.
+/// String-valued SDK request headers as name/value pairs, in the record's
+/// order and without fetch-only normalization.
 pub(super) fn header_pairs(headers: &Map<String, Value>) -> Vec<(&str, &str)> {
     headers
         .iter()
         .filter_map(|(name, value)| value.as_str().map(|v| (name.as_str(), v)))
+        .collect()
+}
+
+/// String-valued request headers on a plain-fetch path: JavaScript object
+/// property order plus fetch's edge-whitespace normalization.
+pub(super) fn fetch_header_pairs(headers: &Map<String, Value>) -> Vec<(&str, &str)> {
+    crate::json::js_entries(headers)
+        .into_iter()
+        .filter_map(|(name, value)| {
+            value
+                .as_str()
+                .map(|v| (name.as_str(), trim_http_whitespace(v)))
+        })
+        .collect()
+}
+
+/// Validate request headers the way constructing fetch `Headers` with
+/// `append` does. The error text carries no secret header value.
+pub(super) fn validate_fetch_headers(headers: &Map<String, Value>) -> Result<(), String> {
+    for (name, value) in crate::json::js_entries(headers)
+        .into_iter()
+        .filter_map(|(name, value)| value.as_str().map(|v| (name.as_str(), v)))
+    {
+        if let Some(error) = byte_string_error(name).or_else(|| byte_string_error(value)) {
+            return Err(error);
+        }
+        validate_header_name("append", name)?;
+        normalized_header_value("append", value)?;
+    }
+    Ok(())
+}
+
+/// Fetch sends one byte per UTF-16 code unit. Callers validate first, so
+/// the low byte is the complete value; `fetch_header_pairs` has already
+/// applied fetch's edge-whitespace normalization.
+pub(super) fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Vec<u8>)> {
+    fetch_header_pairs(headers)
+        .into_iter()
+        .map(|(name, value)| {
+            let bytes = value
+                .encode_utf16()
+                .map(|unit| unit.to_le_bytes()[0])
+                .collect();
+            (name, bytes)
+        })
         .collect()
 }
 
@@ -56,6 +105,21 @@ pub(super) async fn notify_response(
         };
         on_response(&metadata, model).await;
     }
+}
+
+/// `headersToRecord`: response headers with lowercase names. This is the
+/// SDK transport's historical record shape; plain-fetch adapters use the
+/// sorted entries view locally instead.
+fn headers_to_record(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|v| (name.as_str().to_owned(), Value::from(v)))
+        })
+        .collect()
 }
 
 /// The retry-loop error-response observer that forwards upstream's
@@ -104,19 +168,6 @@ pub(super) async fn post_json(
         http.post_json(url, body, &headers, &policy, signal, &jitter)
             .await
     }
-}
-
-/// `headersToRecord`: response headers with lowercase names.
-fn headers_to_record(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
-    headers
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|v| (name.as_str().to_owned(), Value::from(v)))
-        })
-        .collect()
 }
 
 /// Emit the terminal event for `outcome` (upstream's `done` or the `catch`

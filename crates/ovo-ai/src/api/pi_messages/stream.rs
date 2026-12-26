@@ -9,13 +9,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::{PiMessagesApi, PiMessagesOptions, PiMessagesRequest};
 use crate::api::stream_support::{
-    STREAM_CAPACITY, closed, header_pairs, initial_message, notify_response,
+    STREAM_CAPACITY, byte_string_headers, closed, initial_message, notify_response,
     on_provider_stream_event, send,
 };
 use crate::auth::redact::{
     canonical_secret_values, key_and_bearer_header_secrets, redact_with_canonical_secrets,
 };
-use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError};
+use crate::http::client::{MAX_ERROR_BODY_BYTES, RedirectMode, SendError};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -176,8 +176,9 @@ impl PiMessagesApi {
                 &request.url,
                 &request.body.clone().into(),
                 &byte_string_headers(&request.headers),
-                Duration::from_millis(timeout),
+                Some(Duration::from_millis(timeout)),
                 signal,
+                RedirectMode::Manual,
             )
             .await
             .map_err(|error| RawFailure::Local(transport_error(error)))?;
@@ -226,21 +227,6 @@ impl PiMessagesApi {
             model.provider.as_str()
         )))
     }
-}
-
-/// Fetch sends one byte per UTF-16 code unit. Preparation has already
-/// rejected units above 255, so the low byte is the complete value.
-fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Vec<u8>)> {
-    header_pairs(headers)
-        .into_iter()
-        .map(|(name, value)| {
-            let bytes = value
-                .encode_utf16()
-                .map(|unit| unit.to_le_bytes()[0])
-                .collect();
-            (name, bytes)
-        })
-        .collect()
 }
 
 /// pi-messages reads an error body whole or not at all, a stricter rule
