@@ -84,7 +84,13 @@ where
 /// parser, so prose, nested string levels and inputs a parser refuses are
 /// all covered by the same rule.
 #[cfg(feature = "http")]
-pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]) -> String {
+pub(crate) fn redact_with_canonical_secrets(text: String, secrets: &[String]) -> String {
+    redact_with_forms(text, &secret_forms(secrets))
+}
+
+/// Transport spellings of the final credentials, reused across response events.
+#[cfg(feature = "http")]
+pub(crate) fn secret_forms(secrets: &[String]) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
     for secret in secrets {
         forms.push(secret.clone());
@@ -101,7 +107,12 @@ pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]
             }
         }
     }
-    for form in &forms {
+    forms
+}
+
+#[cfg(feature = "http")]
+pub(crate) fn redact_with_forms(mut text: String, forms: &[String]) -> String {
+    for form in forms {
         text = text.replace(form.as_str(), "<redacted>");
     }
     if !text.contains('\\') {

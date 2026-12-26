@@ -92,6 +92,19 @@ pub(super) fn capture_callbacks(options: &mut StreamOptions) -> Arc<Mutex<Vec<Va
     values
 }
 
+/// Slide the HTTP body limit across every byte of both credential suffixes.
+pub(super) fn cut_echoes(marker: &str) -> impl Iterator<Item = String> {
+    ["+suffix", "%2Bsuffix"]
+        .into_iter()
+        .flat_map(move |suffix| {
+            (0..suffix.len()).map(move |cut| {
+                let padding =
+                    "x".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES - marker.len() - cut);
+                format!("{padding}{marker}{suffix}")
+            })
+        })
+}
+
 pub(super) async fn private_result(
     mut stream: AssistantStream,
     markers: &[&str],

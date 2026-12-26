@@ -44,22 +44,23 @@ pub(super) struct ResponseRedactor(Arc<[String]>);
 impl ResponseRedactor {
     pub(super) fn new(headers: &Map<String, Value>, key_headers: &[&str]) -> Self {
         let secrets = crate::auth::redact::key_and_bearer_header_secrets(headers, key_headers);
-        Self(crate::auth::redact::canonical_secret_values(secrets).into())
+        let secrets = crate::auth::redact::canonical_secret_values(secrets);
+        Self(crate::auth::redact::secret_forms(&secrets).into())
     }
 
     pub(super) fn text(&self, text: &str) -> String {
-        crate::auth::redact::redact_with_canonical_secrets(text.to_owned(), &self.0)
+        crate::auth::redact::redact_with_forms(text.to_owned(), &self.0)
     }
 
     pub(super) fn body<'a>(&self, error: &'a crate::http::client::HttpError) -> Option<&'a str> {
         let body = error.body.as_deref()?;
         // A transport cut can leave only a prefix of a credential.
         if body.len() >= crate::http::client::MAX_ERROR_BODY_BYTES
-            && self.0.iter().any(|secret| {
-                secret.char_indices().skip(1).any(|(end, _)| {
-                    secret
+            && self.0.iter().any(|form| {
+                (1..form.len()).any(|end| {
+                    form.as_bytes()
                         .get(..end)
-                        .is_some_and(|prefix| body.ends_with(prefix))
+                        .is_some_and(|prefix| body.as_bytes().ends_with(prefix))
                 })
             })
         {

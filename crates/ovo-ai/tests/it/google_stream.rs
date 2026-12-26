@@ -329,11 +329,11 @@ async fn google_error(
     options.headers = Some(serde_json::Map::from_iter([
         (
             "X-Goog-Api-Key".into(),
-            Value::from(format!("{key}-suffix")),
+            Value::from(format!("{key}+suffix")),
         ),
         (
             "Authorization".into(),
-            Value::from(format!("Bearer {bearer}-suffix")),
+            Value::from(format!("Bearer {bearer}+suffix")),
         ),
     ]));
     options.max_retries = Some(1);
@@ -343,8 +343,8 @@ async fn google_error(
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), expected_requests);
     for request in requests {
-        assert!(request.headers["x-goog-api-key"] == format!("{key}-suffix"));
-        assert!(request.headers["authorization"] == format!("Bearer {bearer}-suffix"));
+        assert!(request.headers["x-goog-api-key"] == format!("{key}+suffix"));
+        assert!(request.headers["authorization"] == format!("Bearer {bearer}+suffix"));
     }
     assert_eq!(
         result.stop_reason,
@@ -360,7 +360,7 @@ async fn google_retry_error_redacts_effective_key() {
     let response = ResponseTemplate::new(429)
         .insert_header("retry-after", "61")
         .set_body_json(
-            serde_json::json!({"error":{"message":format!("busy {key}-suffix {bearer}-suffix")}}),
+            serde_json::json!({"error":{"message":format!("busy {key}+suffix {bearer}+suffix")}}),
         );
     let result = google_error(response, &key, &bearer, 2).await;
     assert_eq!(
@@ -374,11 +374,11 @@ async fn google_retry_error_redacts_effective_key_at_cut() {
     let key = format!("synthetic-cut-{}", std::process::id());
     let bearer = format!("synthetic-bearer-{}", std::process::id());
     for marker in [&key, &bearer] {
-        let padding = "x".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES - marker.len());
-        let response = ResponseTemplate::new(400)
-            .set_body_raw(format!("{padding}{marker}-suffix"), "text/plain");
-        let result = google_error(response, &key, &bearer, 1).await;
-        assert!(result.error_message.unwrap().contains("<redacted>"));
+        for body in super::provider_retry::cut_echoes(marker) {
+            let response = ResponseTemplate::new(400).set_body_raw(body, "text/plain");
+            let result = google_error(response, &key, &bearer, 1).await;
+            assert!(result.error_message.unwrap().contains("<redacted>"));
+        }
     }
 }
 
@@ -386,9 +386,9 @@ async fn google_retry_error_redacts_effective_key_at_cut() {
 async fn google_retry_error_redacts_effective_key_in_stream() {
     let key = format!("synthetic-stream-{}", std::process::id());
     let bearer = format!("synthetic-bearer-{}", std::process::id());
-    let chunk = serde_json::json!({"candidates":[{"finishReason": format!("{key}-suffix")}]});
+    let chunk = serde_json::json!({"candidates":[{"finishReason": format!("{key}+suffix")}]});
     let response = ResponseTemplate::new(200)
-        .insert_header("x-echo", format!("{bearer}-suffix"))
+        .insert_header("x-echo", format!("{bearer}+suffix"))
         .set_body_raw(format!("data: {chunk}\r\n\r\n"), "text/event-stream");
     let result = google_error(response, &key, &bearer, 1).await;
     assert_eq!(result.raw_stop_reason.as_deref(), Some("<redacted>"));
@@ -402,7 +402,7 @@ async fn google_retry_error_redacts_effective_key_in_stream() {
 async fn google_retry_error_redacts_effective_key_in_sse_error() {
     let key = format!("synthetic-sse-{}", std::process::id());
     let bearer = format!("synthetic-bearer-{}", std::process::id());
-    let chunk = serde_json::json!({"error":{"code":429,"status":"busy","message":format!("{key}-suffix {bearer}-suffix")}});
+    let chunk = serde_json::json!({"error":{"code":429,"status":"busy","message":format!("{key}+suffix {bearer}+suffix")}});
     let response = ResponseTemplate::new(200)
         .set_body_raw(format!("data: {chunk}\r\n\r\n"), "text/event-stream");
     let result = google_error(response, &key, &bearer, 1).await;

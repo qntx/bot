@@ -85,7 +85,7 @@ async fn anthropic_error(
     options.base.api_key = Some("synthetic-base".into());
     options.base.headers = Some(serde_json::Map::from_iter([(
         "X-Api-Key".into(),
-        Value::from(format!("{marker}-suffix")),
+        Value::from(format!("{marker}+suffix")),
     )]));
     options.base.max_retries = Some(1);
     let callbacks = super::provider_retry::capture_callbacks(&mut options.base);
@@ -94,7 +94,7 @@ async fn anthropic_error(
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), if strict { 2 } else { 1 });
     for request in &requests {
-        assert!(request.headers["x-api-key"] == format!("{marker}-suffix"));
+        assert!(request.headers["x-api-key"] == format!("{marker}+suffix"));
     }
     if strict {
         let first: Value = requests[0].body_json().unwrap();
@@ -110,8 +110,8 @@ async fn anthropic_retry_error_redacts_effective_key() {
     let marker = format!("synthetic-override-{}", std::process::id());
     let response = ResponseTemplate::new(429)
         .insert_header("retry-after", "61")
-        .insert_header("x-echo", format!("{marker}-suffix"))
-        .set_body_json(serde_json::json!({ "message": format!("busy {marker}-suffix") }));
+        .insert_header("x-echo", format!("{marker}+suffix"))
+        .set_body_json(serde_json::json!({ "message": format!("busy {marker}+suffix") }));
     let result = anthropic_error(response, &marker, false).await;
     assert_eq!(
         result.error_message.as_deref(),
@@ -122,17 +122,18 @@ async fn anthropic_retry_error_redacts_effective_key() {
 #[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key_at_cut() {
     let marker = format!("synthetic-cut-{}", std::process::id());
-    let padding = "x".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES - marker.len());
-    let response = ResponseTemplate::new(400).set_body_string(format!("{padding}{marker}-suffix"));
-    let result = anthropic_error(response, &marker, false).await;
-    assert!(result.error_message.unwrap().starts_with("400 "));
+    for body in super::provider_retry::cut_echoes(&marker) {
+        let response = ResponseTemplate::new(400).set_body_string(body);
+        let result = anthropic_error(response, &marker, false).await;
+        assert_eq!(result.error_message.as_deref(), Some("400 <redacted>"));
+    }
 }
 
 #[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key_in_strict_fallback() {
     let marker = format!("synthetic-strict-{}", std::process::id());
     let response = ResponseTemplate::new(400).set_body_json(serde_json::json!({
-        "error": {"type":"invalid_request_error","message":format!("The compiled grammar is too large {marker}-suffix")}
+        "error": {"type":"invalid_request_error","message":format!("The compiled grammar is too large {marker}+suffix")}
     }));
     let result = anthropic_error(response, &marker, true).await;
     assert_eq!(result.stop_reason, ovo_ai::types::content::StopReason::Stop);
@@ -152,7 +153,7 @@ async fn anthropic_retry_error_redacts_effective_key_in_strict_fallback() {
 async fn anthropic_retry_error_redacts_effective_key_in_stream() {
     let marker = format!("synthetic-stream-{}", std::process::id());
     let sse = format!(
-        "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{marker}-suffix\"}}}}\n\n"
+        "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{marker}+suffix\"}}}}\n\n"
     );
     let response = ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream");
     let result = anthropic_error(response, &marker, false).await;
@@ -170,7 +171,7 @@ async fn anthropic_retry_error_redacts_effective_key_in_stream() {
 #[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key_in_sse_error() {
     let marker = format!("synthetic-sse-{}", std::process::id());
-    let sse = format!("event: error\ndata: busy {marker}-suffix\n\n");
+    let sse = format!("event: error\ndata: busy {marker}+suffix\n\n");
     let response = ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream");
     let result = anthropic_error(response, &marker, false).await;
     assert_eq!(result.error_message.as_deref(), Some("busy <redacted>"));
