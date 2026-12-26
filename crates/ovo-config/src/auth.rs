@@ -269,9 +269,17 @@ impl AuthStore {
         Ok((document, lock))
     }
 
-    fn write_document(&self, document: &Map<String, Value>) -> Result<(), AuthStoreError> {
+    fn write_document(
+        &self,
+        document: &Map<String, Value>,
+        lock: &FileLock,
+    ) -> Result<(), AuthStoreError> {
         let text = serialize_document(document).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        })?;
+        lock.verify().map_err(|source| AuthStoreError::Lock {
+            path: self.path.clone(),
+            source,
         })?;
         write_atomic(&self.path, &text, Create::Private).map_err(|source| self.io(source))
     }
@@ -311,7 +319,7 @@ impl AuthStore {
         provider: &str,
         f: impl FnOnce(Option<Credential>) -> Option<Credential>,
     ) -> Result<Option<Credential>, AuthStoreError> {
-        let (mut document, _lock) = self.load_locked()?;
+        let (mut document, lock) = self.load_locked()?;
         let current = document
             .get(provider)
             .map(|value| credential(provider, value))
@@ -322,7 +330,7 @@ impl AuthStore {
         insert_credential(&mut document, provider, &next).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
-        self.write_document(&document)?;
+        self.write_document(&document, &lock)?;
         Ok(Some(next))
     }
 
@@ -340,9 +348,9 @@ impl AuthStore {
     /// # Errors
     /// Returns an error when the file cannot be written.
     pub fn remove(&self, provider: &str) -> Result<(), AuthStoreError> {
-        let (mut document, _lock) = self.load_locked()?;
+        let (mut document, lock) = self.load_locked()?;
         document.shift_remove(provider);
-        self.write_document(&document)
+        self.write_document(&document, &lock)
     }
 }
 
@@ -863,6 +871,99 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o400
         );
+    }
+
+    #[cfg(unix)]
+    #[derive(Clone, Copy, Debug)]
+    enum ResumeOrder {
+        AfterBRelease,
+        BeforeBRelease,
+    }
+
+    #[cfg(unix)]
+    fn takeover<'scope>(order: ResumeOrder, scope: &'scope std::thread::Scope<'scope, '_>) {
+        use std::sync::mpsc;
+
+        const WAIT: Duration = Duration::from_secs(5);
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let store_a = AuthStore::new(&path);
+        let store_b = AuthStore::new(&path);
+        let key = |name: &str| {
+            Credential::ApiKey(ApiKeyCredential {
+                key: Some(SecretString::from(name)),
+                env: None,
+            })
+        };
+        let expected = to_string_pretty(&serde_json::json!({
+            "second": {"type": "api_key", "key": "$SECOND"}
+        }))
+        .unwrap();
+
+        let pause_b = |store: AuthStore, lock| {
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let publish = move |_| {
+                ready_tx.send(()).unwrap();
+                release_rx.recv_timeout(WAIT).unwrap();
+                Some(key("$SECOND"))
+            };
+            let writer = scope.spawn(move || store.modify("second", publish));
+            if let Err(error) = ready_rx.recv_timeout(WAIT) {
+                drop(release_tx);
+                writer.join().unwrap().unwrap();
+                panic!("B never signalled readiness: {error}");
+            }
+            (writer, release_tx, lock)
+        };
+
+        let mut paused = None;
+        let mut snapshot = Vec::new();
+        let result = store_a.modify("first", |_| {
+            let lock = crate::storage::lock_path(&std::fs::canonicalize(&path).unwrap());
+            crate::storage::set_epoch_time(&lock).unwrap();
+            match order {
+                ResumeOrder::AfterBRelease => store_b.set("second", key("$SECOND")).unwrap(),
+                ResumeOrder::BeforeBRelease => paused = Some(pause_b(store_b, lock)),
+            }
+            snapshot = std::fs::read(&path).unwrap();
+            Some(key("$FIRST"))
+        });
+
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            snapshot,
+            "A wrote in {order:?}"
+        );
+        if let Some((writer, release, lock)) = paused {
+            assert!(lock.is_dir(), "A removed B's lock");
+            let released = release.send(());
+            writer.join().unwrap().unwrap();
+            released.unwrap();
+        }
+
+        let error = result.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                AuthStoreError::Lock {
+                    source: LockError::Lost { .. },
+                    ..
+                }
+            ),
+            "not a lost-lock error in {order:?}: {error:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes());
+        store_a.set("next", key("$NEXT")).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writer_that_lost_its_lock_keeps_the_new_bytes() {
+        for order in [ResumeOrder::AfterBRelease, ResumeOrder::BeforeBRelease] {
+            std::thread::scope(|scope| takeover(order, scope));
+        }
     }
 
     #[test]
