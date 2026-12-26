@@ -116,6 +116,46 @@ uncompressed JSON bytes, grammar map and current provider effort. The token
 claim selects the account for routing only. Preparation performs no login,
 network request or credential write.
 
+## Deferred responses
+
+At pi 1.10.0, only faux supports deferred responses. Set
+`SimpleStreamOptions::deferred` to `DeferredRequest::Enabled(true)` or
+`DeferredRequest::Options` with an optional window of `15m`, `1h` or `24h`.
+Keep the `DeferredHandle` from the submission terminal.
+
+Use `Models::stream_deferred` to resume the response as an `AssistantStream`,
+`Models::fetch_deferred` to await its terminal message, or
+`Models::cancel_deferred` to cancel it. `stream_deferred` looks up the supplied
+`Model`'s provider before returning. The stream keeps that provider or the
+lookup error even if the registry changes immediately. Fetch and cancel
+select the provider when their futures are first polled. A handle does
+not pin a provider across calls.
+
+Each operation checks support before resolving current authentication. The
+same provider resolves credentials and receives the effective model, headers,
+identity, environment, signal and response hook. Fetch errors arrive in the
+stream or final message. Cancellation returns a typed error. The optional
+`DeferredFetchOptions::wait` is in milliseconds. Zero or omitted means one
+status check. Models never polls automatically.
+
+Providers and chat APIs implement the optional methods and enable each
+independently with `supports_fetch_deferred` and `supports_cancel_deferred`.
+Both default to false. Forward `stream::StreamTimingChain` unchanged through
+delegates and add a nested layer when creating a response stream.
+
+Faux keeps handles in memory for the provider's lifetime. Empty or reused
+IDs fail submission and leave existing handles intact. After any scripted
+pending fetches, the first resolving fetch starts one factory with the
+submission context, model and payload and provider event hooks. The signal,
+response hook and deferred request belong to submission alone.
+
+Dropping a fetch leaves resolution running. All fetches share the result,
+including a factory error or an interruption if the task panics or shuts
+down. The first observed terminal fixes the duration even when absent.
+Cancellation discards pending inputs and makes subsequent fetches return
+the cancelled error, including after completion. Already resolving fetches
+can finish. Every cancellation is recorded and invokes its response hook.
+
 ## Prompt cache warming policy
 
 With `runtime` enabled, `cache_warming` ports pi's cache-refresh policy:

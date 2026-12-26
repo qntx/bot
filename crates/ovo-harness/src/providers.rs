@@ -559,6 +559,34 @@ impl Provider for AuthComposedProvider {
     ) -> ovo_ai::stream::AssistantStream {
         self.base.stream_simple(model, context, options)
     }
+
+    fn supports_fetch_deferred(&self) -> bool {
+        self.base.supports_fetch_deferred()
+    }
+
+    fn supports_cancel_deferred(&self) -> bool {
+        self.base.supports_cancel_deferred()
+    }
+
+    fn fetch_deferred(
+        &self,
+        model: &ovo_ai::types::model::Model,
+        handle: &ovo_ai::types::deferred::DeferredHandle,
+        options: ovo_ai::options::DeferredFetchOptions,
+        timing: ovo_ai::stream::StreamTimingChain,
+    ) -> Option<ovo_ai::stream::AssistantStream> {
+        self.base.fetch_deferred(model, handle, options, timing)
+    }
+
+    fn cancel_deferred(
+        &self,
+        model: &ovo_ai::types::model::Model,
+        handle: &ovo_ai::types::deferred::DeferredHandle,
+        options: ovo_ai::options::DeferredCancelOptions,
+    ) -> Option<ovo_ai::provider::BoxFuture<'static, Result<(), ovo_ai::models_error::ModelsError>>>
+    {
+        self.base.cancel_deferred(model, handle, options)
+    }
 }
 
 struct ComposedCatalog {
@@ -760,13 +788,22 @@ impl Provider for ModelsConfigProvider {
         self.base.stream_simple(model, context, options)
     }
 
+    fn supports_fetch_deferred(&self) -> bool {
+        self.base.supports_fetch_deferred()
+    }
+
+    fn supports_cancel_deferred(&self) -> bool {
+        self.base.supports_cancel_deferred()
+    }
+
     fn fetch_deferred(
         &self,
         model: &ovo_ai::types::model::Model,
         handle: &ovo_ai::types::deferred::DeferredHandle,
         options: ovo_ai::options::DeferredFetchOptions,
+        timing: ovo_ai::stream::StreamTimingChain,
     ) -> Option<ovo_ai::stream::AssistantStream> {
-        self.base.fetch_deferred(model, handle, options)
+        self.base.fetch_deferred(model, handle, options, timing)
     }
 
     fn cancel_deferred(
