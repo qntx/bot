@@ -100,17 +100,22 @@ ignored. Redirects are refused.
 
 Smithy standard retries apply before streaming, with three total attempts
 by default or `AWS_MAX_ATTEMPTS`. Delays honor `retry-after` in seconds or
-as an HTTP date and `x-amz-retry-after` in milliseconds. Signed requests use
-the server date to correct clock skew within a call. Each HTTP result awaits
+as an HTTP date and `x-amz-retry-after` in milliseconds. When a GMT date
+and a delay share one header, the trailing seconds take precedence. For
+clock correction, signed requests prefer a valid ISO `ServerTime` over
+the response date and ignore cached responses. Each HTTP result awaits
 the response hook. A connection reset before headers has no response hook.
-A strict-tool limit `ValidationException` can trigger one rebuild and payload
+Retries reuse the signed command’s payload before any strict fallback.
+Only a final strict-limit `ValidationException` can trigger one rebuild and payload
 hook rerun, recorded as `bedrock_strict_tools_fallback`. Required tools stay
 strict. Bedrock and Anthropic remember the last 10,000 distinct rejected
 sessions in insertion order for the lifetime of their shared `HttpClient`.
 Calls without a session remember nothing. Started streams are never replayed.
 Errors and diagnostics redact signing, bearer and gateway credentials.
 Response hooks receive raw headers, which the metadata debug format omits.
-Over-limit HTTP error bodies are withheld to avoid exposing credential fragments.
+The shared HTTP client withholds incomplete and oversized error bodies to
+protect credential fragments. A body read failure preserves the HTTP status
+and any rejected retry delay. Cancellation still aborts the call.
 
 The adapter decodes AWS EventStream frames incrementally with checksum validation
 and rejects an advertised frame over 16 MiB of payload plus 128 KiB of headers

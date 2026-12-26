@@ -6,6 +6,14 @@ import { createServer } from "node:http";
 
 import type { Model } from "@earendil-works/pi-ai";
 
+import streams from "../../vectors/ai/bedrock-stream.json" with { type: "json" };
+
+const success = streams.cases.find((c) => c.name === "simple");
+if (!success) {
+  throw new Error("Missing Bedrock success frames");
+}
+const frames = Buffer.concat(success.chunks.map((chunk) => Buffer.from(chunk, "base64")));
+
 for (const name of Object.keys(process.env)) {
   if (name.startsWith("AWS_") || name.toLowerCase().includes("proxy")) {
     Reflect.deleteProperty(process.env, name);
@@ -26,6 +34,9 @@ type Scenario = {
   amzRetryAfter?: string;
   reset?: boolean;
   skewSeconds?: number;
+  serverTimeSeconds?: number;
+  cached?: boolean;
+  strict?: boolean;
 };
 const scenarios: Scenario[] = [
   { status: 429, code: "Unknown" },
@@ -43,6 +54,12 @@ const scenarios: Scenario[] = [
   { status: 403, code: "AccessDeniedException", reset: true },
   { status: 403, code: "AccessDeniedException", skewSeconds: 600 },
   { status: 403, code: "AccessDeniedException", skewSeconds: -600 },
+  { status: 502, code: "Unknown", retryAfter: "Tue, 14 Nov 2023 22:13:20 GMT, 0.75" },
+  { status: 502, code: "Unknown", retryAfter: "Tue, 14 Nov 2023 22:13:21 GMT" },
+  { status: 403, code: "InvalidSignatureException", serverTimeSeconds: 600 },
+  { status: 403, code: "InvalidSignatureException", serverTimeSeconds: 600, cached: true },
+  { status: 400, code: "ValidationException", strict: true, skewSeconds: 600 },
+  { status: 400, code: "ValidationException", strict: true, skewSeconds: 0 },
 ];
 
 async function replay(test: Scenario) {
@@ -56,8 +73,21 @@ async function replay(test: Scenario) {
     signingOffset?: number;
   }> = [];
   const marker = randomUUID();
+  let hooks = 0;
+  const bodies: string[] = [];
   const server = createServer((request, response) => {
-    request.resume();
+    if (test.strict === true) {
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      request.on("end", () => {
+        bodies.push(body);
+      });
+    } else {
+      request.resume();
+    }
     const auth = request.headers.authorization ?? "";
     const signedAt = String(request.headers["x-amz-date"]).replace(
       /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/,
@@ -65,7 +95,7 @@ async function replay(test: Scenario) {
     );
     requests.push({
       path: request.url ?? "",
-      ...(test.skewSeconds === undefined
+      ...(test.skewSeconds === undefined && test.serverTimeSeconds === undefined
         ? {}
         : { signingOffset: (Date.parse(signedAt) - Date.now()) / 1000 }),
       signed:
@@ -77,14 +107,33 @@ async function replay(test: Scenario) {
       request.socket.destroy();
       return;
     }
-    response.writeHead(test.status, {
+    if (test.serverTimeSeconds !== undefined && requests.length > 1) {
+      response.writeHead(200, {
+        "content-type": "application/vnd.amazon.eventstream",
+        date: new Date(Date.now()).toUTCString(),
+      });
+      response.end(frames);
+      return;
+    }
+    const denied = test.strict === true && requests.length > 1;
+    response.writeHead(denied ? 403 : test.status, {
       ...(test.amzRetryAfter === undefined ? {} : { "x-amz-retry-after": test.amzRetryAfter }),
-      ...(test.skewSeconds !== undefined && requests.length > 1 ? { age: "0" } : {}),
+      ...(test.cached === true || (test.skewSeconds !== undefined && requests.length > 1)
+        ? { age: "0" }
+        : {}),
       date: new Date(Date.now() + (test.skewSeconds ?? 0) * 1000).toUTCString(),
       "content-type": "application/json",
       ...(test.retryAfter === undefined ? {} : { "retry-after": test.retryAfter }),
     });
-    response.end(JSON.stringify({ __type: test.code, message: "probe" }));
+    response.end(
+      JSON.stringify({
+        __type: denied ? "AccessDeniedException" : test.code,
+        message: test.strict === true && !denied ? "Too many strict tools (21)" : "probe",
+        ...(test.serverTimeSeconds === undefined
+          ? {}
+          : { ServerTime: new Date(Date.now() + test.serverTimeSeconds * 1000).toISOString() }),
+      }),
+    );
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -100,6 +149,7 @@ async function replay(test: Scenario) {
     baseUrl: `http://127.0.0.1:${address.port}/private`,
     input: ["text"],
     reasoning: true,
+    compat: { supportsStrictMode: true },
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 200000,
     maxTokens: 64000,
@@ -113,7 +163,13 @@ async function replay(test: Scenario) {
   globalThis.setTimeout = new Proxy(timer, {
     apply(target, receiver, args: unknown[]): unknown {
       const [, ms] = args;
-      if (requests.length > delays.length && typeof ms === "number" && ms > 0 && ms <= 25000) {
+      if (
+        hooks === 1 &&
+        requests.length > delays.length &&
+        typeof ms === "number" &&
+        ms > 0 &&
+        ms <= 25000
+      ) {
         delays.push(ms);
         args[1] = 0;
       }
@@ -121,31 +177,76 @@ async function replay(test: Scenario) {
     },
   });
   try {
-    const result = await stream(
-      model,
-      normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 0 }] }),
-      {
-        signal: AbortSignal.timeout(10000),
-        env: {
-          AWS_BEDROCK_FORCE_HTTP1: "1",
-          AWS_REGION: "us-west-2",
-          AWS_ACCESS_KEY_ID: randomUUID(),
-          AWS_SECRET_ACCESS_KEY: randomUUID(),
-          AWS_SESSION_TOKEN: marker,
+    const call = async () =>
+      stream(
+        model,
+        normalizeContext({
+          messages: [{ role: "user", content: "hi", timestamp: 0 }],
+          ...(test.strict === true
+            ? {
+                tools: [
+                  {
+                    name: "read",
+                    description: "read tool",
+                    parameters: {
+                      type: "object",
+                      properties: { path: { type: "string" } },
+                      required: ["path"],
+                    },
+                    constrainedSampling: { type: "json_schema", strict: "prefer" },
+                  },
+                ],
+              }
+            : {}),
+        }),
+        {
+          signal: AbortSignal.timeout(10000),
+          sessionId: marker,
+          onPayload() {
+            hooks += 1;
+          },
+          env: {
+            AWS_BEDROCK_FORCE_HTTP1: "1",
+            AWS_REGION: "us-west-2",
+            AWS_ACCESS_KEY_ID: randomUUID(),
+            AWS_SECRET_ACCESS_KEY: randomUUID(),
+            AWS_SESSION_TOKEN: marker,
+          },
+          headers: {
+            "x-probe": "present",
+            Authorization: "ignored",
+            "X-Amz-Date": "ignored",
+            Host: "ignored",
+          },
+          onResponse({ status }) {
+            responses.push(status);
+          },
         },
-        headers: {
-          "x-probe": "present",
-          Authorization: "ignored",
-          "X-Amz-Date": "ignored",
-          Host: "ignored",
-        },
-        onResponse({ status }) {
-          responses.push(status);
-        },
-      },
-    ).result();
+      ).result();
+    const result = await call();
+    if (test.strict === true) {
+      const firstHooks = hooks;
+      const firstRequests = [...requests];
+      const firstResponses = [...responses];
+      await call();
+      if (bodies.length !== 3) {
+        throw new Error("Expected two attempts and a follow-up");
+      }
+      return {
+        ...test,
+        requests: firstRequests,
+        responses: firstResponses,
+        delays,
+        hooks: firstHooks,
+        strictBodies: bodies.map((body) => body.includes('"strict":true')),
+        identical: bodies[0] === bodies[1],
+        fallbacks:
+          result.diagnostics?.filter((d) => d.type === "bedrock_strict_tools_fallback").length ?? 0,
+      };
+    }
     if (
-      result.stopReason !== "error" ||
+      result.stopReason !==
+        (test.serverTimeSeconds !== undefined && test.cached !== true ? "stop" : "error") ||
       requests.length === 0 ||
       delays.length !== requests.length - 1
     ) {

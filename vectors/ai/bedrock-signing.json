@@ -419,6 +419,193 @@
       "delays": [
         50
       ]
+    },
+    {
+      "status": 502,
+      "code": "Unknown",
+      "retryAfter": "Tue, 14 Nov 2023 22:13:20 GMT, 0.75",
+      "requests": [
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        }
+      ],
+      "responses": [
+        502,
+        502,
+        502
+      ],
+      "delays": [
+        750,
+        750
+      ]
+    },
+    {
+      "status": 502,
+      "code": "Unknown",
+      "retryAfter": "Tue, 14 Nov 2023 22:13:21 GMT",
+      "requests": [
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        }
+      ],
+      "responses": [
+        502,
+        502,
+        502
+      ],
+      "delays": [
+        1000,
+        1000
+      ]
+    },
+    {
+      "status": 403,
+      "code": "InvalidSignatureException",
+      "serverTimeSeconds": 600,
+      "requests": [
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signingOffset": 0,
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signingOffset": 600,
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        }
+      ],
+      "responses": [
+        403,
+        200
+      ],
+      "delays": [
+        50
+      ]
+    },
+    {
+      "status": 403,
+      "code": "InvalidSignatureException",
+      "serverTimeSeconds": 600,
+      "cached": true,
+      "requests": [
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signingOffset": 0,
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        }
+      ],
+      "responses": [
+        403
+      ],
+      "delays": []
+    },
+    {
+      "status": 400,
+      "code": "ValidationException",
+      "strict": true,
+      "skewSeconds": 600,
+      "requests": [
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signingOffset": 0,
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signingOffset": 600,
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        }
+      ],
+      "responses": [
+        400,
+        403
+      ],
+      "delays": [
+        50
+      ],
+      "hooks": 1,
+      "strictBodies": [
+        true,
+        true,
+        true
+      ],
+      "identical": true,
+      "fallbacks": 0
+    },
+    {
+      "status": 400,
+      "code": "ValidationException",
+      "strict": true,
+      "skewSeconds": 0,
+      "requests": [
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signingOffset": 0,
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        },
+        {
+          "path": "/private/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "signingOffset": 0,
+          "signed": true,
+          "temporary": true,
+          "custom": true
+        }
+      ],
+      "responses": [
+        400,
+        403
+      ],
+      "delays": [],
+      "hooks": 2,
+      "strictBodies": [
+        true,
+        false,
+        false
+      ],
+      "identical": false,
+      "fallbacks": 1
     }
   ]
 }

@@ -1,6 +1,7 @@
 //! Authenticated transport, AWS `EventStream` decoding and the Bedrock stream fold.
 
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -439,78 +440,102 @@ impl Dispatch<'_> {
                 ),
             )
             .await?;
-            let mut response = match sent {
-                Ok(response) => response,
+            let decision = match sent {
                 Err(error) => {
                     let retry = transient_transport(&error).then_some(Retry::Transient);
-                    self.backoff(attempt, retry, None, transport_exit(error, &self.secrets))
-                        .await?;
-                    attempt += 1;
-                    continue;
+                    let delay = self
+                        .retry_delay(attempt, retry, None)
+                        .ok_or_else(|| transport_exit(error, &self.secrets))?;
+                    ControlFlow::Continue(delay)
+                }
+                Ok(response) => {
+                    self.handle_response(
+                        response,
+                        sent_at,
+                        attempt,
+                        payload.has_preferred_strict_tools,
+                    )
+                    .await?
                 }
             };
-            wait(
-                self.signal,
-                notify_response(self.base, &response, self.model),
-            )
-            .await?;
-            if response.status().is_success() {
-                return Ok(Submission::Streaming(response));
+            match decision {
+                ControlFlow::Break(submission) => return Ok(submission),
+                ControlFlow::Continue(delay) => {
+                    wait(self.signal, tokio::time::sleep(delay)).await?;
+                }
             }
-            let (error_body, truncated) = read_error_body(&mut response, self.signal)
-                .await
-                .map_err(|e| transport_exit(e, &self.secrets))?;
-            let status = response.status().as_u16();
-            let error = ServiceError::parse(&response, &error_body);
-            let corrected = matches!(self.auth, Auth::SigV4(_))
-                && update_clock(
-                    &mut self.clock_offset_ms,
-                    response.headers(),
-                    sent_at,
-                    SystemTime::now(),
-                );
-            if payload.has_preferred_strict_tools
-                && error.code.as_deref() == Some("ValidationException")
-                && is_strict_tool_limit_error_message(&error.core)
-            {
-                return Ok(Submission::StrictLimit(redact_request_text(
-                    &error.core,
-                    &self.secrets,
-                )));
-            }
-            let retry = Retry::classify(status, error.code.as_deref(), &error.core, corrected);
-            let hint = retry_after(response.headers());
-            let failure = error.render(
-                status,
-                request_id(&response).as_deref(),
-                &self.secrets,
-                truncated,
-            );
-            self.backoff(attempt, retry, hint, failure.into()).await?;
             attempt += 1;
         }
     }
 
-    async fn backoff(
+    async fn handle_response(
+        &mut self,
+        mut response: reqwest::Response,
+        sent_at: SystemTime,
+        attempt: u32,
+        preferred_strict: bool,
+    ) -> Result<ControlFlow<Submission, Duration>, Exit> {
+        wait(
+            self.signal,
+            notify_response(self.base, &response, self.model),
+        )
+        .await?;
+        if response.status().is_success() {
+            return Ok(ControlFlow::Break(Submission::Streaming(response)));
+        }
+        let (error_body, truncated) = read_error_body(&mut response, self.signal)
+            .await
+            .map_err(|e| transport_exit(e, &self.secrets))?;
+        let status = response.status().as_u16();
+        let error = ServiceError::parse(&response, &error_body);
+        let received = SystemTime::now();
+        let corrected = matches!(self.auth, Auth::SigV4(_))
+            && update_clock(
+                &mut self.clock_offset_ms,
+                error.server_time,
+                response.headers(),
+                sent_at,
+                received,
+            );
+        let retry = Retry::classify(status, error.code.as_deref(), &error.core, corrected);
+        let hint = retry_after(response.headers(), received);
+        if let Some(delay) = self.retry_delay(attempt, retry, hint) {
+            return Ok(ControlFlow::Continue(delay));
+        }
+        if preferred_strict
+            && error.code.as_deref() == Some("ValidationException")
+            && is_strict_tool_limit_error_message(&error.core)
+        {
+            return Ok(ControlFlow::Break(Submission::StrictLimit(
+                redact_request_text(&error.core, &self.secrets),
+            )));
+        }
+        Err(error
+            .render(
+                status,
+                request_id(&response).as_deref(),
+                &self.secrets,
+                truncated,
+            )
+            .into())
+    }
+
+    fn retry_delay(
         &mut self,
         attempt: u32,
         retry: Option<Retry>,
         hint: Option<Duration>,
-        failure: Exit,
-    ) -> Result<(), Exit> {
-        let Some(retry) = retry else {
-            return Err(failure);
-        };
+    ) -> Option<Duration> {
+        let retry = retry?;
         let cost = match retry {
             Retry::Transient => 10,
             Retry::Throttle => 5,
         };
         if attempt >= self.max_attempts || self.capacity < cost {
-            return Err(failure);
+            return None;
         }
         self.capacity -= cost;
-        let delay = retry.delay(attempt, hint, crate::http::retry::jitter());
-        wait(self.signal, tokio::time::sleep(delay)).await
+        Some(retry.delay(attempt, hint, crate::http::retry::jitter()))
     }
 }
 
@@ -618,6 +643,7 @@ fn signing_time(now: SystemTime, offset: i64) -> Result<SystemTime, BedrockStrea
 
 fn update_clock(
     offset: &mut i64,
+    server_time: Option<DateTime>,
     headers: &reqwest::header::HeaderMap,
     sent_at: SystemTime,
     received: SystemTime,
@@ -629,11 +655,12 @@ fn update_clock(
     {
         return false;
     }
-    let Some(server) = headers
-        .get("date")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| DateTime::from_str(v, Format::HttpDate).ok())
-    else {
+    let Some(server) = server_time.or_else(|| {
+        headers
+            .get("date")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| DateTime::from_str(v, Format::HttpDate).ok())
+    }) else {
         return false;
     };
     let (Ok(server), Ok(now)) = (server.to_millis(), DateTime::from(received).to_millis()) else {
@@ -645,7 +672,7 @@ fn update_clock(
     changed && next.unsigned_abs() >= 240_000
 }
 
-fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+fn retry_after(headers: &reqwest::header::HeaderMap, now: SystemTime) -> Option<Duration> {
     let (name, value) = headers
         .iter()
         .find(|(k, _)| matches!(k.as_str(), "retry-after" | "x-amz-retry-after"))?;
@@ -653,14 +680,14 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     if name == "x-amz-retry-after" {
         return Duration::try_from_secs_f64(value.parse::<f64>().ok()? / 1000.0).ok();
     }
-    if let Ok(seconds) = value.parse::<f64>() {
+    let numeric = value
+        .rsplit_once(" GMT, ")
+        .map_or(value, |(_, seconds)| seconds);
+    if let Ok(seconds) = numeric.parse::<f64>() {
         return Duration::try_from_secs_f64(seconds).ok();
     }
     let date = DateTime::from_str(value, Format::HttpDate).ok()?;
-    SystemTime::try_from(date)
-        .ok()?
-        .duration_since(SystemTime::now())
-        .ok()
+    SystemTime::try_from(date).ok()?.duration_since(now).ok()
 }
 
 fn is_reserved_header(name: &str) -> bool {
@@ -2189,6 +2216,7 @@ fn stream_exception_error(
 }
 
 struct ServiceError<'a> {
+    server_time: Option<DateTime>,
     core: String,
     code: Option<String>,
     raw: Option<&'a str>,
@@ -2203,6 +2231,11 @@ impl<'a> ServiceError<'a> {
         let parsed = crate::json::from_str::<Value>(body)
             .ok()
             .and_then(|value| value.as_object().cloned());
+        let server_time = parsed
+            .as_ref()
+            .and_then(|object| object.get("ServerTime"))
+            .and_then(Value::as_str)
+            .and_then(|time| DateTime::from_str(time, Format::DateTime).ok());
         let parsed_json = parsed.is_some();
         let core = parsed.as_ref().map_or(
             "expected JSON response body\n  Deserialization error: to see the raw response, inspect the hidden field {error}.$response on this object.",
@@ -2222,6 +2255,7 @@ impl<'a> ServiceError<'a> {
             .map(|kind| sanitize_error_code(&kind))
             .or_else(|| parsed_json.then(|| "Unknown".to_owned()));
         Self {
+            server_time,
             core,
             code,
             raw: (!parsed_json).then_some(body),
@@ -2293,16 +2327,21 @@ mod tests {
                 headers.insert(name, value.parse()?);
             }
         }
-        let mut corrected = false;
-        if let Some(skew) = case.get("skewSeconds").and_then(Value::as_i64) {
-            let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-            let server = DateTime::from_secs(1_700_000_000 + skew).fmt(Format::HttpDate)?;
-            headers.insert("date", server.parse()?);
-            let mut offset = 0;
-            corrected = update_clock(&mut offset, &headers, now, now);
-            assert!(!update_clock(&mut offset, &headers, now, now));
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let skew = case.get("skewSeconds").and_then(Value::as_i64).unwrap_or(0);
+        let date = DateTime::from_secs(1_700_000_000 + skew).fmt(Format::HttpDate)?;
+        headers.insert("date", date.parse()?);
+        if case.get("cached") == Some(&Value::Bool(true)) {
+            headers.insert("age", "0".parse()?);
         }
-        let hint = retry_after(&headers);
+        let server = case
+            .get("serverTimeSeconds")
+            .and_then(Value::as_i64)
+            .map(|seconds| DateTime::from_secs(1_700_000_000 + seconds));
+        let mut offset = 0;
+        let corrected = update_clock(&mut offset, server, &headers, now, now);
+        assert!(!update_clock(&mut offset, server, &headers, now, now));
+        let hint = retry_after(&headers, now);
         let delays: Vec<u64> = serde_json::from_value(case.get("delays").ok_or("delays")?.clone())?;
         for (i, expected) in delays.into_iter().enumerate() {
             let retry = if case.get("reset") == Some(&Value::Bool(true)) {

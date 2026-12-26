@@ -1651,6 +1651,12 @@ async fn bedrock_stop_classification_uses_the_wire_reason_before_redaction() {
 async fn bedrock_strict_limit_retry() {
     use ovo_ai::api::anthropic_messages::AnthropicMessagesApi;
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+    let traces = ovo_testkit::support::vector_cases("vectors/ai/bedrock-signing.json");
+    let strict_traces: Vec<_> = traces.iter().filter(|t| t["strict"] == true).collect();
+    assert_eq!(strict_traces.len(), 2);
+    for trace in strict_traces {
+        strict_command_retry(trace).await;
+    }
     let vectors = vector("vectors/ai/bedrock-request.json");
     let mut case = vector_case(&vectors, "tools-strict-auto").clone();
     let mut required = case["context"]["tools"][0].clone();
@@ -1971,4 +1977,122 @@ async fn bedrock_reset_before_headers() {
     assert_eq!(result.stop_reason, StopReason::Error);
     assert_eq!(count, case["requests"].as_array().map_or(0, Vec::len));
     assert_eq!(json!(*lock(&statuses)), case["responses"]);
+}
+
+async fn strict_command_retry(trace: &Value) {
+    use aws_smithy_types::date_time::{DateTime, Format};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let vectors = vector("vectors/ai/bedrock-request.json");
+    let case = vector_case(&vectors, "tools-strict-auto");
+    let server = MockServer::start().await;
+    let before = DateTime::from(std::time::SystemTime::now()).secs();
+    let date = DateTime::from_secs(
+        before
+            + trace["skewSeconds"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("skew")),
+    )
+    .fmt(Format::HttpDate)
+    .unwrap_or_else(|e| panic!("date: {e}"));
+    Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .insert_header("date", date.as_str())
+                .set_body_json(
+                    json!({"__type":"ValidationException","message":"Too many strict tools (21)"}),
+                ),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .insert_header("age", "0")
+                .insert_header("date", date.as_str())
+                .set_body_json(json!({"__type":"AccessDeniedException","message":"probe"})),
+        )
+        .mount(&server)
+        .await;
+    let model = test_model(case, server.uri());
+    let api = BedrockConverseStreamApi::new(
+        Arc::new(HttpClient::default()),
+        Arc::new(map_env(&[("AWS_BEDROCK_SKIP_AUTH", "1")])),
+    );
+    let mut options = transport_options(None, None);
+    options.session_id = Some("shared".into());
+    let hooks = Arc::new(Mutex::new(0));
+    let hook_count = Arc::clone(&hooks);
+    options.on_payload = Some(Arc::new(move |_, _| {
+        *lock(&hook_count) += 1;
+        Box::pin(async { None })
+    }));
+    let responses = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&responses);
+    options.on_response = Some(Arc::new(move |meta, _| {
+        lock(&observed).push(meta.status);
+        Box::pin(async {})
+    }));
+    let result = api
+        .stream(&model, test_transcript(case), options.clone())
+        .result()
+        .await;
+    assert_eq!(
+        result.stop_reason,
+        StopReason::Error,
+        "expected terminal denial"
+    );
+    let first_hooks = *lock(&hooks);
+    let first_responses = lock(&responses).clone();
+    let diagnostics = result.diagnostics.iter().flatten();
+    assert!(
+        diagnostics.clone().any(|d| {
+            d.details
+                .as_ref()
+                .is_some_and(|details| details.get("status") == Some(&json!(403)))
+        }),
+        "expected final HTTP 403 diagnostic"
+    );
+    let fallbacks = diagnostics
+        .filter(|d| d.kind == "bedrock_strict_tools_fallback")
+        .count();
+    api.stream(&model, test_transcript(case), options)
+        .result()
+        .await;
+    let requests = server
+        .received_requests()
+        .await
+        .unwrap_or_else(|| panic!("capture"));
+    let strict: Vec<_> = requests
+        .iter()
+        .map(|r| {
+            let body: Value =
+                serde_json::from_slice(&r.body).unwrap_or_else(|e| panic!("body: {e}"));
+            body["toolConfig"]["tools"][0]["toolSpec"]["strict"] == true
+        })
+        .collect();
+    assert_eq!(
+        json!(strict),
+        trace["strictBodies"],
+        "strict tools across attempts and next call"
+    );
+    assert_eq!(
+        json!(requests[0].body == requests[1].body),
+        trace["identical"],
+        "command body reuse"
+    );
+    assert_eq!(
+        json!(first_responses),
+        trace["responses"],
+        "response callback order"
+    );
+    assert_eq!(json!(first_hooks), trace["hooks"], "payload hooks");
+    assert_eq!(json!(fallbacks), trace["fallbacks"], "fallback diagnostics");
+    for (i, req) in requests.iter().take(2).enumerate() {
+        let offset = trace["requests"][i]["signingOffset"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("offset"));
+        super::bedrock_signing::assert_offset(req, before, offset)
+            .unwrap_or_else(|e| panic!("date: {e}"));
+    }
 }

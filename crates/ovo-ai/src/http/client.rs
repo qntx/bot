@@ -708,10 +708,12 @@ async fn finish_error(
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let (mut body, truncated) = read_error_body(&mut response, token).await?;
-    if truncated {
-        body = format!("response body exceeded {MAX_ERROR_BODY_BYTES} bytes");
-    }
+    let body = match read_error_body(&mut response, token).await {
+        Ok((body, false)) => body,
+        Ok((_, true)) => format!("response body exceeded {MAX_ERROR_BODY_BYTES} bytes"),
+        Err(SendError::Request(_)) => String::from("could not read response body"),
+        Err(error) => return Err(error),
+    };
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));
     Ok(HttpError {

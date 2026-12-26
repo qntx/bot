@@ -57,36 +57,13 @@ async fn bedrock_signed_request() -> Result<(), Box<dyn std::error::Error>> {
         .into_iter()
         .enumerate()
     {
-        if case["reset"] == true {
+        if case["reset"] == true || case["strict"] == true {
             continue;
         }
         let server = MockServer::start().await;
         let (mut model, context) = model_and_context(format!("{}/private/", server.uri()));
-        let status: u16 = serde_json::from_value(case["status"].clone())?;
-        let mut response = ResponseTemplate::new(status)
-            .set_body_json(json!({"__type":case["code"],"message":"probe"}));
-        if let Some(hint) = case["retryAfter"].as_str() {
-            response = response.insert_header("retry-after", hint);
-        }
-        if let Some(hint) = case["amzRetryAfter"].as_str() {
-            response = response.insert_header("x-amz-retry-after", hint);
-        }
         let before = aws_smithy_types::DateTime::from(std::time::SystemTime::now()).secs();
-        if let Some(seconds) = case["skewSeconds"].as_i64() {
-            let date = aws_smithy_types::DateTime::from_secs(before + seconds)
-                .fmt(aws_smithy_types::date_time::Format::HttpDate)?;
-            response = response.insert_header("date", date.as_str());
-            Mock::given(method("POST"))
-                .respond_with(response.clone())
-                .up_to_n_times(1)
-                .mount(&server)
-                .await;
-            response = response.insert_header("age", "0");
-        }
-        Mock::given(method("POST"))
-            .respond_with(response)
-            .mount(&server)
-            .await;
+        mock_attempts(&server, &case, before).await?;
         let token = format!("session-{index}");
         let api = signed_api(&format!("access-{index}"), &format!("secret-{index}"));
         let mut options = BedrockOptions::default();
@@ -123,13 +100,20 @@ async fn bedrock_signed_request() -> Result<(), Box<dyn std::error::Error>> {
             .stream_with(&model, normalize_context(&context), options)
             .result()
             .await;
-        assert_eq!(result.stop_reason, StopReason::Error);
         let requests = server
             .received_requests()
             .await
             .ok_or("no request capture")?;
         let expected = case["requests"].as_array().ok_or("requests")?;
         assert_eq!(requests.len(), expected.len(), "case {index}");
+        assert_eq!(
+            result.stop_reason,
+            if case["responses"].as_array().and_then(|a| a.last()) == Some(&json!(200)) {
+                StopReason::Stop
+            } else {
+                StopReason::Error
+            }
+        );
         assert_eq!(
             json!(*responses.lock().unwrap_or_else(PoisonError::into_inner)),
             case["responses"]
@@ -152,18 +136,7 @@ async fn bedrock_signed_request() -> Result<(), Box<dyn std::error::Error>> {
                 "custom":header(request,"x-probe")=="present" && auth.contains("x-probe")
             });
             if let Some(offset) = trace["signingOffset"].as_i64() {
-                use aws_smithy_types::date_time::{DateTime, Format};
-                let after = DateTime::from(std::time::SystemTime::now()).secs();
-                let compact = |secs| {
-                    DateTime::from_secs(secs)
-                        .fmt(Format::DateTime)
-                        .map(|s| s.replace(['-', ':'], ""))
-                };
-                let signed = header(request, "x-amz-date");
-                assert!(
-                    (compact(before + offset)?..=compact(after + offset)?)
-                        .contains(&signed.to_owned())
-                );
+                assert_offset(request, before, offset)?;
                 actual["signingOffset"] = json!(offset);
             }
             assert_eq!(actual, *trace);
@@ -454,5 +427,93 @@ async fn bedrock_rejects_partial_credential_at_error_body_cap()
             .as_deref()
             .is_some_and(|e| e.contains("exceeded"))
     );
+    Ok(())
+}
+
+async fn mock_attempts(
+    server: &MockServer,
+    case: &Value,
+    before: i64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use aws_smithy_types::date_time::{DateTime, Format};
+    let status: u16 = serde_json::from_value(case["status"].clone())?;
+    let mut error = json!({"__type":case["code"],"message":"probe"});
+    if let Some(seconds) = case["serverTimeSeconds"].as_i64() {
+        error["ServerTime"] = json!(DateTime::from_secs(before + seconds).fmt(Format::DateTime)?);
+    }
+    let mut response = ResponseTemplate::new(status).set_body_json(error);
+    if let Some(hint) = case["retryAfter"].as_str() {
+        response = response.insert_header("retry-after", hint);
+    }
+    if let Some(hint) = case["amzRetryAfter"].as_str() {
+        response = response.insert_header("x-amz-retry-after", hint);
+    }
+
+    if case["serverTimeSeconds"].is_number() {
+        response = response.insert_header(
+            "date",
+            DateTime::from_secs(before).fmt(Format::HttpDate)?.as_str(),
+        );
+        if case["cached"] == true {
+            response = response.insert_header("age", "0");
+        }
+        Mock::given(method("POST"))
+            .respond_with(response)
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
+        let vectors = vector("vectors/ai/bedrock-stream.json");
+        let simple = vectors["cases"]
+            .as_array()
+            .ok_or("cases")?
+            .iter()
+            .find(|c| c["name"] == "simple")
+            .ok_or("simple")?;
+        let mut frames = Vec::new();
+        for chunk in simple["chunks"].as_array().ok_or("chunks")? {
+            use base64::Engine as _;
+            frames.extend(
+                base64::engine::general_purpose::STANDARD.decode(chunk.as_str().ok_or("chunk")?)?,
+            );
+        }
+        response = ResponseTemplate::new(200)
+            .set_body_bytes(frames)
+            .insert_header("content-type", "application/vnd.amazon.eventstream");
+    } else if let Some(seconds) = case["skewSeconds"].as_i64() {
+        let date = DateTime::from_secs(before + seconds).fmt(Format::HttpDate)?;
+        response = response.insert_header("date", date.as_str());
+        Mock::given(method("POST"))
+            .respond_with(response.clone())
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
+        response = response.insert_header("age", "0");
+    }
+    Mock::given(method("POST"))
+        .respond_with(response)
+        .mount(server)
+        .await;
+
+    Ok(())
+}
+
+pub(super) fn assert_offset(
+    request: &Request,
+    before: i64,
+    offset: i64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use aws_smithy_types::date_time::{DateTime, Format};
+    let after = DateTime::from(std::time::SystemTime::now()).secs();
+    let compact = |secs| {
+        DateTime::from_secs(secs)
+            .fmt(Format::DateTime)
+            .map(|s| s.replace(['-', ':'], ""))
+    };
+    let signed = header(request, "x-amz-date");
+    assert!(
+        (compact(before + offset)?..=compact(after + offset)?).contains(&signed.to_owned()),
+        "unexpected signing time for {offset}s offset"
+    );
+
     Ok(())
 }
