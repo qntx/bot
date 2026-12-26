@@ -1091,6 +1091,14 @@ fn malformed_fields() -> Vec<(&'static str, Vec<u8>, &'static str)> {
             "metrics",
         ),
         (
+            "tagged-invalid-metrics",
+            event_frame(
+                "metadata",
+                r#"{"__type":"Metadata","metrics":{"__type":"Metrics","latencyMs":"42"}}"#,
+            ),
+            "metrics",
+        ),
+        (
             "input-assessment-list",
             event_frame(
                 "metadata",

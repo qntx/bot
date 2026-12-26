@@ -466,29 +466,71 @@ enum FrameItem {
     Skip,
 }
 
+// Smithy keeps unclaimed fields only on the structure that carries a string tag.
+// Serde flatten and the manual decoders both supply only the remaining fields.
+#[derive(Serialize, Deserialize)]
+#[serde(from = "Map<String, Value>")]
+struct TaggedFields(Option<Box<Map<String, Value>>>);
+
+impl From<Map<String, Value>> for TaggedFields {
+    fn from(fields: Map<String, Value>) -> Self {
+        Self(
+            fields
+                .get("__type")
+                .is_some_and(Value::is_string)
+                .then(|| Box::new(fields)),
+        )
+    }
+}
+
+macro_rules! wire_struct {
+    ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {
+        #[derive(Serialize, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct $name {
+            $(
+                #[serde(skip_serializing_if = "Option::is_none")]
+                $field: Option<$ty>,
+            )*
+            #[serde(flatten)]
+            extra: TaggedFields,
+        }
+    };
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum BedrockEvent {
     MessageStart {
         role: String,
+        #[serde(flatten)]
+        extra: TaggedFields,
     },
     ContentBlockStart {
         #[serde(skip_serializing_if = "Option::is_none")]
         start: Option<WireUnion<WireStart>>,
         content_block_index: usize,
+        #[serde(flatten)]
+        extra: TaggedFields,
     },
     ContentBlockDelta {
         #[serde(skip_serializing_if = "Option::is_none")]
         delta: Option<WireUnion<WireDelta>>,
         content_block_index: usize,
+        #[serde(flatten)]
+        extra: TaggedFields,
     },
     ContentBlockStop {
         content_block_index: usize,
+        #[serde(flatten)]
+        extra: TaggedFields,
     },
     MessageStop {
         stop_reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         additional_model_response_fields: Option<Value>,
+        #[serde(flatten)]
+        extra: TaggedFields,
     },
     Metadata {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -501,6 +543,8 @@ enum BedrockEvent {
         performance_config: Option<PerformanceConfig>,
         #[serde(skip_serializing_if = "Option::is_none")]
         service_tier: Option<ServiceTier>,
+        #[serde(flatten)]
+        extra: TaggedFields,
     },
 }
 
@@ -521,6 +565,8 @@ enum WireStart {
     Image {
         #[serde(skip_serializing_if = "Option::is_none")]
         format: Option<String>,
+        #[serde(flatten)]
+        extra: TaggedFields,
     },
     ToolResult(ToolResultStart),
 }
@@ -534,6 +580,8 @@ struct WireToolUseStart {
     name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     r#type: Option<String>,
+    #[serde(flatten)]
+    extra: TaggedFields,
 }
 
 #[derive(Serialize)]
@@ -543,6 +591,8 @@ enum WireDelta {
     ToolUse {
         #[serde(skip_serializing_if = "Option::is_none")]
         input: Option<String>,
+        #[serde(flatten)]
+        extra: TaggedFields,
     },
     ReasoningContent(WireUnion<Reasoning>),
     Citation(Citation),
@@ -551,20 +601,17 @@ enum WireDelta {
         source: Option<WireUnion<ImageSource>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<ImageError>,
+        #[serde(flatten)]
+        extra: TaggedFields,
     },
     ToolResult(Vec<WireUnion<ToolResultDelta>>),
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ToolResultStart {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tool_use_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    r#type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<String>,
-}
+wire_struct!(ToolResultStart {
+    tool_use_id: String,
+    r#type: String,
+    status: String,
+});
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -580,70 +627,28 @@ enum ImageSource {
     S3Location(S3Location),
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct S3Location {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    uri: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bucket_owner: Option<String>,
-}
+wire_struct!(S3Location {
+    uri: String,
+    bucket_owner: String,
+});
 
-#[derive(Serialize, Deserialize)]
-struct ImageError {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
-}
+wire_struct!(ImageError { message: String });
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StreamTrace {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    guardrail: Option<GuardrailTrace>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    prompt_router: Option<PromptRouterTrace>,
-}
+wire_struct!(StreamTrace {
+    guardrail: GuardrailTrace,
+    prompt_router: PromptRouterTrace,
+});
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GuardrailTrace {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    model_output: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input_assessment: Option<BTreeMap<String, GuardrailAssessment>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output_assessments: Option<BTreeMap<String, Vec<GuardrailAssessment>>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    action_reason: Option<String>,
-}
+wire_struct!(GuardrailTrace {
+    model_output: Vec<String>,
+    input_assessment: BTreeMap<String, GuardrailAssessment>,
+    output_assessments: BTreeMap<String, Vec<GuardrailAssessment>>,
+    action_reason: String,
+});
 
-// Smithy structures omit absent members and discard fields outside the model.
-macro_rules! guardrail_struct {
-    ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {
-        #[derive(Serialize, Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct $name {
-            $(
-                #[serde(skip_serializing_if = "Option::is_none")]
-                $field: Option<$ty>,
-            )*
-        }
-    };
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GuardrailAssessment {
-    // Flattening the policy fields also requires a map, never a positional list.
-    #[serde(flatten)]
-    policies: GuardrailPolicies,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    invocation_metrics: Option<Box<InvocationMetrics>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    applied_guardrail_details: Option<Box<AppliedGuardrailDetails>>,
-}
-
-guardrail_struct!(GuardrailPolicies {
+wire_struct!(GuardrailAssessment {
+    invocation_metrics: Box<InvocationMetrics>,
+    applied_guardrail_details: Box<AppliedGuardrailDetails>,
     topic_policy: TopicPolicy,
     content_policy: ContentPolicy,
     word_policy: WordPolicy,
@@ -651,67 +656,67 @@ guardrail_struct!(GuardrailPolicies {
     contextual_grounding_policy: ContextualGroundingPolicy,
     automated_reasoning_policy: AutomatedReasoningPolicy,
 });
-guardrail_struct!(TopicPolicy { topics: Vec<Topic> });
-guardrail_struct!(Topic {
+wire_struct!(TopicPolicy { topics: Vec<Topic> });
+wire_struct!(Topic {
     name: String,
     r#type: String,
     action: String,
     detected: bool
 });
-guardrail_struct!(ContentPolicy { filters: Vec<ContentFilter> });
-guardrail_struct!(ContentFilter {
+wire_struct!(ContentPolicy { filters: Vec<ContentFilter> });
+wire_struct!(ContentFilter {
     r#type: String,
     confidence: String,
     action: String,
     filter_strength: String,
     detected: bool,
 });
-guardrail_struct!(WordPolicy {
+wire_struct!(WordPolicy {
     custom_words: Vec<CustomWord>,
     managed_word_lists: Vec<ManagedWord>,
 });
-guardrail_struct!(CustomWord {
+wire_struct!(CustomWord {
     r#match: String,
     action: String,
     detected: bool
 });
-guardrail_struct!(ManagedWord {
+wire_struct!(ManagedWord {
     r#match: String,
     r#type: String,
     action: String,
     detected: bool
 });
-guardrail_struct!(SensitiveInformationPolicy {
+wire_struct!(SensitiveInformationPolicy {
     pii_entities: Vec<PiiEntity>,
     regexes: Vec<RegexFilter>,
 });
-guardrail_struct!(PiiEntity {
+wire_struct!(PiiEntity {
     r#match: String,
     r#type: String,
     action: String,
     detected: bool
 });
-guardrail_struct!(RegexFilter {
+wire_struct!(RegexFilter {
     action: String,
     name: String,
     r#match: String,
     regex: String,
     detected: bool,
 });
-guardrail_struct!(ContextualGroundingPolicy { filters: Vec<GroundingFilter> });
-guardrail_struct!(GroundingFilter {
+wire_struct!(ContextualGroundingPolicy { filters: Vec<GroundingFilter> });
+wire_struct!(GroundingFilter {
     r#type: String,
     threshold: f64,
     score: f64,
     action: String,
     detected: bool,
 });
-guardrail_struct!(InvocationMetrics {
+wire_struct!(InvocationMetrics {
     guardrail_processing_latency: u64,
     usage: GuardrailUsage,
     guardrail_coverage: GuardrailCoverage,
 });
-guardrail_struct!(GuardrailUsage {
+wire_struct!(GuardrailUsage {
     topic_policy_units: u64,
     content_policy_units: u64,
     word_policy_units: u64,
@@ -722,15 +727,15 @@ guardrail_struct!(GuardrailUsage {
     automated_reasoning_policy_units: u64,
     automated_reasoning_policies: u64,
 });
-guardrail_struct!(GuardrailCoverage {
+wire_struct!(GuardrailCoverage {
     text_characters: Coverage,
     images: Coverage
 });
-guardrail_struct!(Coverage {
+wire_struct!(Coverage {
     guarded: u64,
     total: u64
 });
-guardrail_struct!(AppliedGuardrailDetails {
+wire_struct!(AppliedGuardrailDetails {
     guardrail_id: String,
     guardrail_version: String,
     guardrail_arn: String,
@@ -738,52 +743,52 @@ guardrail_struct!(AppliedGuardrailDetails {
     guardrail_ownership: String,
 });
 
-guardrail_struct!(AutomatedReasoningPolicy { findings: Vec<WireUnion<Finding>> });
-guardrail_struct!(Statement {
+wire_struct!(AutomatedReasoningPolicy { findings: Vec<WireUnion<Finding>> });
+wire_struct!(Statement {
     logic: String,
     natural_language: String
 });
-guardrail_struct!(TextReference { text: String });
-guardrail_struct!(Translation {
+wire_struct!(TextReference { text: String });
+wire_struct!(Translation {
     premises: Vec<Statement>,
     claims: Vec<Statement>,
     untranslated_premises: Vec<TextReference>,
     untranslated_claims: Vec<TextReference>,
     confidence: f64,
 });
-guardrail_struct!(Scenario { statements: Vec<Statement> });
-guardrail_struct!(Rule {
+wire_struct!(Scenario { statements: Vec<Statement> });
+wire_struct!(Rule {
     identifier: String,
     policy_version_arn: String
 });
-guardrail_struct!(LogicWarning {
+wire_struct!(LogicWarning {
     r#type: String,
     premises: Vec<Statement>,
     claims: Vec<Statement>,
 });
-guardrail_struct!(ValidFinding {
+wire_struct!(ValidFinding {
     translation: Translation,
     claims_true_scenario: Scenario,
     supporting_rules: Vec<Rule>,
     logic_warning: LogicWarning,
 });
-guardrail_struct!(Contradiction {
+wire_struct!(Contradiction {
     translation: Translation,
     contradicting_rules: Vec<Rule>,
     logic_warning: LogicWarning,
 });
-guardrail_struct!(SatisfiableFinding {
+wire_struct!(SatisfiableFinding {
     translation: Translation,
     claims_true_scenario: Scenario,
     claims_false_scenario: Scenario,
     logic_warning: LogicWarning,
 });
-guardrail_struct!(TranslationOption { translations: Vec<Translation> });
-guardrail_struct!(AmbiguousFinding {
+wire_struct!(TranslationOption { translations: Vec<Translation> });
+wire_struct!(AmbiguousFinding {
     options: Vec<TranslationOption>,
     difference_scenarios: Vec<Scenario>,
 });
-guardrail_struct!(EmptyFinding {});
+wire_struct!(EmptyFinding {});
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -799,8 +804,8 @@ enum Finding {
 
 impl<'de> Deserialize<'de> for WireUnion<Finding> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        union(&value, "finding", |key, value| {
+        let mut value = Value::deserialize(deserializer)?;
+        union(&mut value, "finding", |key, value| {
             Ok(Some(match key {
                 "valid" => Finding::Valid(field(key, value)?),
                 "invalid" => Finding::Invalid(field(key, value)?),
@@ -816,12 +821,9 @@ impl<'de> Deserialize<'de> for WireUnion<Finding> {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PromptRouterTrace {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    invoked_model_id: Option<String>,
-}
+wire_struct!(PromptRouterTrace {
+    invoked_model_id: String,
+});
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -835,24 +837,11 @@ fn serialize_blob<S: serde::Serializer>(bytes: &[u8], serializer: S) -> Result<S
     serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Metrics {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    latency_ms: Option<u64>,
-}
+wire_struct!(Metrics { latency_ms: u64 });
 
-#[derive(Serialize, Deserialize)]
-struct PerformanceConfig {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    latency: Option<String>,
-}
+wire_struct!(PerformanceConfig { latency: String });
 
-#[derive(Serialize, Deserialize)]
-struct ServiceTier {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    r#type: Option<String>,
-}
+wire_struct!(ServiceTier { r#type: String });
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -865,13 +854,11 @@ struct Citation {
     source_content: Option<Vec<CitationSource>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     location: Option<WireUnion<CitationLocation>>,
+    #[serde(flatten)]
+    extra: TaggedFields,
 }
 
-#[derive(Serialize, Deserialize)]
-struct CitationSource {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
-}
+wire_struct!(CitationSource { text: String });
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -883,35 +870,22 @@ enum CitationLocation {
     SearchResultLocation(SearchRange),
 }
 
-#[derive(Serialize, Deserialize)]
-struct WebLocation {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    domain: Option<String>,
-}
+wire_struct!(WebLocation {
+    url: String,
+    domain: String,
+});
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SearchRange {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    search_result_index: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    start: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    end: Option<u64>,
-}
+wire_struct!(SearchRange {
+    search_result_index: u64,
+    start: u64,
+    end: u64,
+});
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DocumentRange {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    document_index: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    start: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    end: Option<u64>,
-}
+wire_struct!(DocumentRange {
+    document_index: u64,
+    start: u64,
+    end: u64,
+});
 
 #[derive(Serialize)]
 struct WireUsage {
@@ -933,6 +907,8 @@ struct WireUsage {
     cache_write: Option<u64>,
     #[serde(rename = "cacheDetails", skip_serializing_if = "Option::is_none")]
     cache_details: Option<Vec<WireCacheDetail>>,
+    #[serde(flatten)]
+    extra: TaggedFields,
 }
 
 #[derive(Serialize)]
@@ -941,6 +917,8 @@ struct WireCacheDetail {
     ttl: Option<String>,
     #[serde(rename = "inputTokens", skip_serializing_if = "Option::is_none")]
     input_tokens: Option<u64>,
+    #[serde(flatten)]
+    extra: TaggedFields,
 }
 
 enum StreamException {
@@ -996,52 +974,64 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
     }
 
     let event = match kind {
-        "messageStart" => BedrockEvent::MessageStart {
-            role: required_string(&payload()?, "role", "messageStart.role")?,
-        },
+        "messageStart" => {
+            let mut object = payload()?;
+            BedrockEvent::MessageStart {
+                role: required_string(&mut object, "role", "messageStart.role")?,
+                extra: object.into(),
+            }
+        }
         "contentBlockStart" => {
-            let object = payload()?;
+            let mut object = payload()?;
             BedrockEvent::ContentBlockStart {
-                content_block_index: wire_content_index(&object)?,
+                content_block_index: wire_content_index(&mut object)?,
                 start: object
-                    .get("start")
-                    .map(|start| union(start, "start", parse_start))
+                    .swap_remove("start")
+                    .map(|mut start| union(&mut start, "start", parse_start))
                     .transpose()?,
+                extra: object.into(),
             }
         }
         "contentBlockDelta" => {
-            let object = payload()?;
+            let mut object = payload()?;
             BedrockEvent::ContentBlockDelta {
-                content_block_index: wire_content_index(&object)?,
+                content_block_index: wire_content_index(&mut object)?,
                 delta: object
-                    .get("delta")
-                    .map(|value| union(value, "delta", parse_delta))
+                    .swap_remove("delta")
+                    .map(|mut value| union(&mut value, "delta", parse_delta))
                     .transpose()?,
+                extra: object.into(),
             }
         }
-        "contentBlockStop" => BedrockEvent::ContentBlockStop {
-            content_block_index: wire_content_index(&payload()?)?,
-        },
+        "contentBlockStop" => {
+            let mut object = payload()?;
+            BedrockEvent::ContentBlockStop {
+                content_block_index: wire_content_index(&mut object)?,
+                extra: object.into(),
+            }
+        }
         "messageStop" => {
             let mut object = payload()?;
             BedrockEvent::MessageStop {
-                stop_reason: required_string(&object, "stopReason", "messageStop.stopReason")?,
+                stop_reason: required_string(&mut object, "stopReason", "messageStop.stopReason")?,
                 additional_model_response_fields: object
                     .shift_remove("additionalModelResponseFields"),
+                extra: object.into(),
             }
         }
         "metadata" => {
-            let object = payload()?;
+            let mut object = payload()?;
             BedrockEvent::Metadata {
-                usage: parse_usage(&object)?,
-                metrics: optional_field(&object, "metrics", "metadata.metrics")?,
-                trace: optional_field(&object, "trace", "metadata.trace")?,
+                usage: parse_usage(&mut object)?,
+                metrics: optional_field(&mut object, "metrics", "metadata.metrics")?,
+                trace: optional_field(&mut object, "trace", "metadata.trace")?,
                 performance_config: optional_field(
-                    &object,
+                    &mut object,
                     "performanceConfig",
                     "metadata.performanceConfig",
                 )?,
-                service_tier: optional_field(&object, "serviceTier", "metadata.serviceTier")?,
+                service_tier: optional_field(&mut object, "serviceTier", "metadata.serviceTier")?,
+                extra: object.into(),
             }
         }
         _ => return Ok(FrameItem::Skip),
@@ -1083,14 +1073,14 @@ fn field<T: serde::de::DeserializeOwned>(
 }
 
 fn union<T>(
-    input: &Value,
+    input: &mut Value,
     name: &str,
-    parse: impl Fn(&str, &Value) -> Result<Option<T>, BedrockStreamError>,
+    parse: impl Fn(&str, &mut Value) -> Result<Option<T>, BedrockStreamError>,
 ) -> Result<WireUnion<T>, BedrockStreamError> {
     let object = input
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| malformed_wire(format!("{name} is not an object")))?;
-    let members = object.iter().filter(|(key, _)| *key != "__type");
+    let members = object.iter_mut().filter(|(key, _)| *key != "__type");
     let mut known = None;
     let mut unknown = None;
     for (index, (key, value)) in members.enumerate() {
@@ -1107,30 +1097,32 @@ fn union<T>(
     }
     Ok(known.map_or_else(
         || WireUnion::Other {
-            member: unknown.map(|(key, value)| (key.clone(), value.clone())),
+            member: unknown.map(|(key, value)| (key.clone(), value.take())),
         },
         WireUnion::Known,
     ))
 }
 
-fn parse_start(key: &str, value: &Value) -> Result<Option<WireStart>, BedrockStreamError> {
+fn parse_start(key: &str, value: &mut Value) -> Result<Option<WireStart>, BedrockStreamError> {
     Ok(Some(match key {
         "toolUse" => {
             let tool = value
-                .as_object()
+                .as_object_mut()
                 .ok_or_else(|| malformed_wire("start.toolUse is not an object"))?;
             WireStart::ToolUse(WireToolUseStart {
                 tool_use_id: optional_field(tool, "toolUseId", "toolUse.toolUseId")?,
                 name: optional_field(tool, "name", "toolUse.name")?,
                 r#type: optional_field(tool, "type", "toolUse.type")?,
+                extra: std::mem::take(tool).into(),
             })
         }
         "image" => {
             let image = value
-                .as_object()
+                .as_object_mut()
                 .ok_or_else(|| malformed_wire("start.image is not an object"))?;
             WireStart::Image {
                 format: optional_field(image, "format", "image.format")?,
+                extra: std::mem::take(image).into(),
             }
         }
         "toolResult" => WireStart::ToolResult(field("start.toolResult", value)?),
@@ -1138,52 +1130,55 @@ fn parse_start(key: &str, value: &Value) -> Result<Option<WireStart>, BedrockStr
     }))
 }
 
-fn parse_delta(key: &str, value: &Value) -> Result<Option<WireDelta>, BedrockStreamError> {
+fn parse_delta(key: &str, value: &mut Value) -> Result<Option<WireDelta>, BedrockStreamError> {
     Ok(Some(match key {
         "text" => WireDelta::Text(field("delta.text", value)?),
         "toolUse" => {
             let tool = value
-                .as_object()
+                .as_object_mut()
                 .ok_or_else(|| malformed_wire("delta.toolUse is not an object"))?;
             WireDelta::ToolUse {
                 input: optional_field(tool, "input", "delta.toolUse.input")?,
+                extra: std::mem::take(tool).into(),
             }
         }
         "image" => {
             let image = value
-                .as_object()
+                .as_object_mut()
                 .ok_or_else(|| malformed_wire("delta.image is not an object"))?;
             WireDelta::Image {
                 source: image
-                    .get("source")
-                    .map(|source| union(source, "image.source", parse_image_source))
+                    .swap_remove("source")
+                    .map(|mut source| union(&mut source, "image.source", parse_image_source))
                     .transpose()?,
                 error: optional_field(image, "error", "image.error")?,
+                extra: std::mem::take(image).into(),
             }
         }
         "toolResult" => {
             let results = value
-                .as_array()
+                .as_array_mut()
                 .ok_or_else(|| malformed_wire("delta.toolResult is not an array"))?;
             WireDelta::ToolResult(
                 results
-                    .iter()
+                    .iter_mut()
                     .map(|item| union(item, "toolResult", parse_tool_result))
                     .collect::<Result<_, _>>()?,
             )
         }
         "citation" => {
             let item = value
-                .as_object()
+                .as_object_mut()
                 .ok_or_else(|| malformed_wire("delta.citation is not an object"))?;
             WireDelta::Citation(Citation {
                 title: optional_field(item, "title", "citation.title")?,
                 source: optional_field(item, "source", "citation.source")?,
                 source_content: optional_field(item, "sourceContent", "citation.sourceContent")?,
                 location: item
-                    .get("location")
-                    .map(|v| union(v, "citation.location", parse_location))
+                    .swap_remove("location")
+                    .map(|mut v| union(&mut v, "citation.location", parse_location))
                     .transpose()?,
+                extra: std::mem::take(item).into(),
             })
         }
         "reasoningContent" => WireDelta::ReasoningContent(union(value, key, parse_reasoning)?),
@@ -1193,7 +1188,7 @@ fn parse_delta(key: &str, value: &Value) -> Result<Option<WireDelta>, BedrockStr
 
 fn parse_location(
     key: &str,
-    value: &Value,
+    value: &mut Value,
 ) -> Result<Option<CitationLocation>, BedrockStreamError> {
     Ok(Some(match key {
         "web" => CitationLocation::Web(field(key, value)?),
@@ -1205,7 +1200,10 @@ fn parse_location(
     }))
 }
 
-fn parse_image_source(key: &str, value: &Value) -> Result<Option<ImageSource>, BedrockStreamError> {
+fn parse_image_source(
+    key: &str,
+    value: &mut Value,
+) -> Result<Option<ImageSource>, BedrockStreamError> {
     Ok(Some(match key {
         "bytes" => ImageSource::Bytes(decode_blob(key, value)?),
         "s3Location" => ImageSource::S3Location(field(key, value)?),
@@ -1215,11 +1213,11 @@ fn parse_image_source(key: &str, value: &Value) -> Result<Option<ImageSource>, B
 
 fn parse_tool_result(
     key: &str,
-    value: &Value,
+    value: &mut Value,
 ) -> Result<Option<ToolResultDelta>, BedrockStreamError> {
     Ok(Some(match key {
         "text" => ToolResultDelta::Text(field("toolResult.text", value)?),
-        "json" => ToolResultDelta::Json(value.clone()),
+        "json" => ToolResultDelta::Json(value.take()),
         _ => return Ok(None),
     }))
 }
@@ -1237,7 +1235,7 @@ fn decode_blob(key: &str, value: &Value) -> Result<Vec<u8>, BedrockStreamError> 
         .map_err(|_| malformed_wire(format!("{key} is not valid padded base64")))
 }
 
-fn parse_reasoning(key: &str, value: &Value) -> Result<Option<Reasoning>, BedrockStreamError> {
+fn parse_reasoning(key: &str, value: &mut Value) -> Result<Option<Reasoning>, BedrockStreamError> {
     Ok(Some(match key {
         "text" => Reasoning::Text(field(key, value)?),
         "signature" => Reasoning::Signature(field(key, value)?),
@@ -1246,12 +1244,12 @@ fn parse_reasoning(key: &str, value: &Value) -> Result<Option<Reasoning>, Bedroc
     }))
 }
 
-fn parse_usage(object: &Map<String, Value>) -> Result<Option<WireUsage>, BedrockStreamError> {
-    let Some(usage) = object.get("usage") else {
+fn parse_usage(object: &mut Map<String, Value>) -> Result<Option<WireUsage>, BedrockStreamError> {
+    let Some(mut usage) = object.swap_remove("usage") else {
         return Ok(None);
     };
     let usage = usage
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| malformed_wire("metadata.usage is not an object"))?;
     let input = optional_field(usage, "inputTokens", "metadata.usage.inputTokens")?;
     let output = optional_field(usage, "outputTokens", "metadata.usage.outputTokens")?;
@@ -1266,14 +1264,14 @@ fn parse_usage(object: &Map<String, Value>) -> Result<Option<WireUsage>, Bedrock
         "cacheWriteInputTokens",
         "metadata.usage.cacheWriteInputTokens",
     )?;
-    let cache_details = match usage.get("cacheDetails") {
+    let cache_details = match usage.swap_remove("cacheDetails") {
         None => None,
-        Some(Value::Array(entries)) => Some(
+        Some(Value::Array(mut entries)) => Some(
             entries
-                .iter()
+                .iter_mut()
                 .map(|entry| {
                     let entry = entry
-                        .as_object()
+                        .as_object_mut()
                         .ok_or_else(|| malformed_wire("cacheDetails entry is not an object"))?;
                     Ok(WireCacheDetail {
                         ttl: optional_field(entry, "ttl", "cacheDetails.ttl")?,
@@ -1282,6 +1280,7 @@ fn parse_usage(object: &Map<String, Value>) -> Result<Option<WireUsage>, Bedrock
                             "inputTokens",
                             "cacheDetails.inputTokens",
                         )?,
+                        extra: std::mem::take(entry).into(),
                     })
                 })
                 .collect::<Result<Vec<_>, BedrockStreamError>>()?,
@@ -1299,11 +1298,12 @@ fn parse_usage(object: &Map<String, Value>) -> Result<Option<WireUsage>, Bedrock
         cache_read,
         cache_write,
         cache_details,
+        extra: std::mem::take(usage).into(),
     }))
 }
 
 fn required_string(
-    object: &Map<String, Value>,
+    object: &mut Map<String, Value>,
     key: &str,
     path: &str,
 ) -> Result<String, BedrockStreamError> {
@@ -1311,14 +1311,17 @@ fn required_string(
 }
 
 fn optional_field<T: serde::de::DeserializeOwned>(
-    object: &Map<String, Value>,
+    object: &mut Map<String, Value>,
     key: &str,
     path: &str,
 ) -> Result<Option<T>, BedrockStreamError> {
-    object.get(key).map(|value| field(path, value)).transpose()
+    object
+        .swap_remove(key)
+        .map(|value| field(path, &value))
+        .transpose()
 }
 
-fn wire_content_index(object: &Map<String, Value>) -> Result<usize, BedrockStreamError> {
+fn wire_content_index(object: &mut Map<String, Value>) -> Result<usize, BedrockStreamError> {
     optional_field(object, "contentBlockIndex", "contentBlockIndex")?
         .ok_or_else(|| malformed_wire("contentBlockIndex is missing"))
 }
@@ -1420,10 +1423,11 @@ impl<'a> FoldState<'a> {
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
         match event {
-            BedrockEvent::MessageStart { role } => self.message_start(&role, sender).await,
+            BedrockEvent::MessageStart { role, .. } => self.message_start(&role, sender).await,
             BedrockEvent::ContentBlockStart {
                 content_block_index,
                 start,
+                ..
             } => {
                 self.content_block_start(content_block_index, start, sender)
                     .await
@@ -1431,12 +1435,14 @@ impl<'a> FoldState<'a> {
             BedrockEvent::ContentBlockDelta {
                 content_block_index,
                 delta,
+                ..
             } => {
                 self.content_block_delta(content_block_index, delta, sender)
                     .await
             }
             BedrockEvent::ContentBlockStop {
                 content_block_index,
+                ..
             } => self.content_block_stop(content_block_index, sender).await,
             BedrockEvent::MessageStop { stop_reason, .. } => {
                 self.message_stop(&stop_reason, headers, sender).await
@@ -1512,7 +1518,7 @@ impl<'a> FoldState<'a> {
         match delta {
             WireDelta::Citation(_) | WireDelta::Image { .. } | WireDelta::ToolResult(_) => Ok(()),
             WireDelta::Text(text) => self.text_delta(provider_index, &text, sender).await,
-            WireDelta::ToolUse { input } => {
+            WireDelta::ToolUse { input, .. } => {
                 self.tool_delta(provider_index, input.as_deref().unwrap_or_default(), sender)
                     .await
             }

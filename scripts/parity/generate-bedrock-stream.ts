@@ -303,10 +303,117 @@ const policies = {
 };
 
 const tag = { __type: "Future" };
+const opaque = { __type: "Document", nested: [{ extra: true }] };
+
+function taggedMetadata(
+  tags: Partial<
+    Record<"metadata" | "assessment" | "policy" | "topic", { __type: string | number }>
+  >,
+  reverse = false,
+) {
+  const topic = { name: "topic", type: "DENY", action: "BLOCKED", extraTopic: opaque };
+  const topics = [
+    reverse ? { ...topic, ...tags.topic } : { ...tags.topic, ...topic },
+    { name: "neighbor", extraTopic: 2 },
+  ];
+  const policy = { topics, extraPolicy: 3 };
+  const topicPolicy = reverse ? { ...tags.policy, ...policy } : { ...policy, ...tags.policy };
+  const fields = {
+    topicPolicy,
+    extraAssessment: 4,
+    invocationMetrics: { guardrailProcessingLatency: 5, extra: 1 },
+  };
+  const one = reverse ? { ...fields, ...tags.assessment } : { ...tags.assessment, ...fields };
+  const guardrail = {
+    inputAssessment: { one },
+    outputAssessments: { many: [one, assessment("neighbor", { extra: 1 })] },
+  };
+  const metadata = { trace: { guardrail }, extraMetadata: opaque };
+  return event(
+    "metadata",
+    reverse ? { ...tags.metadata, ...metadata } : { ...metadata, ...tags.metadata },
+  );
+}
+
+const allTags = { metadata: tag, assessment: tag, policy: tag, topic: tag };
+const nonString = { __type: 42 };
 const futureA = { x: 1 };
 const futureB = { y: 2 };
 const cases: Case[] = [
   { name: "trailing-slash", trailingSlash: true, chunks: split(simple) },
+  {
+    name: "tagged-structures",
+    chunks: split(
+      Buffer.concat([
+        event("messageStart", { role: "assistant", ...tag, extra: opaque }),
+        ...[{}, nonString, tag].map((tags) =>
+          event("contentBlockDelta", {
+            contentBlockIndex: 0,
+            delta: { text: "ok" },
+            extra: opaque,
+            ...tags,
+          }),
+        ),
+        event("contentBlockStop", { contentBlockIndex: 0, ...tag, extra: 1 }),
+        event("contentBlockStart", {
+          ...tag,
+          extra: 1,
+          contentBlockIndex: 1,
+          start: { toolUse: { ...tag, toolUseId: "id", name: "read", extra: 2 } },
+        }),
+        event("contentBlockDelta", {
+          contentBlockIndex: 1,
+          delta: { toolUse: { input: "{}", extra: 3, ...tag } },
+        }),
+        blockStop(1),
+        event("contentBlockDelta", {
+          contentBlockIndex: 2,
+          delta: { image: { ...tag, source: { bytes: "AB==" }, extra: opaque } },
+        }),
+        event("messageStop", {
+          stopReason: "tool_use",
+          additionalModelResponseFields: opaque,
+          ...tag,
+          extra: 4,
+        }),
+        taggedMetadata({}),
+        taggedMetadata({
+          metadata: nonString,
+          assessment: nonString,
+          policy: nonString,
+          topic: nonString,
+        }),
+        taggedMetadata({ metadata: tag }),
+        taggedMetadata({ assessment: tag }),
+        taggedMetadata({ policy: tag }),
+        taggedMetadata({ topic: tag }),
+        taggedMetadata(allTags),
+        taggedMetadata(allTags, true),
+        event("metadata", {
+          usage: {
+            ...tag,
+            inputTokens: 3,
+            outputTokens: 2,
+            cacheWriteInputTokens: 1,
+            cacheDetails: [{ ...tag, ttl: "1h", inputTokens: 1, extra: 1 }],
+            extra: 2,
+          },
+          metrics: { latencyMs: 9, extra: 3, ...tag },
+          trace: {
+            ...tag,
+            extra: 4,
+            guardrail: {
+              ...tag,
+              actionReason: "test",
+              extra: 5,
+              inputAssessment: { __type: { ...tag, extra: 6 } },
+              outputAssessments: { __type: [{ extra: 7 }] },
+            },
+          },
+        }),
+      ]),
+    ),
+  },
   {
     name: "guardrail-assessments",
     chunks: split(

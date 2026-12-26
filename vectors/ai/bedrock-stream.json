@@ -168,6 +168,1217 @@
       }
     },
     {
+      "name": "tagged-structures",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "wAAAAFI=",
+        "CVIHag06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQiLCJfX3R5cGUiOiJGdXR1cmUiLCJleHRyYSI6eyJfX3R5cGUiOiJEb2N1bWVudCIsIm5lc3RlZCI6W3siZXh0cmEiOnRydWV9XX19U5zT2QAAAMwAAABXvMge5A06bWVzc2FnZS10eXBlBwA=",
+        "BQ==",
+        "ZXY=",
+        "ZW50Czo=",
+        "ZXZlbnQtdHlwZQcAEWNvbnQ=",
+        "ZW50QmxvY2tEZWx0YQ06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsiY29udGVudEJsb2NrSW5kZQ==",
+        "eCI6",
+        "MCwiZGVsdGEiOnsidGV4dCI6Im9rIn0sImV4dHJhIjp7Il9fdHlwZSI6IkRvY3VtZW50IiwibmVzdGVkIjpbeyJleHRyYSI6dHJ1ZX1dfX01IfZfAAAA2AAAAFcpqC+mDTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHk=",
+        "cA==",
+        "ZQc=",
+        "ABFjb24=",
+        "dGVudEJsb2NrRGVsdGENOmM=",
+        "b250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJjb250ZW50QmxvY2tJbmRleCI6MCwiZGVsdGEiOnsidA==",
+        "ZXh0",
+        "Ijoib2sifSwiZXh0cmEiOnsiX190eXBlIjoiRG9jdW1lbnQiLCJuZXN0ZWQiOlt7ImV4dHJhIjp0cnVlfV19LCJfX3R5cGUiOjQyfaX6fikAAADeAAAAV6bo2gYNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwA=",
+        "EQ==",
+        "Y28=",
+        "bnRlbnQ=",
+        "QmxvY2tEZWx0YQ06Y29udGU=",
+        "bnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImNvbnRlbnRCbG9ja0luZGV4IjowLCJkZWx0YSI6eyJ0ZXh0Ig==",
+        "OiJv",
+        "ayJ9LCJleHRyYSI6eyJfX3R5cGUiOiJEb2N1bWVudCIsIm5lc3RlZCI6W3siZXh0cmEiOnRydWV9XX0sIl9fdHlwZSI6IkZ1dHVyZSJ9Q88ccAAAAJkAAABWOzxuyQ06bWVzc2FnZS10eXBlBwAFZXZlbnQLOmV2ZW50LXR5cGU=",
+        "Bw==",
+        "ABA=",
+        "Y29udGU=",
+        "bnRCbG9ja1N0b3ANOmNvbnQ=",
+        "ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJjb250ZW50QmxvY2tJbmRleCI6MCwiX190eXBlIjoiRnV0dQ==",
+        "cmUi",
+        "LCJleHRyYSI6MX0PYpOTAAAA6wAAAFfPKe3wDTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHlwZQcAEWNvbnRlbnRCbG9ja1N0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJfX3R5cGUiOiJGdXQ=",
+        "dQ==",
+        "cmU=",
+        "IiwiZXg=",
+        "dHJhIjoxLCJjb250ZW50Qmw=",
+        "b2NrSW5kZXgiOjEsInN0YXJ0Ijp7InRvb2xVc2UiOnsiX190eXBlIjoiRnV0dXJlIiwidG9vbFVzZUlkIjoiaQ==",
+        "ZCIs",
+        "Im5hbWUiOiJyZWFkIiwiZXh0cmEiOjJ9fX20qa7uAAAAvQAAAFd4etebDTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHlwZQcAEWNvbnRlbnRCbG9ja0RlbHRhDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc28=",
+        "bg==",
+        "eyI=",
+        "Y29udGU=",
+        "bnRCbG9ja0luZGV4IjoxLCI=",
+        "ZGVsdGEiOnsidG9vbFVzZSI6eyJpbnB1dCI6Int9IiwiZXh0cmEiOjMsIl9fdHlwZSI6IkZ1dHVyZSJ9fX1waQ==",
+        "OlUA",
+        "AAB9AAAAVuZoD9YNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwAQY29udGVudEJsb2NrU3RvcA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsiY29udGVudEJsb2NrSW5kZXgiOjF9QWWbgwAAAPY=",
+        "AA==",
+        "AAA=",
+        "V1dZvsM=",
+        "DTptZXNzYWdlLXR5cGUHAAU=",
+        "ZXZlbnQLOmV2ZW50LXR5cGUHABFjb250ZW50QmxvY2tEZWx0YQ06Y29udGVudC10eXBlBwAQYXBwbGljYXRpbw==",
+        "bi9q",
+        "c29ueyJjb250ZW50QmxvY2tJbmRleCI6MiwiZGVsdGEiOnsiaW1hZ2UiOnsiX190eXBlIjoiRnV0dXJlIiwic291cmNlIjp7ImJ5dGVzIjoiQUI9PSJ9LCJleHRyYSI6eyJfX3R5cGUiOiJEb2N1bWVudCIsIm5lc3RlZCI6W3s=",
+        "Ig==",
+        "ZXg=",
+        "dHJhIjo=",
+        "dHJ1ZX1dfX19fVvJI1QAAAA=",
+        "5gAAAFHe2ox0DTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHlwZQcAC21lc3NhZ2VTdG9wDTpjb250ZQ==",
+        "bnQt",
+        "dHlwZQcAEGFwcGxpY2F0aW9uL2pzb257InN0b3BSZWFzb24iOiJ0b29sX3VzZSIsImFkZGl0aW9uYWxNb2RlbFJlc3BvbnNlRmllbGRzIjp7Il9fdHlwZSI6IkRvY3VtZW50IiwibmVzdGVkIjpbeyJleHRyYSI6dHJ1ZX1dfSw=",
+        "Ig==",
+        "X18=",
+        "dHlwZSI=",
+        "OiJGdXR1cmUiLCJleHRyYSI=",
+        "OjR96aucNgAAA5QAAABOVlRAgA06bWVzc2FnZS10eXBlBwAFZXZlbnQLOmV2ZW50LXR5cGUHAAhtZXRhZGF0YQ==",
+        "DTpj",
+        "b250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJ0cmFjZSI6eyJndWFyZHJhaWwiOnsiaW5wdXRBc3Nlc3NtZW50Ijp7Im9uZSI6eyJ0b3BpY1BvbGljeSI6eyJ0b3BpY3MiOlt7Im5hbWUiOiJ0b3BpYyIsInR5cGUiOiI=",
+        "RA==",
+        "RU4=",
+        "WSIsImE=",
+        "Y3Rpb24iOiJCTE9DS0VEIiw=",
+        "ImV4dHJhVG9waWMiOnsiX190eXBlIjoiRG9jdW1lbnQiLCJuZXN0ZWQiOlt7ImV4dHJhIjp0cnVlfV19fSx7Ig==",
+        "bmFt",
+        "ZSI6Im5laWdoYm9yIiwiZXh0cmFUb3BpYyI6Mn1dLCJleHRyYVBvbGljeSI6M30sImV4dHJhQXNzZXNzbWVudCI6NCwiaW52b2NhdGlvbk1ldHJpY3MiOnsiZ3VhcmRyYWlsUHJvY2Vzc2luZ0xhdGVuY3kiOjUsImV4dHJhIjo=",
+        "MQ==",
+        "fX0=",
+        "fSwib3U=",
+        "dHB1dEFzc2Vzc21lbnRzIjo=",
+        "eyJtYW55IjpbeyJ0b3BpY1BvbGljeSI6eyJ0b3BpY3MiOlt7Im5hbWUiOiJ0b3BpYyIsInR5cGUiOiJERU5ZIg==",
+        "LCJh",
+        "Y3Rpb24iOiJCTE9DS0VEIiwiZXh0cmFUb3BpYyI6eyJfX3R5cGUiOiJEb2N1bWVudCIsIm5lc3RlZCI6W3siZXh0cmEiOnRydWV9XX19LHsibmFtZSI6Im5laWdoYm9yIiwiZXh0cmFUb3BpYyI6Mn1dLCJleHRyYVBvbGljeSI=",
+        "Og==",
+        "M30=",
+        "LCJleHQ=",
+        "cmFBc3Nlc3NtZW50Ijo0LCI=",
+        "aW52b2NhdGlvbk1ldHJpY3MiOnsiZ3VhcmRyYWlsUHJvY2Vzc2luZ0xhdGVuY3kiOjUsImV4dHJhIjoxfX0sew==",
+        "InRv",
+        "cGljUG9saWN5Ijp7InRvcGljcyI6W3sibmFtZSI6Im5laWdoYm9yIiwidHlwZSI6IkRFTlkiLCJhY3Rpb24iOiJCTE9DS0VEIiwiZGV0ZWN0ZWQiOnRydWUsImV4dHJhIjoxfV0sImV4dHJhIjoxfSwiZXh0cmEiOjF9XX19fSw=",
+        "Ig==",
+        "ZXg=",
+        "dHJhTWU=",
+        "dGFkYXRhIjp7Il9fdHlwZSI=",
+        "OiJEb2N1bWVudCIsIm5lc3RlZCI6W3siZXh0cmEiOnRydWV9XX1953IR9QAAA+gAAABOanZNTg06bWVzc2FnZQ==",
+        "LXR5",
+        "cGUHAAVldmVudAs6ZXZlbnQtdHlwZQcACG1ldGFkYXRhDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJ0cmFjZSI6eyJndWFyZHJhaWwiOnsiaW5wdXRBc3Nlc3NtZW50Ijp7Im9uZSI6eyJfX3R5cGUiOjQyLCI=",
+        "dA==",
+        "b3A=",
+        "aWNQb2w=",
+        "aWN5Ijp7InRvcGljcyI6W3s=",
+        "Il9fdHlwZSI6NDIsIm5hbWUiOiJ0b3BpYyIsInR5cGUiOiJERU5ZIiwiYWN0aW9uIjoiQkxPQ0tFRCIsImV4dA==",
+        "cmFU",
+        "b3BpYyI6eyJfX3R5cGUiOiJEb2N1bWVudCIsIm5lc3RlZCI6W3siZXh0cmEiOnRydWV9XX19LHsibmFtZSI6Im5laWdoYm9yIiwiZXh0cmFUb3BpYyI6Mn1dLCJleHRyYVBvbGljeSI6MywiX190eXBlIjo0Mn0sImV4dHJhQXM=",
+        "cw==",
+        "ZXM=",
+        "c21lbnQ=",
+        "Ijo0LCJpbnZvY2F0aW9uTWU=",
+        "dHJpY3MiOnsiZ3VhcmRyYWlsUHJvY2Vzc2luZ0xhdGVuY3kiOjUsImV4dHJhIjoxfX19LCJvdXRwdXRBc3Nlcw==",
+        "c21l",
+        "bnRzIjp7Im1hbnkiOlt7Il9fdHlwZSI6NDIsInRvcGljUG9saWN5Ijp7InRvcGljcyI6W3siX190eXBlIjo0MiwibmFtZSI6InRvcGljIiwidHlwZSI6IkRFTlkiLCJhY3Rpb24iOiJCTE9DS0VEIiwiZXh0cmFUb3BpYyI6eyI=",
+        "Xw==",
+        "X3Q=",
+        "eXBlIjo=",
+        "IkRvY3VtZW50IiwibmVzdGU=",
+        "ZCI6W3siZXh0cmEiOnRydWV9XX19LHsibmFtZSI6Im5laWdoYm9yIiwiZXh0cmFUb3BpYyI6Mn1dLCJleHRyYQ==",
+        "UG9s",
+        "aWN5IjozLCJfX3R5cGUiOjQyfSwiZXh0cmFBc3Nlc3NtZW50Ijo0LCJpbnZvY2F0aW9uTWV0cmljcyI6eyJndWFyZHJhaWxQcm9jZXNzaW5nTGF0ZW5jeSI6NSwiZXh0cmEiOjF9fSx7InRvcGljUG9saWN5Ijp7InRvcGljcyI=",
+        "Og==",
+        "W3s=",
+        "Im5hbWU=",
+        "IjoibmVpZ2hib3IiLCJ0eXA=",
+        "ZSI6IkRFTlkiLCJhY3Rpb24iOiJCTE9DS0VEIiwiZGV0ZWN0ZWQiOnRydWUsImV4dHJhIjoxfV0sImV4dHJhIg==",
+        "OjF9",
+        "LCJleHRyYSI6MX1dfX19LCJleHRyYU1ldGFkYXRhIjp7Il9fdHlwZSI6IkRvY3VtZW50IiwibmVzdGVkIjpbeyJleHRyYSI6dHJ1ZX1dfSwiX190eXBlIjo0Mn38w6cxAAADpgAAAE6NtatmDTptZXNzYWdlLXR5cGUHAAVldmU=",
+        "bg==",
+        "dAs=",
+        "OmV2ZW4=",
+        "dC10eXBlBwAIbWV0YWRhdGE=",
+        "DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJ0cmFjZSI6eyJndWFyZHJhaWwiOnsiaW5wdXRBcw==",
+        "c2Vz",
+        "c21lbnQiOnsib25lIjp7InRvcGljUG9saWN5Ijp7InRvcGljcyI6W3sibmFtZSI6InRvcGljIiwidHlwZSI6IkRFTlkiLCJhY3Rpb24iOiJCTE9DS0VEIiwiZXh0cmFUb3BpYyI6eyJfX3R5cGUiOiJEb2N1bWVudCIsIm5lc3Q=",
+        "ZQ==",
+        "ZCI=",
+        "Olt7ImU=",
+        "eHRyYSI6dHJ1ZX1dfX0seyI=",
+        "bmFtZSI6Im5laWdoYm9yIiwiZXh0cmFUb3BpYyI6Mn1dLCJleHRyYVBvbGljeSI6M30sImV4dHJhQXNzZXNzbQ==",
+        "ZW50",
+        "Ijo0LCJpbnZvY2F0aW9uTWV0cmljcyI6eyJndWFyZHJhaWxQcm9jZXNzaW5nTGF0ZW5jeSI6NSwiZXh0cmEiOjF9fX0sIm91dHB1dEFzc2Vzc21lbnRzIjp7Im1hbnkiOlt7InRvcGljUG9saWN5Ijp7InRvcGljcyI6W3sibmE=",
+        "bQ==",
+        "ZSI=",
+        "OiJ0b3A=",
+        "aWMiLCJ0eXBlIjoiREVOWSI=",
+        "LCJhY3Rpb24iOiJCTE9DS0VEIiwiZXh0cmFUb3BpYyI6eyJfX3R5cGUiOiJEb2N1bWVudCIsIm5lc3RlZCI6Ww==",
+        "eyJl",
+        "eHRyYSI6dHJ1ZX1dfX0seyJuYW1lIjoibmVpZ2hib3IiLCJleHRyYVRvcGljIjoyfV0sImV4dHJhUG9saWN5IjozfSwiZXh0cmFBc3Nlc3NtZW50Ijo0LCJpbnZvY2F0aW9uTWV0cmljcyI6eyJndWFyZHJhaWxQcm9jZXNzaW4=",
+        "Zw==",
+        "TGE=",
+        "dGVuY3k=",
+        "Ijo1LCJleHRyYSI6MX19LHs=",
+        "InRvcGljUG9saWN5Ijp7InRvcGljcyI6W3sibmFtZSI6Im5laWdoYm9yIiwidHlwZSI6IkRFTlkiLCJhY3Rpbw==",
+        "biI6",
+        "IkJMT0NLRUQiLCJkZXRlY3RlZCI6dHJ1ZSwiZXh0cmEiOjF9XSwiZXh0cmEiOjF9LCJleHRyYSI6MX1dfX19LCJleHRyYU1ldGFkYXRhIjp7Il9fdHlwZSI6IkRvY3VtZW50IiwibmVzdGVkIjpbeyJleHRyYSI6dHJ1ZX1dfSw=",
+        "Ig==",
+        "X18=",
+        "dHlwZSI=",
+        "OiJGdXR1cmUifQ5TBIgAAAM=",
+        "uAAAAE5SZYKFDTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHlwZQcACG1ldGFkYXRhDTpjb250ZW50LQ==",
+        "dHlw",
+        "ZQcAEGFwcGxpY2F0aW9uL2pzb257InRyYWNlIjp7Imd1YXJkcmFpbCI6eyJpbnB1dEFzc2Vzc21lbnQiOnsib25lIjp7Il9fdHlwZSI6IkZ1dHVyZSIsInRvcGljUG9saWN5Ijp7InRvcGljcyI6W3sibmFtZSI6InRvcGljIiw=",
+        "Ig==",
+        "dHk=",
+        "cGUiOiI=",
+        "REVOWSIsImFjdGlvbiI6IkI=",
+        "TE9DS0VEIiwiZXh0cmFUb3BpYyI6eyJfX3R5cGUiOiJEb2N1bWVudCIsIm5lc3RlZCI6W3siZXh0cmEiOnRydQ==",
+        "ZX1d",
+        "fX0seyJuYW1lIjoibmVpZ2hib3IiLCJleHRyYVRvcGljIjoyfV0sImV4dHJhUG9saWN5IjozfSwiZXh0cmFBc3Nlc3NtZW50Ijo0LCJpbnZvY2F0aW9uTWV0cmljcyI6eyJndWFyZHJhaWxQcm9jZXNzaW5nTGF0ZW5jeSI6NSw=",
+        "Ig==",
+        "ZXg=",
+        "dHJhIjo=",
+        "MX19fSwib3V0cHV0QXNzZXM=",
+        "c21lbnRzIjp7Im1hbnkiOlt7Il9fdHlwZSI6IkZ1dHVyZSIsInRvcGljUG9saWN5Ijp7InRvcGljcyI6W3sibg==",
+        "YW1l",
+        "IjoidG9waWMiLCJ0eXBlIjoiREVOWSIsImFjdGlvbiI6IkJMT0NLRUQiLCJleHRyYVRvcGljIjp7Il9fdHlwZSI6IkRvY3VtZW50IiwibmVzdGVkIjpbeyJleHRyYSI6dHJ1ZX1dfX0seyJuYW1lIjoibmVpZ2hib3IiLCJleHQ=",
+        "cg==",
+        "YVQ=",
+        "b3BpYyI=",
+        "OjJ9XSwiZXh0cmFQb2xpY3k=",
+        "IjozfSwiZXh0cmFBc3Nlc3NtZW50Ijo0LCJpbnZvY2F0aW9uTWV0cmljcyI6eyJndWFyZHJhaWxQcm9jZXNzaQ==",
+        "bmdM",
+        "YXRlbmN5Ijo1LCJleHRyYSI6MX19LHsidG9waWNQb2xpY3kiOnsidG9waWNzIjpbeyJuYW1lIjoibmVpZ2hib3IiLCJ0eXBlIjoiREVOWSIsImFjdGlvbiI6IkJMT0NLRUQiLCJkZXRlY3RlZCI6dHJ1ZSwiZXh0cmEiOjF9XSw=",
+        "Ig==",
+        "ZXg=",
+        "dHJhIjo=",
+        "MX0sImV4dHJhIjoxfV19fX0=",
+        "LCJleHRyYU1ldGFkYXRhIjp7Il9fdHlwZSI6IkRvY3VtZW50IiwibmVzdGVkIjpbeyJleHRyYSI6dHJ1ZX1dfQ==",
+        "fbSg",
+        "e30AAAO4AAAATlJlgoUNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwAIbWV0YWRhdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257InRyYWNlIjp7Imd1YXJkcmFpbCI6eyJpbnB1dEFzc2Vzc20=",
+        "ZQ==",
+        "bnQ=",
+        "Ijp7Im8=",
+        "bmUiOnsidG9waWNQb2xpY3k=",
+        "Ijp7InRvcGljcyI6W3sibmFtZSI6InRvcGljIiwidHlwZSI6IkRFTlkiLCJhY3Rpb24iOiJCTE9DS0VEIiwiZQ==",
+        "eHRy",
+        "YVRvcGljIjp7Il9fdHlwZSI6IkRvY3VtZW50IiwibmVzdGVkIjpbeyJleHRyYSI6dHJ1ZX1dfX0seyJuYW1lIjoibmVpZ2hib3IiLCJleHRyYVRvcGljIjoyfV0sImV4dHJhUG9saWN5IjozLCJfX3R5cGUiOiJGdXR1cmUifSw=",
+        "Ig==",
+        "ZXg=",
+        "dHJhQXM=",
+        "c2Vzc21lbnQiOjQsImludm8=",
+        "Y2F0aW9uTWV0cmljcyI6eyJndWFyZHJhaWxQcm9jZXNzaW5nTGF0ZW5jeSI6NSwiZXh0cmEiOjF9fX0sIm91dA==",
+        "cHV0",
+        "QXNzZXNzbWVudHMiOnsibWFueSI6W3sidG9waWNQb2xpY3kiOnsidG9waWNzIjpbeyJuYW1lIjoidG9waWMiLCJ0eXBlIjoiREVOWSIsImFjdGlvbiI6IkJMT0NLRUQiLCJleHRyYVRvcGljIjp7Il9fdHlwZSI6IkRvY3VtZW4=",
+        "dA==",
+        "Iiw=",
+        "Im5lc3Q=",
+        "ZWQiOlt7ImV4dHJhIjp0cnU=",
+        "ZX1dfX0seyJuYW1lIjoibmVpZ2hib3IiLCJleHRyYVRvcGljIjoyfV0sImV4dHJhUG9saWN5IjozLCJfX3R5cA==",
+        "ZSI6",
+        "IkZ1dHVyZSJ9LCJleHRyYUFzc2Vzc21lbnQiOjQsImludm9jYXRpb25NZXRyaWNzIjp7Imd1YXJkcmFpbFByb2Nlc3NpbmdMYXRlbmN5Ijo1LCJleHRyYSI6MX19LHsidG9waWNQb2xpY3kiOnsidG9waWNzIjpbeyJuYW1lIjo=",
+        "Ig==",
+        "bmU=",
+        "aWdoYm8=",
+        "ciIsInR5cGUiOiJERU5ZIiw=",
+        "ImFjdGlvbiI6IkJMT0NLRUQiLCJkZXRlY3RlZCI6dHJ1ZSwiZXh0cmEiOjF9XSwiZXh0cmEiOjF9LCJleHRyYQ==",
+        "Ijox",
+        "fV19fX0sImV4dHJhTWV0YWRhdGEiOnsiX190eXBlIjoiRG9jdW1lbnQiLCJuZXN0ZWQiOlt7ImV4dHJhIjp0cnVlfV19fYArvd4AAAO4AAAATlJlgoUNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwAIbWV0YWQ=",
+        "YQ==",
+        "dGE=",
+        "DTpjb24=",
+        "dGVudC10eXBlBwAQYXBwbGk=",
+        "Y2F0aW9uL2pzb257InRyYWNlIjp7Imd1YXJkcmFpbCI6eyJpbnB1dEFzc2Vzc21lbnQiOnsib25lIjp7InRvcA==",
+        "aWNQ",
+        "b2xpY3kiOnsidG9waWNzIjpbeyJfX3R5cGUiOiJGdXR1cmUiLCJuYW1lIjoidG9waWMiLCJ0eXBlIjoiREVOWSIsImFjdGlvbiI6IkJMT0NLRUQiLCJleHRyYVRvcGljIjp7Il9fdHlwZSI6IkRvY3VtZW50IiwibmVzdGVkIjo=",
+        "Ww==",
+        "eyI=",
+        "ZXh0cmE=",
+        "Ijp0cnVlfV19fSx7Im5hbWU=",
+        "IjoibmVpZ2hib3IiLCJleHRyYVRvcGljIjoyfV0sImV4dHJhUG9saWN5IjozfSwiZXh0cmFBc3Nlc3NtZW50Ig==",
+        "OjQs",
+        "Imludm9jYXRpb25NZXRyaWNzIjp7Imd1YXJkcmFpbFByb2Nlc3NpbmdMYXRlbmN5Ijo1LCJleHRyYSI6MX19fSwib3V0cHV0QXNzZXNzbWVudHMiOnsibWFueSI6W3sidG9waWNQb2xpY3kiOnsidG9waWNzIjpbeyJfX3R5cGU=",
+        "Ig==",
+        "OiI=",
+        "RnV0dXI=",
+        "ZSIsIm5hbWUiOiJ0b3BpYyI=",
+        "LCJ0eXBlIjoiREVOWSIsImFjdGlvbiI6IkJMT0NLRUQiLCJleHRyYVRvcGljIjp7Il9fdHlwZSI6IkRvY3VtZQ==",
+        "bnQi",
+        "LCJuZXN0ZWQiOlt7ImV4dHJhIjp0cnVlfV19fSx7Im5hbWUiOiJuZWlnaGJvciIsImV4dHJhVG9waWMiOjJ9XSwiZXh0cmFQb2xpY3kiOjN9LCJleHRyYUFzc2Vzc21lbnQiOjQsImludm9jYXRpb25NZXRyaWNzIjp7Imd1YXI=",
+        "ZA==",
+        "cmE=",
+        "aWxQcm8=",
+        "Y2Vzc2luZ0xhdGVuY3kiOjU=",
+        "LCJleHRyYSI6MX19LHsidG9waWNQb2xpY3kiOnsidG9waWNzIjpbeyJuYW1lIjoibmVpZ2hib3IiLCJ0eXBlIg==",
+        "OiJE",
+        "RU5ZIiwiYWN0aW9uIjoiQkxPQ0tFRCIsImRldGVjdGVkIjp0cnVlLCJleHRyYSI6MX1dLCJleHRyYSI6MX0sImV4dHJhIjoxfV19fX0sImV4dHJhTWV0YWRhdGEiOnsiX190eXBlIjoiRG9jdW1lbnQiLCJuZXN0ZWQiOlt7ImU=",
+        "eA==",
+        "dHI=",
+        "YSI6dHI=",
+        "dWV9XX19VqUoYQAABBIAAAA=",
+        "TnX3NQoNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwAIbWV0YWRhdGENOmNvbnRlbnQtdHlwZQ==",
+        "BwAQ",
+        "YXBwbGljYXRpb24vanNvbnsidHJhY2UiOnsiZ3VhcmRyYWlsIjp7ImlucHV0QXNzZXNzbWVudCI6eyJvbmUiOnsiX190eXBlIjoiRnV0dXJlIiwidG9waWNQb2xpY3kiOnsidG9waWNzIjpbeyJfX3R5cGUiOiJGdXR1cmUiLCI=",
+        "bg==",
+        "YW0=",
+        "ZSI6InQ=",
+        "b3BpYyIsInR5cGUiOiJERU4=",
+        "WSIsImFjdGlvbiI6IkJMT0NLRUQiLCJleHRyYVRvcGljIjp7Il9fdHlwZSI6IkRvY3VtZW50IiwibmVzdGVkIg==",
+        "Olt7",
+        "ImV4dHJhIjp0cnVlfV19fSx7Im5hbWUiOiJuZWlnaGJvciIsImV4dHJhVG9waWMiOjJ9XSwiZXh0cmFQb2xpY3kiOjMsIl9fdHlwZSI6IkZ1dHVyZSJ9LCJleHRyYUFzc2Vzc21lbnQiOjQsImludm9jYXRpb25NZXRyaWNzIjo=",
+        "ew==",
+        "Imc=",
+        "dWFyZHI=",
+        "YWlsUHJvY2Vzc2luZ0xhdGU=",
+        "bmN5Ijo1LCJleHRyYSI6MX19fSwib3V0cHV0QXNzZXNzbWVudHMiOnsibWFueSI6W3siX190eXBlIjoiRnV0dQ==",
+        "cmUi",
+        "LCJ0b3BpY1BvbGljeSI6eyJ0b3BpY3MiOlt7Il9fdHlwZSI6IkZ1dHVyZSIsIm5hbWUiOiJ0b3BpYyIsInR5cGUiOiJERU5ZIiwiYWN0aW9uIjoiQkxPQ0tFRCIsImV4dHJhVG9waWMiOnsiX190eXBlIjoiRG9jdW1lbnQiLCI=",
+        "bg==",
+        "ZXM=",
+        "dGVkIjo=",
+        "W3siZXh0cmEiOnRydWV9XX0=",
+        "fSx7Im5hbWUiOiJuZWlnaGJvciIsImV4dHJhVG9waWMiOjJ9XSwiZXh0cmFQb2xpY3kiOjMsIl9fdHlwZSI6Ig==",
+        "RnV0",
+        "dXJlIn0sImV4dHJhQXNzZXNzbWVudCI6NCwiaW52b2NhdGlvbk1ldHJpY3MiOnsiZ3VhcmRyYWlsUHJvY2Vzc2luZ0xhdGVuY3kiOjUsImV4dHJhIjoxfX0seyJ0b3BpY1BvbGljeSI6eyJ0b3BpY3MiOlt7Im5hbWUiOiJuZWk=",
+        "Zw==",
+        "aGI=",
+        "b3IiLCI=",
+        "dHlwZSI6IkRFTlkiLCJhY3Q=",
+        "aW9uIjoiQkxPQ0tFRCIsImRldGVjdGVkIjp0cnVlLCJleHRyYSI6MX1dLCJleHRyYSI6MX0sImV4dHJhIjoxfQ==",
+        "XX19",
+        "fSwiZXh0cmFNZXRhZGF0YSI6eyJfX3R5cGUiOiJEb2N1bWVudCIsIm5lc3RlZCI6W3siZXh0cmEiOnRydWV9XX0sIl9fdHlwZSI6IkZ1dHVyZSJ9v57ajAAABBIAAABOdfc1Cg06bWVzc2FnZS10eXBlBwAFZXZlbnQLOmV2ZW4=",
+        "dA==",
+        "LXQ=",
+        "eXBlBwA=",
+        "CG1ldGFkYXRhDTpjb250ZW4=",
+        "dC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsiX190eXBlIjoiRnV0dXJlIiwidHJhY2UiOnsiZ3VhcmRyYWlsIg==",
+        "Onsi",
+        "aW5wdXRBc3Nlc3NtZW50Ijp7Im9uZSI6eyJ0b3BpY1BvbGljeSI6eyJfX3R5cGUiOiJGdXR1cmUiLCJ0b3BpY3MiOlt7Im5hbWUiOiJ0b3BpYyIsInR5cGUiOiJERU5ZIiwiYWN0aW9uIjoiQkxPQ0tFRCIsImV4dHJhVG9waWM=",
+        "Ig==",
+        "Ons=",
+        "Il9fdHk=",
+        "cGUiOiJEb2N1bWVudCIsIm4=",
+        "ZXN0ZWQiOlt7ImV4dHJhIjp0cnVlfV19LCJfX3R5cGUiOiJGdXR1cmUifSx7Im5hbWUiOiJuZWlnaGJvciIsIg==",
+        "ZXh0",
+        "cmFUb3BpYyI6Mn1dLCJleHRyYVBvbGljeSI6M30sImV4dHJhQXNzZXNzbWVudCI6NCwiaW52b2NhdGlvbk1ldHJpY3MiOnsiZ3VhcmRyYWlsUHJvY2Vzc2luZ0xhdGVuY3kiOjUsImV4dHJhIjoxfSwiX190eXBlIjoiRnV0dXI=",
+        "ZQ==",
+        "In0=",
+        "fSwib3U=",
+        "dHB1dEFzc2Vzc21lbnRzIjo=",
+        "eyJtYW55IjpbeyJ0b3BpY1BvbGljeSI6eyJfX3R5cGUiOiJGdXR1cmUiLCJ0b3BpY3MiOlt7Im5hbWUiOiJ0bw==",
+        "cGlj",
+        "IiwidHlwZSI6IkRFTlkiLCJhY3Rpb24iOiJCTE9DS0VEIiwiZXh0cmFUb3BpYyI6eyJfX3R5cGUiOiJEb2N1bWVudCIsIm5lc3RlZCI6W3siZXh0cmEiOnRydWV9XX0sIl9fdHlwZSI6IkZ1dHVyZSJ9LHsibmFtZSI6Im5laWc=",
+        "aA==",
+        "Ym8=",
+        "ciIsImU=",
+        "eHRyYVRvcGljIjoyfV0sImU=",
+        "eHRyYVBvbGljeSI6M30sImV4dHJhQXNzZXNzbWVudCI6NCwiaW52b2NhdGlvbk1ldHJpY3MiOnsiZ3VhcmRyYQ==",
+        "aWxQ",
+        "cm9jZXNzaW5nTGF0ZW5jeSI6NSwiZXh0cmEiOjF9LCJfX3R5cGUiOiJGdXR1cmUifSx7InRvcGljUG9saWN5Ijp7InRvcGljcyI6W3sibmFtZSI6Im5laWdoYm9yIiwidHlwZSI6IkRFTlkiLCJhY3Rpb24iOiJCTE9DS0VEIiw=",
+        "Ig==",
+        "ZGU=",
+        "dGVjdGU=",
+        "ZCI6dHJ1ZSwiZXh0cmEiOjE=",
+        "fV0sImV4dHJhIjoxfSwiZXh0cmEiOjF9XX19fSwiZXh0cmFNZXRhZGF0YSI6eyJfX3R5cGUiOiJEb2N1bWVudA==",
+        "Iiwi",
+        "bmVzdGVkIjpbeyJleHRyYSI6dHJ1ZX1dfX38AKYZAAACDgAAAE4GvqyUDTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHlwZQcACG1ldGFkYXRhDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJ1c2FnZSI=",
+        "Og==",
+        "eyI=",
+        "X190eXA=",
+        "ZSI6IkZ1dHVyZSIsImlucHU=",
+        "dFRva2VucyI6Mywib3V0cHV0VG9rZW5zIjoyLCJjYWNoZVdyaXRlSW5wdXRUb2tlbnMiOjEsImNhY2hlRGV0YQ==",
+        "aWxz",
+        "IjpbeyJfX3R5cGUiOiJGdXR1cmUiLCJ0dGwiOiIxaCIsImlucHV0VG9rZW5zIjoxLCJleHRyYSI6MX1dLCJleHRyYSI6Mn0sIm1ldHJpY3MiOnsibGF0ZW5jeU1zIjo5LCJleHRyYSI6MywiX190eXBlIjoiRnV0dXJlIn0sInQ=",
+        "cg==",
+        "YWM=",
+        "ZSI6eyI=",
+        "X190eXBlIjoiRnV0dXJlIiw=",
+        "ImV4dHJhIjo0LCJndWFyZHJhaWwiOnsiX190eXBlIjoiRnV0dXJlIiwiYWN0aW9uUmVhc29uIjoidGVzdCIsIg==",
+        "ZXh0",
+        "cmEiOjUsImlucHV0QXNzZXNzbWVudCI6eyJfX3R5cGUiOnsiX190eXBlIjoiRnV0dXJlIiwiZXh0cmEiOjZ9fSwib3V0cHV0QXNzZXNzbWVudHMiOnsiX190eXBlIjpbeyJleHRyYSI6N31dfX19fcmldTw="
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-tagged-structures"
+        ]
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant",
+            "__type": "Future",
+            "extra": {
+              "__type": "Document",
+              "nested": [
+                {
+                  "extra": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "text": "ok"
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "text": "ok"
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "text": "ok"
+            },
+            "contentBlockIndex": 0,
+            "extra": {
+              "__type": "Document",
+              "nested": [
+                {
+                  "extra": true
+                }
+              ]
+            },
+            "__type": "Future"
+          }
+        },
+        {
+          "contentBlockStop": {
+            "contentBlockIndex": 0,
+            "__type": "Future",
+            "extra": 1
+          }
+        },
+        {
+          "contentBlockStart": {
+            "start": {
+              "toolUse": {
+                "toolUseId": "id",
+                "name": "read",
+                "__type": "Future",
+                "extra": 2
+              }
+            },
+            "contentBlockIndex": 1,
+            "__type": "Future",
+            "extra": 1
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "toolUse": {
+                "input": "{}",
+                "extra": 3,
+                "__type": "Future"
+              }
+            },
+            "contentBlockIndex": 1
+          }
+        },
+        {
+          "contentBlockStop": {
+            "contentBlockIndex": 1
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "image": {
+                "source": {
+                  "bytes": "AA=="
+                },
+                "__type": "Future",
+                "extra": {
+                  "__type": "Document",
+                  "nested": [
+                    {
+                      "extra": true
+                    }
+                  ]
+                }
+              }
+            },
+            "contentBlockIndex": 2
+          }
+        },
+        {
+          "messageStop": {
+            "stopReason": "tool_use",
+            "additionalModelResponseFields": {
+              "__type": "Document",
+              "nested": [
+                {
+                  "extra": true
+                }
+              ]
+            },
+            "__type": "Future",
+            "extra": 4
+          }
+        },
+        {
+          "metadata": {
+            "trace": {
+              "guardrail": {
+                "inputAssessment": {
+                  "one": {
+                    "topicPolicy": {
+                      "topics": [
+                        {
+                          "name": "topic",
+                          "type": "DENY",
+                          "action": "BLOCKED"
+                        },
+                        {
+                          "name": "neighbor"
+                        }
+                      ]
+                    },
+                    "invocationMetrics": {
+                      "guardrailProcessingLatency": 5
+                    }
+                  }
+                },
+                "outputAssessments": {
+                  "many": [
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "topic",
+                            "type": "DENY",
+                            "action": "BLOCKED"
+                          },
+                          {
+                            "name": "neighbor"
+                          }
+                        ]
+                      },
+                      "invocationMetrics": {
+                        "guardrailProcessingLatency": 5
+                      }
+                    },
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "neighbor",
+                            "type": "DENY",
+                            "action": "BLOCKED",
+                            "detected": true
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "metadata": {
+            "trace": {
+              "guardrail": {
+                "inputAssessment": {
+                  "one": {
+                    "topicPolicy": {
+                      "topics": [
+                        {
+                          "name": "topic",
+                          "type": "DENY",
+                          "action": "BLOCKED"
+                        },
+                        {
+                          "name": "neighbor"
+                        }
+                      ]
+                    },
+                    "invocationMetrics": {
+                      "guardrailProcessingLatency": 5
+                    }
+                  }
+                },
+                "outputAssessments": {
+                  "many": [
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "topic",
+                            "type": "DENY",
+                            "action": "BLOCKED"
+                          },
+                          {
+                            "name": "neighbor"
+                          }
+                        ]
+                      },
+                      "invocationMetrics": {
+                        "guardrailProcessingLatency": 5
+                      }
+                    },
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "neighbor",
+                            "type": "DENY",
+                            "action": "BLOCKED",
+                            "detected": true
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "metadata": {
+            "trace": {
+              "guardrail": {
+                "inputAssessment": {
+                  "one": {
+                    "topicPolicy": {
+                      "topics": [
+                        {
+                          "name": "topic",
+                          "type": "DENY",
+                          "action": "BLOCKED"
+                        },
+                        {
+                          "name": "neighbor"
+                        }
+                      ]
+                    },
+                    "invocationMetrics": {
+                      "guardrailProcessingLatency": 5
+                    }
+                  }
+                },
+                "outputAssessments": {
+                  "many": [
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "topic",
+                            "type": "DENY",
+                            "action": "BLOCKED"
+                          },
+                          {
+                            "name": "neighbor"
+                          }
+                        ]
+                      },
+                      "invocationMetrics": {
+                        "guardrailProcessingLatency": 5
+                      }
+                    },
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "neighbor",
+                            "type": "DENY",
+                            "action": "BLOCKED",
+                            "detected": true
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "extraMetadata": {
+              "__type": "Document",
+              "nested": [
+                {
+                  "extra": true
+                }
+              ]
+            },
+            "__type": "Future"
+          }
+        },
+        {
+          "metadata": {
+            "trace": {
+              "guardrail": {
+                "inputAssessment": {
+                  "one": {
+                    "topicPolicy": {
+                      "topics": [
+                        {
+                          "name": "topic",
+                          "type": "DENY",
+                          "action": "BLOCKED"
+                        },
+                        {
+                          "name": "neighbor"
+                        }
+                      ]
+                    },
+                    "invocationMetrics": {
+                      "guardrailProcessingLatency": 5
+                    },
+                    "__type": "Future",
+                    "extraAssessment": 4
+                  }
+                },
+                "outputAssessments": {
+                  "many": [
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "topic",
+                            "type": "DENY",
+                            "action": "BLOCKED"
+                          },
+                          {
+                            "name": "neighbor"
+                          }
+                        ]
+                      },
+                      "invocationMetrics": {
+                        "guardrailProcessingLatency": 5
+                      },
+                      "__type": "Future",
+                      "extraAssessment": 4
+                    },
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "neighbor",
+                            "type": "DENY",
+                            "action": "BLOCKED",
+                            "detected": true
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "metadata": {
+            "trace": {
+              "guardrail": {
+                "inputAssessment": {
+                  "one": {
+                    "topicPolicy": {
+                      "topics": [
+                        {
+                          "name": "topic",
+                          "type": "DENY",
+                          "action": "BLOCKED"
+                        },
+                        {
+                          "name": "neighbor"
+                        }
+                      ],
+                      "extraPolicy": 3,
+                      "__type": "Future"
+                    },
+                    "invocationMetrics": {
+                      "guardrailProcessingLatency": 5
+                    }
+                  }
+                },
+                "outputAssessments": {
+                  "many": [
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "topic",
+                            "type": "DENY",
+                            "action": "BLOCKED"
+                          },
+                          {
+                            "name": "neighbor"
+                          }
+                        ],
+                        "extraPolicy": 3,
+                        "__type": "Future"
+                      },
+                      "invocationMetrics": {
+                        "guardrailProcessingLatency": 5
+                      }
+                    },
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "neighbor",
+                            "type": "DENY",
+                            "action": "BLOCKED",
+                            "detected": true
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "metadata": {
+            "trace": {
+              "guardrail": {
+                "inputAssessment": {
+                  "one": {
+                    "topicPolicy": {
+                      "topics": [
+                        {
+                          "name": "topic",
+                          "type": "DENY",
+                          "action": "BLOCKED",
+                          "__type": "Future",
+                          "extraTopic": {
+                            "__type": "Document",
+                            "nested": [
+                              {
+                                "extra": true
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "name": "neighbor"
+                        }
+                      ]
+                    },
+                    "invocationMetrics": {
+                      "guardrailProcessingLatency": 5
+                    }
+                  }
+                },
+                "outputAssessments": {
+                  "many": [
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "topic",
+                            "type": "DENY",
+                            "action": "BLOCKED",
+                            "__type": "Future",
+                            "extraTopic": {
+                              "__type": "Document",
+                              "nested": [
+                                {
+                                  "extra": true
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "name": "neighbor"
+                          }
+                        ]
+                      },
+                      "invocationMetrics": {
+                        "guardrailProcessingLatency": 5
+                      }
+                    },
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "neighbor",
+                            "type": "DENY",
+                            "action": "BLOCKED",
+                            "detected": true
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "metadata": {
+            "trace": {
+              "guardrail": {
+                "inputAssessment": {
+                  "one": {
+                    "topicPolicy": {
+                      "topics": [
+                        {
+                          "name": "topic",
+                          "type": "DENY",
+                          "action": "BLOCKED",
+                          "__type": "Future",
+                          "extraTopic": {
+                            "__type": "Document",
+                            "nested": [
+                              {
+                                "extra": true
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "name": "neighbor"
+                        }
+                      ],
+                      "extraPolicy": 3,
+                      "__type": "Future"
+                    },
+                    "invocationMetrics": {
+                      "guardrailProcessingLatency": 5
+                    },
+                    "__type": "Future",
+                    "extraAssessment": 4
+                  }
+                },
+                "outputAssessments": {
+                  "many": [
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "topic",
+                            "type": "DENY",
+                            "action": "BLOCKED",
+                            "__type": "Future",
+                            "extraTopic": {
+                              "__type": "Document",
+                              "nested": [
+                                {
+                                  "extra": true
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "name": "neighbor"
+                          }
+                        ],
+                        "extraPolicy": 3,
+                        "__type": "Future"
+                      },
+                      "invocationMetrics": {
+                        "guardrailProcessingLatency": 5
+                      },
+                      "__type": "Future",
+                      "extraAssessment": 4
+                    },
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "neighbor",
+                            "type": "DENY",
+                            "action": "BLOCKED",
+                            "detected": true
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "extraMetadata": {
+              "__type": "Document",
+              "nested": [
+                {
+                  "extra": true
+                }
+              ]
+            },
+            "__type": "Future"
+          }
+        },
+        {
+          "metadata": {
+            "trace": {
+              "guardrail": {
+                "inputAssessment": {
+                  "one": {
+                    "topicPolicy": {
+                      "topics": [
+                        {
+                          "name": "topic",
+                          "type": "DENY",
+                          "action": "BLOCKED",
+                          "extraTopic": {
+                            "__type": "Document",
+                            "nested": [
+                              {
+                                "extra": true
+                              }
+                            ]
+                          },
+                          "__type": "Future"
+                        },
+                        {
+                          "name": "neighbor"
+                        }
+                      ],
+                      "__type": "Future",
+                      "extraPolicy": 3
+                    },
+                    "invocationMetrics": {
+                      "guardrailProcessingLatency": 5
+                    },
+                    "extraAssessment": 4,
+                    "__type": "Future"
+                  }
+                },
+                "outputAssessments": {
+                  "many": [
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "topic",
+                            "type": "DENY",
+                            "action": "BLOCKED",
+                            "extraTopic": {
+                              "__type": "Document",
+                              "nested": [
+                                {
+                                  "extra": true
+                                }
+                              ]
+                            },
+                            "__type": "Future"
+                          },
+                          {
+                            "name": "neighbor"
+                          }
+                        ],
+                        "__type": "Future",
+                        "extraPolicy": 3
+                      },
+                      "invocationMetrics": {
+                        "guardrailProcessingLatency": 5
+                      },
+                      "extraAssessment": 4,
+                      "__type": "Future"
+                    },
+                    {
+                      "topicPolicy": {
+                        "topics": [
+                          {
+                            "name": "neighbor",
+                            "type": "DENY",
+                            "action": "BLOCKED",
+                            "detected": true
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "__type": "Future",
+            "extraMetadata": {
+              "__type": "Document",
+              "nested": [
+                {
+                  "extra": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "metadata": {
+            "usage": {
+              "inputTokens": 3,
+              "outputTokens": 2,
+              "cacheWriteInputTokens": 1,
+              "cacheDetails": [
+                {
+                  "ttl": "1h",
+                  "inputTokens": 1,
+                  "__type": "Future",
+                  "extra": 1
+                }
+              ],
+              "__type": "Future",
+              "extra": 2
+            },
+            "metrics": {
+              "latencyMs": 9,
+              "extra": 3,
+              "__type": "Future"
+            },
+            "trace": {
+              "guardrail": {
+                "inputAssessment": {
+                  "__type": {
+                    "__type": "Future",
+                    "extra": 6
+                  }
+                },
+                "outputAssessments": {
+                  "__type": [
+                    {}
+                  ]
+                },
+                "actionReason": "test",
+                "__type": "Future",
+                "extra": 5
+              },
+              "__type": "Future",
+              "extra": 4
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ok"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ok"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ok"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "okokok"
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 1,
+          "block": {
+            "type": "toolCall",
+            "id": "id",
+            "name": "read",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "{}",
+          "block": {
+            "type": "toolCall",
+            "id": "id",
+            "name": "read",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 1,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "id",
+            "name": "read",
+            "arguments": {}
+          },
+          "block": {
+            "type": "toolCall",
+            "id": "id",
+            "name": "read",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "okokok"
+          },
+          {
+            "type": "toolCall",
+            "id": "id",
+            "name": "read",
+            "arguments": {}
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 3,
+          "output": 2,
+          "cacheRead": 0,
+          "cacheWrite": 1,
+          "totalTokens": 5,
+          "cost": {
+            "input": 0.000009,
+            "output": 0.00003,
+            "cacheRead": 0,
+            "cacheWrite": 0.000006,
+            "total": 0.000044999999999999996,
+            "totalFromProvider": false
+          },
+          "cacheWrite1h": 1
+        },
+        "stopReason": "toolUse",
+        "rawStopReason": "tool_use"
+      }
+    },
+    {
       "name": "guardrail-assessments",
       "chunks": [
         "AA==",
