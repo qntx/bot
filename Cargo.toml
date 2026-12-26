@@ -42,7 +42,7 @@ uuid                   = { version = "1.29", default-features = false, features 
 tempfile               = "3.27"
 unicode-normalization  = "=0.1.25"
 indexmap               = "2"
-icu_collator           = { version = "=2.1.1", features = ["compiled_data"] }
+icu_collator           = { version = "=2.1.2", features = ["compiled_data"] }
 base64                 = "0.22.1"
 aws-config             = { version = "=1.15.0", default-features = false, features = ["rt-tokio", "sso"] }
 aws-credential-types   = "=1.4.0"
