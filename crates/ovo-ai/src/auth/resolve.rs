@@ -9,10 +9,6 @@ use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth, OAuthCredentia
 
 /// `ProcessCommandRunner` for `!command` values: `sh -c` on unix,
 /// `cmd /C` on Windows, 10 s timeout like upstream.
-///
-/// Only exists with the `host` feature — without it there is no
-/// default command runner and `!command` values resolve exactly as a
-/// failed command does.
 #[cfg(feature = "host")]
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -326,7 +322,16 @@ pub type OauthToAuthFuture = Pin<Box<dyn Future<Output = ModelAuth> + Send>>;
 /// `toAuth(credential)` — request auth from a valid credential.
 pub type OauthToAuth = Arc<dyn Fn(&OAuthCredential) -> OauthToAuthFuture + Send + Sync>;
 
-/// Stored `ChatGPT` OAuth handler for the Codex provider.
+/// Stored `ChatGPT` OAuth handler for a custom Codex provider. Configure the
+/// provider's auth with only this handler.
+///
+/// Under that setup every `Models::get_auth` call reads the current stored
+/// credential and refuses an empty access token or one with five minutes or
+/// less of remaining validity instead of attempting a refresh.
+/// `Models::check_auth` reports stored OAuth presence only, without the
+/// freshness rule. When the provider also has an API-key auth method, an
+/// explicit key resolves before the store is read. This handler performs no
+/// login, network request or credential write.
 #[must_use]
 pub fn openai_codex_oauth() -> OAuthAuth {
     OAuthAuth {

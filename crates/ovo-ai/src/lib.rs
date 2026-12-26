@@ -9,6 +9,8 @@
 //!   [`models::Models::stream`], [`models::Models::stream_simple`] and
 //!   [`models::Models::complete`] run requests; [`models::Models::get_model`]
 //!   looks a model up by provider and id.
+//! - [`api`] holds the protocol adapters and provider-specific request
+//!   preparation and option types.
 //! - [`stream::AssistantStream`] yields [`stream::AssistantMessageEvent`]s and
 //!   resolves to the final message through `result()`.
 //! - [`types`] holds the wire shapes: [`types::context::Context`],
@@ -16,6 +18,10 @@
 //! - [`auth`] resolves credentials; [`auth::ProcessEnv`] is the ambient
 //!   environment the host injects and the only place the process environment
 //!   is read.
+//! - [`options::SimpleStreamOptions`] carries simple request controls,
+//!   including deferred dispatch; [`models::Models::stream_deferred`],
+//!   [`models::Models::fetch_deferred`] and
+//!   [`models::Models::cancel_deferred`] operate on a returned handle.
 //! - [`json`] is the JSON layer every wire format goes through, so emitted
 //!   bytes match `JSON.stringify` exactly.
 //!
@@ -29,16 +35,21 @@
 //! - `http` (default, implies `runtime`) — the HTTP adapters and built-in providers
 //!   (`anthropic-messages`, `azure-openai-responses`, `openai-completions`,
 //!   `openai-responses`, `google-generative-ai`, `google-vertex`,
-//!   `mistral-conversations`).
-//! - `host` (default, implies `runtime`) — host process integration:
-//!   `ProcessFileExists`/`FileRead` for credential files and
-//!   `ProcessCommandRunner` for `!command` config values. Without it
-//!   `!command` values resolve exactly as a failed command does.
+//!   `mistral-conversations`). With `runtime` but without `http`, the crate
+//!   keeps the non-network models registry, auth, streaming fold, JSON and catalogs.
+//! - `host` (default, implies `runtime`) — the process implementations of the
+//!   host capabilities: `ProcessFileExists`/`FileRead` for credential files
+//!   and `ProcessCommandRunner` for `!command` config values. Without it the
+//!   crate ships no process filesystem or command implementation.
+//! - `bedrock` (optional, implies `http`) — Amazon Bedrock
+//!   `ConverseStream` request preparation and bearer-token streaming. `SigV4`
+//!   signing, profiles, AWS SDK retries, strict-tool fallback policy, custom
+//!   fetch and provider registration are outside this bearer transport; no AWS
+//!   crate is enabled by default.
 //!
-/// Compiles the README's quick start as a doctest under the http+host
-/// features — the example imports `http`/`providers` and the process
-/// filesystem capability.
-#[cfg(all(doctest, feature = "http", feature = "host"))]
+/// Compiles the README's first request as a doctest under `http` — the
+/// environment-key path imports `http`/`providers` and no host capability.
+#[cfg(all(doctest, feature = "http"))]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctest;
 

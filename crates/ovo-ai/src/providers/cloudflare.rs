@@ -40,6 +40,11 @@ impl CloudflareKind {
 /// `cloudflareWorkersAIProvider` (chat Completions; the classifier API is
 /// outside this slice and the embedded classifier entries are filtered out).
 ///
+/// `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID` resolve independently
+/// from a stored credential before the injected environment; the key is
+/// ordinary bearer auth. Endpoint placeholders are materialized per request
+/// without mutating the catalog model.
+///
 /// # Errors
 /// As [`super::builtin_providers`].
 pub fn cloudflare_workers_ai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
@@ -57,6 +62,13 @@ pub fn cloudflare_workers_ai(http: &Arc<HttpClient>) -> Result<SpecProvider, Mod
 
 /// `cloudflareAIGatewayProvider` — the API map stays pinned to all three
 /// chat protocols even when the generated catalog lacks an example of one.
+///
+/// `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_GATEWAY_ID`
+/// resolve independently from a stored credential before the injected
+/// environment. Requests send `cf-aig-authorization` while suppressing the
+/// protocol's default `Authorization` and `x-api-key` headers unless the
+/// caller overrides them; endpoint placeholders are materialized per request
+/// without mutating the catalog model.
 ///
 /// # Errors
 /// As [`super::builtin_providers`].

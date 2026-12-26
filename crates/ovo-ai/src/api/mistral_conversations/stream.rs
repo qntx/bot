@@ -59,6 +59,13 @@ impl ChatApi for MistralConversationsApi {
 
 impl MistralConversationsApi {
     /// Stream a single native request with Mistral-specific reasoning and tool controls.
+    ///
+    /// The folded stream preserves text, thinking, interleaved tool calls and
+    /// usage. The adapter sends one POST and reports redirects as errors so
+    /// credentials stay on the original host. `timeout_ms` applies to response
+    /// headers (60 seconds by default); the shared idle timeout and
+    /// cancellation signal cover the response body. Cached prompt tokens are
+    /// split into `cache_read` before cost calculation.
     #[must_use]
     pub fn stream_with(
         &self,

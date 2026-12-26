@@ -241,7 +241,14 @@ impl Models {
         self.stream_simple(model, context, options).result().await
     }
     /// `streamDeferred` — select the provider now and resume the response
-    /// as a stream, including any lookup error.
+    /// as a stream.
+    ///
+    /// The stream keeps that provider, or the lookup error, even when the
+    /// registry changes immediately afterwards. Fetch support is checked
+    /// before authentication resolves; the same provider resolves
+    /// credentials and receives the effective model, headers, identity,
+    /// environment, signal and response hook. `wait` is only the provider's
+    /// long-poll budget — `Models` never polls automatically.
     #[must_use]
     pub fn stream_deferred(
         self: &Arc<Self>,
@@ -306,6 +313,13 @@ impl Models {
     }
 
     /// `fetchDeferred` — `streamDeferred().result()`.
+    ///
+    /// The provider is selected when the returned future is first polled,
+    /// not when it is created: replacing the provider in the registry before
+    /// then means the replacement handles the fetch. Fetch support is
+    /// checked before authentication resolves, the same provider resolves
+    /// credentials and receives the dispatch, and `Models` never polls
+    /// automatically.
     pub async fn fetch_deferred(
         self: &Arc<Self>,
         model: &Model,
@@ -316,6 +330,12 @@ impl Models {
     }
 
     /// `cancelDeferred` — cancel a deferred response by handle.
+    ///
+    /// The provider is selected when the returned future is first polled:
+    /// replacing the provider in the registry before then means the
+    /// replacement receives the cancellation. Cancel support is checked
+    /// before authentication resolves, and the same provider resolves
+    /// credentials and receives the dispatch.
     ///
     /// # Errors
     /// [`ModelsError`] when the provider or auth resolution does not support

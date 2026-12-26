@@ -1,6 +1,10 @@
 //! Live smoke tests against real provider APIs — every test is
 //! `#[ignore]`d and skips with `eprintln!` when its key is missing.
-//! Run: `cargo test -p ovo-ai --test e2e -- --ignored`.
+//! Run: `cargo test -p ovo-ai --test e2e -- --ignored`. Keys are
+//! `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `OPENROUTER_API_KEY`; model ids
+//! default to reasoning-capable catalog ids and can be overridden with
+//! `OVO_E2E_ANTHROPIC_MODEL`, `OVO_E2E_OPENAI_MODEL` and
+//! `OVO_E2E_OPENROUTER_MODEL`.
 
 #![allow(
     unused_crate_dependencies,

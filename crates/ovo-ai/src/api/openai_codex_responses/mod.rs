@@ -190,6 +190,10 @@ impl OpenAiCodexResponsesApi {
 
     /// Prepare an SSE request from one resolved credential snapshot, without I/O.
     ///
+    /// Only the unsigned account routing claim is decoded locally; this is
+    /// not token signature verification. Pass the credential resolved for the
+    /// provider as `options.base.api_key`.
+    ///
     /// # Errors
     /// Returns a setup error for missing credentials, invalid routing claims,
     /// conversion failures or an invalid HTTP envelope.
