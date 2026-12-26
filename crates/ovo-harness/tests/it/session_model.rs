@@ -233,6 +233,9 @@ fn session_orders() {
             }
         }
         tokio::time::pause();
+        for auto in [true, false] {
+            dropped_startup(auto).await;
+        }
         for action in [
             Command::Abort,
             Command::Close,
@@ -482,6 +485,20 @@ async fn scripted(
     workers: Arc<Workers>,
     sources: Arc<dyn Sources>,
 ) -> AgentSession {
+    let (options, manager) = scripted_options(cwd, models, executor, workers, sources);
+    AgentSession::new(options, manager).await.expect("runtime")
+}
+
+fn scripted_options(
+    cwd: &std::path::Path,
+    models: Arc<ovo_ai::models::Models>,
+    executor: Arc<dyn Executor>,
+    workers: Arc<Workers>,
+    sources: Arc<dyn Sources>,
+) -> (
+    ovo_harness::AgentSessionOptions,
+    ovo_session::SessionManager,
+) {
     let store = ovo_session::SessionStore::new(cwd.join("agent"), sources.clone());
     let mut manager = store
         .create(
@@ -506,7 +523,7 @@ async fn scripted(
     );
     options.shell_bin_dir = Some(cwd.to_path_buf());
     options.tools = ovo_harness::tools::ToolsOption::Modify(vec!["+grep".to_owned()]);
-    AgentSession::new(options, manager).await.expect("runtime")
+    (options, manager)
 }
 
 async fn fill_shell(
@@ -1169,6 +1186,13 @@ impl Journal {
         }
     }
 
+    fn shell(&mut self, command: &str) {
+        self.drain();
+        self.expected.push(serde_json::json!({"type":"message","message":{
+          "role":"bashExecution","command":command,"output":"","exitCode":0,"cancelled":false,"truncated":false,"timestamp":1_700_000_001_000_i64
+        }}));
+    }
+
     fn drain(&mut self) {
         while let Some(Some(event)) = tokio::task::unconstrained(self.events.next()).now_or_never()
         {
@@ -1252,6 +1276,123 @@ impl Journal {
     }
 }
 
+// A writer fence would itself block behind the append being observed.
+async fn await_dispatch(mut entered: oneshot::Receiver<()>) {
+    for _ in 0..4096 {
+        if let Some(result) = (&mut entered).now_or_never() {
+            result.expect("append gate");
+            return;
+        }
+        tokio::time::advance(Duration::from_millis(1)).await;
+    }
+    panic!("no writer dispatch within 4096 steps");
+}
+
+async fn dropped_startup(auto: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("summary"), text_message("prefix")]);
+    let sources = Arc::new(TestSources::default());
+    let workers = Arc::new(Workers::default());
+    let gate = Arc::new(Gate::default());
+    gate.release.cancel();
+    let (mut options, manager) = scripted_options(
+        temp.path(),
+        super::models_with(&faux),
+        gate,
+        workers.clone(),
+        sources.clone(),
+    );
+    if auto {
+        options.settings = ovo_config::SettingsManager::in_memory(
+            serde_json::json!({"compaction":{"reserveTokens":128000,"keepRecentTokens":1}})
+                .as_object()
+                .expect("settings")
+                .clone(),
+        );
+    }
+    let session = AgentSession::new(options, manager).await.expect("runtime");
+    let mut journal = Journal::new(&session).await;
+    let mut events = session.subscribe();
+    let pause = Pause::default();
+    let (entered, release) = pause.arm();
+    let read = session.read_session(move |_| pause.hit());
+    tokio::pin!(read);
+    assert!(read.as_mut().now_or_never().is_none(), "hold first read");
+    entered.await.expect("read gate");
+    let mut prompt = Box::pin(session.prompt("start".into(), PromptOptions::default()));
+    assert!(
+        prompt.as_mut().now_or_never().is_none() && session.is_streaming(),
+        "startup did not pause"
+    );
+    if !auto {
+        for command in ["one", "two"] {
+            session
+                .execute_bash(
+                    command.to_owned(),
+                    ovo_harness::BashExecutionOptions::default(),
+                )
+                .await
+                .expect("shell");
+            journal.shell(command);
+        }
+    }
+    let (writing, resume) = sources.append.arm();
+    release.send(()).expect("read release");
+    read.await.expect("read");
+    tokio::select! {
+        ()=await_dispatch(writing)=>{},
+        _=&mut prompt=>panic!("startup finished before append")
+    }
+    drop(prompt);
+    resume.send(()).expect("append release");
+    bounded(&session, workers.join()).await;
+    assert!(
+        !session.is_streaming() && !session.is_compacting(),
+        "startup still active"
+    );
+    if auto {
+        events.close();
+        let ends = events
+            .filter(|e| futures::future::ready(matches!(e, SessionEvent::CompactionEnd { .. })))
+            .collect::<Vec<_>>()
+            .await;
+        assert!(
+            matches!(
+                ends.as_slice(),
+                [SessionEvent::CompactionEnd {
+                    aborted: false,
+                    result: Some(_),
+                    ..
+                }]
+            ),
+            "checkpoint terminal event {ends:?}"
+        );
+        journal.drain();
+        assert_eq!(
+            journal.expected[0]["summary"],
+            "summary\n\n---\n\n**Turn Context (split turn):**\n\nprefix",
+            "checkpoint"
+        );
+    }
+    journal.barrier(&session, true).await;
+    let persisted = session
+        .read_session(|manager| {
+            manager
+                .session()
+                .build_session_context()
+                .messages
+                .iter()
+                .map(|m| m.to_agent_message().expect("message"))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .expect("projection");
+    assert_eq!(session.messages(), persisted, "startup projection");
+    session.close().await;
+    journal.reopen(&session).await;
+}
+
 async fn dispatched_summary(navigate: bool, discard: bool) {
     let scenario = Scenario::new().await;
     let session = &scenario.session;
@@ -1268,7 +1409,7 @@ async fn dispatched_summary(navigate: bool, discard: bool) {
     } else {
         Run::Compact(session.compact(None).await)
     };
-    entered.await.expect("summary dispatched");
+    await_dispatch(entered).await;
     let close = session.close();
     tokio::pin!(close);
     let retained = if discard {

@@ -307,22 +307,36 @@ impl Drop for PromptPreflight<'_> {
 }
 
 // Until the agent takes over, the caller owns the startup future. If it
-// disappears, keep the settlement waiter alive through the pending bash flush.
+// disappears, let settlement finish any dispatched checkpoint or shell batch.
 struct PromptStartup<'a> {
     session: &'a AgentSession,
     settled: Option<oneshot::Sender<()>>,
+    pending: Option<BoxFuture<'static, ()>>,
+}
+
+impl PromptStartup<'_> {
+    async fn complete<T: Clone + Send + Sync + 'static>(
+        &mut self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> T {
+        let work = work.shared();
+        self.pending = Some(work.clone().map(drop).boxed());
+        let result = work.await;
+        self.pending = None;
+        result
+    }
 }
 
 impl Drop for PromptStartup<'_> {
     fn drop(&mut self) {
         if let Some(settled) = self.settled.take() {
             let shared = Arc::clone(&self.session.shared);
-            {
-                let mut state = shared.lock();
-                state.request_cancel(&self.session.agent);
-                state.compaction_token = None;
-            }
+            shared.lock().request_cancel(&self.session.agent);
+            let pending = self.pending.take();
             self.session.spawner.spawn(Box::pin(async move {
+                if let Some(work) = pending {
+                    work.await;
+                }
                 release_unstarted_run(&shared).await;
                 drop(settled);
             }));
@@ -1884,16 +1898,22 @@ impl AgentSession {
         let mut startup = PromptStartup {
             session: self,
             settled: Some(settled_sender),
+            pending: None,
         };
         drop(preflight);
         drop(activity);
-        if let Some(assistant) = compaction::run_last_assistant(&self.shared)
-            && let Err(error) = recovery::check_compaction(&self.shared, &assistant, false).await
+        let shared = Arc::clone(&self.shared);
+        if let Some(assistant) = compaction::run_last_assistant(&shared)
+            && let Err(error) = startup
+                .complete(
+                    async move { recovery::check_compaction(&shared, &assistant, false).await },
+                )
+                .await
         {
             // `_prepareRun` throwing propagates through `_startRun`'s catch
             // (agent-session.ts L2010-L2017): same release as the Agent path.
-            release_unstarted_run(&self.shared).await;
-            drop(startup.settled.take());
+            drop(startup);
+            settled.wait().await;
             return Err(PromptError::Settings(error));
         }
 
@@ -1922,7 +1942,10 @@ impl AgentSession {
         self.record_thinking_selection().await;
         // agent-session.ts L2019: bash output recorded while idle or while
         // an earlier run streamed lands ahead of this run's messages.
-        bash::flush_pending_bash_messages(&self.shared).await;
+        let shared = Arc::clone(&self.shared);
+        startup
+            .complete(async move { bash::flush_pending_bash_messages(&shared).await })
+            .await;
         let admission = {
             let state = self.shared.lock();
             if state.run_token.is_cancelled() {
@@ -1932,8 +1955,8 @@ impl AgentSession {
             }
         };
         let Ok(handle) = admission else {
-            release_unstarted_run(&self.shared).await;
-            drop(startup.settled.take());
+            drop(startup);
+            settled.wait().await;
             return Err(PromptError::Agent);
         };
         let shared = Arc::clone(&self.shared);
