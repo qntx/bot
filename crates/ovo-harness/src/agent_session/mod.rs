@@ -19,10 +19,10 @@ use std::task::{Context as TaskContext, Poll};
 pub use bash::BashExecutionOptions;
 pub use compaction::{CompactError, CompactionRun};
 pub use events::SessionEvent;
-use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::{BoxFuture, Shared as SharedFuture};
 use futures::stream::Stream;
+use futures::{FutureExt, TryFutureExt};
 use ovo_agent::{Agent, AgentEvent, AgentListener, AgentMessage, AgentOptions, QueueMode, Spawn};
 use ovo_ai::cost::clamp_thinking_level;
 use ovo_ai::identity::ClientIdentity;
@@ -315,11 +315,11 @@ struct PromptStartup<'a> {
 }
 
 impl PromptStartup<'_> {
-    async fn complete<T: Clone + Send + Sync + 'static>(
+    async fn complete<T: Clone + Send + Sync + 'static, F: Future<Output = T> + Send + 'static>(
         &mut self,
-        work: impl Future<Output = T> + Send + 'static,
+        start: impl FnOnce(Arc<Shared>) -> F,
     ) -> T {
-        let work = work.shared();
+        let work = start(Arc::clone(&self.session.shared)).shared();
         self.pending = Some(work.clone().map(drop).boxed());
         let result = work.await;
         self.pending = None;
@@ -329,18 +329,19 @@ impl PromptStartup<'_> {
 
 impl Drop for PromptStartup<'_> {
     fn drop(&mut self) {
-        if let Some(settled) = self.settled.take() {
-            let shared = Arc::clone(&self.session.shared);
-            shared.lock().request_cancel(&self.session.agent);
-            let pending = self.pending.take();
-            self.session.spawner.spawn(Box::pin(async move {
-                if let Some(work) = pending {
-                    work.await;
-                }
-                release_unstarted_run(&shared).await;
-                drop(settled);
-            }));
-        }
+        let Some(settled) = self.settled.take() else {
+            return;
+        };
+        let shared = Arc::clone(&self.session.shared);
+        shared.lock().request_cancel(&self.session.agent);
+        let pending = self.pending.take();
+        self.session.spawner.spawn(Box::pin(async move {
+            if let Some(work) = pending {
+                work.await;
+            }
+            release_unstarted_run(&shared).await;
+            drop(settled);
+        }));
     }
 }
 
@@ -518,23 +519,25 @@ impl Shared {
         self.settings().block_images()
     }
 
-    async fn append(
+    // The first mutating send commits the operation. Cancellation takes this
+    // same lock, and only the returned reply can wait for the writer.
+    fn dispatch<T>(&self, token: &CancellationToken, enqueue: impl FnOnce() -> T) -> Option<T> {
+        let state = self.lock();
+        let reply = (!token.is_cancelled()).then(enqueue);
+        drop(state);
+        reply
+    }
+
+    fn append(
         &self,
         entry: NewEntry,
-    ) -> Result<Vec<Map<String, Value>>, crate::writer::WriteError> {
-        let result = self.writer.append(entry).await;
-        if let Err(error) = &result {
+    ) -> impl Future<Output = Result<Vec<Map<String, Value>>, crate::writer::WriteError>> {
+        self.writer.append(entry).inspect_err(|error| {
             self.lock().persist_error = Some(error.clone());
-            if let Some(agent) = self
-                .agent
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-            {
+            if let Some(agent) = compaction::agent(self) {
                 agent.abort();
             }
-        }
-        result
+        })
     }
 }
 
@@ -1789,6 +1792,37 @@ impl AgentSession {
         }))
     }
 
+    fn starting_messages(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+        model: &Model,
+    ) -> Vec<AgentMessage> {
+        let now = self.sources.now_ms();
+        let mut starting = Vec::new();
+        if let Some(system) = self.system_patch(now) {
+            starting.push(system);
+        }
+        let (images, hints) =
+            normalize_prompt_images(images, model, self.shared.image_auto_resize());
+        let text = if hints.is_empty() {
+            text
+        } else {
+            format!("{text}\n\n{}", hints.join("\n"))
+        };
+        let mut content = vec![UserContentBlock::Text(TextContent {
+            text,
+            text_signature: None,
+        })];
+        content.extend(images.into_iter().map(UserContentBlock::Image));
+        starting.push(AgentMessage::User(UserMessage {
+            content: TextOrBlocksWithImages::Blocks(content),
+            timestamp: now,
+        }));
+
+        starting
+    }
+
     async fn record_thinking_selection(&self) {
         let Some(model) = self.model() else {
             return;
@@ -1902,12 +1936,11 @@ impl AgentSession {
         };
         drop(preflight);
         drop(activity);
-        let shared = Arc::clone(&self.shared);
-        if let Some(assistant) = compaction::run_last_assistant(&shared)
+        if let Some(assistant) = compaction::run_last_assistant(&self.shared)
             && let Err(error) = startup
-                .complete(
-                    async move { recovery::check_compaction(&shared, &assistant, false).await },
-                )
+                .complete(|shared| async move {
+                    recovery::check_compaction(&shared, &assistant, false).await
+                })
                 .await
         {
             // `_prepareRun` throwing propagates through `_startRun`'s catch
@@ -1917,34 +1950,12 @@ impl AgentSession {
             return Err(PromptError::Settings(error));
         }
 
-        let now = self.sources.now_ms();
-        let mut starting = Vec::new();
-        if let Some(system) = self.system_patch(now) {
-            starting.push(system);
-        }
-        let (images, hints) =
-            normalize_prompt_images(options.images, &model, self.shared.image_auto_resize());
-        let text = if hints.is_empty() {
-            text
-        } else {
-            format!("{text}\n\n{}", hints.join("\n"))
-        };
-        let mut content = vec![UserContentBlock::Text(TextContent {
-            text,
-            text_signature: None,
-        })];
-        content.extend(images.into_iter().map(UserContentBlock::Image));
-        starting.push(AgentMessage::User(UserMessage {
-            content: TextOrBlocksWithImages::Blocks(content),
-            timestamp: now,
-        }));
-
+        let starting = self.starting_messages(text, options.images, &model);
         self.record_thinking_selection().await;
         // agent-session.ts L2019: bash output recorded while idle or while
         // an earlier run streamed lands ahead of this run's messages.
-        let shared = Arc::clone(&self.shared);
         startup
-            .complete(async move { bash::flush_pending_bash_messages(&shared).await })
+            .complete(|shared| async move { bash::flush_pending_bash_messages(&shared).await })
             .await;
         let admission = {
             let state = self.shared.lock();

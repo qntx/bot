@@ -290,26 +290,27 @@ pub(super) fn agent(shared: &Shared) -> Option<Arc<ovo_agent::Agent>> {
 async fn persist_compaction_result(
     shared: &Arc<Shared>,
     agent: &Arc<ovo_agent::Agent>,
+    token: &CancellationToken,
     mut result: CompactionResult,
-) -> Result<CompactionResult, AutoCompactionError> {
-    shared
-        .append(NewEntry::Compaction {
-            summary: result.summary.clone(),
-            first_kept_entry_id: Some(result.first_kept_entry_id.clone()),
-            tokens_before: result.tokens_before,
-            details: result.details.clone(),
-            from_hook: Some(false),
-            usage: result.usage,
-        })
-        .await?;
+) -> Result<Option<CompactionResult>, crate::writer::WriteError> {
+    let entry = NewEntry::Compaction {
+        summary: result.summary.clone(),
+        first_kept_entry_id: Some(result.first_kept_entry_id.clone()),
+        tokens_before: result.tokens_before,
+        details: result.details.clone(),
+        from_hook: Some(false),
+        usage: result.usage,
+    };
+    let Some(reply) = shared.dispatch(token, || shared.append(entry)) else {
+        return Ok(None);
+    };
+    reply.await?;
     let Some((messages, estimated)) = projection_after_append(shared).await else {
-        return Err(AutoCompactionError::Persist(
-            crate::writer::WriteError::Closed,
-        ));
+        return Err(crate::writer::WriteError::Closed);
     };
     agent.replace_messages(messages);
     result.estimated_tokens_after = Some(estimated);
-    Ok(result)
+    Ok(Some(result))
 }
 
 async fn execute_auto_compaction(
@@ -324,10 +325,9 @@ async fn execute_auto_compaction(
         return Err(AutoCompactionError::Cancelled);
     }
     let result = summarize_with_retry_events(preparation, request, None, shared, reason).await?;
-    if token.is_cancelled() {
-        return Err(AutoCompactionError::Cancelled);
-    }
-    persist_compaction_result(shared, agent, result).await
+    persist_compaction_result(shared, agent, token, result)
+        .await?
+        .ok_or(AutoCompactionError::Cancelled)
 }
 
 fn finish_auto_compaction(
@@ -350,7 +350,8 @@ fn finish_auto_compaction(
             will_retry
         }
         Err(error) => {
-            let aborted = matches!(error, AutoCompactionError::Cancelled) || token.is_cancelled();
+            let aborted = matches!(error, AutoCompactionError::Cancelled)
+                || (matches!(error, AutoCompactionError::Summarization(_)) && token.is_cancelled());
             let message = if aborted {
                 None
             } else if reason == CompactionReason::Overflow {
@@ -714,30 +715,17 @@ pub(crate) async fn run_manual_compaction(
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }
-        let mut result = result?;
-        shared
-            .append(NewEntry::Compaction {
-                summary: result.summary.clone(),
-                first_kept_entry_id: Some(result.first_kept_entry_id.clone()),
-                tokens_before: result.tokens_before,
-                details: result.details.clone(),
-                from_hook: Some(false),
-                usage: result.usage,
-            })
-            .await?;
-        let Some((messages, estimated)) = projection_after_append(&shared).await else {
-            return Err(CompactError::Persist(crate::writer::WriteError::Closed));
-        };
-        agent.replace_messages(messages);
-        result.estimated_tokens_after = Some(estimated);
-        Ok(result)
+        persist_compaction_result(&shared, &agent, &token, result?)
+            .await?
+            .ok_or(CompactError::Cancelled)
     }
     .await;
 
     let (end_result, aborted, error_message) = match &result {
         Ok(result) => (Some(result.clone()), false, None),
         Err(error) => {
-            let aborted = matches!(error, CompactError::Cancelled) || token.is_cancelled();
+            let aborted = matches!(error, CompactError::Cancelled)
+                || (!matches!(error, CompactError::Persist(_)) && token.is_cancelled());
             (
                 None,
                 aborted,

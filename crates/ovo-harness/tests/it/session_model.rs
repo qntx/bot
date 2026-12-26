@@ -233,8 +233,17 @@ fn session_orders() {
             }
         }
         tokio::time::pause();
-        for auto in [true, false] {
-            dropped_startup(auto).await;
+        for cut in [
+            StartupCut::Shell,
+            StartupCut::Summary,
+            StartupCut::Checkpoint,
+        ] {
+            dropped_startup(cut).await;
+        }
+        for target in [Destination::Root, Destination::Branch, Destination::Summary] {
+            for cancel_first in [true, false] {
+                labelled_navigation(target, cancel_first).await;
+            }
         }
         for action in [
             Command::Abort,
@@ -270,6 +279,7 @@ fn session_orders() {
                 dispatched_summary(navigate, discard).await;
             }
         }
+        failed_checkpoint().await;
         for before_poll in [true, false] {
             cancel_compact(before_poll).await;
         }
@@ -1231,7 +1241,7 @@ impl Journal {
                     entry[key]
                 );
             }
-            if expected["type"] != "branch_summary" {
+            if expected.get("parentId").is_none() {
                 assert_eq!(
                     entry["parentId"],
                     entries[self.seed.len() + index - 1]["id"],
@@ -1290,10 +1300,23 @@ async fn await_dispatch(mut entered: oneshot::Receiver<()>) {
     panic!("no writer dispatch within 4096 steps");
 }
 
-async fn dropped_startup(auto: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartupCut {
+    Shell,
+    Summary,
+    Checkpoint,
+}
+
+async fn dropped_startup(cut: StartupCut) {
+    let auto = cut != StartupCut::Shell;
+    let summarizing = Arc::new(Notify::new());
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
-    faux.set_responses(vec![text_message("summary"), text_message("prefix")]);
+    if cut == StartupCut::Summary {
+        faux.set_responses(vec![waiting_step(tools(1, 1), summarizing.clone())]);
+    } else {
+        faux.set_responses(vec![text_message("summary"), text_message("prefix")]);
+    }
     let sources = Arc::new(TestSources::default());
     let workers = Arc::new(Workers::default());
     let gate = Arc::new(Gate::default());
@@ -1307,7 +1330,7 @@ async fn dropped_startup(auto: bool) {
     );
     if auto {
         options.settings = ovo_config::SettingsManager::in_memory(
-            serde_json::json!({"compaction":{"reserveTokens":128000,"keepRecentTokens":1}})
+            serde_json::json!({"compaction":{"reserveTokens":128_000,"keepRecentTokens":1}})
                 .as_object()
                 .expect("settings")
                 .clone(),
@@ -1343,11 +1366,17 @@ async fn dropped_startup(auto: bool) {
     release.send(()).expect("read release");
     read.await.expect("read");
     tokio::select! {
-        ()=await_dispatch(writing)=>{},
+        ()=async {
+            if cut==StartupCut::Summary {
+                bounded(&session,summarizing.notified()).await;
+            } else { await_dispatch(writing).await; }
+        }=>{},
         _=&mut prompt=>panic!("startup finished before append")
     }
     drop(prompt);
-    resume.send(()).expect("append release");
+    if cut != StartupCut::Summary {
+        resume.send(()).expect("append release");
+    }
     bounded(&session, workers.join()).await;
     assert!(
         !session.is_streaming() && !session.is_compacting(),
@@ -1359,25 +1388,45 @@ async fn dropped_startup(auto: bool) {
             .filter(|e| futures::future::ready(matches!(e, SessionEvent::CompactionEnd { .. })))
             .collect::<Vec<_>>()
             .await;
-        assert!(
-            matches!(
-                ends.as_slice(),
-                [SessionEvent::CompactionEnd {
-                    aborted: false,
-                    result: Some(_),
-                    ..
-                }]
-            ),
-            "checkpoint terminal event {ends:?}"
-        );
-        journal.drain();
-        assert_eq!(
-            journal.expected[0]["summary"],
-            "summary\n\n---\n\n**Turn Context (split turn):**\n\nprefix",
-            "checkpoint"
-        );
+        if cut == StartupCut::Summary {
+            assert!(
+                matches!(
+                    ends.as_slice(),
+                    [SessionEvent::CompactionEnd {
+                        aborted: true,
+                        result: None,
+                        ..
+                    }]
+                ),
+                "aborted checkpoint {ends:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    ends.as_slice(),
+                    [SessionEvent::CompactionEnd {
+                        aborted: false,
+                        result: Some(_),
+                        ..
+                    }]
+                ),
+                "checkpoint terminal event {ends:?}"
+            );
+            journal.drain();
+            assert_eq!(
+                journal.expected[0]["summary"],
+                "summary\n\n---\n\n**Turn Context (split turn):**\n\nprefix",
+                "checkpoint"
+            );
+        }
     }
     journal.barrier(&session, true).await;
+    check_projection(&session).await;
+    session.close().await;
+    journal.reopen(&session).await;
+}
+
+async fn check_projection(session: &AgentSession) {
     let persisted = session
         .read_session(|manager| {
             manager
@@ -1390,9 +1439,135 @@ async fn dropped_startup(auto: bool) {
         })
         .await
         .expect("projection");
-    assert_eq!(session.messages(), persisted, "startup projection");
+    assert_eq!(session.messages(), persisted, "projection");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Destination {
+    Root,
+    Branch,
+    Summary,
+}
+
+async fn labelled_navigation(destination: Destination, cancel_first: bool) {
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let mut journal = Journal::new(session).await;
+    let original = support::leaf_id(session).await;
+    let target = journal.seed[usize::from(destination != Destination::Root)]["id"]
+        .as_str()
+        .expect("target")
+        .to_owned();
+    scenario.faux.set_responses(vec![text_message("labelled")]);
+    let mut options = NavigateTreeOptions::default();
+    options.summarize = destination == Destination::Summary;
+    options.label = Some("selected".to_owned());
+    let hold = scenario.workers.hold_after(0);
+    let run = session.navigate_tree(&target, options).await;
+    let abort = session.abort();
+    tokio::pin!(abort);
+    if cancel_first {
+        assert!(
+            abort.as_mut().now_or_never().is_none(),
+            "abort skipped admission"
+        );
+        hold.release();
+    } else {
+        let (entered, release) = scenario.sources.append.arm();
+        hold.release();
+        await_dispatch(entered).await;
+        assert!(
+            abort.as_mut().now_or_never().is_none(),
+            "abort skipped admitted operation"
+        );
+        release.send(()).expect("allow append");
+    }
+    bounded(session, abort).await;
+    let result = bounded(session, run.outcome()).await.expect("navigation");
+    assert_eq!(
+        (result.cancelled, result.aborted),
+        (cancel_first, cancel_first),
+        "writer admission {destination:?}"
+    );
+    if cancel_first {
+        assert!(result.summary_entry.is_none(), "cancelled branch");
+        assert_eq!(support::leaf_id(session).await, original, "cancelled leaf");
+    } else {
+        let (parent, label_target) = match destination {
+            Destination::Root => (Value::Null, Value::from(target)),
+            Destination::Branch => (Value::from(target.clone()), Value::from(target)),
+            Destination::Summary => {
+                let branch = result.summary_entry.expect("branch");
+                journal.expected.push(serde_json::json!({"type":"branch_summary","summary":branch["summary"],"parentId":target}));
+                (branch["id"].clone(), branch["id"].clone())
+            }
+        };
+        journal.expected.push(serde_json::json!({"type":"label","label":"selected","targetId":label_target,"parentId":parent}));
+    }
+    bounded(session, scenario.workers.join()).await;
+    journal.barrier(session, true).await;
+    check_projection(session).await;
     session.close().await;
-    journal.reopen(&session).await;
+    journal.reopen(session).await;
+}
+
+async fn failed_checkpoint() {
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let path = session.session_file().expect("file");
+    scenario
+        .faux
+        .set_responses(vec![text_message("summary"), text_message("prefix")]);
+    let (entered, release) = scenario.sources.append.arm();
+    let mut run = session.compact(None).await;
+    await_dispatch(entered).await;
+    let abort = session.abort();
+    tokio::pin!(abort);
+    assert!(
+        abort.as_mut().now_or_never().is_none(),
+        "must finish the write"
+    );
+    tokio::fs::rename(&path, path.with_extension("original"))
+        .await
+        .expect("retain seeded file");
+    tokio::fs::create_dir(path).await.expect("block appends");
+    release.send(()).expect("writer release");
+    bounded(session, abort).await;
+    let events = bounded(session, run.by_ref().collect::<Vec<_>>()).await;
+    assert!(
+        matches!(
+            bounded(session, run.outcome()).await,
+            Err(ovo_harness::CompactError::Persist(
+                ovo_harness::WriteError::Append(_)
+            ))
+        ),
+        "expected append error"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(SessionEvent::CompactionEnd {
+                aborted: false,
+                result: None,
+                error_message: Some(_),
+                ..
+            })
+        ),
+        "cancel masked write error {events:?}"
+    );
+    assert!(
+        matches!(
+            session
+                .prompt("next".into(), PromptOptions::default())
+                .await,
+            Err(ovo_harness::PromptError::Persist(
+                ovo_harness::WriteError::Append(_)
+            ))
+        ),
+        "lost sticky error"
+    );
+    bounded(session, scenario.workers.join()).await;
+    session.close().await;
 }
 
 async fn dispatched_summary(navigate: bool, discard: bool) {
