@@ -13,9 +13,12 @@ use ovo_ai::types::model::AnyModel;
 use ovo_ai::types::usage::{Usage, UsageCost};
 use ovo_config::SettingsManager;
 use ovo_harness::{AgentSession, AgentSessionOptions, CacheWaste, CacheWasteError};
-use ovo_session::{CreateOptions, EntryError, NewEntry, OpenOptions, SessionManager, SessionStore};
+use ovo_session::{
+    CreateOptions, EntryError, EntryKind, NewEntry, OpenOptions, SessionManager, SessionStore,
+};
 use ovo_testkit::faux::{FauxMessageOptions, FauxProvider, faux_assistant_message_with, faux_text};
 use ovo_tools::LocalExecutor;
+use serde_json::{Value, json};
 
 use super::provider;
 use super::support::VectorSources;
@@ -97,7 +100,7 @@ fn rewrite_session_line(
     path: &Path,
     needle: &str,
     occurrence: usize,
-    rewrite: impl FnOnce(&mut serde_json::Value),
+    rewrite: impl FnOnce(&mut Value),
 ) {
     let text = fs::read_to_string(path).expect("session text");
     let mut lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
@@ -113,7 +116,7 @@ fn rewrite_session_line(
             }
         })
         .expect("session line");
-    let mut value: serde_json::Value = serde_json::from_str(line).expect("session json");
+    let mut value: Value = serde_json::from_str(line).expect("session json");
     rewrite(&mut value);
     *line = ovo_ai::json::to_string(&value).expect("rewrite json");
     fs::write(path, format!("{}\n", lines.join("\n"))).expect("rewrite session");
@@ -251,15 +254,7 @@ async fn misses_use_served_identity() {
         assistant("faux-1", Some("served"), 71_000, usage(0, 0, 1_025, 10.0)),
     );
 
-    manager
-        .append(NewEntry::Usage {
-            kind: "cache_warm".to_owned(),
-            provider: "faux".to_owned(),
-            model: "faux-1".to_owned(),
-            usage: usage(0, 0, 2_000, 10.0),
-            note: None,
-        })
-        .expect("measured cache warm entry");
+    append_usage(&mut manager, "cache_warm", usage(0, 0, 2_000, 10.0));
     let measured_read_id = append_assistant(
         &mut manager,
         assistant(
@@ -357,6 +352,10 @@ async fn misses_use_served_identity() {
         assert!(!waste.misses.contains_key(id), "{id} must not count");
     }
     session.close().await;
+    assert!(matches!(
+        session.cache_waste().await,
+        Err(CacheWasteError::Write(_))
+    ));
 
     let mut reopened = store
         .open(&session_file, OpenOptions::default())
@@ -376,6 +375,99 @@ async fn misses_use_served_identity() {
     session.close().await;
 }
 
+fn append_usage(manager: &mut SessionManager, kind: &str, usage: Usage) -> String {
+    manager
+        .append(NewEntry::Usage {
+            kind: kind.to_owned(),
+            provider: "faux".to_owned(),
+            model: "faux-1".to_owned(),
+            usage,
+            note: None,
+        })
+        .expect("usage entry")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn reopened_discriminators() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), sources.clone());
+    let mut manager = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let first = append_usage(&mut manager, "cache_warm", usage(0, 5_000, 0, 10.0));
+    append_usage(&mut manager, "cache_warm", usage(0, 100, 0, 10.0));
+    append_assistant(
+        &mut manager,
+        assistant("faux-1", None, 65_000, usage(5_000, 0, 0, 10.0)),
+    );
+    let path = manager.session_file().expect("session file").to_owned();
+    drop(manager);
+
+    let models = priced_models(&provider());
+    let scan = async || {
+        let reopened = store.open(&path, OpenOptions::default()).expect("reopen");
+        let session =
+            runtime_with_models(temp.path(), models.clone(), reopened, sources.clone()).await;
+        let result = session.cache_waste().await;
+        session.close().await;
+        result
+    };
+    assert_eq!(scan().await.expect("clean branch"), CacheWaste::default());
+    let clean = fs::read(&path).expect("clean bytes");
+    for (needle, occurrence, pointer, field) in [
+        ("\"kind\":\"cache_warm\"", 2, "", "kind"),
+        ("\"role\":\"assistant\"", 1, "/message", "role"),
+    ] {
+        for replacement in [
+            None,
+            Some(Value::Null),
+            Some(json!(3)),
+            Some(json!(true)),
+            Some(json!({})),
+            Some(json!([])),
+        ] {
+            fs::write(&path, &clean).expect("reset session");
+            rewrite_session_line(&path, needle, occurrence, |entry| {
+                let object = entry
+                    .pointer_mut(pointer)
+                    .and_then(Value::as_object_mut)
+                    .expect("record");
+                assert!(object.shift_remove(field).is_some());
+                if let Some(value) = &replacement {
+                    object.insert(field.to_owned(), value.clone());
+                }
+            });
+            let result = scan().await;
+            assert!(
+                matches!(result, Err(CacheWasteError::MalformedEntry(_))),
+                "{field} = {replacement:?}: {result:?}"
+            );
+        }
+    }
+
+    fs::write(&path, clean).expect("reset session");
+    let mut control = store.open(&path, OpenOptions::default()).expect("reopen");
+    control.branch(&first).expect("branch from first warm");
+    append_usage(&mut control, "other", usage(0, 100, 0, 10.0));
+    control
+        .append(NewEntry::Message(super::user_message("hello", 6_000)))
+        .expect("user");
+    let turn = append_assistant(
+        &mut control,
+        assistant("faux-1", None, 65_000, usage(5_000, 0, 0, 10.0)),
+    );
+    drop(control);
+    let with_unrelated = scan().await.expect("unrelated usage and user message");
+    assert_eq!(with_unrelated.missed_tokens, 5_000);
+    assert_eq!(with_unrelated.misses.len(), 1);
+    assert_eq!(with_unrelated.misses[&turn].missed_tokens, 5_000);
+    rewrite_session_line(&path, "\"role\":\"assistant\"", 2, |entry| {
+        entry["parentId"] = json!(first);
+    });
+    assert_eq!(scan().await.expect("directly after warm"), with_unrelated);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn corrupt_cache_warm_timestamp_is_an_error() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -387,15 +479,7 @@ async fn corrupt_cache_warm_timestamp_is_an_error() {
         .expect("session");
 
     for tokens in [5_000, 100] {
-        manager
-            .append(NewEntry::Usage {
-                kind: "cache_warm".to_owned(),
-                provider: "faux".to_owned(),
-                model: "faux-1".to_owned(),
-                usage: usage(0, tokens, 0, 10.0),
-                note: None,
-            })
-            .expect("cache warm entry");
+        append_usage(&mut manager, "cache_warm", usage(0, tokens, 0, 10.0));
     }
     append_assistant(
         &mut manager,
@@ -408,10 +492,10 @@ async fn corrupt_cache_warm_timestamp_is_an_error() {
     drop(manager);
 
     rewrite_session_line(&session_file, "\"kind\":\"cache_warm\"", 2, |value| {
-        value.as_object_mut().expect("entry object").insert(
-            "timestamp".to_owned(),
-            serde_json::Value::from("not-a-date"),
-        );
+        value
+            .as_object_mut()
+            .expect("entry object")
+            .insert("timestamp".to_owned(), Value::from("not-a-date"));
     });
 
     let reopened = store
@@ -445,15 +529,7 @@ async fn corrupt_cache_warm_usage_is_an_error() {
         .create(&temp.path().to_string_lossy(), CreateOptions::default())
         .expect("session");
 
-    manager
-        .append(NewEntry::Usage {
-            kind: "cache_warm".to_owned(),
-            provider: "faux".to_owned(),
-            model: "faux-1".to_owned(),
-            usage: usage(0, 5_000, 0, 10.0),
-            note: None,
-        })
-        .expect("cache warm entry");
+    append_usage(&mut manager, "cache_warm", usage(0, 5_000, 0, 10.0));
     append_assistant(
         &mut manager,
         assistant("faux-1", None, 65_000, usage(5_000, 0, 0, 10.0)),
@@ -503,15 +579,7 @@ async fn missing_assistant_usage_is_an_error() {
         .create(&temp.path().to_string_lossy(), CreateOptions::default())
         .expect("session");
 
-    manager
-        .append(NewEntry::Usage {
-            kind: "cache_warm".to_owned(),
-            provider: "faux".to_owned(),
-            model: "faux-1".to_owned(),
-            usage: usage(0, 5_000, 0, 10.0),
-            note: None,
-        })
-        .expect("cache warm entry");
+    append_usage(&mut manager, "cache_warm", usage(0, 5_000, 0, 10.0));
     append_assistant(
         &mut manager,
         assistant("faux-1", None, 65_000, usage(5_000, 0, 0, 10.0)),
@@ -525,7 +593,7 @@ async fn missing_assistant_usage_is_an_error() {
     rewrite_session_line(&session_file, "\"role\":\"assistant\"", 1, |value| {
         let message = value
             .get_mut("message")
-            .and_then(serde_json::Value::as_object_mut)
+            .and_then(Value::as_object_mut)
             .expect("assistant object");
         assert!(message.shift_remove("usage").is_some(), "usage removed");
     });
@@ -553,45 +621,78 @@ async fn missing_assistant_usage_is_an_error() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn token_overflow_is_an_error() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let faux = provider();
-    let sources = sources();
-    let store = SessionStore::new(temp.path().join("agent"), sources.clone());
-    let mut manager = store
-        .create(&temp.path().to_string_lossy(), CreateOptions::default())
-        .expect("session");
+    let models = priced_models(&provider());
+    for factor in [460, 470, 922, 923, 1_000] {
+        let tokens = factor * 10_u64.pow(16);
+        for turns in 1..=4_u32 {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let sources = sources();
+            let store = SessionStore::new(temp.path().join("agent"), sources.clone());
+            let mut manager = store
+                .create(&temp.path().to_string_lossy(), CreateOptions::default())
+                .expect("session");
+            let warm = append_usage(&mut manager, "cache_warm", usage(0, 0, tokens, 10.0));
+            let mut ids = Vec::new();
+            for turn in 0..turns {
+                ids.push(append_assistant(
+                    &mut manager,
+                    assistant(
+                        "faux-1",
+                        None,
+                        65_000 + i64::from(turn),
+                        usage(tokens, 0, 0, 10.0),
+                    ),
+                ));
+            }
+            let path = manager.session_file().expect("session file").to_owned();
+            drop(manager);
+            let reopened = store.open(&path, OpenOptions::default()).expect("reopen");
+            let stored = |id: &str| {
+                reopened
+                    .session()
+                    .entry(id)
+                    .expect("entry")
+                    .kind()
+                    .expect("typed entry")
+            };
+            let EntryKind::Usage { usage, .. } = stored(&warm) else {
+                panic!("expected usage");
+            };
+            assert_eq!(
+                (usage.input, usage.cache_read, usage.cache_write),
+                (0, 0, tokens)
+            );
+            for id in &ids {
+                let EntryKind::Message(AgentMessage::Assistant(message)) = stored(id) else {
+                    panic!("expected assistant");
+                };
+                let usage = message.usage;
+                assert_eq!(
+                    (usage.input, usage.cache_read, usage.cache_write),
+                    (tokens, 0, 0)
+                );
+            }
 
-    manager
-        .append(NewEntry::Usage {
-            kind: "cache_warm".to_owned(),
-            provider: "faux".to_owned(),
-            model: "faux-1".to_owned(),
-            usage: usage(0, 0, HUGE_TOKENS, 10.0),
-            note: None,
-        })
-        .expect("cache warm entry");
-    for timestamp in [65_000, 66_000] {
-        append_assistant(
-            &mut manager,
-            assistant("faux-1", None, timestamp, usage(HUGE_TOKENS, 0, 0, 10.0)),
-        );
+            let session = runtime_with_models(temp.path(), models.clone(), reopened, sources).await;
+            let result = session.cache_waste().await;
+            session.close().await;
+            let expected = u128::from(tokens) * u128::from(turns);
+            if expected > u128::from(u64::MAX) {
+                assert!(
+                    matches!(result, Err(CacheWasteError::TokenOverflow)),
+                    "{tokens} × {turns}: {result:?}"
+                );
+            } else {
+                let waste = result.unwrap_or_else(|error| panic!("{tokens} × {turns}: {error}"));
+                assert_eq!(u128::from(waste.missed_tokens), expected);
+                assert_eq!(waste.misses.len(), ids.len());
+                for id in ids {
+                    assert_eq!(waste.misses[&id].missed_tokens, tokens);
+                }
+                assert_total_is_wide_sum(&waste);
+            }
+        }
     }
-    let session_file = manager
-        .session_file()
-        .expect("persisted session")
-        .to_path_buf();
-    drop(manager);
-
-    let reopened = store
-        .open(&session_file, OpenOptions::default())
-        .expect("reopened session");
-    let session = runtime_with_models(temp.path(), priced_models(&faux), reopened, sources).await;
-    let error = session
-        .cache_waste()
-        .await
-        .expect_err("a token total wider than u64 must not saturate silently");
-    assert!(matches!(error, CacheWasteError::TokenOverflow), "{error:?}");
-    session.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -605,15 +706,7 @@ async fn individual_token_overflow_is_an_error() {
         .expect("session");
     let wide_usage = usage_with_total(HUGE_TOKENS, 0, HUGE_TOKENS, 10.0, 1.0, 0);
 
-    manager
-        .append(NewEntry::Usage {
-            kind: "cache_warm".to_owned(),
-            provider: "faux".to_owned(),
-            model: "faux-1".to_owned(),
-            usage: wide_usage,
-            note: None,
-        })
-        .expect("cache warm entry");
+    append_usage(&mut manager, "cache_warm", wide_usage);
     append_assistant(&mut manager, assistant("faux-1", None, 65_000, wide_usage));
     let session_file = manager
         .session_file()

@@ -120,14 +120,6 @@ pub enum CacheWasteError {
 
 const NOISE_FLOOR_TOKENS: u128 = 1_024;
 
-fn malformed_field(entry_type: &str, field: &'static str) -> CacheWasteError {
-    CacheWasteError::MalformedEntry(EntryError::MalformedField {
-        entry_type: entry_type.to_owned(),
-        field,
-        source: None,
-    })
-}
-
 struct PreviousRequest {
     prompt_tokens: u128,
     model_key: String,
@@ -224,73 +216,6 @@ fn detect_miss(
     }))
 }
 
-fn cache_warm_previous(entry: &Entry) -> Result<Option<PreviousRequest>, CacheWasteError> {
-    if entry.as_map().get("kind").and_then(Value::as_str) != Some("cache_warm") {
-        return Ok(None);
-    }
-    let kind = entry.kind()?;
-    let EntryKind::Usage {
-        provider,
-        model,
-        usage,
-        ..
-    } = kind
-    else {
-        return Ok(None);
-    };
-    let tokens = prompt_tokens(&usage);
-    if tokens == 0 {
-        return Ok(None);
-    }
-    let timestamp = entry
-        .timestamp_ms()
-        .ok_or_else(|| malformed_field("usage", "timestamp"))?;
-    Ok(Some(PreviousRequest {
-        prompt_tokens: tokens,
-        model_key: format!("{provider}/{model}"),
-        timestamp,
-        reported_cache: true,
-    }))
-}
-
-fn scan_assistant_entry(
-    entry: &Entry,
-    previous: &mut Option<PreviousRequest>,
-    waste: &mut CacheWaste,
-    models: &ovo_ai::models::Models,
-) -> Result<(), CacheWasteError> {
-    let message_value = entry
-        .as_map()
-        .get("message")
-        .filter(|message| message.is_object())
-        .ok_or_else(|| malformed_field("message", "message"))?;
-    if message_value.get("role").and_then(Value::as_str) != Some("assistant") {
-        return Ok(());
-    }
-    let id = entry
-        .id()
-        .map(str::to_owned)
-        .ok_or_else(|| CacheWasteError::from(EntryError::MissingId))?;
-    let kind = entry.kind()?;
-    let EntryKind::Message(AgentMessage::Assistant(message)) = kind else {
-        return Ok(());
-    };
-    if let Some(miss) = detect_miss(previous.as_ref(), &message, models)? {
-        waste.missed_tokens = waste
-            .missed_tokens
-            .checked_add(miss.missed_tokens)
-            .ok_or(CacheWasteError::TokenOverflow)?;
-        waste.missed_cost += miss.missed_cost;
-        waste.misses.insert(id, miss);
-    }
-    let reported_cache = previous
-        .as_ref()
-        .is_some_and(|previous| previous.reported_cache);
-    let current = previous.take();
-    *previous = as_previous_request(&message, reported_cache).or(current);
-    Ok(())
-}
-
 fn compute_cache_waste(
     manager: &SessionManager,
     models: &ovo_ai::models::Models,
@@ -298,14 +223,54 @@ fn compute_cache_waste(
     let mut previous: Option<PreviousRequest> = None;
     let mut waste = CacheWaste::default();
     for entry in manager.session().branch_path(None) {
-        match entry.entry_type() {
-            Some("compaction" | "branch_summary") => previous = None,
-            Some("usage") => {
-                if let Some(warmed) = cache_warm_previous(entry)? {
-                    previous = Some(warmed);
+        let kind = match entry.entry_type() {
+            Some("compaction" | "branch_summary") => {
+                previous = None;
+                continue;
+            }
+            Some("usage" | "message") => entry.kind()?,
+            _ => continue,
+        };
+        match kind {
+            EntryKind::Usage {
+                kind: "cache_warm",
+                provider,
+                model,
+                usage,
+                ..
+            } => {
+                let timestamp = entry
+                    .timestamp_ms()
+                    .ok_or_else(|| EntryError::MalformedField {
+                        entry_type: "usage".to_owned(),
+                        field: "timestamp",
+                        source: None,
+                    })?;
+                let tokens = prompt_tokens(&usage);
+                if tokens > 0 {
+                    previous = Some(PreviousRequest {
+                        prompt_tokens: tokens,
+                        model_key: format!("{provider}/{model}"),
+                        timestamp,
+                        reported_cache: true,
+                    });
                 }
             }
-            Some("message") => scan_assistant_entry(entry, &mut previous, &mut waste, models)?,
+            EntryKind::Message(AgentMessage::Assistant(message)) => {
+                if let Some(miss) = detect_miss(previous.as_ref(), &message, models)? {
+                    waste.missed_tokens = waste
+                        .missed_tokens
+                        .checked_add(miss.missed_tokens)
+                        .ok_or(CacheWasteError::TokenOverflow)?;
+                    waste.missed_cost += miss.missed_cost;
+                    let id = entry.id().ok_or(EntryError::MissingId)?;
+                    waste.misses.insert(id.to_owned(), miss);
+                }
+                let reported_cache = previous.as_ref().is_some_and(|prev| prev.reported_cache);
+                if let Some(request) = as_previous_request(&message, reported_cache) {
+                    previous = Some(request);
+                }
+            }
             _ => {}
         }
     }
