@@ -26,6 +26,14 @@ describe("check-comments", () => {
       ),
     ];
     expect(findings("src/example.ts", source)).toStrictEqual(expected);
+    expect(findings("src/example.toml", "# ----\n# FIXME later")).toStrictEqual([
+      "src/example.toml:1: banner comment",
+      "src/example.toml:2: unfinished-work comment",
+    ]);
+    expect(findings("src/example.rs", "/* ----\n/* HACK later")).toStrictEqual([
+      "src/example.rs:1: banner comment",
+      "src/example.rs:2: unfinished-work comment",
+    ]);
   });
 
   test("accepts ordinary comments", () => {
