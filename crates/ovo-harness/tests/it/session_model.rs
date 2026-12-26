@@ -297,8 +297,8 @@ fn session_orders() {
         competing_compacts(false).await;
         competing_compacts(true).await;
         for summarize in [false, true] {
-            prompt_navigation(summarize, true).await;
-            prompt_navigation(summarize, false).await;
+            navigation_before_worker_poll(summarize, true).await;
+            navigation_before_worker_poll(summarize, false).await;
         }
         for close in [true, false] {
             cancel_during_navigation_read(close).await;
@@ -1334,10 +1334,48 @@ enum StartupCut {
     Checkpoint,
 }
 
+fn seed_overflow(manager: &mut ovo_session::SessionManager, cut: StartupCut) {
+    let mut overflow = super::error_message("prompt is too long");
+    if cut == StartupCut::RecoveryEdit {
+        overflow.content.push(faux_tool_call(
+            "read",
+            serde_json::Map::new(),
+            Some("read-overflow"),
+        ));
+    }
+    let timestamp = overflow.timestamp;
+    manager
+        .append(ovo_session::NewEntry::Message(
+            ovo_agent::AgentMessage::Assistant(Box::new(overflow)),
+        ))
+        .expect("overflow");
+    if cut == StartupCut::RecoveryEdit {
+        manager
+            .append(ovo_session::NewEntry::Message(
+                ovo_agent::AgentMessage::ToolResult(ovo_ai::types::message::ToolResultMessage {
+                    tool_call_id: "read-overflow".to_owned(),
+                    tool_name: "read".to_owned(),
+                    content: Vec::new(),
+                    details: None,
+                    usage: None,
+                    nested_calls: None,
+                    is_error: false,
+                    timestamp,
+                    duration_ms: None,
+                }),
+            ))
+            .expect("matching tool result");
+    }
+}
+
 async fn dropped_startup(cut: StartupCut) {
     if let StartupCut::Thinking(order) = cut {
-        return thinking_startup(order).await;
+        return Box::pin(thinking_startup(order)).await;
     }
+    let recovery = matches!(
+        cut,
+        StartupCut::BranchRead | StartupCut::RecoveryTargets | StartupCut::RecoveryEdit
+    );
     let auto = matches!(cut, StartupCut::Summary | StartupCut::Checkpoint);
     let summarizing = Arc::new(Notify::new());
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1353,17 +1391,8 @@ async fn dropped_startup(cut: StartupCut) {
     gate.release.cancel();
     let store = ovo_session::SessionStore::new(temp.path().join("agent"), sources.clone());
     let mut manager = seeded_manager(&store, temp.path());
-    if matches!(
-        cut,
-        StartupCut::BranchRead | StartupCut::RecoveryTargets | StartupCut::RecoveryEdit
-    ) {
-        manager
-            .append(ovo_session::NewEntry::Message(
-                ovo_agent::AgentMessage::Assistant(Box::new(super::error_message(
-                    "prompt is too long",
-                ))),
-            ))
-            .expect("overflow");
+    if recovery {
+        seed_overflow(&mut manager, cut);
         faux.append_responses(vec![text_message("recovered")]);
     }
     let mut options = scripted_options(
@@ -1398,11 +1427,15 @@ async fn dropped_startup(cut: StartupCut) {
             "target lookup must wait"
         );
     }
-    if matches!(
-        cut,
-        StartupCut::BranchRead | StartupCut::RecoveryTargets | StartupCut::RecoveryEdit
-    ) {
+    if recovery {
         let projected = session.messages();
+        assert!(
+            projected.iter().any(|item| matches!(
+                item, ovo_agent::AgentMessage::Assistant(message)
+                    if message.error_message.as_deref() == Some("prompt is too long")
+            )),
+            "resume projected overflow"
+        );
         if cut == StartupCut::RecoveryEdit {
             let (writing, resume) = sources.append.arm();
             release.send(()).expect("branch read");
@@ -1519,7 +1552,6 @@ async fn verify_recovery(
             projected,
             "admitted edit missing from projection"
         );
-        journal.expected.push(edit);
     } else {
         journal.barrier(session, true).await;
         assert_eq!(
@@ -1548,7 +1580,17 @@ async fn verify_recovery(
             1,
             "next prompt must still recover"
         );
-        journal.expected.push(edit);
+    }
+    journal.expected.push(edit);
+    if cut == StartupCut::RecoveryEdit {
+        let tool = journal
+            .seed
+            .iter()
+            .find(|entry| entry["message"]["toolCallId"] == "read-overflow")
+            .expect("matching result");
+        journal.expected.push(
+            serde_json::json!({"type":"context_edit","targetId":tool["id"],"replacement":null}),
+        );
     }
     journal.barrier(session, true).await;
     check_projection(session).await;
@@ -1637,20 +1679,22 @@ async fn thinking_startup(cut: ThinkingCut) {
             .expect("cleanup")
             .take()
             .expect("startup worker");
-        let pending = worker.as_mut().now_or_never().is_none();
+        assert!(
+            worker.as_mut().now_or_never().is_none(),
+            "cleanup finished before thinking reply"
+        );
         let abort = session.abort();
         tokio::pin!(abort);
-        let waiting = abort.as_mut().now_or_never().is_none();
+        assert!(
+            abort.as_mut().now_or_never().is_none(),
+            "settled before thinking reply"
+        );
         if cut == ThinkingCut::Failure {
             block_append(&path).await;
         }
         release.send(()).expect("resume append");
-        if pending {
-            bounded(&session, worker).await;
-        }
-        if waiting {
-            bounded(&session, abort).await;
-        }
+        bounded(&session, worker).await;
+        bounded(&session, abort).await;
         if cut == ThinkingCut::Failure {
             let preflight = || {
                 let Some(Err(ovo_harness::PromptError::Persist(ovo_harness::WriteError::Append(
@@ -1679,7 +1723,6 @@ async fn thinking_startup(cut: ThinkingCut) {
                 .expected
                 .push(serde_json::json!({"type":"thinking_level_change","thinkingLevel":"high"}));
         }
-        assert!(pending && waiting, "settled before thinking reply");
     }
     assert_eq!(
         faux.state.lock().expect("provider").call_count,
@@ -2124,7 +2167,7 @@ async fn auth_preflight(action: Command, streaming_input: bool) {
     }
 }
 
-async fn prompt_navigation(summarize: bool, cancel: bool) {
+async fn navigation_before_worker_poll(summarize: bool, cancel: bool) {
     let scenario = Scenario::new().await;
     let session = &scenario.session;
     let workers = &scenario.workers;

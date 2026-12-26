@@ -307,7 +307,7 @@ impl Drop for PromptPreflight<'_> {
 }
 
 // Until the agent takes over, the caller owns the startup future. If it
-// disappears, let settlement finish any dispatched checkpoint or shell batch.
+// disappears, let settlement finish admitted writes and refresh the projection.
 struct PromptStartup<'a> {
     session: &'a AgentSession,
     settled: Option<oneshot::Sender<()>>,
@@ -315,6 +315,19 @@ struct PromptStartup<'a> {
 }
 
 impl PromptStartup<'_> {
+    async fn record_thinking_selection(&mut self, token: CancellationToken) {
+        let Some(change) = self.session.thinking_selection_change().await else {
+            return;
+        };
+        self.complete(|shared| async move {
+            if let Some(reply) = shared.dispatch(&token, || shared.append(change)) {
+                // Shared::append records any failure for the next preflight.
+                drop(reply.await);
+            }
+        })
+        .await;
+    }
+
     async fn complete<T: Clone + Send + Sync + 'static, F: Future<Output = T> + Send + 'static>(
         &mut self,
         start: impl FnOnce(Arc<Shared>) -> F,
@@ -853,10 +866,6 @@ struct ToolExecutor {
 }
 
 impl Executor for ToolExecutor {
-    fn accepts_sandbox_policy(&self) -> bool {
-        self.backend.accepts_sandbox_policy()
-    }
-
     fn exec(&self, request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
         let state = self
             .state
@@ -1843,6 +1852,11 @@ impl AgentSession {
     /// `options.streaming_behavior` says where it goes (agent-session.ts
     /// `prompt`, L2224-L2353).
     ///
+    /// Cancellation before activation invalidates pending input. Once active,
+    /// dropping startup prevents new recovery edits and thinking changes.
+    /// Settlement finishes admitted writes, including the rest of an edit
+    /// batch, before the session can accept another run.
+    ///
     /// # Errors
     /// Returns [`PromptError::Cancelled`] when aborted during auth, or a
     /// validation, settings, agent or persistence error if startup fails.
@@ -1937,16 +1951,7 @@ impl AgentSession {
         }
 
         let starting = self.starting_messages(text, options.images, &model);
-        if let Some(change) = self.thinking_selection_change().await {
-            startup
-                .complete(|shared| async move {
-                    if let Some(reply) = shared.dispatch(&token, || shared.append(change)) {
-                        // Shared::append records any failure for the next preflight.
-                        drop(reply.await);
-                    }
-                })
-                .await;
-        }
+        startup.record_thinking_selection(token).await;
         // agent-session.ts L2019: bash output recorded while idle or while
         // an earlier run streamed lands ahead of this run's messages.
         startup
@@ -2291,8 +2296,9 @@ impl AgentSession {
         !self.shared.lock().pending_bash_messages.is_empty()
     }
 
-    /// Compact the session manually. Any active run is aborted first; the
-    /// returned stream carries the compaction lifecycle events.
+    /// Abort prior work and wait for an idle slot before manual compaction.
+    /// Cancellation before checkpoint enqueue leaves the history unchanged.
+    /// After enqueue, settlement waits for persistence and projection refresh.
     #[must_use]
     pub async fn compact(&self, custom_instructions: Option<String>) -> CompactionRun {
         let (settled_sender, settled) = Settled::new();
@@ -2366,9 +2372,9 @@ impl AgentSession {
         }
     }
 
+    /// Reject new prompts, compactions and [tree navigation](Self::navigate_tree).
     /// Cancel active runs and shell commands, then flush and join the writer.
-    /// The runtime must not be used after
-    /// this call.
+    /// The runtime must not be used after this call.
     pub async fn close(&self) {
         drop(self.close_with_manager().await);
     }
