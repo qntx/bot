@@ -239,21 +239,117 @@ type Case = {
   trailingSlash?: boolean;
   abort?: "before";
 };
+function assessment(name: string, extra: { extra?: number }) {
+  return {
+    topicPolicy: {
+      topics: [{ name, type: "DENY", action: "BLOCKED", detected: true, ...extra }],
+      ...extra,
+    },
+    ...extra,
+  };
+}
+
+const statement = { logic: "a", naturalLanguage: "claim", extra: 1 };
+const scenario = { statements: [statement], extra: 1 };
+const translation = {
+  premises: [statement],
+  claims: [statement],
+  untranslatedPremises: [{ text: "input", extra: 1 }],
+  untranslatedClaims: [{ text: "output", extra: 1 }],
+  confidence: 0.9,
+  extra: 1,
+};
+const rules = [{ identifier: "rule", policyVersionArn: "version", extra: 1 }];
+const policies = {
+  contentPolicy: {
+    filters: [
+      { type: "HATE", confidence: "HIGH", filterStrength: "LOW", action: "BLOCKED", extra: 1 },
+    ],
+  },
+  wordPolicy: {
+    customWords: [{ match: "word", detected: false, extra: 1 }],
+    managedWordLists: [{ match: "phrase", type: "PROFANITY", extra: 1 }],
+  },
+  sensitiveInformationPolicy: {
+    piiEntities: [{ type: "NAME", action: "ANONYMIZED", extra: 1 }],
+    regexes: [{ name: "pattern", regex: "abc", match: "abc", extra: 1 }],
+  },
+  contextualGroundingPolicy: {
+    filters: [{ type: "GROUNDING", threshold: 0.75, score: 0.5, extra: 1 }],
+  },
+  automatedReasoningPolicy: {
+    findings: [
+      { valid: { translation, supportingRules: rules, claimsTrueScenario: scenario, extra: 1 } },
+      { invalid: { contradictingRules: rules, extra: 1 } },
+      { satisfiable: { claimsFalseScenario: scenario, extra: 1 } },
+      { impossible: { logicWarning: { type: "WARNING", claims: [statement], extra: 1 } } },
+      {
+        translationAmbiguous: {
+          options: [{ translations: [], extra: 1 }],
+          differenceScenarios: [scenario],
+        },
+      },
+      { tooComplex: { extra: 1 } },
+      { noTranslations: { extra: 1 } },
+      { futureFinding: { __type: "Opaque", extra: 1 } },
+    ],
+  },
+  invocationMetrics: {
+    guardrailProcessingLatency: 42,
+    usage: { topicPolicyUnits: 2, contentPolicyImageUnits: 3, extra: 1 },
+    guardrailCoverage: { textCharacters: { guarded: 4, total: 5, extra: 1 }, images: { total: 1 } },
+  },
+  appliedGuardrailDetails: { guardrailId: "id", guardrailOrigin: ["REQUEST"], extra: 1 },
+};
+
+const tag = { __type: "Future" };
+const futureA = { x: 1 };
+const futureB = { y: 2 };
 const cases: Case[] = [
   { name: "trailing-slash", trailingSlash: true, chunks: split(simple) },
   {
-    name: "multiple-unknown-members",
+    name: "guardrail-assessments",
     chunks: split(
       Buffer.concat([
         messageStart,
-        event("contentBlockDelta", {
-          contentBlockIndex: 0,
-          delta: { futureA: { x: 1 }, futureB: { y: 2 } },
-        }),
-        event("contentBlockDelta", {
-          contentBlockIndex: 0,
-          delta: { futureB: { y: 2 }, futureA: { x: 1 } },
-        }),
+        stop("end_turn"),
+        ...[{}, { extra: 1 }].map((extra) =>
+          event("metadata", {
+            trace: {
+              guardrail: {
+                inputAssessment: { "input.one": assessment("input", extra) },
+                outputAssessments: {
+                  "output:two": [assessment("first", extra), assessment("second", extra)],
+                },
+              },
+            },
+          }),
+        ),
+        event("metadata", { trace: { guardrail: { inputAssessment: { policies } } } }),
+      ]),
+    ),
+  },
+  {
+    name: "union-members",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        ...[
+          {},
+          tag,
+          { futureA },
+          { ...tag, futureA },
+          { futureA, ...tag },
+          { futureA: { __type: "Opaque", x: 1 }, ...tag },
+          { futureA, futureB },
+          { futureB, futureA },
+          { ...tag, futureA, futureB },
+          { futureB, futureA, ...tag },
+          { text: "known" },
+          { ...tag, text: "known" },
+          { text: "known", ...tag },
+        ].map((delta) => event("contentBlockDelta", { contentBlockIndex: 0, delta })),
+        blockStop(0),
         stop("end_turn"),
       ]),
     ),

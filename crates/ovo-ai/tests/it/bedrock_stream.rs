@@ -1059,10 +1059,8 @@ async fn bedrock_offline_failure_is_terminal_and_redacted() {
     );
 }
 
-#[tokio::test]
-async fn bedrock_malformed_modeled_fields_fail_closed() {
-    let vectors = vector("vectors/ai/bedrock-stream.json");
-    let cases = [
+fn malformed_fields() -> Vec<(&'static str, Vec<u8>, &'static str)> {
+    vec![
         (
             "object-text",
             event_frame(
@@ -1093,6 +1091,22 @@ async fn bedrock_malformed_modeled_fields_fail_closed() {
             "metrics",
         ),
         (
+            "input-assessment-list",
+            event_frame(
+                "metadata",
+                r#"{"trace":{"guardrail":{"inputAssessment":{"one":[{}]}}}}"#,
+            ),
+            "metadata.trace",
+        ),
+        (
+            "output-assessment-object",
+            event_frame(
+                "metadata",
+                r#"{"trace":{"guardrail":{"outputAssessments":{"one":{}}}}}"#,
+            ),
+            "metadata.trace",
+        ),
+        (
             "invalid-citation",
             event_frame(
                 "contentBlockDelta",
@@ -1105,6 +1119,14 @@ async fn bedrock_malformed_modeled_fields_fail_closed() {
             event_frame(
                 "contentBlockDelta",
                 r#"{"contentBlockIndex":0,"delta":{"citation":{},"text":"x"}}"#,
+            ),
+            "union member",
+        ),
+        (
+            "multiple-tagged-deltas",
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"citation":{},"text":"x","__type":"Future"}}"#,
             ),
             "union member",
         ),
@@ -1134,8 +1156,13 @@ async fn bedrock_malformed_modeled_fields_fail_closed() {
             ),
             "padded base64",
         ),
-    ];
-    for (name, malformed, expected) in cases {
+    ]
+}
+
+#[tokio::test]
+async fn bedrock_malformed_modeled_fields_fail_closed() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    for (name, malformed, expected) in malformed_fields() {
         let frames = vec![
             message_start_frame(),
             reasoning_frame(2, "signature", "accepted"),
@@ -1148,14 +1175,24 @@ async fn bedrock_malformed_modeled_fields_fail_closed() {
             event_frame("messageStop", r#"{"stopReason":"end_turn"}"#),
         ];
         let case = frames_case(name, &frames);
+        let hooks = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&hooks);
+        let mut options = transport_options(None, None);
+        options.on_provider_stream_event = Some(Arc::new(move |_, _| {
+            *lock(&count) += 1;
+            Box::pin(async {})
+        }));
         let (message, _) = run_transport(
             &vectors,
             &case,
-            transport_options(None, None),
+            options,
             Some("malformed-field-token"),
             MapEnv::default(),
         )
         .await;
+        // A duplicate start is well-formed on the wire and rejected by the fold.
+        let expected_hooks = if name == "duplicate-open-index" { 3 } else { 2 };
+        assert_eq!(*lock(&hooks), expected_hooks, "{name} hook count");
         assert!(
             matches!(message.content.as_slice(), [AssistantContentBlock::Thinking(block)] if block.thinking_signature.as_deref() == Some("accepted")),
             "{name} lost the accepted block or folded a rejected event"

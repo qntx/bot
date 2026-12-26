@@ -1,5 +1,6 @@
 //! Bearer-token transport, AWS `EventStream` decoding and the Bedrock stream fold.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
@@ -609,11 +610,210 @@ struct GuardrailTrace {
     #[serde(skip_serializing_if = "Option::is_none")]
     model_output: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    input_assessment: Option<Map<String, Value>>,
+    input_assessment: Option<BTreeMap<String, GuardrailAssessment>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    output_assessments: Option<Map<String, Value>>,
+    output_assessments: Option<BTreeMap<String, Vec<GuardrailAssessment>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     action_reason: Option<String>,
+}
+
+// Smithy structures omit absent members and discard fields outside the model.
+macro_rules! guardrail_struct {
+    ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {
+        #[derive(Serialize, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct $name {
+            $(
+                #[serde(skip_serializing_if = "Option::is_none")]
+                $field: Option<$ty>,
+            )*
+        }
+    };
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GuardrailAssessment {
+    // Flattening the policy fields also requires a map, never a positional list.
+    #[serde(flatten)]
+    policies: GuardrailPolicies,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    invocation_metrics: Option<Box<InvocationMetrics>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applied_guardrail_details: Option<Box<AppliedGuardrailDetails>>,
+}
+
+guardrail_struct!(GuardrailPolicies {
+    topic_policy: TopicPolicy,
+    content_policy: ContentPolicy,
+    word_policy: WordPolicy,
+    sensitive_information_policy: SensitiveInformationPolicy,
+    contextual_grounding_policy: ContextualGroundingPolicy,
+    automated_reasoning_policy: AutomatedReasoningPolicy,
+});
+guardrail_struct!(TopicPolicy { topics: Vec<Topic> });
+guardrail_struct!(Topic {
+    name: String,
+    r#type: String,
+    action: String,
+    detected: bool
+});
+guardrail_struct!(ContentPolicy { filters: Vec<ContentFilter> });
+guardrail_struct!(ContentFilter {
+    r#type: String,
+    confidence: String,
+    action: String,
+    filter_strength: String,
+    detected: bool,
+});
+guardrail_struct!(WordPolicy {
+    custom_words: Vec<CustomWord>,
+    managed_word_lists: Vec<ManagedWord>,
+});
+guardrail_struct!(CustomWord {
+    r#match: String,
+    action: String,
+    detected: bool
+});
+guardrail_struct!(ManagedWord {
+    r#match: String,
+    r#type: String,
+    action: String,
+    detected: bool
+});
+guardrail_struct!(SensitiveInformationPolicy {
+    pii_entities: Vec<PiiEntity>,
+    regexes: Vec<RegexFilter>,
+});
+guardrail_struct!(PiiEntity {
+    r#match: String,
+    r#type: String,
+    action: String,
+    detected: bool
+});
+guardrail_struct!(RegexFilter {
+    action: String,
+    name: String,
+    r#match: String,
+    regex: String,
+    detected: bool,
+});
+guardrail_struct!(ContextualGroundingPolicy { filters: Vec<GroundingFilter> });
+guardrail_struct!(GroundingFilter {
+    r#type: String,
+    threshold: f64,
+    score: f64,
+    action: String,
+    detected: bool,
+});
+guardrail_struct!(InvocationMetrics {
+    guardrail_processing_latency: u64,
+    usage: GuardrailUsage,
+    guardrail_coverage: GuardrailCoverage,
+});
+guardrail_struct!(GuardrailUsage {
+    topic_policy_units: u64,
+    content_policy_units: u64,
+    word_policy_units: u64,
+    sensitive_information_policy_units: u64,
+    sensitive_information_policy_free_units: u64,
+    contextual_grounding_policy_units: u64,
+    content_policy_image_units: u64,
+    automated_reasoning_policy_units: u64,
+    automated_reasoning_policies: u64,
+});
+guardrail_struct!(GuardrailCoverage {
+    text_characters: Coverage,
+    images: Coverage
+});
+guardrail_struct!(Coverage {
+    guarded: u64,
+    total: u64
+});
+guardrail_struct!(AppliedGuardrailDetails {
+    guardrail_id: String,
+    guardrail_version: String,
+    guardrail_arn: String,
+    guardrail_origin: Vec<String>,
+    guardrail_ownership: String,
+});
+
+guardrail_struct!(AutomatedReasoningPolicy { findings: Vec<WireUnion<Finding>> });
+guardrail_struct!(Statement {
+    logic: String,
+    natural_language: String
+});
+guardrail_struct!(TextReference { text: String });
+guardrail_struct!(Translation {
+    premises: Vec<Statement>,
+    claims: Vec<Statement>,
+    untranslated_premises: Vec<TextReference>,
+    untranslated_claims: Vec<TextReference>,
+    confidence: f64,
+});
+guardrail_struct!(Scenario { statements: Vec<Statement> });
+guardrail_struct!(Rule {
+    identifier: String,
+    policy_version_arn: String
+});
+guardrail_struct!(LogicWarning {
+    r#type: String,
+    premises: Vec<Statement>,
+    claims: Vec<Statement>,
+});
+guardrail_struct!(ValidFinding {
+    translation: Translation,
+    claims_true_scenario: Scenario,
+    supporting_rules: Vec<Rule>,
+    logic_warning: LogicWarning,
+});
+guardrail_struct!(Contradiction {
+    translation: Translation,
+    contradicting_rules: Vec<Rule>,
+    logic_warning: LogicWarning,
+});
+guardrail_struct!(SatisfiableFinding {
+    translation: Translation,
+    claims_true_scenario: Scenario,
+    claims_false_scenario: Scenario,
+    logic_warning: LogicWarning,
+});
+guardrail_struct!(TranslationOption { translations: Vec<Translation> });
+guardrail_struct!(AmbiguousFinding {
+    options: Vec<TranslationOption>,
+    difference_scenarios: Vec<Scenario>,
+});
+guardrail_struct!(EmptyFinding {});
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Finding {
+    Valid(Box<ValidFinding>),
+    Invalid(Box<Contradiction>),
+    Satisfiable(Box<SatisfiableFinding>),
+    Impossible(Box<Contradiction>),
+    TranslationAmbiguous(Box<AmbiguousFinding>),
+    TooComplex(EmptyFinding),
+    NoTranslations(EmptyFinding),
+}
+
+impl<'de> Deserialize<'de> for WireUnion<Finding> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        union(&value, "finding", |key, value| {
+            Ok(Some(match key {
+                "valid" => Finding::Valid(field(key, value)?),
+                "invalid" => Finding::Invalid(field(key, value)?),
+                "satisfiable" => Finding::Satisfiable(field(key, value)?),
+                "impossible" => Finding::Impossible(field(key, value)?),
+                "translationAmbiguous" => Finding::TranslationAmbiguous(field(key, value)?),
+                "tooComplex" => Finding::TooComplex(field(key, value)?),
+                "noTranslations" => Finding::NoTranslations(field(key, value)?),
+                _ => return Ok(None),
+            }))
+        })
+        .map_err(|error| serde::de::Error::custom(error.message))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -890,8 +1090,10 @@ fn union<T>(
     let object = input
         .as_object()
         .ok_or_else(|| malformed_wire(format!("{name} is not an object")))?;
+    let members = object.iter().filter(|(key, _)| *key != "__type");
     let mut known = None;
-    for (key, value) in object {
+    let mut unknown = None;
+    for (index, (key, value)) in members.enumerate() {
         if let Some(member) = parse(key, value)? {
             if known.is_some() {
                 return Err(malformed_wire(format!(
@@ -899,15 +1101,13 @@ fn union<T>(
                 )));
             }
             known = Some(member);
+        } else {
+            unknown = (index == 0).then_some((key, value));
         }
     }
     Ok(known.map_or_else(
         || WireUnion::Other {
-            member: object
-                .iter()
-                .next()
-                .filter(|_| object.len() == 1)
-                .map(|(key, value)| (key.clone(), value.clone())),
+            member: unknown.map(|(key, value)| (key.clone(), value.clone())),
         },
         WireUnion::Known,
     ))
