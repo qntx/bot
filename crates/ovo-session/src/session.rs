@@ -1265,18 +1265,21 @@ impl Session {
         Ok(())
     }
 
-    /// Serialize the active branch as a fresh version 3 JSONL session.
+    /// Serialize the active branch as version 3 JSONL without changing the session.
     ///
-    /// The exported header keeps the session id and cwd but receives the
-    /// current timestamp. Branch entries keep their ids and other fields;
-    /// their `parentId` chain is rewritten to the linear exported order.
-    /// `trailing` receives the final exported parent and the header
-    /// timestamp and appends export-only entries.
+    /// A fresh header keeps the session ID and cwd and uses the current UTC
+    /// timestamp. Entries follow from root to leaf, preserving every field
+    /// except `parentId`. The first parent is null and each subsequent parent
+    /// is the previous exported ID. Each compact record ends with one LF.
+    ///
+    /// `trailing` receives the leaf ID (or `None` for an empty branch) and
+    /// the header timestamp. Its export-only entries must continue the chain
+    /// in order, with valid entry shapes, timestamps and nonempty IDs unique
+    /// across the entire export.
     ///
     /// # Errors
-    /// Returns [`BranchExportError::InvalidEntry`] when a trailing entry does
-    /// not form a valid continuation and [`BranchExportError::Json`] when a
-    /// record cannot be serialized.
+    /// Returns [`BranchExportError::InvalidEntry`] for an invalid continuation
+    /// or [`BranchExportError::Json`] if a record cannot be serialized.
     pub fn serialize_branch(
         &self,
         trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,

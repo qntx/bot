@@ -1059,22 +1059,28 @@ impl SessionManager {
         self.custom_session_dir().is_none()
     }
 
-    /// Export the active branch as one complete version 3 JSONL file.
+    /// Export the active branch of a file-backed or in-memory session and
+    /// return the absolute path to the published file.
     ///
-    /// Relative output paths resolve against `cwd`; a leading `~` component
-    /// resolves against `home`. Without `output`, the file is
-    /// `session-<ISO timestamp with ':' and '.' replaced by '-'>.jsonl` in
-    /// `cwd`. Parents are created recursively, the bytes
-    /// are written to a private temporary sibling, and the destination is
-    /// replaced atomically. Existing destinations must be readable
-    /// files. Even before the first append, neither file may alias the
-    /// other or occupy a directory required by the other.
+    /// Exported sessions can contain personal history. Choose a destination
+    /// with appropriate access controls.
+    ///
+    /// Relative paths resolve against `cwd` and a leading `~` expands to
+    /// `home`. With no `output`, the file is `session-<timestamp>.jsonl` in
+    /// `cwd`, using the ISO UTC export timestamp with `:` and `.` replaced by
+    /// `-`. After checking the destination, the exporter creates missing
+    /// parents recursively and atomically replaces the destination with a
+    /// private temporary sibling.
     ///
     /// # Errors
-    /// Returns [`BranchExportError`] for invalid trailing entries,
-    /// serialization failures, source conflicts, unusable destinations, and
-    /// I/O failures. Errors before the atomic replacement leave the previous
-    /// destination untouched.
+    /// Propagates [`Session::serialize_branch`] errors. Before creating parents,
+    /// the exporter returns [`BranchExportError::SourceConflict`] if the paths
+    /// alias or either file would occupy a directory required by the other.
+    /// This protection starts at session creation, even before the first flush.
+    ///
+    /// Existing destinations must be readable files. Lookup, read and
+    /// publication failures return [`BranchExportError::Io`]. Any error
+    /// leaves the previous destination unchanged.
     pub fn export_jsonl(
         &self,
         cwd: &Path,
