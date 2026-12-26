@@ -1,8 +1,15 @@
 //! API key and stored OAuth resolution.
 
+#[cfg(all(unix, feature = "host"))]
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(all(unix, feature = "host"))]
+use std::sync::{Mutex, MutexGuard};
+
+#[cfg(all(unix, feature = "host"))]
+use rustix::process::Pid;
 
 use crate::auth::env::{Env, env_get};
 use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth, OAuthCredential};
@@ -24,6 +31,10 @@ pub struct ProcessCommandRunner {
     pub args_prefix: Vec<String>,
     /// Timeout in ms (upstream `timeout: 10000`).
     pub timeout_ms: u64,
+    #[cfg(unix)]
+    groups: Arc<Mutex<Option<HashSet<Pid>>>>,
+    #[cfg(unix)]
+    scoped: bool,
 }
 
 #[cfg(feature = "host")]
@@ -37,6 +48,10 @@ impl Default for ProcessCommandRunner {
                 vec![String::from("-c")]
             },
             timeout_ms: 10_000,
+            #[cfg(unix)]
+            groups: Arc::new(Mutex::new(Some(HashSet::new()))),
+            #[cfg(unix)]
+            scoped: false,
         }
     }
 }
@@ -44,59 +59,157 @@ impl Default for ProcessCommandRunner {
 #[cfg(feature = "host")]
 impl crate::auth::config_value::CommandRunner for ProcessCommandRunner {
     fn run(&self, command: &str) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
-        let shell = self.shell.clone();
-        let args_prefix = self.args_prefix.clone();
-        let timeout_ms = self.timeout_ms;
-        let command = command.to_owned();
+        let mut cmd = tokio::process::Command::new(&self.shell);
+        cmd.args(&self.args_prefix)
+            .arg(command)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
         Box::pin(async move {
-            let args = args_prefix.iter().cloned().chain([command]);
-            let mut cmd = tokio::process::Command::new(&shell);
-            cmd.args(args)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true);
-            // Run the shell in its own process group so a timeout
-            // kills grandchildren (unix only).
             #[cfg(unix)]
-            cmd.process_group(0);
-            let Ok(child) = cmd.spawn() else {
-                return None;
+            let output = self.output(&mut cmd);
+            #[cfg(not(unix))]
+            let output = async {
+                let child = cmd.kill_on_drop(true).spawn().ok()?;
+                let output = child.wait_with_output().await.ok()?;
+                output.status.success().then_some(output.stdout)
             };
-            // `process_group(0)` made the child its own group
-            // leader — the pid doubles as the pgid for the kill.
-            #[cfg(unix)]
-            let pgid = child
-                .id()
-                .and_then(|id| rustix::process::RawPid::try_from(id).ok())
-                .and_then(rustix::process::Pid::from_raw);
-            let output = tokio::time::timeout(
-                std::time::Duration::from_millis(timeout_ms),
-                child.wait_with_output(),
-            )
-            .await;
-            let Ok(Ok(output)) = output else {
-                // Timeout — SIGKILL the group so grandchildren die too.
-                #[cfg(unix)]
-                kill_group(pgid);
-                return None;
-            };
-            if !output.status.success() {
-                return None;
-            }
-            let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            if value.is_empty() { None } else { Some(value) }
+            let bytes =
+                tokio::time::timeout(std::time::Duration::from_millis(self.timeout_ms), output)
+                    .await
+                    .ok()??;
+            let value = String::from_utf8_lossy(&bytes).trim().to_owned();
+            (!value.is_empty()).then_some(value)
         })
     }
 }
 
-/// `kill_process_group(SIGKILL)` on the shell's own process group —
-/// timeout cleanup for grandchildren (unix only).
 #[cfg(all(unix, feature = "host"))]
-fn kill_group(pgid: Option<rustix::process::Pid>) {
-    if let Some(pgid) = pgid {
-        rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL).ok();
+impl ProcessCommandRunner {
+    /// Own command groups through shell exit, including descendants that close stdout.
+    /// Reject command output larger than 1 MiB without returning a partial value.
+    /// The default runner leaves background work alone after a completed command.
+    #[must_use]
+    pub fn scoped() -> Self {
+        Self {
+            scoped: true,
+            ..Self::default()
+        }
     }
+
+    fn groups(&self) -> MutexGuard<'_, Option<HashSet<Pid>>> {
+        self.groups
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn spawn(&self, cmd: &mut tokio::process::Command) -> Option<(tokio::process::Child, Pid)> {
+        let mut state = self.groups();
+        let groups = state.as_mut()?;
+        let child = cmd.process_group(0).spawn().ok()?;
+        let id = Pid::from_raw(child.id()?.try_into().ok()?)?;
+        groups.insert(id);
+        drop(state);
+        Some((child, id))
+    }
+
+    async fn output(&self, cmd: &mut tokio::process::Command) -> Option<Vec<u8>> {
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
+        let (mut child, id) = self.spawn(cmd)?;
+        let stdout = child.stdout.take()?;
+        // Wait without reaping so the leader pins its group ID until retirement.
+        // Either owner can finish first on cancellation. Keep the child alive for both.
+        let child = Arc::new(child);
+        let leader = Arc::clone(&child);
+        let mut group = Some(CommandGroup {
+            runner: self,
+            id,
+            completed: false,
+        });
+        let wait = tokio::task::spawn_blocking(move || {
+            let status = rustix::io::retry_on_intr(|| {
+                waitid(
+                    WaitId::Pid(id),
+                    WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+                )
+            });
+            drop(leader);
+            status.map(|_| ())
+        });
+        let exit = async {
+            wait.await.map_err(std::io::Error::other)??;
+            if self.scoped {
+                drop(group.take());
+            }
+            std::io::Result::Ok(())
+        };
+        let ((), bytes) = tokio::try_join!(exit, self.read_stdout(stdout)).ok()?;
+        if let Some(mut group) = group {
+            group.completed = true;
+        }
+        let status = Arc::into_inner(child)?.wait().await.ok()?;
+        status.success().then_some(bytes)
+    }
+
+    async fn read_stdout(
+        &self,
+        mut stdout: tokio::process::ChildStdout,
+    ) -> std::io::Result<Vec<u8>> {
+        use tokio::io::{AsyncRead as _, ReadBuf};
+
+        // pi's execSync rejects the entire command above its 1 MiB maxBuffer.
+        const MAX_BUFFER: usize = 1024 * 1024;
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 8192];
+        loop {
+            let mut chunk = ReadBuf::new(&mut buffer);
+            std::future::poll_fn(|cx| Pin::new(&mut stdout).poll_read(cx, &mut chunk)).await?;
+            if chunk.filled().is_empty() {
+                return Ok(bytes);
+            }
+            if self.scoped && bytes.len() + chunk.filled().len() > MAX_BUFFER {
+                return Err(std::io::ErrorKind::FileTooLarge.into());
+            }
+            bytes.extend_from_slice(chunk.filled());
+        }
+    }
+
+    /// Close command admission and kill all owned groups without waiting for exit.
+    /// This is idempotent and applies to all clones of this runner.
+    pub fn shutdown(&self) {
+        let mut state = self.groups();
+        if let Some(groups) = state.take() {
+            for id in groups {
+                kill_group(id);
+            }
+        }
+        drop(state);
+    }
+}
+
+#[cfg(all(unix, feature = "host"))]
+struct CommandGroup<'a> {
+    runner: &'a ProcessCommandRunner,
+    id: Pid,
+    completed: bool,
+}
+
+#[cfg(all(unix, feature = "host"))]
+impl Drop for CommandGroup<'_> {
+    fn drop(&mut self) {
+        if let Some(groups) = self.runner.groups().as_mut() {
+            groups.remove(&self.id);
+            if !self.completed {
+                kill_group(self.id);
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, feature = "host"))]
+fn kill_group(id: Pid) {
+    // The group may have already exited while its output was being collected.
+    rustix::process::kill_process_group(id, rustix::process::Signal::KILL).ok();
 }
 
 /// `getApiKeyEnvVars` for the M1 provider scope — the full table
@@ -365,5 +478,137 @@ impl std::fmt::Debug for OAuthAuth {
         f.debug_struct("OAuthAuth")
             .field("name", &self.name)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+#[cfg(all(unix, feature = "host"))]
+mod tests {
+    use std::time::Duration;
+
+    use super::ProcessCommandRunner;
+    use crate::auth::config_value::CommandRunner as _;
+
+    #[tokio::test]
+    async fn shutdown_owns_command_groups() {
+        let dir = tempfile::tempdir().expect("temp");
+        let marker = dir.path().join("late");
+        let owner = ProcessCommandRunner::scoped();
+        let clone = owner.clone();
+        let mut late = owner.clone();
+        late.shell = "touch".into();
+        late.args_prefix.clear();
+        let launch = late.run(marker.to_str().expect("path"));
+
+        let mut running = clone.run("exec sleep 60");
+        assert!(futures::poll!(&mut running).is_pending());
+        owner.shutdown();
+        owner.shutdown();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), running)
+                .await
+                .expect("shutdown must stop an already spawned group"),
+            None
+        );
+        assert_eq!(launch.await, None);
+        assert!(!marker.exists());
+        assert_eq!(clone.run("printf late").await, None);
+        let independent = ProcessCommandRunner::default();
+        assert_eq!(
+            independent.run("printf independent").await.as_deref(),
+            Some("independent")
+        );
+        let scoped = ProcessCommandRunner::scoped();
+        for (size, expected) in [(1_048_576, Some(1_048_576)), (1_048_577, None)] {
+            let command = format!("head -c {size} /dev/zero");
+            assert_eq!(scoped.run(&command).await.map(|s| s.len()), expected);
+            assert_eq!(independent.run(&command).await.map(|s| s.len()), Some(size));
+        }
+        for end in [
+            End::Cancel,
+            End::Timeout,
+            End::Success,
+            End::Failure,
+            End::Overflow,
+        ] {
+            tokio::time::timeout(Duration::from_secs(5), descendant(end))
+                .await
+                .expect("command stalled");
+        }
+    }
+
+    enum End {
+        Cancel,
+        Timeout,
+        Success,
+        Failure,
+        Overflow,
+    }
+
+    async fn descendant(end: End) {
+        use std::fs::OpenOptions;
+
+        use tokio::process::Command;
+
+        let dir = tempfile::tempdir().expect("temp");
+        let gate = dir.path().join("gate");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&gate)
+                .status()
+                .await
+                .expect("fifo")
+                .success()
+        );
+        // Holding the writer until after the assertion also releases any survivor on panic.
+        let _release = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&gate)
+            .expect("gate");
+        let mut owner = ProcessCommandRunner::scoped();
+        let tail = match end {
+            End::Timeout => {
+                owner.timeout_ms = 1000;
+                "wait"
+            }
+            End::Cancel => "wait",
+            End::Overflow => "head -c 1048577 /dev/zero; wait",
+            End::Success => "printf value",
+            End::Failure => "exit 1",
+        };
+        owner.args_prefix.push(format!(
+            "cd \"$0\" || exit 1; exec 3<gate; (read line <&3) >/dev/null & echo $$ $! > ids; mv ids ready; {tail}"
+        ));
+        let mut running = owner.run(dir.path().to_str().expect("path"));
+        let ready = dir.path().join("ready");
+        if matches!(end, End::Cancel) {
+            while !ready.exists() {
+                assert!(futures::poll!(&mut running).is_pending());
+                tokio::task::yield_now().await;
+            }
+            drop(running);
+        } else {
+            let expected = matches!(end, End::Success).then_some("value");
+            assert_eq!(running.await.as_deref(), expected);
+        }
+        let ids = std::fs::read_to_string(ready).expect("launched reader");
+        let (group, reader) = ids.trim().split_once(' ').expect("process ids");
+        loop {
+            let ps = Command::new("ps")
+                .args(["-eo", "pid,pgid,stat"])
+                .output()
+                .await
+                .expect("ps");
+            assert!(ps.status.success());
+            if !String::from_utf8_lossy(&ps.stdout).lines().any(|line| {
+                let mut fields = line.split_whitespace();
+                fields.next() == Some(reader)
+                    && fields.next() == Some(group)
+                    && !fields.next().expect("status").starts_with('Z')
+            }) {
+                break;
+            }
+        }
     }
 }
