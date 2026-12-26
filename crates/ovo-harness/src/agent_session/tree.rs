@@ -43,7 +43,7 @@ pub struct TreeNavigation {
     pub editor_text: Option<String>,
     /// Whether navigation was cancelled before mutating the session.
     pub cancelled: bool,
-    /// Whether cancellation aborted the branch-summary call.
+    /// Whether cancellation stopped navigation before writer dispatch.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub aborted: bool,
     /// The appended branch-summary entry.
@@ -326,7 +326,7 @@ enum NavigationSummary {
 async fn summarize_navigation(
     context: &NavigationContext,
 ) -> Result<NavigationSummary, NavigateTreeError> {
-    if !context.options.summarize || context.entries.is_empty() {
+    if context.token.is_cancelled() || !context.options.summarize || context.entries.is_empty() {
         return Ok(NavigationSummary::None);
     }
     let Some(model) = super::compaction::current_model(&context.shared) else {
@@ -476,8 +476,8 @@ async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), Nav
 async fn execute_navigation(
     context: NavigationContext,
 ) -> Result<TreeNavigation, NavigateTreeError> {
-    let summary = summarize_navigation(&context).await?;
-    if matches!(summary, NavigationSummary::Aborted) {
+    let summary = summarize_navigation(&context).await;
+    if context.token.is_cancelled() || matches!(summary, Ok(NavigationSummary::Aborted)) {
         return Ok(TreeNavigation {
             editor_text: None,
             cancelled: true,
@@ -485,7 +485,7 @@ async fn execute_navigation(
             summary_entry: None,
         });
     }
-    let summary = match summary {
+    let summary = match summary? {
         NavigationSummary::Summary(summary) => Some(*summary),
         NavigationSummary::None | NavigationSummary::Aborted => None,
     };
@@ -539,6 +539,11 @@ impl AgentSession {
         let token = CancellationToken::new();
         {
             let mut state = self.shared.lock();
+            if state.closing {
+                return NavigationRun::finished(Err(NavigateTreeError::Persist(
+                    WriteError::Closed,
+                )));
+            }
             if state.active || state.prompt_preflight > 0 {
                 return NavigationRun::finished(Err(NavigateTreeError::Streaming));
             }
@@ -565,7 +570,7 @@ impl AgentSession {
                 (old_leaf, entry)
             })
             .await;
-        let Some((old_leaf, target_entry)) = read else {
+        let Some((old_leaf, target_entry)) = read.filter(|_| !self.shared.lock().closing) else {
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
         let Some(target_entry) = target_entry else {
@@ -601,7 +606,7 @@ impl AgentSession {
                 .0
             })
             .await;
-        let Some(entries) = entries else {
+        let Some(entries) = entries.filter(|_| !self.shared.lock().closing) else {
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
 

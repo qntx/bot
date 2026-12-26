@@ -242,6 +242,11 @@ fn session_orders() {
         }
         competing_compacts(false).await;
         competing_compacts(true).await;
+        for summarize in [false, true] {
+            navigation(summarize, true).await;
+            navigation(summarize, false).await;
+        }
+        close_during_navigation_read().await;
         overlap(false).await;
         overlap(true).await;
         full_commands(false).await;
@@ -1035,6 +1040,93 @@ async fn auth_preflight(close: bool) {
     }
     assert_eq!(gate.starts.load(Ordering::Relaxed), 0);
     assert!(events.next().now_or_never().is_none());
+}
+
+async fn navigation(summarize: bool, cancel: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("branch")]);
+    let workers = Arc::new(Workers::default());
+    let session = scripted(
+        temp.path(),
+        super::models_with(&faux),
+        Arc::new(Shell),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
+    let initial = support::entries_from(&session, 0).await;
+    let target = initial[1]["id"].as_str().expect("assistant");
+    let leaf = support::leaf_id(&session).await;
+    let hold = workers.hold_after(0);
+    let mut options = NavigateTreeOptions::default();
+    options.summarize = summarize;
+    let run = bounded(&session, session.navigate_tree(target, options)).await;
+    let abort = session.abort();
+    tokio::pin!(abort);
+    if cancel {
+        assert!(abort.as_mut().now_or_never().is_none());
+    }
+    hold.release();
+    if cancel {
+        bounded(&session, abort).await;
+    }
+    let result = bounded(&session, run.outcome()).await.expect("navigation");
+    assert_eq!(
+        (result.cancelled, result.aborted),
+        (cancel, cancel),
+        "summarize={summarize}"
+    );
+    let entries = support::entries_from(&session, initial.len()).await;
+    let after = support::leaf_id(&session).await;
+    if summarize && !cancel {
+        let summary = result.summary_entry.expect("summary");
+        assert_eq!(summary["parentId"], target);
+        assert_eq!(summary["type"], "branch_summary");
+        assert_eq!(after, summary["id"]);
+        assert_eq!(entries, [Value::Object(summary)]);
+    } else {
+        assert!(result.summary_entry.is_none());
+        assert!(entries.is_empty());
+        assert_eq!(after, if cancel { leaf } else { Value::from(target) });
+    }
+    bounded(&session, workers.join()).await;
+    session.close().await;
+}
+
+async fn close_during_navigation_read() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let session = scripted(
+        temp.path(),
+        super::models_with(&provider()),
+        Arc::new(Shell),
+        Arc::new(Workers::default()),
+        super::sources(),
+    )
+    .await;
+    let target = target(&session).await;
+    let pause = Pause::default();
+    let (entered, release) = pause.arm();
+    let read = session.read_session(move |_| pause.hit());
+    tokio::pin!(read);
+    assert!(read.as_mut().now_or_never().is_none());
+    entered.await.expect("writer paused");
+    let navigation = session.navigate_tree(&target, NavigateTreeOptions::default());
+    tokio::pin!(navigation);
+    assert!(navigation.as_mut().now_or_never().is_none());
+    let close = session.close();
+    tokio::pin!(close);
+    assert!(close.as_mut().now_or_never().is_none());
+    release.send(()).expect("writer release");
+    read.await.expect("read");
+    let run = bounded(&session, navigation).await;
+    assert!(matches!(
+        bounded(&session, run.outcome()).await,
+        Err(ovo_harness::NavigateTreeError::Persist(
+            ovo_harness::WriteError::Closed
+        ))
+    ));
+    bounded(&session, close).await;
 }
 
 async fn cancel_compact(before_poll: bool) {
