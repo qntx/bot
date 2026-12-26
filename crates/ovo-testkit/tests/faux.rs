@@ -331,21 +331,21 @@ fn deferred_vector_faux(case: &Value) -> FauxProvider {
     .unwrap_or_else(|error| panic!("deferred vector faux: {error}"))
 }
 
-fn deferred_request(value: &Value) -> Option<DeferredRequest> {
+fn deferred_request(value: &Value) -> Result<DeferredRequest, &'static str> {
     match value {
-        Value::Bool(enabled) => Some(DeferredRequest::Enabled(*enabled)),
-        Value::Object(options) => Some(DeferredRequest::Options {
-            window: options
-                .get("window")
-                .and_then(Value::as_str)
-                .map(|window| match window {
-                    "15m" => DeferredWindow::Minutes15,
-                    "1h" => DeferredWindow::Hour1,
-                    "24h" => DeferredWindow::Hours24,
-                    other => panic!("unknown deferred window {other}"),
+        Value::Bool(enabled) => Ok(DeferredRequest::Enabled(*enabled)),
+        Value::Object(options) => Ok(DeferredRequest::Options {
+            window: match options.get("window") {
+                None => None,
+                Some(window) => Some(match window.as_str() {
+                    Some("15m") => DeferredWindow::Minutes15,
+                    Some("1h") => DeferredWindow::Hour1,
+                    Some("24h") => DeferredWindow::Hours24,
+                    _ => return Err("invalid deferred window"),
                 }),
+            },
         }),
-        _ => None,
+        _ => Err("expected deferred boolean or object"),
     }
 }
 
@@ -546,10 +546,10 @@ impl DeferredVectorReplay {
         self.observe(operation, Vec::new());
     }
 
-    async fn submit(&mut self, operation: &Value) {
+    async fn submit(&mut self, operation: &Value) -> Result<(), &'static str> {
         let model = vector_model(&self.faux, operation).clone();
         let mut options = SimpleStreamOptions::default();
-        options.deferred = operation.get("deferred").and_then(deferred_request);
+        options.deferred = Some(deferred_request(&operation["deferred"])?);
         options.base.signal = aborted_signal(operation);
         let stream = self.models.stream_simple(&model, &self.ctx, Some(options));
         let (terminals, message) = drain_deferred_stream(stream).await;
@@ -574,6 +574,7 @@ impl DeferredVectorReplay {
                 ("message", message_value(message)),
             ],
         );
+        Ok(())
     }
 
     async fn fetch(&mut self, operation: &Value) {
@@ -638,7 +639,10 @@ impl DeferredVectorReplay {
                 "queue" => self.queue(&operation),
                 "account" => self.account(&operation).await,
                 "restart" => self.restart(case, &operation),
-                "submit" => self.submit(&operation).await,
+                "submit" => self
+                    .submit(&operation)
+                    .await
+                    .unwrap_or_else(|error| panic!("{error}")),
                 "fetch" => self.fetch(&operation).await,
                 "cancel" => self.cancel(&operation).await,
                 other => panic!("unknown deferred vector op {other}"),
@@ -679,9 +683,7 @@ fn recorded_responses(responses: &Arc<Mutex<Vec<Value>>>) -> Value {
 async fn faux_replays_upstream_deferred_vectors() {
     let vectors = vector("vectors/ai/deferred.json");
     let ctx = context(vectors["context"].clone());
-    let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
-    assert!(!cases.is_empty(), "no deferred cases");
-    for case in &cases {
+    for case in vectors["cases"].as_array().expect("validated cases") {
         let name = case["name"].as_str().unwrap_or("?");
         let replay = DeferredVectorReplay::new(case, ctx.clone()).await;
         let got = Value::Array(replay.run(case).await);
@@ -691,6 +693,56 @@ async fn faux_replays_upstream_deferred_vectors() {
             "{name}: operations\n  got:  {got}\n  want: {want}"
         );
     }
+}
+
+#[tokio::test]
+async fn deferred_replay_requires_valid_submission() {
+    let vectors = vector("vectors/ai/deferred.json");
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "submission-request-shapes")
+        .unwrap();
+    let mut replay = DeferredVectorReplay::new(case, context(vectors["context"].clone())).await;
+    let mut submit = case["operations"][1].clone();
+    assert_eq!(submit["op"], "submit");
+    submit.as_object_mut().unwrap().shift_remove("deferred");
+    replay.queue(&case["operations"][0]);
+    assert!(replay.submit(&submit).await.is_err());
+    for invalid in [
+        Value::Null,
+        json!("false"),
+        json!(0),
+        json!([]),
+        json!({"window":null}),
+        json!({"window":24}),
+        json!({"window":"25h"}),
+    ] {
+        submit["deferred"] = invalid;
+        assert!(replay.submit(&submit).await.is_err(), "{submit}");
+    }
+    assert_eq!(replay.faux.state.lock().unwrap().call_count, 0);
+    assert_eq!(replay.faux.pending_count(), 1);
+    for request in [
+        json!(false),
+        json!(true),
+        json!({}),
+        json!({"window":"15m"}),
+        json!({"window":"1h"}),
+        json!({"window":"24h"}),
+    ] {
+        if request != false {
+            replay.queue(&case["operations"][0]);
+        }
+        submit["deferred"] = request;
+        replay.submit(&submit).await.expect("valid request");
+        assert_eq!(
+            replay.handles.remove("plain").is_some(),
+            submit["deferred"] != false
+        );
+    }
+    assert_eq!(replay.faux.state.lock().unwrap().call_count, 6);
 }
 
 fn seeded() -> (Arc<Models>, FauxProvider) {
@@ -2342,31 +2394,119 @@ async fn deferred_factory_owns_inputs_once() {
     }
 }
 
+async fn wait_past(timestamp: i64) {
+    bounded(async {
+        while wall_ms() <= timestamp {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+async fn after_pending_fetch(
+    frozen: i64,
+    step: FauxResponseStep,
+) -> (Arc<Models>, Model, DeferredHandle) {
+    let (models, faux) = seeded_with(FauxOptions {
+        frozen_now_ms: Some(frozen),
+        deferred: Some(FauxDeferredOptions {
+            pending_fetches: 1,
+            poll_after_ms: None,
+        }),
+        ..FauxOptions::default()
+    });
+    faux.set_responses(vec![step]);
+    let model = faux.get_model();
+    let handle = submit_deferred(&models, model, deferred_submission_options()).await;
+    let (pending_events, pending) =
+        drain_deferred_stream(models.stream_deferred(model, &handle, None)).await;
+    assert_eq!(
+        pending_events,
+        [json!({"type": "done", "reason": "deferred"})],
+        "one pending terminal"
+    );
+    assert_eq!(pending.stop_reason, StopReason::Deferred, "{pending:?}");
+    assert_eq!(
+        pending.duration_ms, None,
+        "pending timestamp precedes start"
+    );
+    (models, model.clone(), handle)
+}
+
+async fn check_malformed_deferred_result(frozen: i64) {
+    let executions = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&executions);
+    let step = FauxResponseStep::Factory(Box::new(move |_, _, _, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            let mut message = faux_assistant_message(vec![faux_text("partial")]);
+            message.stop_reason = StopReason::Pending;
+            Ok(message)
+        })
+    }));
+    let (models, model, handle) = after_pending_fetch(frozen, step).await;
+    assert_eq!(executions.load(Ordering::SeqCst), 0, "still pending");
+    let mut stream = models.stream_deferred(&model, &handle, None);
+    let mut text = String::new();
+    let mut terminals = Vec::new();
+    while let Some(event) = stream.next().await {
+        match event {
+            AssistantMessageEvent::TextDelta { delta, .. } => text.push_str(&delta),
+            AssistantMessageEvent::Error { .. } | AssistantMessageEvent::Done { .. } => {
+                terminals.push(event_type(&event));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(terminals, ["error"], "one error terminal");
+    assert_eq!(text, "partial", "deltas precede the error");
+    let first = stream.result().await;
+    assert_eq!(first.stop_reason, StopReason::Error, "{first:?}");
+    assert_eq!(
+        first.error_message.as_deref(),
+        Some("Faux response ended without a stop reason"),
+        "{first:?}"
+    );
+    assert!(first.content.is_empty(), "error replaces the partial");
+    wait_past(first.timestamp).await;
+    let retry = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(executions.load(Ordering::SeqCst), 1, "no replay");
+    assert_eq!(retry, first, "cached malformed response");
+    assert_eq!(first.duration_ms, None, "error timestamp precedes start");
+}
+
 #[tokio::test]
 async fn deferred_terminal_timing_is_final() {
     let frozen = i64::MAX - 1;
-    for (timestamp, explicit, expected) in [
-        (frozen - 1, None, None),
-        (frozen, None, Some(0)),
-        (frozen + 1, None, Some(0)),
-        (frozen - 1, Some(123), Some(123)),
-        (frozen, Some(456), Some(456)),
+    bounded(check_malformed_deferred_result(frozen)).await;
+    for (reason, timestamp, explicit, expected) in [
+        (StopReason::Stop, frozen - 1, None, None),
+        (StopReason::Error, frozen - 1, None, None),
+        (StopReason::Stop, frozen, None, Some(0)),
+        (StopReason::Stop, frozen + 1, None, Some(0)),
+        (StopReason::Stop, frozen - 1, Some(123), Some(123)),
+        (StopReason::Stop, frozen, Some(456), Some(456)),
     ] {
-        let (models, faux) = seeded_with(FauxOptions {
-            frozen_now_ms: Some(frozen),
-            ..FauxOptions::default()
-        });
         let mut message = faux_assistant_message(vec![faux_text("timed")]);
+        message.stop_reason = reason;
+        if reason == StopReason::Error {
+            message.error_message = Some("scripted error".to_owned());
+        }
         message.timestamp = timestamp;
         message.duration_ms = explicit;
-        faux.set_responses(vec![FauxResponseStep::Message(Box::new(message))]);
-        let model = faux.get_model();
-        let handle = submit_deferred(&models, model, deferred_submission_options()).await;
-        let (terminals, first) =
-            drain_deferred_stream(models.stream_deferred(model, &handle, None)).await;
+        let step = FauxResponseStep::Message(Box::new(message));
+        let (models, model, handle) = bounded(after_pending_fetch(frozen, step)).await;
+        let (terminals, first) = bounded(drain_deferred_stream(
+            models.stream_deferred(&model, &handle, None),
+        ))
+        .await;
         assert_eq!(terminals.len(), 1);
+        assert_eq!(first.stop_reason, reason);
         assert_eq!(first.duration_ms, expected);
-        assert_eq!(models.fetch_deferred(model, &handle, None).await, first);
+        assert_eq!(
+            bounded(models.fetch_deferred(&model, &handle, None)).await,
+            first
+        );
     }
 
     let (models, faux) = seeded();
@@ -2391,12 +2531,7 @@ async fn deferred_terminal_timing_is_final() {
     bounded(entered.notified()).await;
     let now = wall_ms();
     *timestamp.lock().expect("timestamp") = Some(now);
-    bounded(async {
-        while wall_ms() <= now {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    wait_past(now).await;
     let winner = bounded(models.fetch_deferred(model, &handle, None)).await;
     assert_eq!(winner.duration_ms, None);
     release.notify_one();

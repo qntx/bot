@@ -221,6 +221,12 @@ struct FauxRequest {
 
 struct DeferredReady {
     message: AssistantMessage,
+    terminal: DeferredTerminal,
+}
+
+#[derive(Default)]
+struct DeferredTerminal {
+    missing_stop: Option<Box<AssistantMessage>>,
     timing: Arc<OnceLock<Option<u64>>>,
 }
 
@@ -270,10 +276,13 @@ impl Drop for Publication {
                 &self.handle.model_id,
             )
         });
-        let ready = Arc::new(DeferredReady {
-            message,
-            timing: Arc::new(OnceLock::new()),
-        });
+        // Keep the scripted message for deltas, but create its error only once.
+        let terminal = DeferredTerminal {
+            missing_stop: (message.stop_reason == StopReason::Pending)
+                .then(|| Box::new(missing_stop_error(&message))),
+            ..DeferredTerminal::default()
+        };
+        let ready = Arc::new(DeferredReady { message, terminal });
         let mut store = self
             .store
             .lock()
@@ -736,6 +745,15 @@ fn create_error_message(
     message
 }
 
+fn missing_stop_error(message: &AssistantMessage) -> AssistantMessage {
+    create_error_message(
+        "Faux response ended without a stop reason",
+        message.api.as_str(),
+        message.provider.as_str(),
+        &message.model,
+    )
+}
+
 /// The fixed shape of one faux stream: chunk bounds, optional pacing,
 /// terminal timing and the deterministic clock override.
 #[derive(Clone)]
@@ -792,7 +810,7 @@ async fn stream_with_deltas(
     message: &AssistantMessage,
     shape: StreamShape,
     signal: Option<tokio_util::sync::CancellationToken>,
-    deferred_timing: Option<Arc<OnceLock<Option<u64>>>>,
+    deferred: Option<&DeferredTerminal>,
 ) {
     let mut template = message.clone();
     template.content.clear();
@@ -849,21 +867,19 @@ async fn stream_with_deltas(
             return;
         }
     }
-    if message.stop_reason == StopReason::Pending {
-        send_error_message(
-            sender,
-            create_error_message(
-                "Faux response ended without a stop reason",
-                message.api.as_str(),
-                message.provider.as_str(),
-                &message.model,
-            ),
-        )
-        .await;
-        return;
-    }
+    let (message, timing) = match deferred {
+        Some(terminal) => (
+            terminal.missing_stop.as_deref().unwrap_or(message),
+            Some(Arc::clone(&terminal.timing)),
+        ),
+        None if message.stop_reason == StopReason::Pending => {
+            send_error_message(sender, missing_stop_error(message)).await;
+            return;
+        }
+        None => (message, None),
+    };
     let terminal = stamp_terminal(message.clone(), shape.timing.as_ref(), shape.frozen_now_ms);
-    sender.finish_message(terminal, deferred_timing).await.ok();
+    sender.finish_message(terminal, timing).await.ok();
 }
 
 /// One thinking block: `thinking_start`, paced chunks, `thinking_end`.
@@ -1073,7 +1089,14 @@ impl ChatApi for FauxChatApi {
                     }
                     Ok(DeferredFetch::Pending(pending_handle)) => {
                         let message = create_deferred_message(&request_model, &pending_handle);
-                        stream_with_deltas(sender, &message, shape, signal, None).await;
+                        stream_with_deltas(
+                            sender,
+                            &message,
+                            shape,
+                            signal,
+                            Some(&DeferredTerminal::default()),
+                        )
+                        .await;
                     }
                     Ok(DeferredFetch::Ready(ready)) => {
                         stream_with_deltas(
@@ -1081,7 +1104,7 @@ impl ChatApi for FauxChatApi {
                             &ready.message,
                             shape,
                             signal,
-                            Some(Arc::clone(&ready.timing)),
+                            Some(&ready.terminal),
                         )
                         .await;
                     }
