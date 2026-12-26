@@ -2,8 +2,10 @@
 
 use tokio_util::sync::CancellationToken;
 
+use crate::api::anthropic_messages::AnthropicMessagesCompat;
 use crate::cost::calculate_cost;
 use crate::options::{CacheRetention, SimpleStreamOptions, resolve_cache_retention};
+use crate::types::api::Api;
 use crate::types::model::Model;
 use crate::types::usage::Usage;
 
@@ -66,7 +68,7 @@ pub fn get_cache_warming_delay_ms(ttl_ms: u64) -> Option<u64> {
         return None;
     }
     let ttl = ttl_ms as f64;
-    let delay = (ttl * 0.9).min(ttl - 10_000.0).floor().max(1.0);
+    let delay = (ttl * 0.9).min(ttl - 10_000.0).floor();
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -117,16 +119,11 @@ pub fn get_prompt_cache_ttl_ms(
 #[must_use]
 pub fn is_cache_warming_replayable(model: &Model, options: Option<&SimpleStreamOptions>) -> bool {
     if options.and_then(|options| options.reasoning).is_none()
-        || model.api.as_str() != "anthropic-messages"
+        || model.api != Api::ANTHROPIC_MESSAGES
     {
         return true;
     }
-    model
-        .compat
-        .as_ref()
-        .and_then(|compat| compat.get("forceAdaptiveThinking"))
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
+    AnthropicMessagesCompat::of(model).force_adaptive_thinking
 }
 
 /// Copy request options for the one-token warming replay.
