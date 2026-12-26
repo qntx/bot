@@ -15,23 +15,26 @@ pub(crate) fn display_body(
     redactor: &CredentialRedactor,
     body: &Value,
 ) -> Result<String, crate::json::JsonError> {
-    if let Value::String(text) = body {
+    let mut text = if let Value::String(text) = body {
+        let mut rendered = text.clone();
         if text.contains('\\')
             && let Ok(parsed) = crate::json::from_str::<Value>(text)
         {
             let mut masked = parsed.clone();
             redactor.redact_json(&mut masked);
             if masked != parsed {
-                return crate::json::to_string(&masked);
+                rendered = crate::json::to_string(&masked)?;
             }
         }
-        let mut text = text.clone();
-        redactor.redact_text(&mut text);
-        return Ok(text);
-    }
-    let mut masked = body.clone();
-    redactor.redact_json(&mut masked);
-    crate::json::to_string(&masked)
+        rendered
+    } else {
+        let mut masked = body.clone();
+        redactor.redact_json(&mut masked);
+        crate::json::to_string(&masked)?
+    };
+    // Serialization can restore a credential containing a literal JSON escape.
+    redactor.redact_text(&mut text);
+    Ok(text)
 }
 
 /// `MAX_PROVIDER_ERROR_BODY_CHARS`.

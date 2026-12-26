@@ -866,6 +866,8 @@ mod echoes {
         let api = PiMessagesApi::new(Arc::clone(&client), Arc::new(MapEnv::new([])));
         let prefix = |units: usize| format!("😀{}", "a".repeat(units - 2));
         let escaped = marker.replace('e', "\\u0065");
+        let wire_marker = marker.replace("echo", "wire");
+        let wire_token = format!(r"{wire_marker}\nTail");
         let over = "response body exceeded 65536 bytes";
         for (raw, display, pi) in [
             (
@@ -889,6 +891,11 @@ mod echoes {
                 String::from("<redacted>"),
             ),
             (
+                format!(r#"{{ "message": "{wire_token}", "other": "{escaped}" }}"#),
+                String::from(r#"{"message":"<redacted>","other":"<redacted>"}"#),
+                String::from("<redacted>"),
+            ),
+            (
                 format!("{}{marker}", "a".repeat(65537 - marker.len())),
                 over.to_owned(),
                 over.to_owned(),
@@ -903,7 +910,7 @@ mod echoes {
                 .post_json(
                     &server.uri(),
                     &bytes::Bytes::new(),
-                    &[("X-Api-Key", marker)],
+                    &[("X-Api-Key", marker), ("Api-Key", &wire_token)],
                     &RequestPolicy::default(),
                     &tokio_util::sync::CancellationToken::new(),
                     &|| 0.5,
@@ -911,8 +918,9 @@ mod echoes {
                 .await
                 .err()
                 .unwrap_or_else(|| panic!("expected provider error"));
+            let debug = format!("{err:?}");
             assert!(
-                !format!("{err:?}").contains(marker),
+                !debug.contains(marker) && !debug.contains(&wire_marker),
                 "raw HTTP body in Debug"
             );
             let SendError::Provider(http) = err else {
@@ -948,6 +956,10 @@ mod echoes {
             let requests = captured(&server).await;
             assert_eq!(requests.len(), 2, "one HTTP request and one pi request");
             assert_eq!(requests[0].headers["x-api-key"], marker, "HTTP key on wire");
+            assert_eq!(
+                requests[0].headers["api-key"], wire_token,
+                "escaped key on wire"
+            );
             assert_eq!(
                 requests[1].headers["authorization"],
                 format!("Bearer {marker}"),
@@ -999,7 +1011,7 @@ mod echoes {
     }
 
     /// parity: AI-API-OPENAI-RESPONSES
-    async fn response_hint() {
+    async fn responses_errors(marker: &str) {
         for (code, hint) in LIMITS {
             let text = response_error(json!({"message":"limit","code":code}), code).await;
             assert_eq!(
@@ -1010,6 +1022,15 @@ mod echoes {
                 "a visible code must select exactly one hint even when masked"
             );
         }
+        // JSON encoding restores the literal backslash just beyond the cut.
+        let padding = "a".repeat(4000 - r#"{"message":""#.len() - marker.len());
+        let error = json!({"message":format!("{padding}{marker}\nTail")});
+        let text = response_error(error, &format!(r"{marker}\nTail")).await;
+        assert_eq!(
+            text,
+            format!(r#"OpenAI API error (400): {{"message":"{padding}<redacted>"}}"#),
+            "mask the serialized credential before truncation"
+        );
     }
 
     #[cfg(feature = "bedrock")]
@@ -1186,12 +1207,12 @@ mod echoes {
     pub(super) async fn matrix(marker: &str) {
         pi_echo(marker).await;
         pi_credentials(marker).await;
+        responses_errors(marker).await;
         limits(marker).await;
         routes(marker).await;
         strict_fallback().await;
         #[cfg(feature = "bedrock")]
         bedrock(marker).await;
-        response_hint().await;
     }
 }
 
