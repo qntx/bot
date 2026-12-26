@@ -339,6 +339,7 @@ fn advance(
         BashProjection::Unchanged => {}
     }
     state.active = false;
+    state.settled = None;
     state.push(&SessionEvent::AgentSettled { aborted }, std::iter::empty());
     state.active_sender = None;
     Next::Settled
@@ -349,7 +350,6 @@ pub(super) async fn post_run_loop(
     shared: Arc<Shared>,
     mut handle: ovo_agent::RunHandle,
     context_window: u64,
-    settled: oneshot::Sender<()>,
     outcome: oneshot::Sender<Result<(), PromptError>>,
 ) {
     let mut projection = BashProjection::Unchanged;
@@ -380,11 +380,6 @@ pub(super) async fn post_run_loop(
             }
         }
     };
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the last settlement waiter may have gone away"
-    )]
-    let _ = settled.send(());
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the prompt stream may be dropped before outcome() is awaited"
@@ -477,6 +472,9 @@ async fn post_run_step(
 
     let (retry_attempt, error_message) = {
         let mut state = shared.lock();
+        if state.run_token.is_cancelled() {
+            return Ok(PostRun::Stop);
+        }
         state.retry_attempt += 1;
         let retry_attempt = state.retry_attempt;
         let error = assistant
