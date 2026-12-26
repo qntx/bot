@@ -279,7 +279,9 @@ fn session_orders() {
             navigation(summarize, true).await;
             navigation(summarize, false).await;
         }
-        close_during_navigation_read().await;
+        for close in [true, false] {
+            cancel_during_navigation_read(close).await;
+        }
         for kind in [Command::Compact, Command::Navigate, Command::Prompt] {
             for action in [Command::Drop, Command::CancelOutcome, Command::Abort] {
                 lifetime(kind, action).await;
@@ -1781,11 +1783,25 @@ async fn navigation(summarize: bool, cancel: bool) {
     session.close().await;
 }
 
-async fn close_during_navigation_read() {
+async fn cancel_during_navigation_read(closing: bool) {
     let scenario = Scenario::new().await;
     let session = &scenario.session;
 
-    let target = target(session).await;
+    let entries = support::entries_from(session, 0).await;
+    let assistant = entries[1]["id"].as_str().expect("assistant");
+    session
+        .navigate_tree(assistant, NavigateTreeOptions::default())
+        .await
+        .outcome()
+        .await
+        .expect("select assistant");
+    let leaf = support::leaf_id(session).await;
+    assert_eq!(leaf, assistant, "current assistant");
+    let target = if closing {
+        target(session).await
+    } else {
+        assistant.to_owned()
+    };
     let pause = Pause::default();
     let (entered, release) = pause.arm();
     let read = session.read_session(move |_| pause.hit());
@@ -1801,7 +1817,13 @@ async fn close_during_navigation_read() {
         navigation.as_mut().now_or_never().is_none(),
         "navigation did not read"
     );
-    let close = session.close();
+    let close = async {
+        if closing {
+            session.close().await;
+        } else {
+            session.abort().await;
+        }
+    };
     tokio::pin!(close);
     assert!(
         close.as_mut().now_or_never().is_none(),
@@ -1810,16 +1832,34 @@ async fn close_during_navigation_read() {
     release.send(()).expect("writer release");
     read.await.expect("read");
     let run = bounded(session, navigation).await;
-    assert!(
-        matches!(
-            bounded(session, run.outcome()).await,
-            Err(ovo_harness::NavigateTreeError::Persist(
-                ovo_harness::WriteError::Closed
-            ))
-        ),
-        "navigation crossed close"
-    );
+    let outcome = bounded(session, run.outcome()).await;
+    if closing {
+        assert!(
+            matches!(
+                outcome,
+                Err(ovo_harness::NavigateTreeError::Persist(
+                    ovo_harness::WriteError::Closed
+                ))
+            ),
+            "navigation crossed close"
+        );
+    } else {
+        let result = outcome.expect("cancelled navigation");
+        assert!(
+            result.cancelled && result.aborted && result.summary_entry.is_none(),
+            "cancelled no-op navigation"
+        );
+        assert_eq!(
+            support::leaf_id(session).await,
+            leaf,
+            "changed current leaf"
+        );
+    }
     bounded(session, close).await;
+    if !closing {
+        session.close().await;
+    }
+    bounded(session, scenario.workers.join()).await;
 }
 
 async fn cancel_compact(before_poll: bool) {

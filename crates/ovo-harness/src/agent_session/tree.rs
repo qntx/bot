@@ -51,6 +51,17 @@ pub struct TreeNavigation {
     pub summary_entry: Option<Map<String, Value>>,
 }
 
+impl TreeNavigation {
+    const fn cancelled() -> Self {
+        Self {
+            editor_text: None,
+            cancelled: true,
+            aborted: true,
+            summary_entry: None,
+        }
+    }
+}
+
 /// Why navigation failed (Display = upstream message, exact).
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -481,12 +492,7 @@ async fn execute_navigation(
 ) -> Result<TreeNavigation, NavigateTreeError> {
     let summary = summarize_navigation(&context).await;
     if context.token.is_cancelled() || matches!(summary, Ok(NavigationSummary::Aborted)) {
-        return Ok(TreeNavigation {
-            editor_text: None,
-            cancelled: true,
-            aborted: true,
-            summary_entry: None,
-        });
+        return Ok(TreeNavigation::cancelled());
     }
     let summary = match summary? {
         NavigationSummary::Summary(summary) => Some(*summary),
@@ -576,6 +582,9 @@ impl AgentSession {
         let Some((old_leaf, target_entry)) = read.filter(|_| !self.shared.lock().closing) else {
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
+        if token.is_cancelled() {
+            return NavigationRun::finished(Ok(TreeNavigation::cancelled()));
+        }
         let Some(target_entry) = target_entry else {
             return NavigationRun::finished(Err(NavigateTreeError::EntryNotFound(
                 target_id.to_owned(),
