@@ -28,6 +28,10 @@ const CHATGPT_USAGE_HINT: &str = "\nCheck your ChatGPT usage: https://chatgpt.co
 const CHATGPT_WORKSPACE_LIMIT_HINT: &str = "\nYou've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.";
 
 /// The `openai-responses` chat API.
+///
+/// HTTP usage hints depend on the original formatted SDK error, including
+/// the normalized body limit. Masking a visible usage code preserves its
+/// hint. Shortening other fields cannot make a hidden code select a hint.
 #[derive(Clone, Debug)]
 pub struct OpenAiResponsesApi {
     http: Arc<HttpClient>,

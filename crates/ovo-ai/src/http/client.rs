@@ -112,7 +112,8 @@ pub struct HttpError {
     pub message: String,
     /// HTTP status when a response arrived.
     pub status: Option<u16>,
-    /// The raw response body, for SDK-family specific error rendering.
+    /// Raw response text for SDK-specific error rendering. It can contain
+    /// echoed credentials and is excluded from `Debug`.
     pub body: Option<String>,
     /// The body's `content-type`, absent for a withheld response. SDK rendering branches on it
     /// (`@google/genai`'s `throwErrorIfNotOK`).
@@ -581,12 +582,9 @@ fn now_ms() -> f64 {
         .map_or_default(|elapsed| elapsed.as_millis() as f64)
 }
 
-/// `MAX_ERROR_BODY_BYTES`: cap on the bytes read of an error response
-/// body.
-///
-/// The normalized message keeps only `MAX_PROVIDER_ERROR_BODY_CHARS` =
-/// 4000 chars anyway and upstream MCP caps error bodies at 8 KiB; 64 KiB
-/// keeps enough for the JSON error object to parse.
+/// An HTTP error body must reach EOF within 65,536 bytes. A read failure
+/// is a transport error. At byte 65,537 the entire body is withheld and
+/// replaced with `response body exceeded 65536 bytes`.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// Wait for EOF even at the limit. An incomplete prefix can expose part

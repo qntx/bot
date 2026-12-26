@@ -111,13 +111,8 @@ pub(crate) enum Item {
 ///
 /// A field or key becomes `<redacted>` if decoding escapes reveals a
 /// remaining match, if the string still changes after eight levels, or if
-/// JSON or Rust `Debug` escaping would reproduce a credential.
-///
-/// Incomplete HTTP error bodies are transport failures. At byte 65,537
-/// the entire body becomes `response body exceeded 65536 bytes`. Masking
-/// precedes the 4,000 UTF-16 unit limit on normalized error bodies and
-/// the 8,192-unit limit on unstructured pi-messages diagnostics. Providers
-/// classify the original errors before masking.
+/// JSON or Rust `Debug` escaping would reproduce a credential. Fixed
+/// diagnostic envelope keys keep their protocol names.
 #[derive(Debug)]
 pub struct AssistantStreamSender {
     sender: mpsc::Sender<Item>,

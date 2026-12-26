@@ -37,7 +37,9 @@ pub(crate) fn display_body(
     Ok(text)
 }
 
-/// `MAX_PROVIDER_ERROR_BODY_CHARS`.
+/// Normalized error body limit in UTF-16 units, excluding the truncation
+/// notice. HTTP adapters mask credentials before cutting the display text.
+/// They compact escaped JSON when masking changes decoded keys or values.
 pub const MAX_PROVIDER_ERROR_BODY_CHARS: usize = 4000;
 
 /// `NormalizedProviderError`: the struct each provider composes into

@@ -96,6 +96,11 @@ impl ChatApi for PiMessagesApi {
 
 impl PiMessagesApi {
     /// Stream one pi-messages request without retries.
+    ///
+    /// HTTP failures select `error.message` and `error.code` before masking.
+    /// Without a structured error, the diagnostic keeps the original body
+    /// formatting, masks echoes and appends `…` after 8,192 UTF-16 units
+    /// on overflow.
     #[must_use]
     pub fn stream_with(
         &self,

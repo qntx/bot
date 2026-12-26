@@ -32,22 +32,6 @@ families: `anthropic-messages`, `azure-openai-responses`,
 `google-vertex` and `mistral-conversations`. Model catalogs for every provider
 are embedded at `catalog/<provider>.json`.
 
-HTTP chat streams mask credentials echoed in errors, response metadata
-and diagnostics before publishing a partial or final message. Each request
-uses its final `authorization`, `api-key`, `x-api-key`, `x-goog-api-key` and
-`cf-aig-authorization` values. Matches include bearer tokens, form encoding
-and JSON string escaping. A string becomes `<redacted>` if decoding escapes
-reveals a remaining match or the text still changes after eight levels.
-Generated content and raw provider hooks remain unchanged.
-
-Incomplete HTTP error bodies are transport failures. At byte 65,537 the
-entire body becomes `response body exceeded 65536 bytes`. Masking precedes
-the 4,000 UTF-16 unit limit on normalized error bodies. Escaped JSON with
-masked fields is rendered compactly, except for pi-messages.
-OpenAI Responses selects usage hints from the original bounded error
-before masking, so a shorter replacement cannot bring a hidden code
-into view for classification.
-
 GitHub Copilot chat models use `COPILOT_GITHUB_TOKEN` and dispatch the
 Anthropic Messages, OpenAI Completions and OpenAI Responses protocols. The
 adapters send Copilot's per-request initiator, intent and vision headers on
@@ -80,9 +64,12 @@ forwarded options. It validates content indexes and uses the final tool call
 in place of streamed argument fragments. The first terminal record must fit
 within 16 MiB of response body bytes, including SSE framing and heartbeats.
 
-For HTTP errors, pi selects the original `error.message` and `error.code`.
-It masks the original body text before cutting unstructured diagnostic
-details to 8,192 UTF-16 units and adding `…` on overflow.
+For HTTP errors, the adapter selects the original `error.message` and
+`error.code` before redacting credentials in diagnostic keys and text.
+It withholds a string as `<redacted>` if decoding JSON escapes reveals a
+credential or if the text still changes after eight levels, even with no
+credential headers. Incomplete bodies are transport failures. Once more
+than 64 KiB arrive, the adapter reports `response body exceeded 65536 bytes`.
 
 With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
 builds a Bedrock `ConverseStream` path and body offline, including transcript
@@ -96,7 +83,7 @@ explicit `BedrockOptions::bearer_token`, then the resolved request API key,
 then `AWS_BEARER_TOKEN_BEDROCK` from scoped options before the injected
 ambient environment. Missing credentials fail before dispatch. Callers cannot
 override `authorization`, `host` or `x-amz-*` headers. The client refuses
-redirects and redacts credentials in errors and diagnostics. The
+redirects. The stream masks echoed credentials in errors and diagnostics. The
 adapter decodes AWS EventStream frames incrementally with checksum validation
 and rejects an advertised frame over 16 MiB of payload plus 128 KiB of headers
 and 16 framing bytes. The provider hook receives modeled events before
