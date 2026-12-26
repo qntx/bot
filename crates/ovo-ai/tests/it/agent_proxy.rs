@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use ovo_ai::agent_proxy::{ProxyStreamOptions, stream_proxy};
-use ovo_ai::http::client::{HttpClient, HttpClientConfig};
+use ovo_ai::http::client::{HttpClient, HttpClientConfig, MAX_ERROR_BODY_BYTES};
 use ovo_ai::http::sse::MAX_SSE_LINE_BYTES;
 use ovo_ai::options::{CacheRetention, SimpleStreamOptions, Transport};
 use ovo_ai::stream::{AssistantMessageEvent, AssistantStream};
@@ -442,11 +442,15 @@ async fn assert_http_errors() {
         "an unstructured error body falls back to status and reason"
     );
 
-    let large = wiremock_message(500, " ".repeat(70_000)).await;
+    let error_prefix = r#"{"error":""#;
+    let error_suffix = r#""}"#;
+    let filler = MAX_ERROR_BODY_BYTES + 1 - error_prefix.len() - error_suffix.len();
+    let beyond_cap = format!("{error_prefix}{}{error_suffix}", "x".repeat(filler));
+    let large = wiremock_message(500, beyond_cap).await;
     assert_eq!(
         large.error_message.as_deref(),
         Some("Proxy error: 500 Internal Server Error"),
-        "an error body beyond the read cap falls back to status and reason"
+        "a structured error body beyond the read cap falls back to status and reason"
     );
 }
 
@@ -495,6 +499,24 @@ async fn assert_line_cap() {
             .is_some_and(|error| error.contains("exceeded the 16777216 byte limit")),
         "one byte above 16 MiB terminates in band: {rejected:?}"
     );
+
+    let terminal_then_rejected_body = format!("{}\n{}", done_line("stop"), padded_unknown_line(1));
+    let (url, server) = raw_chunked_server_with_broken_pipe_policy(
+        vec![terminal_then_rejected_body.into_bytes()],
+        true,
+    )
+    .await;
+    let terminal_then_rejected = capture(spawn_proxy_url(&url, SimpleStreamOptions::default()))
+        .await
+        .message;
+    server
+        .await
+        .unwrap_or_else(|error| panic!("raw server task: {error}"));
+    assert_eq!(
+        terminal_then_rejected.stop_reason,
+        ovo_ai::types::content::StopReason::Stop,
+        "an over-cap line after the first terminal frame is ignored"
+    );
 }
 
 async fn assert_restart_isolation() {
@@ -538,6 +560,16 @@ async fn proxy_stream_matches_pi() {
     assert_restart_isolation().await;
 }
 
+async fn assert_option_headers_rejected(headers: serde_json::Value) {
+    let server = MockServer::start().await;
+    let mut options = SimpleStreamOptions::default();
+    options.base.headers = Some(object(&headers));
+    let message = capture(spawn_proxy(proxy_options(&server, options)))
+        .await
+        .message;
+    assert_no_request_reaches(&server, message).await;
+}
+
 async fn assert_no_request_reaches(server: &MockServer, message: AssistantMessage) {
     assert_eq!(
         message.error_message.as_deref(),
@@ -567,13 +599,27 @@ async fn agent_proxy_rejects_credentials_and_insecure_urls() {
     .message;
     assert_no_request_reaches(&server, message).await;
 
-    let server = MockServer::start().await;
-    let mut options = SimpleStreamOptions::default();
-    options.base.headers = Some(object(&json!({"authorization":"Bearer provider-secret"})));
-    let message = capture(spawn_proxy(proxy_options(&server, options)))
+    assert_option_headers_rejected(json!({"authorization":"Bearer provider-secret"})).await;
+    assert_option_headers_rejected(json!({"proxy-authorization":"Basic provider-secret"})).await;
+
+    let query_server = MockServer::start().await;
+    let query_url = format!("{}/?token=visible", query_server.uri());
+    let query_message = capture(spawn_proxy_url(&query_url, SimpleStreamOptions::default()))
         .await
         .message;
-    assert_no_request_reaches(&server, message).await;
+    assert_eq!(
+        query_message.error_message.as_deref(),
+        Some("proxy URL must not contain a query or fragment"),
+        "a query-bearing proxy base URL is rejected before dispatch"
+    );
+    assert!(
+        query_server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "a rejected query-bearing URL performs no network I/O"
+    );
 
     let insecure = capture(spawn_proxy_url(
         "http://example.com",
@@ -640,6 +686,44 @@ async fn agent_proxy_redacts_auth_token_from_errors_and_debug() {
     assert!(
         debug.contains("auth_token: \"<redacted>\""),
         "Debug output marks the bearer token redacted: {debug}"
+    );
+}
+
+#[tokio::test]
+async fn agent_proxy_does_not_follow_redirects() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/stream"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/final"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/final"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(valid_proxy_body()))
+        .mount(&server)
+        .await;
+
+    let message = capture(spawn_proxy(plain_proxy_options(&server)))
+        .await
+        .message;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("Proxy error: 302 Found"),
+        "a redirect is terminal instead of being followed"
+    );
+    let requests = server
+        .received_requests()
+        .await
+        .unwrap_or_else(|| panic!("requests"));
+    assert_eq!(
+        requests.len(),
+        1,
+        "the redirect does not produce a second proxy request"
+    );
+    assert_eq!(
+        requests[0].url.path(),
+        "/api/stream",
+        "the only request is the original proxy endpoint"
     );
 }
 
@@ -764,27 +848,23 @@ async fn read_request(socket: &mut tokio::net::TcpStream) {
     }
 }
 
-async fn write_http_chunk(socket: &mut tokio::net::TcpStream, bytes: &[u8]) {
+async fn write_http_chunk(socket: &mut tokio::net::TcpStream, bytes: &[u8]) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt as _;
 
     if bytes.is_empty() {
-        return;
+        return Ok(());
     }
     socket
         .write_all(format!("{:x}\r\n", bytes.len()).as_bytes())
-        .await
-        .unwrap_or_else(|error| panic!("write chunk size: {error}"));
-    socket
-        .write_all(bytes)
-        .await
-        .unwrap_or_else(|error| panic!("write chunk: {error}"));
-    socket
-        .write_all(b"\r\n")
-        .await
-        .unwrap_or_else(|error| panic!("write chunk end: {error}"));
+        .await?;
+    socket.write_all(bytes).await?;
+    socket.write_all(b"\r\n").await
 }
 
-async fn raw_chunked_server(parts: Vec<Vec<u8>>) -> (String, tokio::task::JoinHandle<()>) {
+async fn raw_chunked_server_with_broken_pipe_policy(
+    parts: Vec<Vec<u8>>,
+    broken_pipe_is_closed: bool,
+) -> (String, tokio::task::JoinHandle<()>) {
     use tokio::io::AsyncWriteExt as _;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -806,14 +886,28 @@ async fn raw_chunked_server(parts: Vec<Vec<u8>>) -> (String, tokio::task::JoinHa
             .await
             .unwrap_or_else(|error| panic!("write response head: {error}"));
         for part in parts {
-            write_http_chunk(&mut socket, &part).await;
+            match write_http_chunk(&mut socket, &part).await {
+                Ok(()) => {}
+                Err(error)
+                    if broken_pipe_is_closed && error.kind() == std::io::ErrorKind::BrokenPipe =>
+                {
+                    return;
+                }
+                Err(error) => panic!("write chunk: {error}"),
+            }
         }
-        socket
-            .write_all(b"0\r\n\r\n")
-            .await
-            .unwrap_or_else(|error| panic!("write response end: {error}"));
+        match socket.write_all(b"0\r\n\r\n").await {
+            Ok(()) => {}
+            Err(error)
+                if broken_pipe_is_closed && error.kind() == std::io::ErrorKind::BrokenPipe => {}
+            Err(error) => panic!("write response end: {error}"),
+        }
     });
     (format!("http://{address}"), task)
+}
+
+async fn raw_chunked_server(parts: Vec<Vec<u8>>) -> (String, tokio::task::JoinHandle<()>) {
+    raw_chunked_server_with_broken_pipe_policy(parts, false).await
 }
 
 fn partition_bytes(bytes: &[u8], cuts: &[usize]) -> Vec<Vec<u8>> {
@@ -895,7 +989,9 @@ async fn agent_proxy_cancellation_mid_tool_aborts() {
             line(r#"{"type":"toolcall_start","contentIndex":0,"id":"call-1","toolName":"write"}"#),
             line(r#"{"type":"toolcall_delta","contentIndex":0,"delta":"{\"path\":"}"#)
         );
-        write_http_chunk(&mut socket, open_tool.as_bytes()).await;
+        write_http_chunk(&mut socket, open_tool.as_bytes())
+            .await
+            .unwrap_or_else(|error| panic!("write open tool chunk: {error}"));
 
         assert!(matches!(
             stream.next().await,
