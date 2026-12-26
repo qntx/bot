@@ -169,10 +169,6 @@ const builders = (await import(
   pathToFileURL(join(dirname(piAiPackageJson), piAiPackage.exports["."]?.import ?? "")).href
 )) as FauxModule;
 
-// ---------------------------------------------------------------------------------------------
-// Scenario model
-// ---------------------------------------------------------------------------------------------
-
 type FauxModel = { id: string; reasoning?: boolean; contextWindow?: number; maxTokens?: number };
 type NavigateOptions = {
   summarize?: boolean;
@@ -1109,10 +1105,6 @@ function lifecycleScenarios(): Scenario[] {
     },
   ];
 }
-
-// ---------------------------------------------------------------------------------------------
-// Runner
-// ---------------------------------------------------------------------------------------------
 
 function toJson(value: unknown): Json {
   // oxlint-disable-next-line unicorn/prefer-structured-clone -- a JSON round trip drops undefined like JSON.stringify

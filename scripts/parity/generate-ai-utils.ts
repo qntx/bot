@@ -81,7 +81,6 @@ const modelBase: Model<"openai-completions"> = {
   maxTokens: 8000,
 };
 
-// ---------------- AI-ESTIMATE ----------------
 const estimateCases: Case[] = [];
 push(
   estimateCases,
@@ -236,7 +235,6 @@ for (const [name, context] of estCases) {
   );
 }
 
-// ---------------- AI-OVERFLOW ----------------
 const overflowCases: Case[] = [];
 const errMsg = (
   errorMessage: string,
@@ -441,7 +439,6 @@ for (const [name, msg, desired] of rlCases) {
   );
 }
 
-// ---------------- AI-RETRY-POLICY ----------------
 const retryCases: Case[] = [];
 const retryable: Array<[string, string]> = [
   [
@@ -632,7 +629,6 @@ for (const [name, policy, attempt] of [
   );
 }
 
-// ---------------- AI-COST ----------------
 const costCases: Case[] = [];
 const costModel = (
   cost: Model<"openai-completions">["cost"],
@@ -765,7 +761,6 @@ for (const [name, model, level] of clampCases) {
   );
 }
 
-// ---------------- AI-SIMPLE-OPTIONS ----------------
 const simpleCases: Case[] = [];
 const ctxArg = (messages: Message[]) => normalizeContext({ messages });
 push(

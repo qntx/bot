@@ -340,8 +340,6 @@ for (const testCase of REQUEST_CASES) {
   });
 }
 
-// ---- SDK-driven ADC URL shapes -------------------------------------------------
-
 // Transitive pins resolve through pi-ai's own dependency chain (AGENTS.md:
 // require.resolve, never store paths).
 const piAiRequire = createRequire(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai")));
@@ -403,8 +401,6 @@ if (genaiModule !== null && typeof genaiModule === "object" && "GoogleGenAI" in 
     });
   }
 }
-
-// ---- auth vectors through the pinned google-auth-library ------------------------
 
 const galEntry = piAiRequire.resolve("google-auth-library");
 // `<pkg>/build/src/index.js` — the package root is three levels up.
@@ -558,8 +554,6 @@ if (
     });
   }
 }
-
-// ---- quota-project vectors through the public GoogleAuth ----------------------
 
 type GoogleAuthConstructor = new (opts: {
   scopes: string[];
