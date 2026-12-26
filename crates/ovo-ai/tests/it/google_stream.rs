@@ -118,7 +118,10 @@ fn engine_error_text(expected: &Value) -> bool {
 }
 
 fn expected_responses(case: &Value) -> Vec<Value> {
-    let mut expected = case["responseCalls"].as_array().unwrap().clone();
+    let mut expected = case["responseCalls"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing response calls"))
+        .clone();
     // pi reports SDK status errors only. The transport also exposes
     // successes and the HTTP status behind a malformed JSON response.
     if case["sse"].is_string() || case["responses"][1]["sse"].is_string() {
@@ -212,7 +215,10 @@ async fn google_stream_replays_upstream_events() {
             "{name}: providerEvents\n  got:  {provider_events}\n  want: {}",
             case["providerEvents"]
         );
-        let requests = server.received_requests().await.unwrap();
+        let requests = server
+            .received_requests()
+            .await
+            .unwrap_or_else(|| panic!("request recording disabled"));
         assert_eq!(
             Value::from(requests.len()),
             case["requestCount"],
@@ -320,8 +326,10 @@ async fn google_error(
         .mount(&server)
         .await;
     let vectors = vector("vectors/ai/google-stream.json");
-    let context: Context = serde_json::from_value(vectors["context"].clone()).unwrap();
-    let mut model: Model = serde_json::from_value(vectors["model"].clone()).unwrap();
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
     model.base_url = server.uri();
     let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
     let mut options = StreamOptions::default();
@@ -340,15 +348,25 @@ async fn google_error(
     let callbacks = super::provider_retry::capture_callbacks(&mut options);
     let stream = api.stream(&model, normalize_context(&context), options);
     let result = super::provider_retry::private_result(stream, &[key, bearer], &callbacks).await;
-    let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), expected_requests);
+    let requests = server
+        .received_requests()
+        .await
+        .unwrap_or_else(|| panic!("request recording disabled"));
+    assert_eq!(requests.len(), expected_requests, "Google request count");
     for request in requests {
-        assert!(request.headers["x-goog-api-key"] == format!("{key}+suffix"));
-        assert!(request.headers["authorization"] == format!("Bearer {bearer}+suffix"));
+        assert!(
+            request.headers["x-goog-api-key"] == format!("{key}+suffix"),
+            "unexpected effective x-goog-api-key"
+        );
+        assert!(
+            request.headers["authorization"] == format!("Bearer {bearer}+suffix"),
+            "unexpected effective authorization"
+        );
     }
     assert_eq!(
         result.stop_reason,
-        ovo_ai::types::content::StopReason::Error
+        ovo_ai::types::content::StopReason::Error,
+        "expected a provider failure"
     );
     result
 }

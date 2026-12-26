@@ -11,6 +11,12 @@ use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+fn script_text(value: &Value) -> &str {
+    value
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a string in the response script"))
+}
+
 pub(super) async fn serve(case: &Value, route: &str, query: (&str, &str)) -> MockServer {
     let server = MockServer::start().await;
     if case["abort"] == "before" {
@@ -18,18 +24,21 @@ pub(super) async fn serve(case: &Value, route: &str, query: (&str, &str)) -> Moc
     }
     let scripts = case["responses"]
         .as_array()
-        .map_or(std::slice::from_ref(case), Vec::as_slice);
+        .map_or_else(|| std::slice::from_ref(case), Vec::as_slice);
     for (index, script) in scripts.iter().enumerate() {
         let mut template = if let Some(status) = script.get("status") {
-            ResponseTemplate::new(serde_json::from_value::<u16>(status.clone()).unwrap())
-                .set_body_raw(script["body"].as_str().unwrap(), "application/json")
+            ResponseTemplate::new(
+                serde_json::from_value::<u16>(status.clone())
+                    .unwrap_or_else(|e| panic!("status: {e}")),
+            )
+            .set_body_raw(script_text(&script["body"]), "application/json")
         } else {
             ResponseTemplate::new(200)
-                .set_body_raw(script["sse"].as_str().unwrap(), "text/event-stream")
+                .set_body_raw(script_text(&script["sse"]), "text/event-stream")
         };
         if let Some(headers) = script["headers"].as_object() {
             for (name, value) in headers {
-                template = template.insert_header(name.as_str(), value.as_str().unwrap());
+                template = template.insert_header(name.as_str(), script_text(value));
             }
         }
         let mock = Mock::given(method("POST"))
@@ -51,7 +60,8 @@ pub(super) fn observe(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<Ve
         signal.cancel();
     }
     options.signal = Some(signal.clone());
-    options.max_retries = serde_json::from_value(case["maxRetries"].clone()).unwrap();
+    options.max_retries = serde_json::from_value(case["maxRetries"].clone())
+        .unwrap_or_else(|e| panic!("maxRetries: {e}"));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let captured = Arc::clone(&calls);
     let cancel = case["abort"] == "on-response";
@@ -80,13 +90,16 @@ pub(super) fn capture_callbacks(options: &mut StreamOptions) -> Arc<Mutex<Vec<Va
     options.on_response = Some(Arc::new(move |response, _| {
         responses
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .push(json!({"status": response.status, "headers": response.headers}));
         Box::pin(async {})
     }));
     let events = Arc::clone(&values);
     options.on_provider_stream_event = Some(Arc::new(move |event, _| {
-        events.lock().unwrap().push(event.clone());
+        events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event.clone());
         Box::pin(async {})
     }));
     values
@@ -118,18 +131,21 @@ pub(super) async fn private_result(
     };
     let check_message = |message: &AssistantMessage| {
         check(&format!("{message:?}"));
-        check(&ovo_ai::json::to_string(&Message::Assistant(Box::new(message.clone()))).unwrap());
+        check(
+            &ovo_ai::json::to_string(&Message::Assistant(Box::new(message.clone())))
+                .unwrap_or_else(|e| panic!("serialization: {e}")),
+        );
     };
     while let Some(event) = stream.next().await {
         check(&format!("{event:?}"));
-        check(&ovo_ai::json::to_string(&event).unwrap());
+        check(&ovo_ai::json::to_string(&event).unwrap_or_else(|e| panic!("serialization: {e}")));
         check_message(stream.partial());
     }
     let result = stream.result().await;
     check_message(&result);
-    let calls = callbacks.lock().unwrap();
-    assert!(!calls.is_empty());
+    let calls = callbacks.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(!calls.is_empty(), "no response callback");
     check(&format!("{calls:?}"));
-    check(&ovo_ai::json::to_string(&*calls).unwrap());
+    check(&ovo_ai::json::to_string(&*calls).unwrap_or_else(|e| panic!("serialization: {e}")));
     result
 }

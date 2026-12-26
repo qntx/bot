@@ -62,7 +62,8 @@ async fn anthropic_error(
         .await;
     let vectors = vector("vectors/ai/anthropic-stream.json");
     let mut context = vectors["context"].clone();
-    let mut model: Model = serde_json::from_value(vectors["model"].clone()).unwrap();
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
     model.base_url = server.uri();
     if strict {
         model.compat = Some(serde_json::Map::from_iter([(
@@ -73,13 +74,16 @@ async fn anthropic_error(
             "name":"read", "description":"read", "parameters":{"type":"object","properties":{}},
             "constrainedSampling":{"type":"json_schema","strict":"prefer"}
         }]);
-        let sse = vectors["cases"][0]["sse"].as_str().unwrap();
+        let sse = vectors["cases"][0]["sse"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing success script"));
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
             .mount(&server)
             .await;
     }
-    let context: Context = serde_json::from_value(context).unwrap();
+    let context: Context =
+        serde_json::from_value(context).unwrap_or_else(|e| panic!("context: {e}"));
     let api = AnthropicMessagesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
     let mut options = ovo_ai::api::anthropic_messages::AnthropicOptions::default();
     options.base.api_key = Some("synthetic-base".into());
@@ -91,16 +95,36 @@ async fn anthropic_error(
     let callbacks = super::provider_retry::capture_callbacks(&mut options.base);
     let stream = api.stream_with(&model, normalize_context(&context), options);
     let result = super::provider_retry::private_result(stream, &[marker], &callbacks).await;
-    let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), if strict { 2 } else { 1 });
+    let requests = server
+        .received_requests()
+        .await
+        .unwrap_or_else(|| panic!("request recording disabled"));
+    assert_eq!(
+        requests.len(),
+        if strict { 2 } else { 1 },
+        "Anthropic request count"
+    );
     for request in &requests {
-        assert!(request.headers["x-api-key"] == format!("{marker}+suffix"));
+        assert!(
+            request.headers["x-api-key"] == format!("{marker}+suffix"),
+            "unexpected effective x-api-key"
+        );
     }
     if strict {
-        let first: Value = requests[0].body_json().unwrap();
-        let retry: Value = requests[1].body_json().unwrap();
-        assert_eq!(first["tools"][0]["strict"], true);
-        assert!(retry["tools"][0].get("strict").is_none());
+        let first: Value = requests[0]
+            .body_json()
+            .unwrap_or_else(|e| panic!("request JSON: {e}"));
+        let retry: Value = requests[1]
+            .body_json()
+            .unwrap_or_else(|e| panic!("request JSON: {e}"));
+        assert_eq!(
+            first["tools"][0]["strict"], true,
+            "first attempt must be strict"
+        );
+        assert!(
+            retry["tools"][0].get("strict").is_none(),
+            "retry must drop strict mode"
+        );
     }
     result
 }
