@@ -28,7 +28,8 @@ activation, an aborted prompt ends with one `AgentSettled { aborted: true }`.
 A manual compact cancels prior work and waits for its slot. Cancellation
 before writer dispatch leaves the checkpoint or navigation uncommitted.
 Dispatched writes finish, including completed messages. `close()` rejects
-new work, settles the active run and joins the writer.
+new prompts, compactions and tree navigations, settles the active run and
+joins the writer.
 
 An active prompt accepts steering and follow-up input until `AgentSettled`,
 including while the session saves shell output after `AgentEnd`. Steering

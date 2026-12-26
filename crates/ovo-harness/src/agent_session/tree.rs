@@ -756,11 +756,7 @@ mod tests {
         }
     }
 
-    /// #9154: no public seam can hold `prompt()` in preflight, so this unit
-    /// test sets the upstream-equivalent counter directly in runtime state.
-    #[tokio::test(flavor = "current_thread")]
-    async fn navigation_is_rejected_while_prompt_is_in_preflight() {
-        let temp = tempfile::tempdir().expect("tempdir");
+    async fn session_for_test(temp: &tempfile::TempDir) -> AgentSession {
         let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
             .expect("faux");
         let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
@@ -782,7 +778,80 @@ mod tests {
             sources,
             temp.path().to_path_buf(),
         );
-        let runtime = AgentSession::new(options, session).await.expect("runtime");
+        AgentSession::new(options, session).await.expect("runtime")
+    }
+
+    #[test]
+    fn close_during_queue_expansion() {
+        for close in [true, false] {
+            queue_expansion(close);
+        }
+    }
+
+    fn queue_expansion(closing: bool) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let session = rt.block_on(session_for_test(&temp));
+        let active = rt
+            .block_on(session.prompt("first".into(), crate::PromptOptions::default()))
+            .expect("start");
+        let mut events = session.subscribe();
+        let mut close = Box::pin(async {
+            if closing {
+                session.close().await;
+            } else {
+                session.abort().await;
+            }
+        });
+        std::thread::scope(|scope| {
+            let loader = session.resource_loader.lock().expect("loader");
+            let queued = scope.spawn(|| {
+                let mut options = crate::PromptOptions::default();
+                options.streaming_behavior = Some(crate::StreamingBehavior::Steer);
+                futures::executor::block_on(session.prompt("queued".into(), options))
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while session.shared.lock().prompt_preflight == 0 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "expansion did not start"
+                );
+                std::thread::yield_now();
+            }
+            assert!(
+                close.as_mut().now_or_never().is_none(),
+                "close skipped active prompt"
+            );
+            drop(loader);
+            assert!(
+                matches!(
+                    (closing, queued.join().expect("prompt")),
+                    (true, Err(crate::PromptError::Persist(WriteError::Closed)))
+                        | (false, Err(crate::PromptError::Cancelled))
+                ),
+                "preflight invalidation during expansion"
+            );
+        });
+        assert_eq!(session.pending_message_count(), 0, "closed queue");
+        assert!(
+            futures::StreamExt::next(&mut events)
+                .now_or_never()
+                .is_none(),
+            "late queue update"
+        );
+        rt.block_on(close);
+        drop(active);
+    }
+
+    /// #9154: no public seam can hold `prompt()` in preflight, so this unit
+    /// test sets the upstream-equivalent counter directly in runtime state.
+    #[tokio::test(flavor = "current_thread")]
+    async fn navigation_is_rejected_while_prompt_is_in_preflight() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let runtime = session_for_test(&temp).await;
         runtime.shared.lock().prompt_preflight = 1;
 
         let mut run = runtime
@@ -802,28 +871,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn navigation_early_returns_release_the_occupancy() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
-            .expect("faux");
-        let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
-        models.set_provider(Arc::clone(&faux.provider));
-        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
-        let store = ovo_session::SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
-        let session = store
-            .create(
-                &temp.path().to_string_lossy(),
-                ovo_session::CreateOptions::default(),
-            )
-            .expect("session");
-        let options = crate::AgentSessionOptions::new(
-            temp.path().to_path_buf(),
-            models,
-            ovo_config::SettingsManager::in_memory(Map::new()),
-            Arc::new(ovo_tools::LocalExecutor::new()),
-            Arc::new(TokioSpawn),
-            sources,
-            temp.path().to_path_buf(),
-        );
-        let runtime = AgentSession::new(options, session).await.expect("runtime");
+        let runtime = session_for_test(&temp).await;
 
         let missing = runtime
             .navigate_tree("missing", NavigateTreeOptions::default())

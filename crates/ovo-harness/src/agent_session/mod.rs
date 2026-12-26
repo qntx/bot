@@ -1846,6 +1846,7 @@ impl AgentSession {
 
         {
             let mut state = self.shared.lock();
+            state.check_prompt(&preflight.token)?;
             if state.active {
                 return self.queue_prompt(&mut state, text, options, expansion_error);
             }
@@ -2433,7 +2434,7 @@ mod release_unstarted_run_tests {
 
     use ovo_session::{BashExecutionMessage, SessionMessage};
 
-    use super::{MutableState, Shared, bash, release_unstarted_run};
+    use super::{Shared, bash, release_unstarted_run};
     use crate::writer::SessionWriter;
 
     fn test_shared() -> (tempfile::TempDir, Arc<Shared>) {
@@ -2567,7 +2568,7 @@ mod release_unstarted_run_tests {
 mod stream_closure_retention {
     use std::sync::{Arc, Mutex};
 
-    use super::{MutableState, Shared, build_stream_fn};
+    use super::{Shared, build_stream_fn};
     use crate::writer::SessionWriter;
 
     fn test_shared(settings: &Arc<Mutex<ovo_config::SettingsManager>>) -> Arc<Shared> {
