@@ -76,7 +76,7 @@ pub struct SessionStats {
 }
 
 /// A counted cache miss on one assistant message.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CacheMiss {
@@ -236,15 +236,16 @@ fn scan_assistant_entry(
     waste: &mut CacheWaste,
     models: &ovo_ai::models::Models,
 ) {
+    let Some(id) = entry.id() else {
+        return;
+    };
     let Ok(EntryKind::Message(AgentMessage::Assistant(message))) = entry.kind() else {
         return;
     };
     if let Some(miss) = detect_miss(previous.as_ref(), &message, models) {
         waste.missed_tokens = waste.missed_tokens.saturating_add(miss.missed_tokens);
         waste.missed_cost += miss.missed_cost;
-        if let Some(id) = entry.id() {
-            waste.misses.insert(id.to_owned(), miss);
-        }
+        waste.misses.insert(id.to_owned(), miss);
     }
     let reported_cache = previous
         .as_ref()
