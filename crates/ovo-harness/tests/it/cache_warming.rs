@@ -39,6 +39,7 @@ impl Sources for ClockSources {
         let mut counter = self.counter.lock().expect("counter");
         *counter += 1;
         let n = *counter;
+        drop(counter);
         format!("{n:08x}-0000-4000-8000-{n:012x}")
     }
 
@@ -83,7 +84,7 @@ fn assistant(
             ..FauxMessageOptions::default()
         },
     );
-    message.model = requested_model.to_owned();
+    requested_model.clone_into(&mut message.model);
     message.response_model = response_model.map(str::to_owned);
     message.usage = usage;
     message
@@ -222,13 +223,13 @@ async fn misses_use_served_identity() {
 
     let counted = waste.misses.get(&counted_id).expect("counted miss");
     assert_eq!(counted.missed_tokens, 1_025);
-    assert!((counted.missed_cost - 0.009225).abs() < 0.000_000_000_001);
+    assert!((counted.missed_cost - 0.009_225).abs() < 0.000_000_000_001);
     assert_eq!(counted.idle_ms, 60_000);
     assert!(!counted.model_changed);
 
     let switched = waste.misses.get(&switched_id).expect("switched miss");
     assert_eq!(switched.missed_tokens, 1_025);
-    assert!((switched.missed_cost - 0.009225).abs() < 0.000_000_000_001);
+    assert!((switched.missed_cost - 0.009_225).abs() < 0.000_000_000_001);
     assert_eq!(switched.idle_ms, 1_000);
     assert!(switched.model_changed);
 
@@ -237,7 +238,7 @@ async fn misses_use_served_identity() {
         .get(&current_activity_id)
         .expect("current cache activity miss");
     assert_eq!(current_activity.missed_tokens, 1_025);
-    assert!((current_activity.missed_cost - 0.009225).abs() < 0.000_000_000_001);
+    assert!((current_activity.missed_cost - 0.009_225).abs() < 0.000_000_000_001);
     assert_eq!(current_activity.idle_ms, 1_000);
     assert!(!current_activity.model_changed);
 

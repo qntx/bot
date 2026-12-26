@@ -124,7 +124,7 @@ fn served_model_key(message: &AssistantMessage) -> String {
     )
 }
 
-fn has_cache_activity(usage: &Usage) -> bool {
+const fn has_cache_activity(usage: &Usage) -> bool {
     usage.cache_read > 0 || usage.cache_write > 0
 }
 
@@ -168,9 +168,7 @@ fn detect_miss(
 ) -> Option<CacheMiss> {
     let usage = &message.usage;
     let tokens = prompt_tokens(usage);
-    let Some(previous) = previous else {
-        return None;
-    };
+    let previous = previous?;
     if tokens == 0 || (!has_cache_activity(usage) && !previous.reported_cache) {
         return None;
     }
@@ -209,6 +207,52 @@ fn detect_miss(
     })
 }
 
+fn cache_warm_previous(entry: &Entry) -> Option<PreviousRequest> {
+    let Ok(EntryKind::Usage {
+        kind: "cache_warm",
+        provider,
+        model,
+        usage,
+        ..
+    }) = entry.kind()
+    else {
+        return None;
+    };
+    let tokens = prompt_tokens(&usage);
+    if tokens == 0 {
+        return None;
+    }
+    Some(PreviousRequest {
+        prompt_tokens: tokens,
+        model_key: format!("{provider}/{model}"),
+        timestamp: entry.timestamp_ms()?,
+        reported_cache: true,
+    })
+}
+
+fn scan_assistant_entry(
+    entry: &Entry,
+    previous: &mut Option<PreviousRequest>,
+    waste: &mut CacheWaste,
+    models: &ovo_ai::models::Models,
+) {
+    let Ok(EntryKind::Message(AgentMessage::Assistant(message))) = entry.kind() else {
+        return;
+    };
+    if let Some(miss) = detect_miss(previous.as_ref(), &message, models) {
+        waste.missed_tokens = waste.missed_tokens.saturating_add(miss.missed_tokens);
+        waste.missed_cost += miss.missed_cost;
+        if let Some(id) = entry.id() {
+            waste.misses.insert(id.to_owned(), miss);
+        }
+    }
+    let reported_cache = previous
+        .as_ref()
+        .is_some_and(|previous| previous.reported_cache);
+    let current = previous.take();
+    *previous = as_previous_request(&message, reported_cache).or(current);
+}
+
 fn compute_cache_waste(manager: &SessionManager, models: &ovo_ai::models::Models) -> CacheWaste {
     let mut previous: Option<PreviousRequest> = None;
     let mut waste = CacheWaste::default();
@@ -216,43 +260,11 @@ fn compute_cache_waste(manager: &SessionManager, models: &ovo_ai::models::Models
         match entry.entry_type() {
             Some("compaction" | "branch_summary") => previous = None,
             Some("usage") => {
-                if let Ok(EntryKind::Usage {
-                    kind: "cache_warm",
-                    provider,
-                    model,
-                    usage,
-                    ..
-                }) = entry.kind()
-                {
-                    let tokens = prompt_tokens(&usage);
-                    if tokens > 0
-                        && let Some(timestamp) = entry.timestamp_ms()
-                    {
-                        previous = Some(PreviousRequest {
-                            prompt_tokens: tokens,
-                            model_key: format!("{provider}/{model}"),
-                            timestamp,
-                            reported_cache: true,
-                        });
-                    }
+                if let Some(warmed) = cache_warm_previous(entry) {
+                    previous = Some(warmed);
                 }
             }
-            Some("message") => {
-                if let Ok(EntryKind::Message(AgentMessage::Assistant(message))) = entry.kind() {
-                    if let Some(miss) = detect_miss(previous.as_ref(), &message, models) {
-                        waste.missed_tokens =
-                            waste.missed_tokens.saturating_add(miss.missed_tokens);
-                        waste.missed_cost += miss.missed_cost;
-                        if let Some(id) = entry.id() {
-                            waste.misses.insert(id.to_owned(), miss);
-                        }
-                    }
-                    let reported_cache = previous
-                        .as_ref()
-                        .is_some_and(|previous| previous.reported_cache);
-                    previous = as_previous_request(&message, reported_cache).or(previous);
-                }
-            }
+            Some("message") => scan_assistant_entry(entry, &mut previous, &mut waste, models),
             _ => {}
         }
     }
