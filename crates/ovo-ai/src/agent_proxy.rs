@@ -4,6 +4,7 @@
 //! POST to `<proxyUrl>/api/stream` and rebuilds pi's assistant-message events from the
 //! bandwidth-reduced proxy events it receives.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use crate::simple_options::ThinkingBudgets;
 use crate::stream::accumulator::wall_ms;
 use crate::stream::{
     AssistantStream, AssistantStreamSender, DoneReason, ErrorReason, Metadata, SpawnError,
+    StreamClosed,
 };
 use crate::text::js_trim;
 use crate::transcript::TranscriptContext;
@@ -101,9 +103,9 @@ async fn run(
     )
     .await;
     if let Err(failure) = outcome
-        && let Some(sender) = shared_sender.take()
+        && let Some(owned) = shared_sender.take()
     {
-        finish_with_failure(sender, failure, &signal, &redactor).await;
+        finish_with_failure(owned, failure, &signal, &redactor).await;
     }
 }
 
@@ -130,13 +132,19 @@ fn shared_sender(sender: &mut SharedSender) -> Result<&mut AssistantStreamSender
     sender.as_mut().ok_or(ProxyFailure::Closed)
 }
 
+async fn emit<T: Send>(
+    future: impl Future<Output = Result<T, StreamClosed>> + Send,
+) -> Result<T, ProxyFailure> {
+    future.await.map_err(|_| ProxyFailure::Closed)
+}
+
 enum ProxyFailure {
     Closed,
     Error(String),
 }
 
 impl ProxyFailure {
-    fn transport(error: crate::http::client::SendError) -> Self {
+    fn transport(error: &crate::http::client::SendError) -> Self {
         if matches!(error, crate::http::client::SendError::Aborted) {
             return Self::Error(String::from(ABORTED));
         }
@@ -322,25 +330,25 @@ async fn exchange(
     let response = http
         .send_single(&prepared.url, &prepared.body, &headers, timeout, signal)
         .await
-        .map_err(ProxyFailure::transport)?;
+        .map_err(|error| ProxyFailure::transport(&error))?;
     if !response.status().is_success() {
-        return Err(error_response(response, signal).await?);
+        return Err(error_response(response, signal).await);
     }
     read_events(response, signal, sender, redactor).await
 }
 
-async fn error_response(
-    mut response: reqwest::Response,
-    signal: &CancellationToken,
-) -> Result<ProxyFailure, ProxyFailure> {
+async fn error_response(response: reqwest::Response, signal: &CancellationToken) -> ProxyFailure {
     let status = response.status().as_u16();
     let reason = response_status_text(&response);
-    let body = crate::http::client::read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
-        .await
-        .map_err(ProxyFailure::transport)?;
+    let mut response = response;
+    let Ok(body) =
+        crate::http::client::read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal).await
+    else {
+        return ProxyFailure::Error(String::from(ABORTED));
+    };
     let message =
         proxy_error_message(&body).unwrap_or_else(|| format!("Proxy error: {status} {reason}"));
-    Ok(ProxyFailure::Error(message))
+    ProxyFailure::Error(message)
 }
 
 fn proxy_error_message(body: &str) -> Option<String> {
@@ -401,9 +409,8 @@ async fn process_lines(
         let Some(event) = decode_line(&line)? else {
             continue;
         };
-        if let Some(terminal) = apply_event(event, protocol, sender).await? {
-            let owned = sender.take().ok_or(ProxyFailure::Closed)?;
-            finish_server_terminal(owned, terminal, redactor).await?;
+        let action = translate_event(event, protocol)?;
+        if send_action(action, sender, redactor).await? {
             return Ok(true);
         }
     }
@@ -448,18 +455,74 @@ fn decode_event(data: &str) -> Result<Option<ProxyAssistantMessageEvent>, String
         .map_err(|error| error.to_string())
 }
 
-async fn apply_event(
+enum ProxyAction {
+    Start,
+    TextStart,
+    TextDelta {
+        content_index: usize,
+        delta: String,
+    },
+    TextEnd {
+        content_index: usize,
+        block: TextContent,
+    },
+    ThinkingStart,
+    ThinkingDelta {
+        content_index: usize,
+        delta: String,
+    },
+    ThinkingEnd {
+        content_index: usize,
+        block: ThinkingContent,
+    },
+    ToolcallStart {
+        call: ToolCall,
+    },
+    ToolcallDelta {
+        content_index: usize,
+        delta: String,
+    },
+    ToolcallEnd {
+        content_index: usize,
+        call: ToolCall,
+    },
+    Terminal(ProxyTerminal),
+}
+
+const fn text_block(text: String, signature: Option<String>) -> TextContent {
+    TextContent {
+        text,
+        text_signature: signature,
+    }
+}
+
+const fn thinking_block(thinking: String, signature: Option<String>) -> ThinkingContent {
+    ThinkingContent {
+        thinking,
+        thinking_signature: signature,
+        redacted: None,
+    }
+}
+
+fn empty_tool_call(id: String, name: String) -> ToolCall {
+    ToolCall {
+        id,
+        name,
+        arguments: Map::new(),
+        thought_signature: None,
+        namespace: None,
+        arguments_error: None,
+    }
+}
+
+fn translate_event(
     event: ProxyAssistantMessageEvent,
     protocol: &mut ProxyProtocol,
-    sender: &mut SharedSender,
-) -> Result<Option<ProxyTerminal>, ProxyFailure> {
+) -> Result<ProxyAction, ProxyFailure> {
     match event {
         ProxyAssistantMessageEvent::Start => {
             protocol.start()?;
-            shared_sender(sender)?
-                .start()
-                .await
-                .map_err(|_| ProxyFailure::Closed)?;
+            Ok(ProxyAction::Start)
         }
         ProxyAssistantMessageEvent::TextStart { content_index } => {
             protocol.block_start(
@@ -468,36 +531,27 @@ async fn apply_event(
                     text: String::new(),
                 },
             )?;
-            shared_sender(sender)?
-                .text_start()
-                .await
-                .map_err(|_| ProxyFailure::Closed)?;
+            Ok(ProxyAction::TextStart)
         }
         ProxyAssistantMessageEvent::TextDelta {
             content_index,
             delta,
         } => {
             protocol.text_delta(content_index, &delta)?;
-            shared_sender(sender)?
-                .text_delta(content_index, &delta)
-                .await
-                .map_err(|_| ProxyFailure::Closed)?;
+            Ok(ProxyAction::TextDelta {
+                content_index,
+                delta,
+            })
         }
         ProxyAssistantMessageEvent::TextEnd {
             content_index,
             content_signature,
         } => {
             let text = protocol.text_end(content_index)?;
-            shared_sender(sender)?
-                .text_end(
-                    content_index,
-                    TextContent {
-                        text,
-                        text_signature: content_signature,
-                    },
-                )
-                .await
-                .map_err(|_| ProxyFailure::Closed)?;
+            Ok(ProxyAction::TextEnd {
+                content_index,
+                block: text_block(text, content_signature),
+            })
         }
         ProxyAssistantMessageEvent::ThinkingStart { content_index } => {
             protocol.block_start(
@@ -506,37 +560,27 @@ async fn apply_event(
                     thinking: String::new(),
                 },
             )?;
-            shared_sender(sender)?
-                .thinking_start()
-                .await
-                .map_err(|_| ProxyFailure::Closed)?;
+            Ok(ProxyAction::ThinkingStart)
         }
         ProxyAssistantMessageEvent::ThinkingDelta {
             content_index,
             delta,
         } => {
             protocol.thinking_delta(content_index, &delta)?;
-            shared_sender(sender)?
-                .thinking_delta(content_index, &delta)
-                .await
-                .map_err(|_| ProxyFailure::Closed)?;
+            Ok(ProxyAction::ThinkingDelta {
+                content_index,
+                delta,
+            })
         }
         ProxyAssistantMessageEvent::ThinkingEnd {
             content_index,
             content_signature,
         } => {
             let thinking = protocol.thinking_end(content_index)?;
-            shared_sender(sender)?
-                .thinking_end(
-                    content_index,
-                    ThinkingContent {
-                        thinking,
-                        thinking_signature: content_signature,
-                        redacted: None,
-                    },
-                )
-                .await
-                .map_err(|_| ProxyFailure::Closed)?;
+            Ok(ProxyAction::ThinkingEnd {
+                content_index,
+                block: thinking_block(thinking, content_signature),
+            })
         }
         ProxyAssistantMessageEvent::ToolcallStart {
             content_index,
@@ -544,65 +588,112 @@ async fn apply_event(
             tool_name,
         } => {
             protocol.block_start(content_index, OpenBlock::ToolCall)?;
-            let call = ToolCall {
-                id,
-                name: tool_name,
-                arguments: Map::new(),
-                thought_signature: None,
-                namespace: None,
-                arguments_error: None,
-            };
-            shared_sender(sender)?
-                .toolcall_start(call)
-                .await
-                .map_err(|_| ProxyFailure::Closed)?;
+            Ok(ProxyAction::ToolcallStart {
+                call: empty_tool_call(id, tool_name),
+            })
         }
         ProxyAssistantMessageEvent::ToolcallDelta {
             content_index,
             delta,
         } => {
             protocol.toolcall_delta(content_index)?;
-            shared_sender(sender)?
-                .toolcall_delta(content_index, &delta)
-                .await
-                .map_err(|_| ProxyFailure::Closed)?;
+            Ok(ProxyAction::ToolcallDelta {
+                content_index,
+                delta,
+            })
         }
         ProxyAssistantMessageEvent::ToolcallEnd {
             content_index,
             tool_call,
         } => {
             protocol.toolcall_end(content_index)?;
-            shared_sender(sender)?
-                .toolcall_end_direct(content_index, tool_call)
-                .await
-                .map_err(|_| ProxyFailure::Closed)?;
+            Ok(ProxyAction::ToolcallEnd {
+                content_index,
+                call: tool_call,
+            })
         }
         ProxyAssistantMessageEvent::Done {
             reason,
             usage,
             provider_thinking_level,
-        } => {
-            return Ok(Some(ProxyTerminal::Done {
-                reason,
-                usage,
-                provider_thinking_level,
-            }));
-        }
+        } => Ok(ProxyAction::Terminal(ProxyTerminal::Done {
+            reason,
+            usage,
+            provider_thinking_level,
+        })),
         ProxyAssistantMessageEvent::Error {
             reason,
             error_message,
             usage,
             provider_thinking_level,
+        } => Ok(ProxyAction::Terminal(ProxyTerminal::Error {
+            reason,
+            error_message,
+            usage,
+            provider_thinking_level,
+        })),
+    }
+}
+
+async fn send_action(
+    action: ProxyAction,
+    sender: &mut SharedSender,
+    redactor: &ProxyRedactor,
+) -> Result<bool, ProxyFailure> {
+    match action {
+        ProxyAction::Start => emit(shared_sender(sender)?.start()).await?,
+        ProxyAction::TextStart => {
+            emit(shared_sender(sender)?.text_start()).await?;
+        }
+        ProxyAction::TextDelta {
+            content_index,
+            delta,
         } => {
-            return Ok(Some(ProxyTerminal::Error {
-                reason,
-                error_message,
-                usage,
-                provider_thinking_level,
-            }));
+            emit(shared_sender(sender)?.text_delta(content_index, &delta)).await?;
+        }
+        ProxyAction::TextEnd {
+            content_index,
+            block,
+        } => {
+            emit(shared_sender(sender)?.text_end(content_index, block)).await?;
+        }
+        ProxyAction::ThinkingStart => {
+            emit(shared_sender(sender)?.thinking_start()).await?;
+        }
+        ProxyAction::ThinkingDelta {
+            content_index,
+            delta,
+        } => {
+            emit(shared_sender(sender)?.thinking_delta(content_index, &delta)).await?;
+        }
+        ProxyAction::ThinkingEnd {
+            content_index,
+            block,
+        } => {
+            emit(shared_sender(sender)?.thinking_end(content_index, block)).await?;
+        }
+        ProxyAction::ToolcallStart { call } => {
+            emit(shared_sender(sender)?.toolcall_start(call)).await?;
+        }
+        ProxyAction::ToolcallDelta {
+            content_index,
+            delta,
+        } => {
+            emit(shared_sender(sender)?.toolcall_delta(content_index, &delta)).await?;
+        }
+        ProxyAction::ToolcallEnd {
+            content_index,
+            call,
+        } => {
+            emit(shared_sender(sender)?.toolcall_end_direct(content_index, call)).await?;
+        }
+        ProxyAction::Terminal(terminal) => {
+            let owned = sender.take().ok_or(ProxyFailure::Closed)?;
+            finish_server_terminal(owned, terminal, redactor).await?;
+            return Ok(true);
         }
     }
-    Ok(None)
+    Ok(false)
 }
 
 async fn finish_server_terminal(
