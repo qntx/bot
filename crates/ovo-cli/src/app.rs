@@ -3,12 +3,12 @@
 
 use std::io::IsTerminal;
 use std::io::Write as _;
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use ovo_ai::types::model::Model;
+use ovo_rpc::rpc::Startup;
 use ovo_session::SystemSources;
 
 use crate::args::{AgentDirArg, Args, DiagnosticKind, Mode};
@@ -293,23 +293,6 @@ async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>)
     out
 }
 
-enum StartupExit {
-    Failure,
-    Listing(String),
-}
-
-impl StartupExit {
-    fn finish(self) -> u8 {
-        match self {
-            Self::Failure => 1,
-            Self::Listing(text) => {
-                stdout_write(&text);
-                0
-            }
-        }
-    }
-}
-
 enum Input {
     Prompts(Vec<ovo_rpc::PrintPrompt>),
     Rpc {
@@ -324,9 +307,8 @@ fn rpc_input() -> std::io::Result<Input> {
         use std::os::fd::AsFd as _;
         // A blocked RPC write must not hold Rust's global stdout lock at exit.
         let output = std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
-        let signals = ovo_rpc::rpc::shutdown_signals()?;
         Ok(Input::Rpc {
-            signals: Box::pin(signals),
+            signals: Box::pin(ovo_rpc::rpc::shutdown_signals()?),
             output: Box::new(output),
         })
     }
@@ -428,7 +410,7 @@ async fn run_session(
                     Ok(result) => result,
                     Err(error) => {
                         stderr_line(&format!("Error: RPC startup task failed: {error}"));
-                        ControlFlow::Break(StartupExit::Failure)
+                        Startup::Failure
                     }
                 }
             };
@@ -442,15 +424,16 @@ async fn run_session(
                 stderr_line,
             )
             .await;
-            force_exit(match outcome {
-                ControlFlow::Break(exit) => exit.finish(),
-                ControlFlow::Continue(status) => status,
-            });
+            force_exit(outcome);
         }
     };
     let runtime = match startup.await {
-        ControlFlow::Continue(runtime) => runtime,
-        ControlFlow::Break(exit) => return Ok(ExitCode::from(exit.finish())),
+        Startup::Session(runtime) => runtime,
+        Startup::Failure => return Ok(ExitCode::FAILURE),
+        Startup::Listing(text) => {
+            stdout_write(&text);
+            return Ok(ExitCode::SUCCESS);
+        }
     };
     let force_exit: ovo_rpc::ForceExit = Arc::new(|code| force_exit(code));
     let outcome = ovo_rpc::run_print_mode(ovo_rpc::PrintModeInput::new(
@@ -474,7 +457,7 @@ async fn start_session(
     host: ovo_host::HostOptions,
     executor: Arc<dyn ovo_tools::Executor>,
     list: Option<crate::args::ListModels>,
-) -> ControlFlow<StartupExit, ovo_harness::AgentSessionRuntime> {
+) -> Startup {
     // The callback owns warnings. Terminal errors are also the returned
     // value, so print that value once after startup fails.
     let started = ovo_host::start(host, executor, move |diagnostic| {
@@ -487,7 +470,7 @@ async fn start_session(
         Ok(runtime) => runtime,
         Err(error) => {
             print_host_error(&error);
-            return ControlFlow::Break(StartupExit::Failure);
+            return Startup::Failure;
         }
     };
     let session = runtime.session();
@@ -501,7 +484,7 @@ async fn start_session(
         };
         let listing = list_models(session.models(), search).await;
         runtime.dispose().await;
-        return ControlFlow::Break(StartupExit::Listing(listing));
+        return Startup::Listing(listing);
     }
 
     if session.model().is_none() {
@@ -509,13 +492,13 @@ async fn start_session(
             ovo_harness::model::format_no_models_available_message(&ovo_host::package_dir());
         stderr_line(&message);
         runtime.dispose().await;
-        return ControlFlow::Break(StartupExit::Failure);
+        return Startup::Failure;
     }
     if let Some(fallback) = session.model_fallback_message() {
         stderr_line(&format!("Warning: {fallback}"));
     }
 
-    ControlFlow::Continue(runtime)
+    Startup::Session(runtime)
 }
 
 /// RPC stdin and pending writes can block runtime teardown indefinitely.
@@ -584,6 +567,10 @@ fn host_options(
 ) -> ovo_host::HostOptions {
     let _ = frozen_ms;
     let mut options = ovo_host::HostOptions::new(cwd.to_path_buf(), agent.clone(), sources);
+    #[cfg(unix)]
+    if args.mode == Some(Mode::Rpc) {
+        options.command_runner = Arc::new(ovo_ai::auth::resolve::ProcessCommandRunner::scoped());
+    }
     options.trust_override = args.project_trust_override;
     options.session.directory.clone_from(&args.session_dir);
     options.session.mode = if args.no_session {

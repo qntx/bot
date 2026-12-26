@@ -1,7 +1,6 @@
 //! LF-delimited RPC over a single session and pair of byte streams.
 
 use std::io::Write;
-use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use futures::{Stream, StreamExt as _};
@@ -121,74 +120,82 @@ impl Dispatcher {
     }
 }
 
-/// Observe shutdown through startup, service and disposal.
+/// A prepared host result. Only a session transfers disposal to the RPC loop.
+#[derive(Debug)]
+pub enum Startup {
+    /// A live session, ready to accept requests.
+    Session(AgentSessionRuntime),
+    /// Startup failed and the caller already reported the diagnostic.
+    Failure,
+    /// A complete listing, including its final newline.
+    Listing(String),
+}
+
+/// Observe signals through startup, service, output and disposal.
 ///
-/// Startup must yield while blocked. Only a startup that wins the handoff
-/// can return an early result to the caller for publication.
-/// The caller owns process exit and abandons blocked work on a second signal.
-pub async fn run_rpc_mode<E>(
-    startup: impl Future<Output = ControlFlow<E, AgentSessionRuntime>>,
+/// The caller must keep startup pollable, connect host shutdown to the signal
+/// stream and own process exit. A second signal abandons outstanding work.
+pub async fn run_rpc_mode(
+    startup: impl Future<Output = Startup>,
     executor: Arc<LocalExecutor>,
     handle: tokio::runtime::Handle,
     mut input: impl AsyncRead + Unpin,
     output: Box<dyn Write + Send>,
     signals: impl Stream<Item = ShutdownSignal> + Unpin,
     report: impl Fn(&str),
-) -> ControlFlow<E, u8> {
+) -> u8 {
     let mut signals = signals.fuse().inspect(|_| executor.kill_all());
-    let stdout = StdoutWriter::spawn(output, &handle);
-    let mut startup = std::pin::pin!(async { (startup.await, stdout) });
-    let mut dispatcher = None;
-    let serve = async {
-        let (started, writer) = startup.as_mut().await;
-        let live = dispatcher.insert(Dispatcher {
-            runtime: started?,
-            writer,
-            handle,
-            pending: JoinSet::new(),
-        });
-        ControlFlow::Continue(live.serve(&mut input).await)
-    };
-    let (initiator, tail) = tokio::select! {
-        biased;
-        Some(signal) = signals.next() => (Some(signal), Ok(None)),
-        result = serve => (None, result?),
-    };
-    let cleanup = async {
-        let (writer, result) = if let Some(mut live) = dispatcher {
-            let result = match tail {
-                Ok(tail) if initiator.is_none() => live.finish(tail).await,
-                Ok(_) => Ok(()),
-                Err(error) => Err(error),
-            };
-            live.pending.shutdown().await;
-            live.runtime.dispose().await;
-            (live.writer, result)
-        } else {
-            // A signal won before handoff. Reclaim a late session without reading stdin.
-            let (started, writer) = startup.await;
-            if let ControlFlow::Continue(runtime) = started {
-                runtime.dispose().await;
+    let (stop, mut shutdown) = tokio::sync::watch::channel(None);
+    let mut writer = StdoutWriter::spawn(output, &handle);
+    let run = async {
+        let service_result = match startup.await {
+            Startup::Failure if shutdown.borrow().is_none() => return Ok(1),
+            Startup::Listing(text) if shutdown.borrow().is_none() => {
+                writer.write(text).await?;
+                writer.drain().await?;
+                None
             }
-            (writer, Ok(()))
+            Startup::Failure | Startup::Listing(_) => None,
+            Startup::Session(runtime) => {
+                let mut live = Dispatcher {
+                    runtime,
+                    writer,
+                    handle,
+                    pending: JoinSet::new(),
+                };
+                let stopped = tokio::select! {
+                    biased;
+                    _ = shutdown.changed() => None,
+                    result = live.serve(&mut input) => Some(match result {
+                        Ok(tail) => live.finish(tail).await,
+                        Err(error) => Err(error),
+                    })
+                };
+                live.pending.shutdown().await;
+                live.runtime.dispose().await;
+                writer = live.writer;
+                stopped
+            }
         };
         drop(input);
-        if initiator != Some(ShutdownSignal::Term) {
+        // EOF owns the outcome once service stops, even if disposal sees one signal.
+        if service_result.is_some() || *shutdown.borrow() != Some(ShutdownSignal::Term) {
             writer.finish().await?;
         }
-        result
+        service_result.map_or_else(
+            || Ok(shutdown.borrow().map_or(0, ShutdownSignal::code)),
+            |result| result.map(|()| 0),
+        )
     };
     let repeated = async {
-        if initiator.is_none() {
-            signals.next().await?;
-        }
+        stop.send_replace(Some(signals.next().await?));
         signals.next().await
     };
     let code = tokio::select! {
         biased;
-        Some(signal) = repeated => return ControlFlow::Continue(signal.code()),
-        result = cleanup => match result {
-            Ok(()) => initiator.map_or(0, ShutdownSignal::code),
+        Some(signal) = repeated => return signal.code(),
+        result = run => match result {
+            Ok(code) => code,
             Err(error) => {
                 report(&error.to_string());
                 1
@@ -196,5 +203,5 @@ pub async fn run_rpc_mode<E>(
         }
     };
     executor.kill_all();
-    ControlFlow::Continue(code)
+    code
 }

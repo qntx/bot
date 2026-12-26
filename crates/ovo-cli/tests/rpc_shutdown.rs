@@ -8,13 +8,12 @@ mod tests {
         clippy::panic,
         reason = "unexpected subprocess events or server diagnostics fail the test"
     )]
-    use std::ops::ControlFlow;
     use std::process::Stdio;
     use std::sync::Arc;
     use std::time::Duration;
 
     use futures::{FutureExt as _, StreamExt as _};
-    use ovo_rpc::rpc::{ShutdownSignal, run_rpc_mode};
+    use ovo_rpc::rpc::{ShutdownSignal, Startup, run_rpc_mode};
     use ovo_tools::{
         ExecCommand, ExecEvent, ExecPolicy, ExecRequest, Executor as _, LocalExecutor, Shell,
     };
@@ -32,6 +31,9 @@ mod tests {
         use First::{Eof, Serving, Starting};
         use ShutdownSignal::{Hup, Term};
         startup(None, Handoff::Failure, 1).await;
+        tokio::time::timeout(TIMEOUT, broken_listing())
+            .await
+            .expect("broken listing hung");
         for (first, code) in [("-HUP", 129), ("-TERM", 143)] {
             startup(Some(first), Handoff::Failure, code).await;
             startup(Some(first), Handoff::Success, code).await;
@@ -102,24 +104,217 @@ mod tests {
         );
     }
 
+    async fn acknowledge(child: &mut Child, first: &str) {
+        signal(child.id().expect("running"), first).await;
+        let mut errors = BufReader::new(child.stderr.as_mut().expect("stderr")).lines();
+        let line = tokio::time::timeout(Duration::from_secs(5), errors.next_line())
+            .await
+            .expect("signal ignored")
+            .expect("read")
+            .expect("first signal");
+        assert_eq!(format!("-{}", line.to_uppercase()), first);
+    }
+
     #[tokio::test]
     async fn repeated_signals_during_startup() {
         for (first, second, code) in [("-TERM", "-HUP", 129), ("-HUP", "-TERM", 143)] {
             startup(Some(first), Handoff::Repeat(second), code).await;
-            startup(Some(first), Handoff::Helper(second), code).await;
+            tokio::time::timeout(TIMEOUT, helpers(first, second, code))
+                .await
+                .expect("helper shutdown hung");
         }
     }
 
     #[tokio::test]
     async fn list_models_respects_startup_shutdown() {
+        // Both futures are ready on the same poll. Any attempted write fails.
+        let (done, output) = oneshot::channel();
+        let queued = run_rpc_mode(
+            std::future::ready(Startup::Listing("queued".into())),
+            Arc::new(LocalExecutor::new()),
+            tokio::runtime::Handle::current(),
+            tokio::io::empty(),
+            Box::new(Output {
+                flushes: 0,
+                done: Some(done),
+            }),
+            futures::stream::iter([ShutdownSignal::Hup]),
+            |error| panic!("{error}"),
+        )
+        .await;
+        assert_eq!(queued, 129);
+        assert_eq!(output.await.expect("flushes"), 1);
         for (first, code) in [(None, 0), (Some("-TERM"), 143), (Some("-HUP"), 129)] {
             startup(first, Handoff::List, code).await;
         }
+        for (first, second, code) in [
+            ("-TERM", Some("-HUP"), 129),
+            ("-HUP", Some("-TERM"), 143),
+            ("-TERM", None, 143),
+            ("-HUP", None, 129),
+        ] {
+            tokio::time::timeout(TIMEOUT, stalled_listing(first, second, code))
+                .await
+                .expect("stalled listing did not exit");
+        }
+    }
+
+    async fn broken_listing() {
+        let dir = tempfile::tempdir().expect("temp");
+        let fifo = dir.path().join("script.json");
+        make_fifo(&fifo).await;
+        let mut child = rpc_command(dir.path())
+            .arg("--list-models")
+            .spawn()
+            .expect("ovo");
+        let mut script = open_script(&fifo, &mut child).await;
+        drop(child.stdout.take().expect("stdout"));
+        script.write_all(SCRIPT.as_bytes()).await.expect("script");
+        drop(script);
+        let output = child.wait_with_output().await.expect("exit");
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8(output.stderr).expect("diagnostic");
+        assert_eq!(error.lines().count(), 1);
+        assert!(error.starts_with("stdout write failed: "), "{error}");
+    }
+
+    async fn stalled_listing(first: &str, second: Option<&str>, code: i32) {
+        use std::fmt::Write as _;
+        let dir = tempfile::tempdir().expect("temp");
+        let mut models = String::from(r#"{"models":[{"id":"faux-1"}"#);
+        let mut expected = String::from(concat!(
+            "provider  model      context  max-out  thinking  images\n",
+            "faux      faux-1     128K     16.4K    no        yes   \n"
+        ));
+        for n in 2000..5000 {
+            write!(models, r#",{{"id":"faux-{n}"}}"#).expect("model");
+            writeln!(
+                expected,
+                "faux      faux-{n}  128K     16.4K    no        yes   "
+            )
+            .expect("row");
+        }
+        models.push_str(r#"],"responses":[]}"#);
+        std::fs::write(dir.path().join("script.json"), models).expect("script");
+        let mut child = rpc_command(dir.path())
+            .arg("--list-models")
+            .spawn()
+            .expect("ovo");
+        let pid = child.id().expect("running");
+        let mut stdout = child.stdout.take().expect("stdout");
+        let mut bytes = vec![0; 8];
+        stdout.read_exact(&mut bytes).await.expect("header");
+        assert_eq!(bytes, b"provider");
+        acknowledge(&mut child, first).await;
+        if let Some(second) = second {
+            signal(pid, second).await;
+            assert_eq!(child.wait().await.expect("forced exit").code(), Some(code));
+        }
+        stdout.read_to_end(&mut bytes).await.expect("listing");
+        assert_eq!(child.wait().await.expect("exit").code(), Some(code));
+        if second.is_some() {
+            assert!(bytes.len() < expected.len());
+            assert!(expected.as_bytes().starts_with(&bytes));
+        } else {
+            assert!(
+                bytes == expected.as_bytes(),
+                "incorrect listing ({} bytes)",
+                bytes.len()
+            );
+        }
+    }
+
+    async fn verified_group(leader: &str, readers: &[&str]) -> i64 {
+        let group = leader.parse().expect("group");
+        let members = group_members(group).await;
+        for id in std::iter::once(leader).chain(readers.iter().copied()) {
+            assert!(
+                members
+                    .iter()
+                    .any(|line| line.split_whitespace().next() == Some(id))
+            );
+        }
+        group
+    }
+
+    async fn spawn_helpers(root: &std::path::Path) -> Child {
+        let agent = root.join("agent");
+        std::fs::create_dir(&agent).expect("agent");
+        std::fs::write(root.join("script.json"), SCRIPT).expect("script");
+        std::fs::write(
+            agent.join("auth.json"),
+            r#"{
+                "faux":{"type":"api_key","key":"!(read line < reader) >/dev/null & echo $$ $! > failed.pid; read line < exit; exit 1"},
+                "openai":{"type":"api_key","key":"!echo $$ > waiting.pid; (read line < gate) & wait"}
+            }"#,
+        ).expect("auth");
+        for name in ["reader", "exit", "gate"] {
+            make_fifo(&root.join(name)).await;
+        }
+        rpc_command(root)
+            .env("OVO_CODING_AGENT_DIR", agent)
+            .env("OVO_TEST_RPC_HOLD_HANDOFF", "1")
+            .spawn()
+            .expect("ovo")
+    }
+
+    async fn fail_first_shell(
+        root: &std::path::Path,
+        child: &mut Child,
+    ) -> (i64, tokio::net::unix::pipe::Sender) {
+        let held = open_script(&root.join("reader"), child).await;
+        let exit = open_script(&root.join("exit"), child).await;
+        let report = std::fs::read_to_string(root.join("failed.pid")).expect("failed shell");
+        let (leader, reader) = report.trim().split_once(' ').expect("leader and reader");
+        let group = verified_group(leader, &[reader]).await;
+        drop(exit);
+        while group_members(group)
+            .await
+            .iter()
+            .any(|line| line.split_whitespace().next() == Some(leader))
+        {
+            tokio::task::yield_now().await;
+        }
+        (group, held)
+    }
+
+    async fn helpers(first: &str, second: &str, code: i32) {
+        let dir = tempfile::tempdir().expect("temp");
+        let root = dir.path();
+        let mut child = spawn_helpers(root).await;
+        let pid = child.id().expect("running");
+        let (group, _reader) = fail_first_shell(root, &mut child).await;
+        let _gate = open_script(&root.join("gate"), &mut child).await;
+        let pid_file = std::fs::read_to_string(root.join("waiting.pid")).expect("waiting shell");
+        let waiting = verified_group(pid_file.trim(), &[]).await;
+        assert_ne!(group, waiting);
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(b"{\"type\":\"get_state\"}\n")
+            .await
+            .expect("write");
+        acknowledge(&mut child, first).await;
+        // Observe SIGKILL taking effect before the runner's ten-second timeout.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !group_members(waiting).await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("first signal left the waiting helper alive");
+        signal(pid, second).await;
+        let output = child.wait_with_output().await.expect("exit");
+        assert_eq!(output.status.code(), Some(code));
+        check_group(group).await;
+        check_group(waiting).await;
+        check_group(pid.into()).await;
+        assert_eq!(output.stdout, Vec::<u8>::new());
     }
 
     enum Handoff {
         Repeat(&'static str),
-        Helper(&'static str),
         List,
         Success,
         Failure,
@@ -162,28 +357,11 @@ mod tests {
         if matches!(handoff, Handoff::List) {
             command.arg("--list-models");
         }
-        let path = if matches!(handoff, Handoff::Helper(_)) {
-            std::fs::write(dir.path().join("script.json"), SCRIPT).expect("script");
-            let agent = dir.path().join("agent");
-            std::fs::create_dir(&agent).expect("agent");
-            command.env("OVO_CODING_AGENT_DIR", &agent);
-            std::fs::write(
-                agent.join("auth.json"),
-                r#"{"faux":{"type":"api_key","key":"!echo $$ > helper.pid; (read line < gate) & wait"}}"#,
-            )
-            .expect("auth");
-            // Killing the helper frees discovery. Keep the result from winning
-            // the handoff between the two signals.
-            command.env("OVO_TEST_RPC_HOLD_HANDOFF", "1");
-            dir.path().join("gate")
-        } else {
-            dir.path().join("script.json")
-        };
+        let path = dir.path().join("script.json");
         make_fifo(&path).await;
         let mut child = command.spawn().expect("ovo");
         let pid = child.id().expect("running");
         let mut input = child.stdin.take().expect("stdin");
-        let mut errors = BufReader::new(child.stderr.take().expect("stderr")).lines();
         let mut stdout = child.stdout.take().expect("stdout");
         let run = async {
             let mut script = open_script(&path, &mut child).await;
@@ -192,25 +370,10 @@ mod tests {
                 .await
                 .expect("write");
             if let Some(first) = first {
-                signal(pid, first).await;
-                let line = errors
-                    .next_line()
-                    .await
-                    .expect("read")
-                    .expect("first signal");
-                assert_eq!(format!("-{}", line.to_uppercase()), first);
+                acknowledge(&mut child, first).await;
             }
             match handoff {
                 Handoff::Repeat(second) => signal(pid, second).await,
-                Handoff::Helper(second) => {
-                    let group = std::fs::read_to_string(dir.path().join("helper.pid"))
-                        .expect("helper")
-                        .trim()
-                        .parse()
-                        .expect("pid");
-                    check_group(group).await;
-                    signal(pid, second).await;
-                }
                 Handoff::Success | Handoff::List => {
                     script.write_all(SCRIPT.as_bytes()).await.expect("release");
                     drop(script);
@@ -330,13 +493,14 @@ mod tests {
         check_group(group).await;
     }
 
+    async fn group_members(group: i64) -> Vec<String> {
+        tokio::task::spawn_blocking(move || common::live_group_members(group))
+            .await
+            .expect("ps")
+    }
+
     async fn check_group(group: i64) {
-        assert_eq!(
-            tokio::task::spawn_blocking(move || common::live_group_members(group))
-                .await
-                .expect("ps"),
-            Vec::<String>::new()
-        );
+        assert_eq!(group_members(group).await, Vec::<String>::new());
     }
 
     enum First {
@@ -367,7 +531,7 @@ mod tests {
         let (client, input) = tokio::io::duplex(32);
         let (ready, startup) = oneshot::channel();
         let mut server = std::pin::pin!(run_rpc_mode(
-            async { ControlFlow::<(), _>::Continue(startup.await.expect("ready")) },
+            async { Startup::Session(startup.await.expect("ready")) },
             Arc::clone(&executor),
             tokio::runtime::Handle::current(),
             input,
@@ -402,15 +566,12 @@ mod tests {
             send.try_send(signal).expect("later");
         }
         if later.len() + usize::from(!matches!(first, First::Eof)) == 2 {
-            assert_eq!(
-                server.as_mut().now_or_never(),
-                Some(ControlFlow::Continue(code))
-            );
+            assert_eq!(server.as_mut().now_or_never(), Some(code));
             release.send(()).expect("release");
         } else {
             pending();
             release.send(()).expect("release");
-            assert_eq!(server.await, ControlFlow::Continue(code));
+            assert_eq!(server.await, code);
             assert!(session.read_session(|_| ()).await.is_err());
         }
         read.await.expect("join");
