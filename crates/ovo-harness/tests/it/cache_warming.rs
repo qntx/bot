@@ -1,6 +1,9 @@
 //! Served-model cache-miss accounting over the current branch.
 
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
 
 use ovo_agent::AgentMessage;
 use ovo_ai::models::{CreateModelsOptions, create_models};
@@ -9,46 +12,24 @@ use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::AnyModel;
 use ovo_ai::types::usage::{Usage, UsageCost};
 use ovo_config::SettingsManager;
-use ovo_harness::{AgentSession, AgentSessionOptions};
-use ovo_session::{CreateOptions, NewEntry, OpenOptions, SessionManager, SessionStore, Sources};
+use ovo_harness::{AgentSession, AgentSessionOptions, CacheWaste, CacheWasteError};
+use ovo_session::{CreateOptions, EntryError, NewEntry, OpenOptions, SessionManager, SessionStore};
 use ovo_testkit::faux::{FauxMessageOptions, FauxProvider, faux_assistant_message_with, faux_text};
 use ovo_tools::LocalExecutor;
 
 use super::provider;
+use super::support::VectorSources;
 
-struct ClockSources {
-    now: Mutex<i64>,
-    counter: Mutex<u64>,
-}
+const HUGE_TOKENS: u64 = 10_000_000_000_000_000_000;
 
-impl ClockSources {
-    fn new(now: i64) -> Self {
-        Self {
-            now: Mutex::new(now),
-            counter: Mutex::new(0),
-        }
-    }
-}
-
-impl Sources for ClockSources {
-    fn now_ms(&self) -> i64 {
-        *self.now.lock().expect("clock")
-    }
-
-    fn random_uuid(&self) -> String {
-        let mut counter = self.counter.lock().expect("counter");
-        *counter += 1;
-        let n = *counter;
-        drop(counter);
-        format!("{n:08x}-0000-4000-8000-{n:012x}")
-    }
-
-    fn uuid_v7(&self) -> String {
-        self.random_uuid()
-    }
-}
-
-fn usage(input: u64, cache_read: u64, cache_write: u64, paid_rate: f64) -> Usage {
+fn usage_with_total(
+    input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    paid_rate: f64,
+    read_rate: f64,
+    total_tokens: u64,
+) -> Usage {
     let input_cost = input as f64 * paid_rate / 1_000_000.0;
     let cache_write_cost = cache_write as f64 * paid_rate / 1_000_000.0;
     Usage {
@@ -56,11 +37,11 @@ fn usage(input: u64, cache_read: u64, cache_write: u64, paid_rate: f64) -> Usage
         output: 1,
         cache_read,
         cache_write,
-        total_tokens: input + cache_read + cache_write + 1,
+        total_tokens,
         cost: UsageCost {
             input: input_cost,
             output: 0.0,
-            cache_read: cache_read as f64 / 1_000_000.0,
+            cache_read: cache_read as f64 * read_rate / 1_000_000.0,
             cache_write: cache_write_cost,
             total: input_cost + cache_write_cost,
             total_from_provider: Some(false),
@@ -69,6 +50,73 @@ fn usage(input: u64, cache_read: u64, cache_write: u64, paid_rate: f64) -> Usage
         reasoning: None,
         image_output: None,
     }
+}
+
+fn usage_with_read_rate(
+    input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    paid_rate: f64,
+    read_rate: f64,
+) -> Usage {
+    usage_with_total(
+        input,
+        cache_read,
+        cache_write,
+        paid_rate,
+        read_rate,
+        input + cache_read + cache_write + 1,
+    )
+}
+
+fn usage(input: u64, cache_read: u64, cache_write: u64, paid_rate: f64) -> Usage {
+    usage_with_read_rate(input, cache_read, cache_write, paid_rate, 1.0)
+}
+
+fn sources() -> Arc<VectorSources> {
+    Arc::new(VectorSources::new(
+        5_000,
+        VecDeque::from(["00000000-0000-7000-8000-000000000000".to_owned()]),
+    ))
+}
+
+fn assert_total_is_wide_sum(waste: &CacheWaste) {
+    let wide_sum = waste
+        .misses
+        .values()
+        .map(|miss| u128::from(miss.missed_tokens))
+        .sum::<u128>();
+    assert_eq!(
+        u128::from(waste.missed_tokens),
+        wide_sum,
+        "successful totals must equal the wide sum of their entries"
+    );
+}
+
+fn rewrite_session_line(
+    path: &Path,
+    needle: &str,
+    occurrence: usize,
+    rewrite: impl FnOnce(&mut serde_json::Value),
+) {
+    let text = fs::read_to_string(path).expect("session text");
+    let mut lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
+    let mut seen = 0;
+    let line = lines
+        .iter_mut()
+        .find(|line| {
+            if line.contains(needle) {
+                seen += 1;
+                seen == occurrence
+            } else {
+                false
+            }
+        })
+        .expect("session line");
+    let mut value: serde_json::Value = serde_json::from_str(line).expect("session json");
+    rewrite(&mut value);
+    *line = ovo_ai::json::to_string(&value).expect("rewrite json");
+    fs::write(path, format!("{}\n", lines.join("\n"))).expect("rewrite session");
 }
 
 fn assistant(
@@ -111,10 +159,10 @@ fn priced_models(faux: &FauxProvider) -> Arc<ovo_ai::models::Models> {
 }
 
 async fn runtime_with_models(
-    cwd: &std::path::Path,
+    cwd: &Path,
     models: Arc<ovo_ai::models::Models>,
     session: SessionManager,
-    sources: Arc<ClockSources>,
+    sources: Arc<VectorSources>,
 ) -> AgentSession {
     let options = AgentSessionOptions::new(
         cwd.to_path_buf(),
@@ -133,7 +181,7 @@ async fn runtime_with_models(
 async fn misses_use_served_identity() {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
-    let sources = Arc::new(ClockSources::new(5_000));
+    let sources = sources();
     let store = SessionStore::new(temp.path().join("agent"), sources.clone());
     let mut manager = store
         .create(&temp.path().to_string_lossy(), CreateOptions::default())
@@ -203,6 +251,41 @@ async fn misses_use_served_identity() {
         assistant("faux-1", Some("served"), 71_000, usage(0, 0, 1_025, 10.0)),
     );
 
+    manager
+        .append(NewEntry::Usage {
+            kind: "cache_warm".to_owned(),
+            provider: "faux".to_owned(),
+            model: "faux-1".to_owned(),
+            usage: usage(0, 0, 2_000, 10.0),
+            note: None,
+        })
+        .expect("measured cache warm entry");
+    let measured_read_id = append_assistant(
+        &mut manager,
+        assistant(
+            "faux-1",
+            None,
+            72_000,
+            usage_with_read_rate(1_700, 500, 0, 10.0, 3.0),
+        ),
+    );
+    let uncached_one_id = append_assistant(
+        &mut manager,
+        assistant("faux-1", None, 73_000, usage(1_700, 0, 0, 10.0)),
+    );
+    let uncached_two_id = append_assistant(
+        &mut manager,
+        assistant("faux-1", None, 74_000, usage(1_700, 0, 0, 10.0)),
+    );
+    let empty_usage_id = append_assistant(
+        &mut manager,
+        assistant("faux-1", None, 75_000, Usage::default()),
+    );
+    let after_empty_id = append_assistant(
+        &mut manager,
+        assistant("faux-1", None, 76_000, usage(1_700, 0, 0, 10.0)),
+    );
+
     let session_file = manager
         .session_file()
         .expect("persisted session")
@@ -217,9 +300,10 @@ async fn misses_use_served_identity() {
     .await;
     let waste = session.cache_waste().await.expect("cache waste");
 
-    assert_eq!(waste.missed_tokens, 3_075);
-    assert!((waste.missed_cost - 0.027_675).abs() < 0.000_000_000_001);
-    assert_eq!(waste.misses.len(), 3);
+    assert_eq!(waste.missed_tokens, 9_675);
+    assert!((waste.missed_cost - 0.084_075).abs() < 0.000_000_000_001);
+    assert_eq!(waste.misses.len(), 7);
+    assert_total_is_wide_sum(&waste);
 
     let counted = waste.misses.get(&counted_id).expect("counted miss");
     assert_eq!(counted.missed_tokens, 1_025);
@@ -242,11 +326,33 @@ async fn misses_use_served_identity() {
     assert_eq!(current_activity.idle_ms, 1_000);
     assert!(!current_activity.model_changed);
 
+    let measured_read = waste
+        .misses
+        .get(&measured_read_id)
+        .expect("measured read miss");
+    assert_eq!(measured_read.missed_tokens, 1_500);
+    assert!((measured_read.missed_cost - 0.0105).abs() < 0.000_000_000_001);
+    assert_eq!(measured_read.idle_ms, 67_000);
+    assert!(!measured_read.model_changed);
+
+    for (id, idle_ms) in [
+        (&uncached_one_id, 1_000),
+        (&uncached_two_id, 1_000),
+        (&after_empty_id, 2_000),
+    ] {
+        let miss = waste.misses.get(id).expect("uncached miss");
+        assert_eq!(miss.missed_tokens, 1_700);
+        assert!((miss.missed_cost - 0.0153).abs() < 0.000_000_000_001);
+        assert_eq!(miss.idle_ms, idle_ms);
+        assert!(!miss.model_changed);
+    }
+
     for id in [
         &ignored_id,
         &compaction_baseline_id,
         &post_branch_id,
         &no_cache_id,
+        &empty_usage_id,
     ] {
         assert!(!waste.misses.contains_key(id), "{id} must not count");
     }
@@ -263,8 +369,266 @@ async fn misses_use_served_identity() {
     assert_eq!(waste.missed_tokens, 2_050);
     assert!((waste.missed_cost - 0.01845).abs() < 0.000_000_000_001);
     assert_eq!(waste.misses.len(), 2);
+    assert_total_is_wide_sum(&waste);
     assert!(waste.misses.contains_key(&counted_id));
     assert!(waste.misses.contains_key(&switched_id));
     assert!(!waste.misses.contains_key(&current_activity_id));
+    session.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn corrupt_cache_warm_timestamp_is_an_error() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), sources.clone());
+    let mut manager = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+
+    for tokens in [5_000, 100] {
+        manager
+            .append(NewEntry::Usage {
+                kind: "cache_warm".to_owned(),
+                provider: "faux".to_owned(),
+                model: "faux-1".to_owned(),
+                usage: usage(0, tokens, 0, 10.0),
+                note: None,
+            })
+            .expect("cache warm entry");
+    }
+    append_assistant(
+        &mut manager,
+        assistant("faux-1", None, 65_000, usage(5_000, 0, 0, 10.0)),
+    );
+    let session_file = manager
+        .session_file()
+        .expect("persisted session")
+        .to_path_buf();
+    drop(manager);
+
+    rewrite_session_line(&session_file, "\"kind\":\"cache_warm\"", 2, |value| {
+        value.as_object_mut().expect("entry object").insert(
+            "timestamp".to_owned(),
+            serde_json::Value::from("not-a-date"),
+        );
+    });
+
+    let reopened = store
+        .open(&session_file, OpenOptions::default())
+        .expect("reopened session");
+    let session = runtime_with_models(temp.path(), priced_models(&faux), reopened, sources).await;
+    let error = session
+        .cache_waste()
+        .await
+        .expect_err("an invalid warm timestamp must not silently reprice the session");
+    assert!(
+        matches!(
+            error,
+            CacheWasteError::MalformedEntry(EntryError::MalformedField {
+                field: "timestamp",
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+    session.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn corrupt_cache_warm_usage_is_an_error() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), sources.clone());
+    let mut manager = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+
+    manager
+        .append(NewEntry::Usage {
+            kind: "cache_warm".to_owned(),
+            provider: "faux".to_owned(),
+            model: "faux-1".to_owned(),
+            usage: usage(0, 5_000, 0, 10.0),
+            note: None,
+        })
+        .expect("cache warm entry");
+    append_assistant(
+        &mut manager,
+        assistant("faux-1", None, 65_000, usage(5_000, 0, 0, 10.0)),
+    );
+    let session_file = manager
+        .session_file()
+        .expect("persisted session")
+        .to_path_buf();
+    drop(manager);
+
+    rewrite_session_line(&session_file, "\"kind\":\"cache_warm\"", 1, |value| {
+        assert!(
+            value
+                .as_object_mut()
+                .expect("entry object")
+                .shift_remove("usage")
+                .is_some(),
+            "usage removed"
+        );
+    });
+
+    let reopened = store
+        .open(&session_file, OpenOptions::default())
+        .expect("reopened session");
+    let session = runtime_with_models(temp.path(), priced_models(&faux), reopened, sources).await;
+    let error = session
+        .cache_waste()
+        .await
+        .expect_err("corrupt cache-warm usage must not silently drop the baseline");
+    assert!(
+        matches!(
+            error,
+            CacheWasteError::MalformedEntry(EntryError::MalformedField { field: "usage", .. })
+        ),
+        "{error:?}"
+    );
+    session.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn missing_assistant_usage_is_an_error() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), sources.clone());
+    let mut manager = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+
+    manager
+        .append(NewEntry::Usage {
+            kind: "cache_warm".to_owned(),
+            provider: "faux".to_owned(),
+            model: "faux-1".to_owned(),
+            usage: usage(0, 5_000, 0, 10.0),
+            note: None,
+        })
+        .expect("cache warm entry");
+    append_assistant(
+        &mut manager,
+        assistant("faux-1", None, 65_000, usage(5_000, 0, 0, 10.0)),
+    );
+    let session_file = manager
+        .session_file()
+        .expect("persisted session")
+        .to_path_buf();
+    drop(manager);
+
+    rewrite_session_line(&session_file, "\"role\":\"assistant\"", 1, |value| {
+        let message = value
+            .get_mut("message")
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("assistant object");
+        assert!(message.shift_remove("usage").is_some(), "usage removed");
+    });
+
+    let reopened = store
+        .open(&session_file, OpenOptions::default())
+        .expect("reopened session");
+    let session = runtime_with_models(temp.path(), priced_models(&faux), reopened, sources).await;
+    let error = session
+        .cache_waste()
+        .await
+        .expect_err("missing assistant usage must not be ignored as zero waste");
+    assert!(
+        matches!(
+            error,
+            CacheWasteError::MalformedEntry(EntryError::MalformedField {
+                field: "message",
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+    session.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn token_overflow_is_an_error() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), sources.clone());
+    let mut manager = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+
+    manager
+        .append(NewEntry::Usage {
+            kind: "cache_warm".to_owned(),
+            provider: "faux".to_owned(),
+            model: "faux-1".to_owned(),
+            usage: usage(0, 0, HUGE_TOKENS, 10.0),
+            note: None,
+        })
+        .expect("cache warm entry");
+    for timestamp in [65_000, 66_000] {
+        append_assistant(
+            &mut manager,
+            assistant("faux-1", None, timestamp, usage(HUGE_TOKENS, 0, 0, 10.0)),
+        );
+    }
+    let session_file = manager
+        .session_file()
+        .expect("persisted session")
+        .to_path_buf();
+    drop(manager);
+
+    let reopened = store
+        .open(&session_file, OpenOptions::default())
+        .expect("reopened session");
+    let session = runtime_with_models(temp.path(), priced_models(&faux), reopened, sources).await;
+    let error = session
+        .cache_waste()
+        .await
+        .expect_err("a token total wider than u64 must not saturate silently");
+    assert!(matches!(error, CacheWasteError::TokenOverflow), "{error:?}");
+    session.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn individual_token_overflow_is_an_error() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), sources.clone());
+    let mut manager = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let wide_usage = usage_with_total(HUGE_TOKENS, 0, HUGE_TOKENS, 10.0, 1.0, 0);
+
+    manager
+        .append(NewEntry::Usage {
+            kind: "cache_warm".to_owned(),
+            provider: "faux".to_owned(),
+            model: "faux-1".to_owned(),
+            usage: wide_usage,
+            note: None,
+        })
+        .expect("cache warm entry");
+    append_assistant(&mut manager, assistant("faux-1", None, 65_000, wide_usage));
+    let session_file = manager
+        .session_file()
+        .expect("persisted session")
+        .to_path_buf();
+    drop(manager);
+
+    let reopened = store
+        .open(&session_file, OpenOptions::default())
+        .expect("reopened session");
+    let session = runtime_with_models(temp.path(), priced_models(&faux), reopened, sources).await;
+    let error = session
+        .cache_waste()
+        .await
+        .expect_err("an individual miss wider than u64 must not saturate silently");
+    assert!(matches!(error, CacheWasteError::TokenOverflow), "{error:?}");
     session.close().await;
 }

@@ -8,7 +8,7 @@ use ovo_agent::AgentMessage;
 use ovo_ai::estimate::calculate_context_tokens;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::usage::Usage;
-use ovo_session::{Entry, EntryKind, SessionManager};
+use ovo_session::{Entry, EntryError, EntryKind, SessionManager};
 use serde_json::Value;
 
 use super::AgentSession;
@@ -103,7 +103,30 @@ pub struct CacheWaste {
     pub misses: BTreeMap<String, CacheMiss>,
 }
 
+/// Why cache-waste scanning failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum CacheWasteError {
+    /// Access through the serialized session writer failed.
+    #[error("{0}")]
+    Write(#[from] WriteError),
+    /// A cache-relevant entry is malformed.
+    #[error("cache accounting entry is malformed: {0}")]
+    MalformedEntry(#[from] EntryError),
+    /// Token accounting cannot be represented in the public `u64` totals.
+    #[error("cache accounting token count overflowed")]
+    TokenOverflow,
+}
+
 const NOISE_FLOOR_TOKENS: u128 = 1_024;
+
+fn malformed_field(entry_type: &str, field: &'static str) -> CacheWasteError {
+    CacheWasteError::MalformedEntry(EntryError::MalformedField {
+        entry_type: entry_type.to_owned(),
+        field,
+        source: None,
+    })
+}
 
 struct PreviousRequest {
     prompt_tokens: u128,
@@ -144,13 +167,8 @@ fn as_previous_request(
     })
 }
 
-fn idle_ms(now: i64, then: i64) -> u64 {
-    let elapsed = i128::from(now) - i128::from(then);
-    if elapsed <= 0 {
-        0
-    } else {
-        u64::try_from(elapsed).unwrap_or(u64::MAX)
-    }
+const fn idle_ms(now: i64, then: i64) -> u64 {
+    if now <= then { 0 } else { now.abs_diff(then) }
 }
 
 fn js_nonnegative(value: f64) -> f64 {
@@ -165,31 +183,30 @@ fn detect_miss(
     previous: Option<&PreviousRequest>,
     message: &AssistantMessage,
     models: &ovo_ai::models::Models,
-) -> Option<CacheMiss> {
+) -> Result<Option<CacheMiss>, CacheWasteError> {
     let usage = &message.usage;
     let tokens = prompt_tokens(usage);
-    let previous = previous?;
+    let Some(previous) = previous else {
+        return Ok(None);
+    };
     if tokens == 0 || (!has_cache_activity(usage) && !previous.reported_cache) {
-        return None;
+        return Ok(None);
     }
 
     let repeatable = previous.prompt_tokens.min(tokens);
     let cache_read = u128::from(usage.cache_read);
     if repeatable <= cache_read {
-        return None;
+        return Ok(None);
     }
     let missed_tokens_wide = repeatable - cache_read;
     if missed_tokens_wide <= NOISE_FLOOR_TOKENS {
-        return None;
+        return Ok(None);
     }
-    let missed_tokens = u64::try_from(missed_tokens_wide).unwrap_or(u64::MAX);
+    let missed_tokens =
+        u64::try_from(missed_tokens_wide).map_err(|_| CacheWasteError::TokenOverflow)?;
 
     let paid_tokens = u128::from(usage.input) + u128::from(usage.cache_write);
-    let paid_per_token = if paid_tokens > 0 {
-        (usage.cost.input + usage.cost.cache_write) / paid_tokens as f64
-    } else {
-        0.0
-    };
+    let paid_per_token = (usage.cost.input + usage.cost.cache_write) / paid_tokens as f64;
     let read_per_token = if usage.cache_read > 0 {
         usage.cost.cache_read / usage.cache_read as f64
     } else {
@@ -199,35 +216,41 @@ fn detect_miss(
             / 1_000_000.0
     };
     let premium = js_nonnegative(paid_per_token - read_per_token);
-    Some(CacheMiss {
+    Ok(Some(CacheMiss {
         missed_tokens,
         missed_cost: missed_tokens as f64 * premium,
         idle_ms: idle_ms(message.timestamp, previous.timestamp),
         model_changed: served_model_key(message) != previous.model_key,
-    })
+    }))
 }
 
-fn cache_warm_previous(entry: &Entry) -> Option<PreviousRequest> {
-    let Ok(EntryKind::Usage {
-        kind: "cache_warm",
+fn cache_warm_previous(entry: &Entry) -> Result<Option<PreviousRequest>, CacheWasteError> {
+    if entry.as_map().get("kind").and_then(Value::as_str) != Some("cache_warm") {
+        return Ok(None);
+    }
+    let kind = entry.kind()?;
+    let EntryKind::Usage {
         provider,
         model,
         usage,
         ..
-    }) = entry.kind()
+    } = kind
     else {
-        return None;
+        return Ok(None);
     };
     let tokens = prompt_tokens(&usage);
     if tokens == 0 {
-        return None;
+        return Ok(None);
     }
-    Some(PreviousRequest {
+    let timestamp = entry
+        .timestamp_ms()
+        .ok_or_else(|| malformed_field("usage", "timestamp"))?;
+    Ok(Some(PreviousRequest {
         prompt_tokens: tokens,
         model_key: format!("{provider}/{model}"),
-        timestamp: entry.timestamp_ms()?,
+        timestamp,
         reported_cache: true,
-    })
+    }))
 }
 
 fn scan_assistant_entry(
@@ -235,41 +258,58 @@ fn scan_assistant_entry(
     previous: &mut Option<PreviousRequest>,
     waste: &mut CacheWaste,
     models: &ovo_ai::models::Models,
-) {
-    let Some(id) = entry.id() else {
-        return;
+) -> Result<(), CacheWasteError> {
+    let message_value = entry
+        .as_map()
+        .get("message")
+        .filter(|message| message.is_object())
+        .ok_or_else(|| malformed_field("message", "message"))?;
+    if message_value.get("role").and_then(Value::as_str) != Some("assistant") {
+        return Ok(());
+    }
+    let id = entry
+        .id()
+        .map(str::to_owned)
+        .ok_or_else(|| CacheWasteError::from(EntryError::MissingId))?;
+    let kind = entry.kind()?;
+    let EntryKind::Message(AgentMessage::Assistant(message)) = kind else {
+        return Ok(());
     };
-    let Ok(EntryKind::Message(AgentMessage::Assistant(message))) = entry.kind() else {
-        return;
-    };
-    if let Some(miss) = detect_miss(previous.as_ref(), &message, models) {
-        waste.missed_tokens = waste.missed_tokens.saturating_add(miss.missed_tokens);
+    if let Some(miss) = detect_miss(previous.as_ref(), &message, models)? {
+        waste.missed_tokens = waste
+            .missed_tokens
+            .checked_add(miss.missed_tokens)
+            .ok_or(CacheWasteError::TokenOverflow)?;
         waste.missed_cost += miss.missed_cost;
-        waste.misses.insert(id.to_owned(), miss);
+        waste.misses.insert(id, miss);
     }
     let reported_cache = previous
         .as_ref()
         .is_some_and(|previous| previous.reported_cache);
     let current = previous.take();
     *previous = as_previous_request(&message, reported_cache).or(current);
+    Ok(())
 }
 
-fn compute_cache_waste(manager: &SessionManager, models: &ovo_ai::models::Models) -> CacheWaste {
+fn compute_cache_waste(
+    manager: &SessionManager,
+    models: &ovo_ai::models::Models,
+) -> Result<CacheWaste, CacheWasteError> {
     let mut previous: Option<PreviousRequest> = None;
     let mut waste = CacheWaste::default();
     for entry in manager.session().branch_path(None) {
         match entry.entry_type() {
             Some("compaction" | "branch_summary") => previous = None,
             Some("usage") => {
-                if let Some(warmed) = cache_warm_previous(entry) {
+                if let Some(warmed) = cache_warm_previous(entry)? {
                     previous = Some(warmed);
                 }
             }
-            Some("message") => scan_assistant_entry(entry, &mut previous, &mut waste, models),
+            Some("message") => scan_assistant_entry(entry, &mut previous, &mut waste, models)?,
             _ => {}
         }
     }
-    waste
+    Ok(waste)
 }
 
 fn usage_of(value: Option<&Value>) -> Option<Usage> {
@@ -445,11 +485,14 @@ impl AgentSession {
     /// re-billed instead of read from cache.
     ///
     /// # Errors
-    /// Returns [`WriteError::Closed`] if the session writer has stopped.
-    pub async fn cache_waste(&self) -> Result<CacheWaste, WriteError> {
+    /// Returns [`CacheWasteError::Write`] if serialized session access fails,
+    /// [`CacheWasteError::MalformedEntry`] when a cache-relevant entry cannot
+    /// be decoded, and [`CacheWasteError::TokenOverflow`] when token accounting
+    /// exceeds the public `u64` representation.
+    pub async fn cache_waste(&self) -> Result<CacheWaste, CacheWasteError> {
         let models = Arc::clone(self.models());
         self.read_session(move |session| compute_cache_waste(session, &models))
-            .await
+            .await?
     }
 
     /// `getSessionStats`: message counts and usage totals over every entry
