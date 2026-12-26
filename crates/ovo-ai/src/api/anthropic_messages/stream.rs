@@ -665,7 +665,7 @@ impl<'a> EventState<'a> {
             Value::Array(transformations),
         );
         Some(AssistantMessageDiagnostic {
-            kind: String::from("anthropic_input_transformations"),
+            kind: String::from(crate::stream::sender::INPUT_TRANSFORMATIONS),
             timestamp: wall_ms(),
             error: None,
             details: Some(details),

@@ -85,7 +85,7 @@ fn capture_hooks(options: &mut StreamOptions) -> Arc<Mutex<Vec<Value>>> {
     hooks
 }
 
-fn scrub_diagnostic_times(message: &mut Value) {
+pub(super) fn scrub_diagnostic_times(message: &mut Value) {
     let Some(Value::Array(diagnostics)) = message.get_mut("diagnostics") else {
         return;
     };
@@ -887,7 +887,10 @@ fn quoted_debug_strings(debug: &str) -> Vec<String> {
     strings
 }
 
-fn assert_secret_free(message: &(impl serde::Serialize + std::fmt::Debug), secret: &str) {
+pub(super) fn assert_secret_free(
+    message: &(impl serde::Serialize + std::fmt::Debug),
+    secret: &str,
+) {
     let serialized = json!(message).to_string();
     assert!(
         !serialized.contains(secret),

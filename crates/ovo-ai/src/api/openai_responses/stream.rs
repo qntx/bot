@@ -134,16 +134,14 @@ async fn run(
             {
                 return Err(with_usage_limit_hint(message));
             }
-            // The limit code itself can be a credential. Classify the SDK
-            // error before its display body is masked and shortened.
-            let raw = sdk_error
-                .error
-                .as_ref()
-                .filter(|value| crate::http::error_body::is_plain_non_empty_object(value))
-                .map(crate::json::to_string)
-                .transpose()
-                .map_err(|source| source.to_string())?;
-            let hint = usage_limit_hint(raw.as_deref().unwrap_or(&sdk_error.message));
+            // Classify exactly the bounded SDK rendering, even when the
+            // limit code itself is a credential.
+            let original = catch_message(
+                &sdk_error,
+                model,
+                &crate::auth::redact::CredentialRedactor::empty(),
+            );
+            let hint = usage_limit_hint(&original);
             let mut message = catch_message(&sdk_error, model, sender.redactor());
             message.push_str(hint);
             return Err(message);

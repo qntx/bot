@@ -570,7 +570,10 @@
         "packages/ai/src/utils/provider-retry.ts"
       ],
       "vectors": ["vectors/ai/openai-completions-stream.json"],
-      "rust": ["crates/ovo-ai/tests/it/openai_completions_stream.rs"],
+      "rust": [
+        "crates/ovo-ai/tests/it/openai_completions_stream.rs",
+        "crates/ovo-ai/tests/it/redaction.rs"
+      ],
       "classes": [
         "engine-error-text",
         "wall-clock",

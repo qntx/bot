@@ -1773,9 +1773,7 @@ fn failure_diagnostic(
     if let Some(status) = status {
         details.insert("status".into(), Value::from(status));
     }
-    if let Some(code) = error_code.filter(|code| code.ends_with("Exception"))
-        && let Some(code) = normalize_diagnostic_value(code)
-    {
+    if let Some(code) = error_code.and_then(normalize_diagnostic_value) {
         details.insert("errorCode".into(), Value::from(code));
     }
     if let Some(request_id) = request_id.and_then(normalize_diagnostic_value) {
@@ -1821,24 +1819,23 @@ fn format_bedrock_error(
     )
 }
 
-fn sanitize_error_code(raw: &str) -> String {
+fn sanitize_error_code(raw: &str) -> &str {
     let without_list = raw.split(',').next().unwrap_or(raw);
     let without_suffix = without_list.split(':').next().unwrap_or(without_list);
     without_suffix
         .split_once('#')
         .map_or(without_suffix, |(_, code)| code)
-        .to_owned()
 }
 
-fn exception_prefix(code: &str) -> &str {
-    match code {
+fn exception_prefix(code: &str) -> Option<&'static str> {
+    Some(match code {
         "InternalServerException" => "Internal server error",
         "ModelStreamErrorException" => "Model stream error",
         "ValidationException" => "Validation error",
         "ThrottlingException" => "Throttling error",
         "ServiceUnavailableException" => "Service unavailable",
-        other => other,
-    }
+        _ => return None,
+    })
 }
 
 fn stream_exception_error(
@@ -1847,7 +1844,12 @@ fn stream_exception_error(
 ) -> BedrockStreamError {
     let (code, message) = match exception {
         StreamException::Modeled { code, message } => {
-            let message = format_bedrock_error(&message, Some(exception_prefix(&code)), None, None);
+            let message = format_bedrock_error(
+                &message,
+                Some(exception_prefix(&code).unwrap_or(&code)),
+                None,
+                None,
+            );
             (code, message)
         }
         StreamException::Unknown {
@@ -1862,7 +1864,11 @@ fn stream_exception_error(
         }
         StreamException::Error { code, message } => (code, message),
     };
-    let diagnostic = failure_diagnostic(None, Some(&code), response_request_id);
+    let diagnostic = failure_diagnostic(
+        None,
+        code.ends_with("Exception").then_some(code.as_str()),
+        response_request_id,
+    );
     BedrockStreamError {
         message,
         diagnostic,
@@ -1901,12 +1907,20 @@ fn http_error(
             .and_then(|(_, value)| error_code_value(value))
             .or_else(|| object.get("__type").and_then(error_code_value))
     });
-    let code = response_error_type
+    let mut raw_code = response_error_type
         .map(str::to_owned)
         .or(body_code)
-        .map(|kind| sanitize_error_code(&kind))
         .or_else(|| parsed_json.then(|| "Unknown".to_owned()));
-    let prefix = code.as_deref().map(exception_prefix);
+    let original = raw_code.as_deref().map(sanitize_error_code);
+    let known = original.and_then(exception_prefix);
+    let exception = original.is_some_and(|code| code.ends_with("Exception"));
+    // AWS separators can occur inside an echoed token. Split only after
+    // masking for display, retaining the original exception classification.
+    if let Some(raw) = &mut raw_code {
+        redactor.redact_text(raw);
+    }
+    let displayed = raw_code.as_deref().map(sanitize_error_code);
+    let prefix = known.or(displayed);
     let raw_body = if parsed_json {
         None
     } else {
@@ -1916,7 +1930,11 @@ fn http_error(
         }
     };
     let message = format_bedrock_error(&core, prefix, Some(status), raw_body.as_deref());
-    let diagnostic = failure_diagnostic(Some(status), code.as_deref(), response_request_id);
+    let diagnostic = failure_diagnostic(
+        Some(status),
+        displayed.filter(|_| exception),
+        response_request_id,
+    );
     BedrockStreamError {
         message,
         diagnostic,

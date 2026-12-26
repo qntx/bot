@@ -590,6 +590,9 @@ impl AssistantStreamSender {
 }
 
 #[cfg(feature = "http")]
+pub(crate) const INPUT_TRANSFORMATIONS: &str = "anthropic_input_transformations";
+
+#[cfg(feature = "http")]
 impl CredentialRedactor {
     fn redact_item(&self, mut item: Item) -> Item {
         match &mut item {
@@ -627,6 +630,7 @@ impl CredentialRedactor {
     }
 
     fn redact_diagnostic(&self, diagnostic: &mut AssistantMessageDiagnostic) {
+        let transformations = diagnostic.kind == INPUT_TRANSFORMATIONS;
         self.redact_text(&mut diagnostic.kind);
         if let Some(error) = &mut diagnostic.error {
             self.redact_text(&mut error.message);
@@ -637,9 +641,18 @@ impl CredentialRedactor {
                 self.redact_text(code);
             }
         }
-        // Adapters construct the envelope. Only its values come from the provider.
-        if let Some(details) = &mut diagnostic.details {
-            for value in details.values_mut() {
+        let Some(details) = &mut diagnostic.details else {
+            return;
+        };
+        for value in details.values_mut() {
+            // The adapter constructs each transformation record too.
+            if transformations && let serde_json::Value::Array(entries) = value {
+                entries
+                    .iter_mut()
+                    .filter_map(serde_json::Value::as_object_mut)
+                    .flat_map(serde_json::Map::values_mut)
+                    .for_each(|field| self.redact_json(field));
+            } else {
                 self.redact_json(value);
             }
         }
