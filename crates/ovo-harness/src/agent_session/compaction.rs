@@ -674,12 +674,12 @@ pub(crate) async fn run_manual_compaction(
     });
 
     let result: Result<CompactionResult, CompactError> = async {
-        let Some(model) = current_model(&shared) else {
-            return Err(CompactError::NoModel { package_dir });
-        };
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }
+        let Some(model) = current_model(&shared) else {
+            return Err(CompactError::NoModel { package_dir });
+        };
         let settings = shared.compaction_settings(Some(&model))?;
         let Some((preparation, already_compacted)) = manual_preparation(&shared, settings).await
         else {

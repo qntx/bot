@@ -783,6 +783,7 @@ impl std::fmt::Debug for PromptOutcome {
 }
 
 /// Event stream of one prompt. It closes after [`SessionEvent::AgentSettled`].
+///
 /// An unread run stops the agent at 256 events. Await [`Self::outcome`] to
 /// skip the events. Dropping the run or its pending outcome cancels it.
 pub struct PromptRun {
@@ -2231,27 +2232,9 @@ impl AgentSession {
         let (settled_sender, settled) = Settled::new();
         let (run, sender, outcome) = CompactionRun::channel(RunGuard::new(self, settled.clone()));
         let token = CancellationToken::new();
-        loop {
-            let activity = self.activity_lock.read().await;
-            let prior = {
-                let mut state = self.shared.lock();
-                if state.closing {
-                    drop(outcome.send(Err(CompactError::Persist(
-                        crate::writer::WriteError::Closed,
-                    ))));
-                    return run;
-                }
-                if let Some(prior) = state.abort(&self.agent) {
-                    prior
-                } else {
-                    state.compaction_token = Some(token.clone());
-                    state.manual_compaction_sender = Some(sender);
-                    state.settled = Some(settled);
-                    break;
-                }
-            };
-            drop(activity);
-            prior.wait().await;
+        if let Err(error) = claim_compaction(self, sender, token.clone(), settled).await {
+            drop(outcome.send(Err(error)));
+            return run;
         }
         let shared = Arc::clone(&self.shared);
         let package_dir = self.package_dir.clone();
@@ -2340,6 +2323,33 @@ impl AgentSession {
             settled.wait().await;
         }
         self.shared.writer.close().await
+    }
+}
+
+async fn claim_compaction(
+    session: &AgentSession,
+    sender: Route,
+    token: CancellationToken,
+    settled: Settled,
+) -> Result<(), CompactError> {
+    loop {
+        let activity = session.activity_lock.read().await;
+        let prior = {
+            let mut state = session.shared.lock();
+            if state.closing {
+                return Err(CompactError::Persist(crate::writer::WriteError::Closed));
+            }
+            let Some(prior) = state.abort(&session.agent) else {
+                state.compaction_token = Some(token);
+                state.manual_compaction_sender = Some(sender);
+                state.settled = Some(settled);
+                return Ok(());
+            };
+            drop(state);
+            prior
+        };
+        drop(activity);
+        prior.wait().await;
     }
 }
 

@@ -782,8 +782,14 @@ async fn lifetime(kind: Command, action: Command) {
         let first = session.abort();
         let second = session.abort();
         tokio::pin!(first, second);
-        assert!(first.as_mut().now_or_never().is_none());
-        assert!(second.as_mut().now_or_never().is_none());
+        assert!(
+            first.as_mut().now_or_never().is_none(),
+            "first abort skipped cleanup"
+        );
+        assert!(
+            second.as_mut().now_or_never().is_none(),
+            "second abort skipped cleanup"
+        );
         bounded(session, async { tokio::join!(first, second) }).await;
         Some(run)
     } else {
@@ -791,9 +797,16 @@ async fn lifetime(kind: Command, action: Command) {
         None
     };
     bounded(session, scenario.workers.join()).await;
-    assert!(!session.is_streaming() && !session.is_compacting());
+    assert!(
+        !session.is_streaming() && !session.is_compacting(),
+        "still busy after {kind:?} {action:?}"
+    );
     assert_eq!(scenario.faux.pending_count(), 0, "unused script {kind:?}");
-    assert_eq!(scenario.gate.starts.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        scenario.gate.starts.load(Ordering::Relaxed),
+        0,
+        "cancelled provider started a tool"
+    );
     journal.barrier(session, true).await;
     let release = CancellationToken::new();
     let resume = release.clone();
@@ -822,7 +835,11 @@ async fn lifetime(kind: Command, action: Command) {
     assert_settled(&events, false);
     bounded(session, next.outcome()).await.expect("next prompt");
     bounded(session, scenario.workers.join()).await;
-    assert_eq!(session.last_assistant_text().as_deref(), Some("restarted"));
+    assert_eq!(
+        session.last_assistant_text().as_deref(),
+        Some("restarted"),
+        "restart after {kind:?} {action:?}"
+    );
     journal.barrier(session, true).await;
     session.close().await;
     journal.reopen(session).await;
@@ -1133,7 +1150,10 @@ async fn dispatched_summary(navigate: bool, discard: bool) {
         let summary = match retained {
             Some(Run::Navigate(run)) => {
                 let result = bounded(session, run.outcome()).await.expect("navigation");
-                assert!(!result.cancelled && !result.aborted);
+                assert!(
+                    !result.cancelled && !result.aborted,
+                    "dispatched navigation"
+                );
                 result.summary_entry.expect("branch")["summary"].clone()
             }
             None => Value::from(format!(
@@ -1157,7 +1177,8 @@ async fn dispatched_summary(navigate: bool, discard: bool) {
         journal.drain();
         assert_eq!(
             journal.expected[0]["summary"],
-            "summary\n\n---\n\n**Turn Context (split turn):**\n\nprefix"
+            "summary\n\n---\n\n**Turn Context (split turn):**\n\nprefix",
+            "committed checkpoint"
         );
     }
     journal.reopen(session).await;
@@ -1360,11 +1381,16 @@ async fn auth_preflight(action: Command) {
     let mut events = session.subscribe();
     let (release, hold) = oneshot::channel();
     *credentials.hold.lock().expect("auth") = Some(hold);
-    let prompt = support::prompt_started(&session, "start".into(), vec![]);
-    tokio::pin!(prompt);
-    assert!(prompt.as_mut().now_or_never().is_none());
-    assert!(credentials.hold.lock().expect("auth").is_none());
-    assert!(!session.is_streaming());
+    let mut prompt = Box::pin(support::prompt_started(&session, "start".into(), vec![]));
+    assert!(
+        prompt.as_mut().now_or_never().is_none(),
+        "auth did not block"
+    );
+    assert!(
+        credentials.hold.lock().expect("auth").is_none(),
+        "credential read was not reached"
+    );
+    assert!(!session.is_streaming(), "active before auth");
     let compact = match action {
         Command::Close => {
             bounded(&session, session.close()).await;
@@ -1385,16 +1411,33 @@ async fn auth_preflight(action: Command) {
         .await
         .expect_err("preflight must not activate");
     if action == Command::Close {
-        assert!(matches!(
-            error,
-            ovo_harness::PromptError::Persist(ovo_harness::WriteError::Closed)
-        ));
+        assert!(
+            matches!(
+                error,
+                ovo_harness::PromptError::Persist(ovo_harness::WriteError::Closed)
+            ),
+            "close must win during auth"
+        );
     } else {
-        assert!(matches!(error, ovo_harness::PromptError::Cancelled));
-        assert_eq!(error.to_string(), "Prompt cancelled");
+        assert!(
+            matches!(error, ovo_harness::PromptError::Cancelled),
+            "auth interrupted by {action:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "Prompt cancelled",
+            "cancelled prompt display"
+        );
     }
-    assert_eq!(gate.starts.load(Ordering::Relaxed), 0);
-    assert!(events.next().now_or_never().is_none());
+    assert_eq!(
+        gate.starts.load(Ordering::Relaxed),
+        0,
+        "preflight started tool"
+    );
+    assert!(
+        events.next().now_or_never().is_none(),
+        "preflight emitted events"
+    );
     if let Some((hold, run)) = compact {
         drop(run);
         hold.release();
@@ -1421,7 +1464,10 @@ async fn navigation(summarize: bool, cancel: bool) {
     let abort = session.abort();
     tokio::pin!(abort);
     if cancel {
-        assert!(abort.as_mut().now_or_never().is_none());
+        assert!(
+            abort.as_mut().now_or_never().is_none(),
+            "abort skipped navigation"
+        );
     }
     hold.release();
     if cancel {
@@ -1437,14 +1483,22 @@ async fn navigation(summarize: bool, cancel: bool) {
     let after = support::leaf_id(session).await;
     if summarize && !cancel {
         let summary = result.summary_entry.expect("summary");
-        assert_eq!(summary["parentId"], target);
-        assert_eq!(summary["type"], "branch_summary");
-        assert_eq!(after, summary["id"]);
-        assert_eq!(entries, [Value::Object(summary)]);
+        assert_eq!(summary["parentId"], target, "summary target");
+        assert_eq!(summary["type"], "branch_summary", "summary type");
+        assert_eq!(after, summary["id"], "new leaf");
+        assert_eq!(
+            entries,
+            [Value::Object(summary)],
+            "exactly one branch summary"
+        );
     } else {
-        assert!(result.summary_entry.is_none());
-        assert!(entries.is_empty());
-        assert_eq!(after, if cancel { leaf } else { Value::from(target) });
+        assert!(result.summary_entry.is_none(), "unexpected branch summary");
+        assert_eq!(entries, Vec::<Value>::new(), "unexpected navigation write");
+        assert_eq!(
+            after,
+            if cancel { leaf } else { Value::from(target) },
+            "leaf after navigation"
+        );
     }
     bounded(session, workers.join()).await;
     session.close().await;
@@ -1459,23 +1513,35 @@ async fn close_during_navigation_read() {
     let (entered, release) = pause.arm();
     let read = session.read_session(move |_| pause.hit());
     tokio::pin!(read);
-    assert!(read.as_mut().now_or_never().is_none());
+    assert!(
+        read.as_mut().now_or_never().is_none(),
+        "writer did not pause"
+    );
     entered.await.expect("writer paused");
     let navigation = session.navigate_tree(&target, NavigateTreeOptions::default());
     tokio::pin!(navigation);
-    assert!(navigation.as_mut().now_or_never().is_none());
+    assert!(
+        navigation.as_mut().now_or_never().is_none(),
+        "navigation did not read"
+    );
     let close = session.close();
     tokio::pin!(close);
-    assert!(close.as_mut().now_or_never().is_none());
+    assert!(
+        close.as_mut().now_or_never().is_none(),
+        "close skipped navigation"
+    );
     release.send(()).expect("writer release");
     read.await.expect("read");
     let run = bounded(session, navigation).await;
-    assert!(matches!(
-        bounded(session, run.outcome()).await,
-        Err(ovo_harness::NavigateTreeError::Persist(
-            ovo_harness::WriteError::Closed
-        ))
-    ));
+    assert!(
+        matches!(
+            bounded(session, run.outcome()).await,
+            Err(ovo_harness::NavigateTreeError::Persist(
+                ovo_harness::WriteError::Closed
+            ))
+        ),
+        "navigation crossed close"
+    );
     bounded(session, close).await;
 }
 
@@ -1501,7 +1567,10 @@ async fn cancel_compact(before_poll: bool) {
     }
     let cancel = session.abort();
     tokio::pin!(cancel);
-    assert!(cancel.as_mut().now_or_never().is_none());
+    assert!(
+        cancel.as_mut().now_or_never().is_none(),
+        "abort skipped compact"
+    );
     if let Some(hold) = hold {
         hold.release();
     }
@@ -1512,18 +1581,25 @@ async fn cancel_compact(before_poll: bool) {
         matches!(result, Err(ovo_harness::CompactError::Cancelled)),
         "{result:?}"
     );
-    assert!(matches!(
-        events.as_slice(),
-        [
-            SessionEvent::CompactionStart { .. },
-            SessionEvent::CompactionEnd {
-                aborted: true,
-                result: None,
-                ..
-            }
-        ]
-    ));
-    assert_eq!(support::entry_count(session).await, count);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                SessionEvent::CompactionStart { .. },
+                SessionEvent::CompactionEnd {
+                    aborted: true,
+                    result: None,
+                    ..
+                }
+            ]
+        ),
+        "expected one aborted compaction end"
+    );
+    assert_eq!(
+        support::entry_count(session).await,
+        count,
+        "cancelled compact wrote checkpoint"
+    );
     bounded(session, workers.join()).await;
     session.close().await;
 }
@@ -1546,12 +1622,21 @@ async fn competing_compacts(close: bool) {
     let first = session.compact(None);
     let second = session.compact(None);
     tokio::pin!(first, second);
-    assert!(first.as_mut().now_or_never().is_none());
-    assert!(second.as_mut().now_or_never().is_none());
+    assert!(
+        first.as_mut().now_or_never().is_none(),
+        "first compact skipped prompt"
+    );
+    assert!(
+        second.as_mut().now_or_never().is_none(),
+        "second compact skipped prompt"
+    );
     let closing = session.close();
     tokio::pin!(closing);
     if close {
-        assert!(closing.as_mut().now_or_never().is_none());
+        assert!(
+            closing.as_mut().now_or_never().is_none(),
+            "close skipped prompt"
+        );
     }
     hold.release();
     bounded(session, prompt.outcome()).await.expect("prompt");
@@ -1560,12 +1645,15 @@ async fn competing_compacts(close: bool) {
         bounded(session, closing).await;
         let two = bounded(session, second).await;
         for run in [one, two] {
-            assert!(matches!(
-                bounded(session, run.outcome()).await,
-                Err(ovo_harness::CompactError::Persist(
-                    ovo_harness::WriteError::Closed
-                ))
-            ));
+            assert!(
+                matches!(
+                    bounded(session, run.outcome()).await,
+                    Err(ovo_harness::CompactError::Persist(
+                        ovo_harness::WriteError::Closed
+                    ))
+                ),
+                "waiting compact crossed close"
+            );
         }
     } else {
         bounded(session, entered.notified()).await;
@@ -1573,17 +1661,26 @@ async fn competing_compacts(close: bool) {
             second.as_mut().now_or_never().is_none(),
             "two concurrent compact claims"
         );
-        assert!(matches!(
-            bounded(session, one.outcome()).await,
-            Err(ovo_harness::CompactError::Cancelled)
-        ));
+        assert!(
+            matches!(
+                bounded(session, one.outcome()).await,
+                Err(ovo_harness::CompactError::Cancelled)
+            ),
+            "prior compact survived supersession"
+        );
         let two = bounded(session, second).await;
-        assert!(session.is_compacting());
+        assert!(
+            session.is_compacting(),
+            "first compact retired second claim"
+        );
         bounded(session, session.abort()).await;
-        assert!(matches!(
-            bounded(session, two.outcome()).await,
-            Err(ovo_harness::CompactError::Cancelled)
-        ));
+        assert!(
+            matches!(
+                bounded(session, two.outcome()).await,
+                Err(ovo_harness::CompactError::Cancelled)
+            ),
+            "second compact lost cancellation"
+        );
         session.close().await;
     }
     bounded(session, workers.join()).await;
@@ -1613,11 +1710,19 @@ async fn retry_cancellation() {
     bounded(session, session.abort()).await;
     let rest = bounded(session, run.by_ref().collect::<Vec<_>>()).await;
     assert_settled(&rest, true);
-    assert!(rest.iter().any(|event| matches!(event, SessionEvent::AutoRetryEnd{success:false,final_error:Some(error),..} if error == "Retry cancelled")));
+    assert!(rest.iter().any(|event| matches!(event, SessionEvent::AutoRetryEnd{success:false,final_error:Some(error),..} if error == "Retry cancelled")), "missing retry cancellation");
     bounded(session, run.outcome()).await.expect("outcome");
     bounded(session, workers.join()).await;
-    assert_eq!(scenario.faux.state.lock().expect("provider").call_count, 1);
-    assert_eq!(scenario.gate.starts.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        scenario.faux.state.lock().expect("provider").call_count,
+        1,
+        "retry reached provider"
+    );
+    assert_eq!(
+        scenario.gate.starts.load(Ordering::Relaxed),
+        0,
+        "retry started tool"
+    );
     session.close().await;
 }
 
@@ -1642,11 +1747,17 @@ async fn startup(action: Command) {
     let (entered, release) = pause.arm();
     let read = session.read_session(move |_| pause.hit());
     tokio::pin!(read);
-    assert!(read.as_mut().now_or_never().is_none());
+    assert!(
+        read.as_mut().now_or_never().is_none(),
+        "writer did not pause"
+    );
     entered.await.expect("writer paused");
     let mut prompt = Box::pin(support::prompt_run(&session, "start".into(), vec![]));
-    assert!(prompt.as_mut().now_or_never().is_none());
-    assert!(session.is_streaming());
+    assert!(
+        prompt.as_mut().now_or_never().is_none(),
+        "startup did not read"
+    );
+    assert!(session.is_streaming(), "prompt did not claim session");
     if action == Command::Drop {
         drop(prompt);
         release.send(()).expect("writer release");
@@ -1674,7 +1785,10 @@ async fn startup(action: Command) {
     tokio::pin!(interrupt);
     let cancelled = action != Command::Prompt;
     if cancelled {
-        assert!(interrupt.as_mut().now_or_never().is_none());
+        assert!(
+            interrupt.as_mut().now_or_never().is_none(),
+            "{action:?} skipped startup"
+        );
     }
     release.send(()).expect("writer release");
     gate.release.cancel();
@@ -1779,7 +1893,8 @@ async fn overlap(cut: PromptCut, action: Command) {
     let pending = interrupt.as_mut().now_or_never().is_none();
     assert_eq!(
         pending,
-        !matches!(action, Command::Drop | Command::CancelOutcome)
+        !matches!(action, Command::Drop | Command::CancelOutcome),
+        "{action:?} at {cut:?}"
     );
     if let Some(hold) = hold {
         hold.release();
