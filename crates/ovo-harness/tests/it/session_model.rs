@@ -230,12 +230,28 @@ fn session_orders() {
             Command::Close,
             Command::Compact,
             Command::Drop,
+            Command::CancelOutcome,
+        ] {
+            for cut in [
+                PromptCut::Spawn,
+                PromptCut::FirstReply,
+                PromptCut::Tool,
+                PromptCut::SecondReply,
+            ] {
+                overlap(cut, action).await;
+            }
+        }
+        for action in [
+            Command::Abort,
+            Command::Close,
+            Command::Compact,
+            Command::Drop,
             Command::Prompt,
         ] {
             startup(action).await;
         }
-        for close in [false, true] {
-            auth_preflight(close).await;
+        for action in [Command::Abort, Command::Close, Command::Compact] {
+            auth_preflight(action).await;
         }
         retry_cancellation().await;
         for navigate in [false, true] {
@@ -256,22 +272,6 @@ fn session_orders() {
         for kind in [Command::Compact, Command::Navigate, Command::Prompt] {
             for action in [Command::Drop, Command::CancelOutcome, Command::Abort] {
                 lifetime(kind, action).await;
-            }
-        }
-        for action in [
-            Command::Abort,
-            Command::Close,
-            Command::Compact,
-            Command::Drop,
-            Command::CancelOutcome,
-        ] {
-            for cut in [
-                PromptCut::Spawn,
-                PromptCut::FirstReply,
-                PromptCut::Tool,
-                PromptCut::SecondReply,
-            ] {
-                overlap(cut, action).await;
             }
         }
         full_commands(false).await;
@@ -1339,7 +1339,7 @@ impl CredentialStore for Credentials {
     }
 }
 
-async fn auth_preflight(close: bool) {
+async fn auth_preflight(action: Command) {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
     let credentials = Arc::new(Credentials::default());
@@ -1348,11 +1348,12 @@ async fn auth_preflight(close: bool) {
     let models = super::create_models(options);
     models.set_provider(faux.provider.clone());
     let gate = Arc::new(Gate::default());
+    let workers = Arc::new(Workers::default());
     let session = scripted(
         temp.path(),
         models,
         gate.clone(),
-        Arc::new(Workers::default()),
+        workers.clone(),
         super::sources(),
     )
     .await;
@@ -1364,16 +1365,26 @@ async fn auth_preflight(close: bool) {
     assert!(prompt.as_mut().now_or_never().is_none());
     assert!(credentials.hold.lock().expect("auth").is_none());
     assert!(!session.is_streaming());
-    if close {
-        bounded(&session, session.close()).await;
-    } else {
-        bounded(&session, session.abort()).await;
-    }
+    let compact = match action {
+        Command::Close => {
+            bounded(&session, session.close()).await;
+            None
+        }
+        Command::Abort => {
+            bounded(&session, session.abort()).await;
+            None
+        }
+        Command::Compact => Some((
+            workers.hold_after(0),
+            bounded(&session, session.compact(None)).await,
+        )),
+        _ => panic!("action"),
+    };
     release.send(()).expect("release auth");
     let error = bounded(&session, prompt)
         .await
         .expect_err("preflight must not activate");
-    if close {
+    if action == Command::Close {
         assert!(matches!(
             error,
             ovo_harness::PromptError::Persist(ovo_harness::WriteError::Closed)
@@ -1381,32 +1392,32 @@ async fn auth_preflight(close: bool) {
     } else {
         assert!(matches!(error, ovo_harness::PromptError::Cancelled));
         assert_eq!(error.to_string(), "Prompt cancelled");
-        session.close().await;
     }
     assert_eq!(gate.starts.load(Ordering::Relaxed), 0);
     assert!(events.next().now_or_never().is_none());
+    if let Some((hold, run)) = compact {
+        drop(run);
+        hold.release();
+        bounded(&session, workers.join()).await;
+    }
+    if action != Command::Close {
+        session.close().await;
+    }
 }
 
 async fn navigation(summarize: bool, cancel: bool) {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let faux = provider();
-    faux.set_responses(vec![text_message("branch")]);
-    let workers = Arc::new(Workers::default());
-    let session = scripted(
-        temp.path(),
-        super::models_with(&faux),
-        Arc::new(Shell),
-        workers.clone(),
-        super::sources(),
-    )
-    .await;
-    let initial = support::entries_from(&session, 0).await;
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let workers = &scenario.workers;
+    scenario.faux.set_responses(vec![text_message("branch")]);
+
+    let initial = support::entries_from(session, 0).await;
     let target = initial[1]["id"].as_str().expect("assistant");
-    let leaf = support::leaf_id(&session).await;
+    let leaf = support::leaf_id(session).await;
     let hold = workers.hold_after(0);
     let mut options = NavigateTreeOptions::default();
     options.summarize = summarize;
-    let run = bounded(&session, session.navigate_tree(target, options)).await;
+    let run = bounded(session, session.navigate_tree(target, options)).await;
     let abort = session.abort();
     tokio::pin!(abort);
     if cancel {
@@ -1414,16 +1425,16 @@ async fn navigation(summarize: bool, cancel: bool) {
     }
     hold.release();
     if cancel {
-        bounded(&session, abort).await;
+        bounded(session, abort).await;
     }
-    let result = bounded(&session, run.outcome()).await.expect("navigation");
+    let result = bounded(session, run.outcome()).await.expect("navigation");
     assert_eq!(
         (result.cancelled, result.aborted),
         (cancel, cancel),
         "summarize={summarize}"
     );
-    let entries = support::entries_from(&session, initial.len()).await;
-    let after = support::leaf_id(&session).await;
+    let entries = support::entries_from(session, initial.len()).await;
+    let after = support::leaf_id(session).await;
     if summarize && !cancel {
         let summary = result.summary_entry.expect("summary");
         assert_eq!(summary["parentId"], target);
@@ -1435,21 +1446,15 @@ async fn navigation(summarize: bool, cancel: bool) {
         assert!(entries.is_empty());
         assert_eq!(after, if cancel { leaf } else { Value::from(target) });
     }
-    bounded(&session, workers.join()).await;
+    bounded(session, workers.join()).await;
     session.close().await;
 }
 
 async fn close_during_navigation_read() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let session = scripted(
-        temp.path(),
-        super::models_with(&provider()),
-        Arc::new(Shell),
-        Arc::new(Workers::default()),
-        super::sources(),
-    )
-    .await;
-    let target = target(&session).await;
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+
+    let target = target(session).await;
     let pause = Pause::default();
     let (entered, release) = pause.arm();
     let read = session.read_session(move |_| pause.hit());
@@ -1464,40 +1469,35 @@ async fn close_during_navigation_read() {
     assert!(close.as_mut().now_or_never().is_none());
     release.send(()).expect("writer release");
     read.await.expect("read");
-    let run = bounded(&session, navigation).await;
+    let run = bounded(session, navigation).await;
     assert!(matches!(
-        bounded(&session, run.outcome()).await,
+        bounded(session, run.outcome()).await,
         Err(ovo_harness::NavigateTreeError::Persist(
             ovo_harness::WriteError::Closed
         ))
     ));
-    bounded(&session, close).await;
+    bounded(session, close).await;
 }
 
 async fn cancel_compact(before_poll: bool) {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let faux = provider();
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let workers = &scenario.workers;
     let entered = Arc::new(Notify::new());
     let response = if before_poll {
         text_message("unexpected checkpoint")
     } else {
         waiting_step(tools(1, 1), entered.clone())
     };
-    faux.set_responses(vec![response, text_message("prefix")]);
-    let workers = Arc::new(Workers::default());
-    let session = scripted(
-        temp.path(),
-        super::models_with(&faux),
-        Arc::new(Shell),
-        workers.clone(),
-        super::sources(),
-    )
-    .await;
-    let count = support::entry_count(&session).await;
+    scenario
+        .faux
+        .set_responses(vec![response, text_message("prefix")]);
+
+    let count = support::entry_count(session).await;
     let hold = before_poll.then(|| workers.hold_after(0));
-    let mut run = bounded(&session, session.compact(None)).await;
+    let mut run = bounded(session, session.compact(None)).await;
     if !before_poll {
-        bounded(&session, entered.notified()).await;
+        bounded(session, entered.notified()).await;
     }
     let cancel = session.abort();
     tokio::pin!(cancel);
@@ -1505,9 +1505,9 @@ async fn cancel_compact(before_poll: bool) {
     if let Some(hold) = hold {
         hold.release();
     }
-    bounded(&session, cancel).await;
-    let events = bounded(&session, run.by_ref().collect::<Vec<_>>()).await;
-    let result = bounded(&session, run.outcome()).await;
+    bounded(session, cancel).await;
+    let events = bounded(session, run.by_ref().collect::<Vec<_>>()).await;
+    let result = bounded(session, run.outcome()).await;
     assert!(
         matches!(result, Err(ovo_harness::CompactError::Cancelled)),
         "{result:?}"
@@ -1523,35 +1523,26 @@ async fn cancel_compact(before_poll: bool) {
             }
         ]
     ));
-    assert_eq!(support::entry_count(&session).await, count);
-    bounded(&session, workers.join()).await;
+    assert_eq!(support::entry_count(session).await, count);
+    bounded(session, workers.join()).await;
     session.close().await;
 }
 
 async fn competing_compacts(close: bool) {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let faux = provider();
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let workers = &scenario.workers;
     let entered = Arc::new(Notify::new());
-    faux.set_responses(vec![
+    scenario.faux.set_responses(vec![
         text_message("finish"),
         waiting_step(tools(1, 1), entered.clone()),
         text_message("prefix"),
     ]);
-    let workers = Arc::new(Workers::default());
-    let session = scripted(
-        temp.path(),
-        super::models_with(&faux),
-        Arc::new(Shell),
-        workers.clone(),
-        super::sources(),
-    )
-    .await;
+
     let mut hold = workers.hold_after(1);
-    let prompt = support::prompt_run(&session, "start".into(), vec![]).await;
-    bounded(&session, &mut hold.entered)
-        .await
-        .expect("post-run");
-    bounded(&session, workers.join_driver()).await;
+    let prompt = support::prompt_run(session, "start".into(), vec![]).await;
+    bounded(session, &mut hold.entered).await.expect("post-run");
+    bounded(session, workers.join_driver()).await;
     let first = session.compact(None);
     let second = session.compact(None);
     tokio::pin!(first, second);
@@ -1563,45 +1554,46 @@ async fn competing_compacts(close: bool) {
         assert!(closing.as_mut().now_or_never().is_none());
     }
     hold.release();
-    bounded(&session, prompt.outcome()).await.expect("prompt");
-    let one = bounded(&session, first).await;
+    bounded(session, prompt.outcome()).await.expect("prompt");
+    let one = bounded(session, first).await;
     if close {
-        bounded(&session, closing).await;
-        let two = bounded(&session, second).await;
+        bounded(session, closing).await;
+        let two = bounded(session, second).await;
         for run in [one, two] {
             assert!(matches!(
-                bounded(&session, run.outcome()).await,
+                bounded(session, run.outcome()).await,
                 Err(ovo_harness::CompactError::Persist(
                     ovo_harness::WriteError::Closed
                 ))
             ));
         }
     } else {
-        bounded(&session, entered.notified()).await;
+        bounded(session, entered.notified()).await;
         assert!(
             second.as_mut().now_or_never().is_none(),
             "two concurrent compact claims"
         );
         assert!(matches!(
-            bounded(&session, one.outcome()).await,
+            bounded(session, one.outcome()).await,
             Err(ovo_harness::CompactError::Cancelled)
         ));
-        let two = bounded(&session, second).await;
+        let two = bounded(session, second).await;
         assert!(session.is_compacting());
-        bounded(&session, session.abort()).await;
+        bounded(session, session.abort()).await;
         assert!(matches!(
-            bounded(&session, two.outcome()).await,
+            bounded(session, two.outcome()).await,
             Err(ovo_harness::CompactError::Cancelled)
         ));
         session.close().await;
     }
-    bounded(&session, workers.join()).await;
+    bounded(session, workers.join()).await;
 }
 
 async fn retry_cancellation() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let faux = provider();
-    faux.set_responses(vec![
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let workers = &scenario.workers;
+    scenario.faux.set_responses(vec![
         FauxResponseStep::Message(Box::new(faux_assistant_message_with(
             Vec::new(),
             &FauxMessageOptions {
@@ -1612,29 +1604,20 @@ async fn retry_cancellation() {
         ))),
         FauxResponseStep::Message(Box::new(tools(1, 1))),
     ]);
-    let gate = Arc::new(Gate::default());
-    let workers = Arc::new(Workers::default());
-    let session = scripted(
-        temp.path(),
-        super::models_with(&faux),
-        gate.clone(),
-        workers.clone(),
-        super::sources(),
-    )
-    .await;
-    let mut run = support::prompt_run(&session, "retry".into(), vec![]).await;
+
+    let mut run = support::prompt_run(session, "retry".into(), vec![]).await;
     while !matches!(
-        bounded(&session, run.next()).await.expect("retry"),
+        bounded(session, run.next()).await.expect("retry"),
         SessionEvent::AutoRetryStart { .. }
     ) {}
-    bounded(&session, session.abort()).await;
-    let rest = bounded(&session, run.by_ref().collect::<Vec<_>>()).await;
+    bounded(session, session.abort()).await;
+    let rest = bounded(session, run.by_ref().collect::<Vec<_>>()).await;
     assert_settled(&rest, true);
     assert!(rest.iter().any(|event| matches!(event, SessionEvent::AutoRetryEnd{success:false,final_error:Some(error),..} if error == "Retry cancelled")));
-    bounded(&session, run.outcome()).await.expect("outcome");
-    bounded(&session, workers.join()).await;
-    assert_eq!(faux.state.lock().expect("provider").call_count, 1);
-    assert_eq!(gate.starts.load(Ordering::Relaxed), 0);
+    bounded(session, run.outcome()).await.expect("outcome");
+    bounded(session, workers.join()).await;
+    assert_eq!(scenario.faux.state.lock().expect("provider").call_count, 1);
+    assert_eq!(scenario.gate.starts.load(Ordering::Relaxed), 0);
     session.close().await;
 }
 
@@ -1685,7 +1668,7 @@ async fn startup(action: Command) {
                 session.abort().await;
                 drop(run);
             }
-            _ => unreachable!(),
+            _ => panic!("unexpected startup action"),
         }
     };
     tokio::pin!(interrupt);

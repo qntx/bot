@@ -319,7 +319,7 @@ impl Drop for PromptStartup<'_> {
             let shared = Arc::clone(&self.session.shared);
             {
                 let mut state = shared.lock();
-                state.request_cancel(&shared);
+                state.request_cancel(&self.session.agent);
                 state.compaction_token = None;
             }
             self.session.spawner.spawn(Box::pin(async move {
@@ -332,7 +332,18 @@ impl Drop for PromptStartup<'_> {
 
 struct RunGuard {
     shared: Arc<Shared>,
+    agent: Arc<Agent>,
     settled: Settled,
+}
+
+impl RunGuard {
+    fn new(session: &AgentSession, settled: Settled) -> Self {
+        Self {
+            shared: Arc::clone(&session.shared),
+            agent: Arc::clone(&session.agent),
+            settled,
+        }
+    }
 }
 
 impl Drop for RunGuard {
@@ -343,7 +354,7 @@ impl Drop for RunGuard {
             .as_ref()
             .is_some_and(|active| active.0.ptr_eq(&self.settled.0))
         {
-            state.request_cancel(&self.shared);
+            state.request_cancel(&self.agent);
         }
     }
 }
@@ -368,9 +379,12 @@ pub(crate) struct Shared {
 }
 
 impl MutableState {
-    fn check_prompt(&self) -> Result<(), PromptError> {
+    fn check_prompt(&self, token: &CancellationToken) -> Result<(), PromptError> {
         if self.closing {
             return Err(PromptError::Persist(crate::writer::WriteError::Closed));
+        }
+        if token.is_cancelled() {
+            return Err(PromptError::Cancelled);
         }
         if let Some(error) = &self.persist_error {
             return Err(PromptError::Persist(error.clone()));
@@ -381,19 +395,17 @@ impl MutableState {
         Ok(())
     }
 
-    fn abort(&mut self, shared: &Shared) -> Option<Settled> {
+    fn abort(&mut self, agent: &Agent) -> Option<Settled> {
         std::mem::take(&mut self.preflight_token).cancel();
-        self.request_cancel(shared);
+        self.request_cancel(agent);
         self.settled.clone()
     }
 
-    fn request_cancel(&mut self, shared: &Shared) {
+    fn request_cancel(&mut self, agent: &Agent) {
         if self.active {
             // The awakened listener must reacquire this lock before returning to the agent.
             self.run_token.cancel();
-            if let Some(agent) = compaction::agent(shared) {
-                agent.abort();
-            }
+            agent.abort();
         }
         if let Some(cancel) = self.retry_cancel.take() {
             cancel.notify_one();
@@ -1762,8 +1774,8 @@ impl AgentSession {
     /// `prompt`, L2224-L2353).
     ///
     /// # Errors
-    /// Returns upstream's validation errors for missing model/auth, an active
-    /// run or compaction, or a poisoned session writer.
+    /// Returns [`PromptError::Cancelled`] when aborted during auth, or a
+    /// validation, settings, agent or persistence error if startup fails.
     pub async fn prompt(
         &self,
         text: String,
@@ -1772,7 +1784,7 @@ impl AgentSession {
         let activity = self.activity_lock.read().await;
         let preflight = {
             let mut state = self.shared.lock();
-            state.check_prompt()?;
+            state.check_prompt(&state.preflight_token)?;
             state.prompt_preflight += 1;
             PromptPreflight {
                 shared: &self.shared,
@@ -1810,10 +1822,7 @@ impl AgentSession {
         let (settled_sender, settled) = Settled::new();
         {
             let mut state = self.shared.lock();
-            state.check_prompt()?;
-            if preflight.token.is_cancelled() {
-                return Err(PromptError::Cancelled);
-            }
+            state.check_prompt(&preflight.token)?;
             if auth
                 .map_err(|error| PromptError::AuthProbe(error.to_string()))?
                 .is_none()
@@ -1899,10 +1908,7 @@ impl AgentSession {
             drop(completion);
         }));
         Ok(PromptOutcome::Started(PromptRun {
-            _guard: RunGuard {
-                shared: Arc::clone(&self.shared),
-                settled,
-            },
+            _guard: RunGuard::new(self, settled),
             receiver,
             outcome: outcome_receiver.shared(),
             expansion_error,
@@ -2223,10 +2229,7 @@ impl AgentSession {
     #[must_use]
     pub async fn compact(&self, custom_instructions: Option<String>) -> CompactionRun {
         let (settled_sender, settled) = Settled::new();
-        let (run, sender, outcome) = CompactionRun::channel(RunGuard {
-            shared: Arc::clone(&self.shared),
-            settled: settled.clone(),
-        });
+        let (run, sender, outcome) = CompactionRun::channel(RunGuard::new(self, settled.clone()));
         let token = CancellationToken::new();
         loop {
             let activity = self.activity_lock.read().await;
@@ -2238,7 +2241,7 @@ impl AgentSession {
                     ))));
                     return run;
                 }
-                if let Some(prior) = state.abort(&self.shared) {
+                if let Some(prior) = state.abort(&self.agent) {
                     prior
                 } else {
                     state.compaction_token = Some(token.clone());
@@ -2281,9 +2284,10 @@ impl AgentSession {
         receiver
     }
 
-    /// Abort the active run and cancel retry sleep, compaction, and branch summarization.
+    /// Invalidate pending prompt authentication and wait for the active run
+    /// to settle, including retry, compaction or branch summarization.
     pub async fn abort(&self) {
-        let settled = self.shared.lock().abort(&self.shared);
+        let settled = self.shared.lock().abort(&self.agent);
         if let Some(settled) = settled {
             settled.wait().await;
         }
@@ -2326,9 +2330,15 @@ impl AgentSession {
     /// aborted turn is persisted to it before the fork's branch drops it
     /// again (agent-session-runtime.ts L357-L363, #8724).
     pub(crate) async fn close_with_manager(&self) -> Option<SessionManager> {
-        self.shared.lock().closing = true;
+        let settled = {
+            let mut state = self.shared.lock();
+            state.closing = true;
+            state.abort(&self.agent)
+        };
         self.abort_bash();
-        self.abort().await;
+        if let Some(settled) = settled {
+            settled.wait().await;
+        }
         self.shared.writer.close().await
     }
 }

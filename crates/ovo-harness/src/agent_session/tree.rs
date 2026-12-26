@@ -626,10 +626,7 @@ impl AgentSession {
             options,
             token,
         };
-        run.guard = Some(super::RunGuard {
-            shared: Arc::clone(&self.shared),
-            settled,
-        });
+        run.guard = Some(super::RunGuard::new(self, settled));
         self.spawner.spawn(Box::pin(async move {
             let result = execute_navigation(context).await;
             drop(occupancy);

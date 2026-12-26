@@ -14,10 +14,21 @@ time — and context compaction.
 
 Each prompt, manual compaction, tree navigation and `AgentSession::subscribe()`
 stream receives complete events in the same order. At 256 unread agent or
-shell events on any stream, that producer waits. Read or drop the stream,
-call the run's `outcome()`, or cancel the operation to release it. Commands,
-queue updates and settlement never wait for readers. Cancellation delivers
-remaining events even when the stream is full.
+shell events on any stream, that producer waits. Read the stream or await
+the run's `outcome()` to skip its events. Commands, queue updates and
+settlement never wait for readers. Cancellation delivers remaining events
+even when the stream is full.
+
+Dropping a subscription only stops that reader. Dropping a live run or its
+pending `outcome()` cancels that operation. A completed handle cannot cancel
+a later run. `abort()` waits for settlement. A prompt aborted during
+authentication returns `PromptError::Cancelled` without events. After
+activation, an aborted prompt ends with one `AgentSettled { aborted: true }`.
+
+A manual compact cancels prior work and waits for its slot. Cancellation
+before writer dispatch leaves the checkpoint or navigation uncommitted.
+Dispatched writes finish, including completed messages. `close()` rejects
+new work, settles the active run and joins the writer.
 
 An active prompt accepts steering and follow-up input until `AgentSettled`,
 including while the session saves shell output after `AgentEnd`. Steering
