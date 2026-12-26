@@ -32,11 +32,21 @@ describe("check-comments", () => {
       "src/example.toml:1: banner comment",
       "src/example.toml:2: unfinished-work comment",
     ]);
-    const blocks = ["/* ---- */", `/* ${unfinishedWords[2]} later */`, "/***** title */"];
+    const blocks = [
+      "/* ---- */",
+      `/* ${unfinishedWords[2]} later */`,
+      "/***** title */",
+      "/* ----*/",
+      "/*----*/",
+      "/** ---- */",
+    ];
     expect(findings("src/example.rs", blocks.join("\n"))).toStrictEqual([
       "src/example.rs:1: banner comment",
       "src/example.rs:2: unfinished-work comment",
       "src/example.rs:3: banner comment",
+      "src/example.rs:4: banner comment",
+      "src/example.rs:5: banner comment",
+      "src/example.rs:6: banner comment",
     ]);
   });
 
@@ -48,8 +58,11 @@ describe("check-comments", () => {
       'const quoted = "# ----";',
       `const trailing = 1; ${note} trailing`,
       `${note}S are plural`,
+      `  #${unfinishedWords[3]} = 1;`,
     ].join("\n");
     expect(findings("src/example.ts", source)).toStrictEqual([]);
+    expect(findings("src/example.yml", `${note}: value`)).toStrictEqual([]);
+    expect(findings("src/example.rs", "/* --- */\n/* ---*/\n/*---*/")).toStrictEqual([]);
   });
 
   test("reports Windows line ends with the right line", () => {

@@ -1,12 +1,21 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const violation = /^\s*(?:\/\/[!/]?|\/\*[*!]?|#)\s*(?:([-─━═=*~#]{4,})|(?:TODO|FIXME|HACK|XXX)\b)/;
+// A single doc star belongs to the marker, but a run of stars can be a banner.
+const slashMarker = /^(?:\/\/[!/]?|\/\*(?:!|\*(?!\*))?)/;
+const violation = /^\s*(?:([-─━═=*~#]{4,})|(?:TODO|FIXME|HACK|XXX)\b)/;
 
 export function findings(path: string, text: string): string[] {
+  const marker = path.endsWith(".toml") || path.endsWith(".yml") ? /^#/ : slashMarker;
   const errors: string[] = [];
   for (const [index, line] of text.split("\n").entries()) {
-    const match = violation.exec(line);
+    const trimmed = line.trimStart();
+    const prefix = marker.exec(trimmed);
+    if (!prefix) {
+      continue;
+    }
+    const body = trimmed.slice(prefix[0].length);
+    const match = violation.exec(trimmed.startsWith("/*") ? body.replace(/\*\/.*/, "") : body);
     if (match) {
       const kind = match[1] === undefined ? "unfinished-work" : "banner";
       errors.push(`${path}:${index + 1}: ${kind} comment`);
