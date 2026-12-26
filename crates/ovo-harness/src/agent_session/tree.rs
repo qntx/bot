@@ -29,7 +29,7 @@ pub struct NavigateTreeOptions {
     pub custom_instructions: Option<String>,
     /// Replace the default summarization instructions.
     pub replace_instructions: bool,
-    /// Label for the summary entry, or for the target when not summarizing.
+    /// Label for the new summary entry, or for the target if no summary is written.
     pub label: Option<String>,
 }
 
@@ -531,10 +531,14 @@ impl Drop for NavigationOccupancy {
 impl AgentSession {
     /// Navigate to a different node in the session tree.
     ///
-    /// [`Self::abort`] cancels navigation until the first branch, reset or
-    /// summary write is enqueued. After that it waits for the requested label
-    /// and branch refresh. A failed label leaves the destination selected and
-    /// its persistence error takes precedence over a refresh error.
+    /// [`Self::abort`] cancels navigation without changing history until the
+    /// first branch, root reset or summary command is enqueued. After enqueue,
+    /// abort waits for navigation to finish. A requested label targets the new
+    /// summary if one was written, otherwise the selected entry.
+    ///
+    /// If the label write fails, navigation keeps the destination selected and
+    /// refreshes the live messages before reporting the label error. That error
+    /// takes precedence over a refresh error.
     #[must_use]
     pub async fn navigate_tree(
         &self,
