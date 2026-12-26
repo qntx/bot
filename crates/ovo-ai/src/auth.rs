@@ -19,10 +19,11 @@ pub mod resolve;
 pub mod store;
 pub mod types;
 
-/// Whether a header name is credential-bearing under the shared ovo
-/// classification. The classifier is deliberately conservative: it covers
-/// authorization and cookie headers, API-key spellings, and names carrying
-/// a token or secret, independent of case.
+/// Whether a header name is credential-bearing under the shared ovo classification.
+///
+/// The classifier is deliberately conservative: it covers authorization and
+/// cookie headers, API-key spellings, and names carrying a token or secret,
+/// independent of case.
 #[must_use]
 pub fn credential_header(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();

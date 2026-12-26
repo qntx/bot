@@ -2762,8 +2762,49 @@ const proxyFullFlow = [
   proxyDone("toolUse"),
 ].join("\n\n");
 
+const proxyArgumentParts = (path: string, content: string, mode: string): string[] => [
+  `{"path":"${path}`,
+  `.ts","content":"${content}`,
+  `","mode":"${mode}"}`,
+];
+const firstArgumentParts = proxyArgumentParts("a", "alpha", "fast");
+const secondArgumentParts = proxyArgumentParts("b", "beta", "slow");
+const proxyInterleavedToolReplay = [
+  proxyLine({ type: "start" }),
+  proxyLine({ type: "toolcall_start", contentIndex: 0, id: "first-call", toolName: "write" }),
+  proxyLine({ type: "toolcall_start", contentIndex: 1, id: "second-call", toolName: "edit" }),
+  proxyLine({ type: "toolcall_delta", contentIndex: 0, delta: firstArgumentParts[0] }),
+  proxyLine({ type: "toolcall_delta", contentIndex: 1, delta: secondArgumentParts[0] }),
+  proxyLine({ type: "toolcall_delta", contentIndex: 0, delta: firstArgumentParts[1] }),
+  proxyLine({ type: "toolcall_delta", contentIndex: 1, delta: secondArgumentParts[1] }),
+  proxyLine({ type: "toolcall_delta", contentIndex: 0, delta: firstArgumentParts[2] }),
+  proxyLine({ type: "toolcall_delta", contentIndex: 1, delta: secondArgumentParts[2] }),
+  proxyLine({
+    type: "toolcall_end",
+    contentIndex: 0,
+    toolCall: {
+      type: "toolCall",
+      id: "first-call",
+      name: "write",
+      arguments: { path: "a-final.ts", content: "alpha-final", mode: "fast" },
+    },
+  }),
+  proxyLine({
+    type: "toolcall_end",
+    contentIndex: 1,
+    toolCall: {
+      type: "toolCall",
+      id: "second-call",
+      name: "edit",
+      arguments: { path: "b-final.ts", content: "beta-final", mode: "slow" },
+    },
+  }),
+  proxyDone("toolUse"),
+].join("\n");
+
 const proxyCases: ProxyVectorCase[] = [
   { name: "full-flow", body: proxyFullFlow },
+  { name: "interleaved-tool-replay", body: proxyInterleavedToolReplay },
   {
     name: "server-error-terminal",
     body: [

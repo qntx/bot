@@ -387,12 +387,10 @@ impl HttpClient {
     /// environment snapshot, without consulting process or platform proxy
     /// settings.
     pub(crate) fn configured_proxy_for(&self, url: &str) -> Result<Option<url::Url>, SendError> {
-        match &self.config.env {
-            Some(env) => {
-                resolve_http_proxy_url_for_target(url, env).map_err(SendError::ProxyResolution)
-            }
-            None => Ok(None),
-        }
+        self.config.env.as_ref().map_or_else(
+            || Ok(None),
+            |env| resolve_http_proxy_url_for_target(url, env).map_err(SendError::ProxyResolution),
+        )
     }
 
     /// The pooled client for `url`'s proxy decision and redirect mode,

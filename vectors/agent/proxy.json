@@ -328,6 +328,372 @@
       ]
     },
     {
+      "name": "interleaved-tool-replay",
+      "body": "data: {\"type\":\"start\"}\ndata: {\"type\":\"toolcall_start\",\"contentIndex\":0,\"id\":\"first-call\",\"toolName\":\"write\"}\ndata: {\"type\":\"toolcall_start\",\"contentIndex\":1,\"id\":\"second-call\",\"toolName\":\"edit\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":0,\"delta\":\"{\\\"path\\\":\\\"a\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":1,\"delta\":\"{\\\"path\\\":\\\"b\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":0,\"delta\":\".ts\\\",\\\"content\\\":\\\"alpha\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":1,\"delta\":\".ts\\\",\\\"content\\\":\\\"beta\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":0,\"delta\":\"\\\",\\\"mode\\\":\\\"fast\\\"}\"}\ndata: {\"type\":\"toolcall_delta\",\"contentIndex\":1,\"delta\":\"\\\",\\\"mode\\\":\\\"slow\\\"}\"}\ndata: {\"type\":\"toolcall_end\",\"contentIndex\":0,\"toolCall\":{\"type\":\"toolCall\",\"id\":\"first-call\",\"name\":\"write\",\"arguments\":{\"path\":\"a-final.ts\",\"content\":\"alpha-final\",\"mode\":\"fast\"}}}\ndata: {\"type\":\"toolcall_end\",\"contentIndex\":1,\"toolCall\":{\"type\":\"toolCall\",\"id\":\"second-call\",\"name\":\"edit\",\"arguments\":{\"path\":\"b-final.ts\",\"content\":\"beta-final\",\"mode\":\"slow\"}}}\ndata: {\"type\":\"done\",\"reason\":\"toolUse\",\"usage\":{\"input\":3,\"output\":2,\"cacheRead\":1,\"cacheWrite\":0,\"totalTokens\":6,\"cost\":{\"input\":0.1,\"output\":0.2,\"cacheRead\":0.01,\"cacheWrite\":0,\"total\":0.31}},\"providerThinkingLevel\":\"high\"}",
+      "requests": [
+        {
+          "method": "POST",
+          "headers": {
+            "authorization": "Bearer synthetic-proxy-token",
+            "content-type": "application/json"
+          },
+          "body": "{\"model\":{\"id\":\"faux-1\",\"name\":\"Faux\",\"api\":\"faux\",\"provider\":\"faux\",\"baseUrl\":\"https://provider.invalid\",\"input\":[\"text\"],\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0},\"reasoning\":false,\"contextWindow\":128000,\"maxTokens\":16384},\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1}]},\"options\":{\"temperature\":0.25,\"samplingParams\":{\"top_p\":0.5,\"nested\":{\"keep\":true}},\"maxTokens\":321,\"reasoning\":\"high\",\"cacheRetention\":\"long\",\"sessionId\":\"session-1\",\"disableContinuation\":true,\"headers\":{\"x-trace\":\"abc\",\"x-null\":null},\"metadata\":{\"trace\":\"meta\"},\"transport\":\"websocket-cached\",\"thinkingBudgets\":{\"minimal\":11,\"low\":22,\"medium\":33,\"high\":44},\"maxRetryDelayMs\":1234}}"
+        }
+      ],
+      "events": [
+        {
+          "type": "start",
+          "partialContent": []
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 0,
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 1,
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {}
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "{\"path\":\"a",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "{\"path\":\"b",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": ".ts\",\"content\":\"alpha",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a.ts",
+                "content": "alpha"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": ".ts\",\"content\":\"beta",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a.ts",
+                "content": "alpha"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b.ts",
+                "content": "beta"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "\",\"mode\":\"fast\"}",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a.ts",
+                "content": "alpha",
+                "mode": "fast"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b.ts",
+                "content": "beta"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "\",\"mode\":\"slow\"}",
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a.ts",
+                "content": "alpha",
+                "mode": "fast"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b.ts",
+                "content": "beta",
+                "mode": "slow"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 0,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "first-call",
+            "name": "write",
+            "arguments": {
+              "path": "a-final.ts",
+              "content": "alpha-final",
+              "mode": "fast"
+            }
+          },
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a-final.ts",
+                "content": "alpha-final",
+                "mode": "fast"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b.ts",
+                "content": "beta",
+                "mode": "slow"
+              }
+            }
+          ]
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 1,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "second-call",
+            "name": "edit",
+            "arguments": {
+              "path": "b-final.ts",
+              "content": "beta-final",
+              "mode": "slow"
+            }
+          },
+          "partialContent": [
+            {
+              "type": "toolCall",
+              "id": "first-call",
+              "name": "write",
+              "arguments": {
+                "path": "a-final.ts",
+                "content": "alpha-final",
+                "mode": "fast"
+              }
+            },
+            {
+              "type": "toolCall",
+              "id": "second-call",
+              "name": "edit",
+              "arguments": {
+                "path": "b-final.ts",
+                "content": "beta-final",
+                "mode": "slow"
+              }
+            }
+          ]
+        },
+        {
+          "type": "done",
+          "reason": "toolUse",
+          "message": {
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "first-call",
+                "name": "write",
+                "arguments": {
+                  "path": "a-final.ts",
+                  "content": "alpha-final",
+                  "mode": "fast"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "second-call",
+                "name": "edit",
+                "arguments": {
+                  "path": "b-final.ts",
+                  "content": "beta-final",
+                  "mode": "slow"
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 3,
+              "output": 2,
+              "cacheRead": 1,
+              "cacheWrite": 0,
+              "totalTokens": 6,
+              "cost": {
+                "input": 0.1,
+                "output": 0.2,
+                "cacheRead": 0.01,
+                "cacheWrite": 0,
+                "total": 0.31
+              }
+            },
+            "timestamp": 0,
+            "providerThinkingLevel": "high"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "stopReason": "toolUse",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "first-call",
+            "name": "write",
+            "arguments": {
+              "path": "a-final.ts",
+              "content": "alpha-final",
+              "mode": "fast"
+            }
+          },
+          {
+            "type": "toolCall",
+            "id": "second-call",
+            "name": "edit",
+            "arguments": {
+              "path": "b-final.ts",
+              "content": "beta-final",
+              "mode": "slow"
+            }
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 3,
+          "output": 2,
+          "cacheRead": 1,
+          "cacheWrite": 0,
+          "totalTokens": 6,
+          "cost": {
+            "input": 0.1,
+            "output": 0.2,
+            "cacheRead": 0.01,
+            "cacheWrite": 0,
+            "total": 0.31
+          }
+        },
+        "timestamp": 0,
+        "providerThinkingLevel": "high",
+        "durationMs": 0
+      },
+      "classes": [
+        "wall-clock"
+      ]
+    },
+    {
       "name": "server-error-terminal",
       "body": "data: {\"type\":\"start\"}\ndata: {\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":\"backend failed\",\"usage\":{\"input\":3,\"output\":2,\"cacheRead\":1,\"cacheWrite\":0,\"totalTokens\":6,\"cost\":{\"input\":0.1,\"output\":0.2,\"cacheRead\":0.01,\"cacheWrite\":0,\"total\":0.31}},\"providerThinkingLevel\":\"low\"}",
       "requests": [

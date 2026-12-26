@@ -4,7 +4,6 @@
 //! POST to `<proxyUrl>/api/stream` and rebuilds pi's assistant-message events from the
 //! bandwidth-reduced proxy events it receives.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +14,9 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::auth::credential_header;
-use crate::auth::redact::{canonical_secret_values, redact_with_canonical_secrets};
+use crate::auth::redact::{
+    canonical_secret_spellings, canonical_secret_values, redact_with_spellings,
+};
 use crate::http::client::{HttpClient, MAX_ERROR_BODY_BYTES, RequestPolicy, response_status_text};
 use crate::http::sse::LineDecoder;
 use crate::http::url::redact_url_for_diagnostics;
@@ -28,12 +29,13 @@ use crate::stream::{
 };
 use crate::text::js_trim;
 use crate::transcript::TranscriptContext;
-use crate::types::content::{TextContent, ThinkingContent, ToolCall};
+use crate::types::content::{AssistantContentBlock, TextContent, ThinkingContent, ToolCall};
 use crate::types::message::AssistantMessage;
 use crate::types::model::{Model, ThinkingLevel};
 use crate::types::usage::Usage;
 
 const STREAM_CAPACITY: usize = 64;
+const MAX_PROXY_STREAM_BYTES: usize = 32 * 1024 * 1024;
 const ABORTED: &str = "Request aborted by user";
 const PREMATURE_EOF: &str = "Connection closed by proxy server before the response completed";
 
@@ -87,84 +89,103 @@ async fn run(
     model: Model,
     context: TranscriptContext,
     options: ProxyStreamOptions,
-    sender: AssistantStreamSender,
+    mut sender: AssistantStreamSender,
 ) {
     let signal = options.options.base.signal.clone().unwrap_or_default();
     let redactor = ProxyRedactor::new(&options.auth_token);
-    let mut shared_sender = Some(sender);
-    let outcome = exchange(
-        &http,
-        &model,
-        &context,
-        &options,
-        &signal,
-        &mut shared_sender,
-        &redactor,
-    )
-    .await;
-    if let Err(failure) = outcome
-        && let Some(owned) = shared_sender.take()
-    {
-        finish_with_failure(owned, failure, &signal, &redactor).await;
+    let outcome = tokio::select! {
+        biased;
+        () = signal.cancelled() => Err(ProxyFailure::Aborted),
+        result = exchange(&http, &model, &context, &options, &signal, &mut sender, &redactor) => result,
+    };
+    let result = match outcome {
+        Ok(ProxyTerminal::Done(reason)) => sender.done(reason).await,
+        Ok(ProxyTerminal::Error(reason, message)) => sender.error(reason, message).await,
+        Err(ProxyFailure::Closed) => return,
+        Err(ProxyFailure::Aborted) => {
+            sender
+                .error(ErrorReason::Aborted, String::from(ABORTED))
+                .await
+        }
+        Err(ProxyFailure::Error(message)) => {
+            sender
+                .error(ErrorReason::Error, redactor.redact(message))
+                .await
+        }
+    };
+    // A failed final send means the stream was dropped.
+    result.ok();
+}
+
+impl From<StreamClosed> for ProxyFailure {
+    fn from(_: StreamClosed) -> Self {
+        Self::Closed
     }
-}
-
-async fn finish_with_failure(
-    sender: AssistantStreamSender,
-    failure: ProxyFailure,
-    signal: &CancellationToken,
-    redactor: &ProxyRedactor,
-) {
-    let ProxyFailure::Error(message) = failure else {
-        return;
-    };
-    let reason = if signal.is_cancelled() {
-        ErrorReason::Aborted
-    } else {
-        ErrorReason::Error
-    };
-    sender.error(reason, redactor.redact(message)).await.ok();
-}
-
-type SharedSender = Option<AssistantStreamSender>;
-
-fn shared_sender(sender: &mut SharedSender) -> Result<&mut AssistantStreamSender, ProxyFailure> {
-    sender.as_mut().ok_or(ProxyFailure::Closed)
-}
-
-async fn emit<T: Send>(
-    future: impl Future<Output = Result<T, StreamClosed>> + Send,
-) -> Result<T, ProxyFailure> {
-    future.await.map_err(|_| ProxyFailure::Closed)
 }
 
 enum ProxyFailure {
     Closed,
+    Aborted,
     Error(String),
 }
 
 impl ProxyFailure {
     fn transport(error: &crate::http::client::SendError) -> Self {
         if matches!(error, crate::http::client::SendError::Aborted) {
-            return Self::Error(String::from(ABORTED));
+            return Self::Aborted;
         }
         Self::Error(error.to_string())
     }
 }
 
 struct ProxyRedactor {
-    secrets: Vec<String>,
+    forms: Vec<String>,
 }
 
 impl ProxyRedactor {
     fn new(token: &SecretString) -> Self {
+        let secrets = canonical_secret_values([token.expose_secret()]);
         Self {
-            secrets: canonical_secret_values([ExposeSecret::expose_secret(token)]),
+            forms: canonical_secret_spellings(&secrets),
         }
     }
 
-    fn redact(&self, text: impl Into<String>) -> String {
-        redact_with_canonical_secrets(text.into(), &self.secrets)
+    fn redact(&self, text: String) -> String {
+        redact_with_spellings(text, &self.forms)
+    }
+
+    fn contaminated(&self, text: &str) -> bool {
+        self.redact(text.to_owned()) != text
+    }
+
+    // A later delta may complete a credential. Keep only the possible prefix.
+    fn text_delta(&self, pending: &mut String, delta: &str) -> String {
+        pending.push_str(delta);
+        let mut safe = self.redact(std::mem::take(pending));
+        let max = self.forms.first().map_or(0, String::len);
+        for len in (1..=safe.len().min(max.saturating_sub(1))).rev() {
+            let offset = safe.len() - len;
+            if let Some(suffix) = safe.get(offset..)
+                && self.forms.iter().any(|form| form.starts_with(suffix))
+            {
+                *pending = safe.split_off(offset);
+                break;
+            }
+        }
+        safe
+    }
+
+    // The consumer parses tool arguments as JSON. A byte of the token can
+    // occupy six bytes (\uXXXX) and escapes can straddle argument deltas.
+    fn check_arguments(&self, tail: &mut String, delta: &str) -> Result<(), ProxyFailure> {
+        tail.push_str(delta);
+        if self.contaminated(tail) {
+            return Err(structured_credential_error());
+        }
+        let window = 6 * self.forms.first().map_or(0, String::len);
+        let start = tail.floor_char_boundary(tail.len().saturating_sub(window));
+        tail.drain(..start);
+        Ok(())
     }
 }
 
@@ -237,7 +258,7 @@ fn reject_loopback_forwarding(
     endpoint: &str,
     proxy_url: &Url,
 ) -> Result<(), ProxyFailure> {
-    if proxy_url.scheme() != "http" || !is_loopback(proxy_url) {
+    if proxy_url.scheme() != "http" {
         return Ok(());
     }
     let proxied = http
@@ -327,9 +348,9 @@ async fn exchange(
     context: &TranscriptContext,
     options: &ProxyStreamOptions,
     signal: &CancellationToken,
-    sender: &mut SharedSender,
+    sender: &mut AssistantStreamSender,
     redactor: &ProxyRedactor,
-) -> Result<(), ProxyFailure> {
+) -> Result<ProxyTerminal, ProxyFailure> {
     let prepared = prepare(model, context, options)?;
     reject_loopback_forwarding(http, &prepared.url, &options.proxy_url)?;
     let authorization = format!(
@@ -353,7 +374,7 @@ async fn exchange(
     if !response.status().is_success() {
         return Err(error_response(response, signal).await);
     }
-    read_events(response, signal, sender, redactor).await
+    read_events(response, sender, redactor).await
 }
 
 async fn error_response(response: reqwest::Response, signal: &CancellationToken) -> ProxyFailure {
@@ -363,7 +384,7 @@ async fn error_response(response: reqwest::Response, signal: &CancellationToken)
     let Ok(body) =
         crate::http::client::read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal).await
     else {
-        return ProxyFailure::Error(String::from(ABORTED));
+        return ProxyFailure::Aborted;
     };
     let message =
         proxy_error_message(&body).unwrap_or_else(|| format!("Proxy error: {status} {reason}"));
@@ -381,161 +402,49 @@ fn proxy_error_message(body: &str) -> Option<String> {
 
 async fn read_events(
     mut response: reqwest::Response,
-    signal: &CancellationToken,
-    sender: &mut SharedSender,
+    sender: &mut AssistantStreamSender,
     redactor: &ProxyRedactor,
-) -> Result<(), ProxyFailure> {
+) -> Result<ProxyTerminal, ProxyFailure> {
     let mut decoder = LineDecoder::default();
-    let mut protocol = ProxyProtocol::default();
-    loop {
-        let next = tokio::select! {
-            biased;
-            () = signal.cancelled() => return Err(ProxyFailure::Error(String::from(ABORTED))),
-            next = response.chunk() => next,
-        };
-        match next {
-            Ok(Some(chunk)) => {
-                if decode_chunk(&chunk, &mut decoder, &mut protocol, sender, redactor).await? {
-                    return Ok(());
-                }
+    let mut protocol = ProxyProtocol {
+        sender,
+        redactor,
+        started: false,
+        blocks: Vec::new(),
+    };
+    let mut remaining = MAX_PROXY_STREAM_BYTES;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| protocol_error(error.to_string()))?
+    {
+        // Check each line before touching later bytes in the same HTTP chunk.
+        for segment in chunk.split_inclusive(|byte| matches!(*byte, b'\n' | b'\r')) {
+            remaining = remaining.checked_sub(segment.len()).ok_or_else(|| {
+                protocol_error(format!(
+                    "proxy response exceeded the {MAX_PROXY_STREAM_BYTES} byte limit"
+                ))
+            })?;
+            let lines = decoder
+                .decode(segment)
+                .map_err(|error| protocol_error(error.to_string()))?;
+            if let Some(terminal) = protocol.process_lines(lines).await? {
+                return Ok(terminal);
             }
-            Ok(None) => break,
-            Err(error) => return Err(ProxyFailure::Error(error.to_string())),
         }
-    }
-    if signal.is_cancelled() {
-        return Err(ProxyFailure::Error(String::from(ABORTED)));
     }
     let lines = decoder
         .flush()
-        .map_err(|error| ProxyFailure::Error(error.to_string()))?;
-    if process_lines(lines, &mut protocol, sender, redactor).await? {
-        return Ok(());
-    }
-    Err(ProxyFailure::Error(String::from(PREMATURE_EOF)))
+        .map_err(|error| protocol_error(error.to_string()))?;
+    protocol
+        .process_lines(lines)
+        .await?
+        .ok_or_else(|| protocol_error(PREMATURE_EOF))
 }
 
-async fn decode_chunk(
-    chunk: &[u8],
-    decoder: &mut LineDecoder,
-    protocol: &mut ProxyProtocol,
-    sender: &mut SharedSender,
-    redactor: &ProxyRedactor,
-) -> Result<bool, ProxyFailure> {
-    for segment in chunk.split_inclusive(|byte| matches!(*byte, b'\n' | b'\r')) {
-        let lines = decoder
-            .decode(segment)
-            .map_err(|error| ProxyFailure::Error(error.to_string()))?;
-        if process_lines(lines, protocol, sender, redactor).await? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-async fn process_lines(
-    lines: Vec<String>,
-    protocol: &mut ProxyProtocol,
-    sender: &mut SharedSender,
-    redactor: &ProxyRedactor,
-) -> Result<bool, ProxyFailure> {
-    for line in lines {
-        let Some(event) = decode_line(&line)? else {
-            continue;
-        };
-        let action = translate_event(event, protocol)?;
-        if send_action(action, sender, redactor).await? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn decode_line(line: &str) -> Result<Option<ProxyAssistantMessageEvent>, ProxyFailure> {
-    let Some(data) = line.strip_prefix("data: ") else {
-        return Ok(None);
-    };
-    let data = js_trim(data);
-    if data.is_empty() {
-        return Ok(None);
-    }
-    decode_event(data).map_err(ProxyFailure::Error)
-}
-
-fn decode_event(data: &str) -> Result<Option<ProxyAssistantMessageEvent>, String> {
-    let value = crate::json::from_str::<Value>(data).map_err(|error| error.to_string())?;
-    let Some(tag) = value.get("type").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    if !matches!(
-        tag,
-        "start"
-            | "text_start"
-            | "text_delta"
-            | "text_end"
-            | "thinking_start"
-            | "thinking_delta"
-            | "thinking_end"
-            | "toolcall_start"
-            | "toolcall_delta"
-            | "toolcall_end"
-            | "done"
-            | "error"
-    ) {
-        return Ok(None);
-    }
-    ProxyAssistantMessageEvent::deserialize(value)
-        .map(Some)
-        .map_err(|error| error.to_string())
-}
-
-enum ProxyAction {
-    Start,
-    TextStart,
-    TextDelta {
-        content_index: usize,
-        delta: String,
-    },
-    TextEnd {
-        content_index: usize,
-        block: TextContent,
-    },
-    ThinkingStart,
-    ThinkingDelta {
-        content_index: usize,
-        delta: String,
-    },
-    ThinkingEnd {
-        content_index: usize,
-        block: ThinkingContent,
-    },
-    ToolcallStart {
-        call: ToolCall,
-    },
-    ToolcallDelta {
-        content_index: usize,
-        delta: String,
-    },
-    ToolcallEnd {
-        content_index: usize,
-        call: ToolCall,
-    },
-    Terminal(ProxyTerminal),
-}
-
-const fn text_block(text: String, signature: Option<String>) -> TextContent {
-    TextContent {
-        text,
-        text_signature: signature,
-    }
-}
-
-const fn thinking_block(thinking: String, signature: Option<String>) -> ThinkingContent {
-    ThinkingContent {
-        thinking,
-        thinking_signature: signature,
-        redacted: None,
-    }
+enum ProxyTerminal {
+    Done(DoneReason),
+    Error(ErrorReason, String),
 }
 
 fn empty_tool_call(id: String, name: String) -> ToolCall {
@@ -549,338 +458,98 @@ fn empty_tool_call(id: String, name: String) -> ToolCall {
     }
 }
 
-fn translate_event(
-    event: ProxyAssistantMessageEvent,
-    protocol: &mut ProxyProtocol,
-) -> Result<ProxyAction, ProxyFailure> {
-    match event {
-        ProxyAssistantMessageEvent::Start => {
-            protocol.start()?;
-            Ok(ProxyAction::Start)
-        }
-        ProxyAssistantMessageEvent::TextStart { content_index } => {
-            protocol.block_start(
-                content_index,
-                OpenBlock::Text {
-                    text: String::new(),
-                },
-            )?;
-            Ok(ProxyAction::TextStart)
-        }
-        ProxyAssistantMessageEvent::TextDelta {
-            content_index,
-            delta,
-        } => {
-            protocol.text_delta(content_index, &delta)?;
-            Ok(ProxyAction::TextDelta {
-                content_index,
-                delta,
-            })
-        }
-        ProxyAssistantMessageEvent::TextEnd {
-            content_index,
-            content_signature,
-        } => {
-            let text = protocol.text_end(content_index)?;
-            Ok(ProxyAction::TextEnd {
-                content_index,
-                block: text_block(text, content_signature),
-            })
-        }
-        ProxyAssistantMessageEvent::ThinkingStart { content_index } => {
-            protocol.block_start(
-                content_index,
-                OpenBlock::Thinking {
-                    thinking: String::new(),
-                },
-            )?;
-            Ok(ProxyAction::ThinkingStart)
-        }
-        ProxyAssistantMessageEvent::ThinkingDelta {
-            content_index,
-            delta,
-        } => {
-            protocol.thinking_delta(content_index, &delta)?;
-            Ok(ProxyAction::ThinkingDelta {
-                content_index,
-                delta,
-            })
-        }
-        ProxyAssistantMessageEvent::ThinkingEnd {
-            content_index,
-            content_signature,
-        } => {
-            let thinking = protocol.thinking_end(content_index)?;
-            Ok(ProxyAction::ThinkingEnd {
-                content_index,
-                block: thinking_block(thinking, content_signature),
-            })
-        }
-        ProxyAssistantMessageEvent::ToolcallStart {
-            content_index,
-            id,
-            tool_name,
-        } => {
-            protocol.block_start(content_index, OpenBlock::ToolCall)?;
-            Ok(ProxyAction::ToolcallStart {
-                call: empty_tool_call(id, tool_name),
-            })
-        }
-        ProxyAssistantMessageEvent::ToolcallDelta {
-            content_index,
-            delta,
-        } => {
-            protocol.toolcall_delta(content_index)?;
-            Ok(ProxyAction::ToolcallDelta {
-                content_index,
-                delta,
-            })
-        }
-        ProxyAssistantMessageEvent::ToolcallEnd {
-            content_index,
-            tool_call,
-        } => {
-            protocol.toolcall_end(content_index)?;
-            Ok(ProxyAction::ToolcallEnd {
-                content_index,
-                call: tool_call,
-            })
-        }
-        ProxyAssistantMessageEvent::Done {
-            reason,
-            usage,
-            provider_thinking_level,
-        } => {
-            protocol.done()?;
-            Ok(ProxyAction::Terminal(ProxyTerminal::Done {
-                reason,
-                usage,
-                provider_thinking_level,
-            }))
-        }
-        ProxyAssistantMessageEvent::Error {
-            reason,
-            error_message,
-            usage,
-            provider_thinking_level,
-        } => Ok(ProxyAction::Terminal(ProxyTerminal::Error {
-            reason,
-            error_message,
-            usage,
-            provider_thinking_level,
-        })),
+fn value_contaminated(value: &Value, redactor: &ProxyRedactor) -> bool {
+    match value {
+        Value::String(text) => redactor.contaminated(text),
+        Value::Array(items) => items.iter().any(|item| value_contaminated(item, redactor)),
+        Value::Object(entries) => entries
+            .iter()
+            .any(|(key, entry)| redactor.contaminated(key) || value_contaminated(entry, redactor)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
 }
 
-async fn send_action(
-    action: ProxyAction,
-    sender: &mut SharedSender,
-    redactor: &ProxyRedactor,
-) -> Result<bool, ProxyFailure> {
-    match action {
-        ProxyAction::Start => emit(shared_sender(sender)?.start()).await?,
-        ProxyAction::TextStart => {
-            emit(shared_sender(sender)?.text_start()).await?;
-        }
-        ProxyAction::TextDelta {
-            content_index,
-            delta,
-        } => {
-            emit(shared_sender(sender)?.text_delta(content_index, &delta)).await?;
-        }
-        ProxyAction::TextEnd {
-            content_index,
-            block,
-        } => {
-            emit(shared_sender(sender)?.text_end(content_index, block)).await?;
-        }
-        ProxyAction::ThinkingStart => {
-            emit(shared_sender(sender)?.thinking_start()).await?;
-        }
-        ProxyAction::ThinkingDelta {
-            content_index,
-            delta,
-        } => {
-            emit(shared_sender(sender)?.thinking_delta(content_index, &delta)).await?;
-        }
-        ProxyAction::ThinkingEnd {
-            content_index,
-            block,
-        } => {
-            emit(shared_sender(sender)?.thinking_end(content_index, block)).await?;
-        }
-        ProxyAction::ToolcallStart { call } => {
-            emit(shared_sender(sender)?.toolcall_start(call)).await?;
-        }
-        ProxyAction::ToolcallDelta {
-            content_index,
-            delta,
-        } => {
-            emit(shared_sender(sender)?.toolcall_delta(content_index, &delta)).await?;
-        }
-        ProxyAction::ToolcallEnd {
-            content_index,
-            call,
-        } => {
-            emit(shared_sender(sender)?.toolcall_end_direct(content_index, call)).await?;
-        }
-        ProxyAction::Terminal(terminal) => {
-            let owned = sender.take().ok_or(ProxyFailure::Closed)?;
-            finish_server_terminal(owned, terminal, redactor).await?;
-            return Ok(true);
-        }
-    }
-    Ok(false)
+fn tool_call_contaminated(call: &ToolCall, redactor: &ProxyRedactor) -> bool {
+    redactor.contaminated(&call.id)
+        || redactor.contaminated(&call.name)
+        || call
+            .thought_signature
+            .as_deref()
+            .is_some_and(|value| redactor.contaminated(value))
+        || call
+            .namespace
+            .as_deref()
+            .is_some_and(|value| redactor.contaminated(value))
+        || call
+            .arguments_error
+            .as_deref()
+            .is_some_and(|value| redactor.contaminated(value))
+        || call
+            .arguments
+            .iter()
+            .any(|(key, value)| redactor.contaminated(key) || value_contaminated(value, redactor))
 }
 
-async fn finish_server_terminal(
-    mut sender: AssistantStreamSender,
-    terminal: ProxyTerminal,
-    redactor: &ProxyRedactor,
-) -> Result<(), ProxyFailure> {
-    match terminal {
-        ProxyTerminal::Done {
-            reason,
-            usage,
-            provider_thinking_level,
-        } => {
-            send_terminal_metadata(&mut sender, usage, provider_thinking_level).await?;
-            match reason {
-                ProxyDoneReason::Stop => sender.done(DoneReason::Stop).await,
-                ProxyDoneReason::Length => sender.done(DoneReason::Length).await,
-                ProxyDoneReason::ToolUse => sender.done(DoneReason::ToolUse).await,
-            }
-            .map_err(|_| ProxyFailure::Closed)
-        }
-        ProxyTerminal::Error {
-            reason,
-            error_message,
-            usage,
-            provider_thinking_level,
-        } => {
-            send_terminal_metadata(&mut sender, usage, provider_thinking_level).await?;
-            let reason = match reason {
-                ProxyErrorReason::Aborted => ErrorReason::Aborted,
-                ProxyErrorReason::Error => ErrorReason::Error,
-            };
-            sender
-                .error(reason, redactor.redact(error_message.unwrap_or_default()))
-                .await
-                .map_err(|_| ProxyFailure::Closed)
-        }
-    }
-}
-
-async fn send_terminal_metadata(
-    sender: &mut AssistantStreamSender,
-    usage: Usage,
-    provider_thinking_level: Option<String>,
-) -> Result<(), ProxyFailure> {
-    sender
-        .metadata(Metadata::Usage(usage))
-        .await
-        .map_err(|_| ProxyFailure::Closed)?;
-    if let Some(level) = provider_thinking_level {
-        sender
-            .metadata(Metadata::ProviderThinkingLevel(level))
-            .await
-            .map_err(|_| ProxyFailure::Closed)?;
-    }
-    Ok(())
-}
-
-enum ProxyTerminal {
-    Done {
-        reason: ProxyDoneReason,
-        usage: Usage,
-        provider_thinking_level: Option<String>,
-    },
-    Error {
-        reason: ProxyErrorReason,
-        error_message: Option<String>,
-        usage: Usage,
-        provider_thinking_level: Option<String>,
-    },
+fn structured_credential_error() -> ProxyFailure {
+    protocol_error("proxy response contains a credential in structured tool data")
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "type")]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 enum ProxyAssistantMessageEvent {
-    #[serde(rename = "start")]
     Start,
-    #[serde(rename = "text_start")]
     TextStart {
-        #[serde(rename = "contentIndex")]
         content_index: usize,
     },
-    #[serde(rename = "text_delta")]
     TextDelta {
-        #[serde(rename = "contentIndex")]
         content_index: usize,
         delta: String,
     },
-    #[serde(rename = "text_end")]
     TextEnd {
-        #[serde(rename = "contentIndex")]
         content_index: usize,
-        #[serde(rename = "contentSignature")]
         content_signature: Option<String>,
     },
-    #[serde(rename = "thinking_start")]
     ThinkingStart {
-        #[serde(rename = "contentIndex")]
         content_index: usize,
     },
-    #[serde(rename = "thinking_delta")]
     ThinkingDelta {
-        #[serde(rename = "contentIndex")]
         content_index: usize,
         delta: String,
     },
-    #[serde(rename = "thinking_end")]
     ThinkingEnd {
-        #[serde(rename = "contentIndex")]
         content_index: usize,
-        #[serde(rename = "contentSignature")]
         content_signature: Option<String>,
     },
-    #[serde(rename = "toolcall_start")]
     ToolcallStart {
-        #[serde(rename = "contentIndex")]
         content_index: usize,
         id: String,
-        #[serde(rename = "toolName")]
         tool_name: String,
     },
-    #[serde(rename = "toolcall_delta")]
     ToolcallDelta {
-        #[serde(rename = "contentIndex")]
         content_index: usize,
         delta: String,
     },
-    #[serde(rename = "toolcall_end")]
     ToolcallEnd {
-        #[serde(rename = "contentIndex")]
         content_index: usize,
-        #[serde(rename = "toolCall")]
-        tool_call: ToolCall,
+        tool_call: AssistantContentBlock,
     },
-    #[serde(rename = "done")]
     Done {
         reason: ProxyDoneReason,
         usage: Usage,
-        #[serde(rename = "providerThinkingLevel")]
         provider_thinking_level: Option<String>,
     },
-    #[serde(rename = "error")]
     Error {
-        reason: ProxyErrorReason,
-        #[serde(rename = "errorMessage")]
+        reason: ErrorReason,
         error_message: Option<String>,
         usage: Usage,
-        #[serde(rename = "providerThinkingLevel")]
         provider_thinking_level: Option<String>,
     },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -893,28 +562,26 @@ enum ProxyDoneReason {
     ToolUse,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-enum ProxyErrorReason {
-    #[serde(rename = "aborted")]
-    Aborted,
-    #[serde(rename = "error")]
-    Error,
-}
-
-#[derive(Default)]
-struct ProxyProtocol {
+struct ProxyProtocol<'a> {
+    sender: &'a mut AssistantStreamSender,
+    redactor: &'a ProxyRedactor,
     started: bool,
-    next_index: usize,
     blocks: Vec<Option<OpenBlock>>,
 }
 
-enum OpenBlock {
-    Text { text: String },
-    Thinking { thinking: String },
-    ToolCall,
+#[derive(Default)]
+struct BlockText {
+    content: String,
+    pending: String,
 }
 
-impl ProxyProtocol {
+enum OpenBlock {
+    Text(BlockText),
+    Thinking(BlockText),
+    ToolCall(String),
+}
+
+impl ProxyProtocol<'_> {
     fn start(&mut self) -> Result<(), ProxyFailure> {
         if self.started {
             return Err(protocol_error("Received duplicate start event"));
@@ -924,123 +591,277 @@ impl ProxyProtocol {
     }
 
     fn done(&self) -> Result<(), ProxyFailure> {
-        if self.started {
-            return Ok(());
+        if !self.started {
+            return Err(protocol_error("Received done before start"));
         }
-        Err(protocol_error("Received done before start"))
+        if let Some(index) = self
+            .blocks
+            .iter()
+            .position(|slot| matches!(slot, Some(OpenBlock::ToolCall(_))))
+        {
+            return Err(protocol_error(format!(
+                "Received done before toolcall_end for contentIndex {index}"
+            )));
+        }
+        Ok(())
     }
 
     fn block_start(&mut self, index: usize, block: OpenBlock) -> Result<(), ProxyFailure> {
         if !self.started {
             return Err(protocol_error("Received content block before start"));
         }
-        if index != self.next_index {
+        if index != self.blocks.len() {
             return Err(protocol_error(format!(
                 "Received contentIndex {index} before index {}",
-                self.next_index
+                self.blocks.len()
             )));
         }
         self.blocks.push(Some(block));
-        self.next_index += 1;
         Ok(())
     }
 
-    fn open_block(
+    async fn process_lines(
+        &mut self,
+        lines: Vec<String>,
+    ) -> Result<Option<ProxyTerminal>, ProxyFailure> {
+        for line in lines {
+            let Some(data) = line
+                .strip_prefix("data: ")
+                .map(js_trim)
+                .filter(|data| !data.is_empty())
+            else {
+                continue;
+            };
+            let event = crate::json::from_str::<ProxyAssistantMessageEvent>(data)
+                .map_err(|_| protocol_error("Malformed proxy event"))?;
+            if let Some(terminal) = self.process(event).await? {
+                return Ok(Some(terminal));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn process(
+        &mut self,
+        event: ProxyAssistantMessageEvent,
+    ) -> Result<Option<ProxyTerminal>, ProxyFailure> {
+        use ProxyAssistantMessageEvent as Event;
+        match event {
+            Event::Unknown => {}
+            Event::Start => {
+                self.start()?;
+                self.sender.start().await?;
+            }
+            Event::TextStart { content_index } => {
+                self.block_start(content_index, OpenBlock::Text(BlockText::default()))?;
+                self.sender.text_start().await?;
+            }
+            Event::ThinkingStart { content_index } => {
+                self.block_start(content_index, OpenBlock::Thinking(BlockText::default()))?;
+                self.sender.thinking_start().await?;
+            }
+            Event::TextDelta {
+                content_index,
+                delta,
+            } => self.text_delta(content_index, &delta).await?,
+            Event::ThinkingDelta {
+                content_index,
+                delta,
+            } => self.thinking_delta(content_index, &delta).await?,
+            Event::TextEnd {
+                content_index,
+                content_signature,
+            } => {
+                self.text_end(content_index, content_signature).await?;
+            }
+            Event::ThinkingEnd {
+                content_index,
+                content_signature,
+            } => {
+                self.thinking_end(content_index, content_signature).await?;
+            }
+            Event::ToolcallStart {
+                content_index,
+                id,
+                tool_name,
+            } => {
+                if self.redactor.contaminated(&id) || self.redactor.contaminated(&tool_name) {
+                    return Err(structured_credential_error());
+                }
+                self.block_start(content_index, OpenBlock::ToolCall(String::new()))?;
+                self.sender
+                    .toolcall_start(empty_tool_call(id, tool_name))
+                    .await?;
+            }
+            Event::ToolcallDelta {
+                content_index,
+                delta,
+            } => {
+                let Some(Some(OpenBlock::ToolCall(tail))) = self.blocks.get_mut(content_index)
+                else {
+                    return Err(protocol_error(
+                        "Received toolcall_delta for non-toolCall content",
+                    ));
+                };
+                self.redactor.check_arguments(tail, &delta)?;
+                self.sender.toolcall_delta(content_index, &delta).await?;
+            }
+            Event::ToolcallEnd {
+                content_index,
+                tool_call,
+            } => {
+                self.toolcall_end(content_index, tool_call).await?;
+            }
+            Event::Done {
+                reason,
+                usage,
+                provider_thinking_level,
+            } => {
+                self.done()?;
+                self.finish_content(usage, provider_thinking_level).await?;
+                return Ok(Some(ProxyTerminal::Done(match reason {
+                    ProxyDoneReason::Stop => DoneReason::Stop,
+                    ProxyDoneReason::Length => DoneReason::Length,
+                    ProxyDoneReason::ToolUse => DoneReason::ToolUse,
+                })));
+            }
+            Event::Error {
+                reason,
+                error_message,
+                usage,
+                provider_thinking_level,
+            } => {
+                self.finish_content(usage, provider_thinking_level).await?;
+                return Ok(Some(ProxyTerminal::Error(
+                    reason,
+                    self.redactor.redact(error_message.unwrap_or_default()),
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn finish_content(
+        &mut self,
+        usage: Usage,
+        level: Option<String>,
+    ) -> Result<(), StreamClosed> {
+        // A terminal can arrive without a block end. A held prefix can no
+        // longer grow into a credential once there are no more deltas.
+        for (index, block) in self.blocks.iter().enumerate() {
+            match block {
+                Some(OpenBlock::Text(text)) if !text.pending.is_empty() => {
+                    self.sender.text_delta(index, &text.pending).await?;
+                }
+                Some(OpenBlock::Thinking(text)) if !text.pending.is_empty() => {
+                    self.sender.thinking_delta(index, &text.pending).await?;
+                }
+                _ => {}
+            }
+        }
+
+        self.sender.metadata(Metadata::Usage(usage)).await?;
+        if let Some(level) = level {
+            self.sender
+                .metadata(Metadata::ProviderThinkingLevel(self.redactor.redact(level)))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn text_delta(&mut self, index: usize, delta: &str) -> Result<(), ProxyFailure> {
+        let Some(Some(OpenBlock::Text(text))) = self.blocks.get_mut(index) else {
+            return Err(protocol_error("Received text_delta for non-text content"));
+        };
+        let safe = self.redactor.text_delta(&mut text.pending, delta);
+        text.content.push_str(&safe);
+        self.sender.text_delta(index, &safe).await?;
+        Ok(())
+    }
+
+    async fn thinking_delta(&mut self, index: usize, delta: &str) -> Result<(), ProxyFailure> {
+        let Some(Some(OpenBlock::Thinking(text))) = self.blocks.get_mut(index) else {
+            return Err(protocol_error(
+                "Received thinking_delta for non-thinking content",
+            ));
+        };
+        let safe = self.redactor.text_delta(&mut text.pending, delta);
+        text.content.push_str(&safe);
+        self.sender.thinking_delta(index, &safe).await?;
+        Ok(())
+    }
+
+    async fn text_end(
         &mut self,
         index: usize,
-        expected: &'static str,
-    ) -> Result<&mut OpenBlock, ProxyFailure> {
-        let Some(Some(block)) = self.blocks.get_mut(index) else {
-            return Err(protocol_error(format!(
-                "Received {expected} for closed content"
-            )));
-        };
-        Ok(block)
-    }
-
-    fn text_delta(&mut self, index: usize, delta: &str) -> Result<(), ProxyFailure> {
-        match self.open_block(index, "text_delta")? {
-            OpenBlock::Text { text } => {
-                text.push_str(delta);
-                Ok(())
-            }
-            _ => Err(protocol_error("Received text_delta for non-text content")),
-        }
-    }
-
-    fn text_end(&mut self, index: usize) -> Result<String, ProxyFailure> {
-        let Some(slot) = self.blocks.get_mut(index) else {
+        signature: Option<String>,
+    ) -> Result<(), ProxyFailure> {
+        let Some(OpenBlock::Text(mut text)) = self.blocks.get_mut(index).and_then(Option::take)
+        else {
             return Err(protocol_error("Received text_end for non-text content"));
         };
-        match slot.take() {
-            Some(OpenBlock::Text { text }) => Ok(text),
-            Some(block) => {
-                *slot = Some(block);
-                Err(protocol_error("Received text_end for non-text content"))
-            }
-            None => Err(protocol_error("Received text_end for non-text content")),
+        if !text.pending.is_empty() {
+            self.sender.text_delta(index, &text.pending).await?;
+            text.content.push_str(&text.pending);
         }
+        self.sender
+            .text_end(
+                index,
+                TextContent {
+                    text: text.content,
+                    text_signature: signature.map(|s| self.redactor.redact(s)),
+                },
+            )
+            .await?;
+        Ok(())
     }
 
-    fn thinking_delta(&mut self, index: usize, delta: &str) -> Result<(), ProxyFailure> {
-        match self.open_block(index, "thinking_delta")? {
-            OpenBlock::Thinking { thinking } => {
-                thinking.push_str(delta);
-                Ok(())
-            }
-            _ => Err(protocol_error(
-                "Received thinking_delta for non-thinking content",
-            )),
-        }
-    }
-
-    fn thinking_end(&mut self, index: usize) -> Result<String, ProxyFailure> {
-        let Some(slot) = self.blocks.get_mut(index) else {
+    async fn thinking_end(
+        &mut self,
+        index: usize,
+        signature: Option<String>,
+    ) -> Result<(), ProxyFailure> {
+        let Some(OpenBlock::Thinking(mut text)) = self.blocks.get_mut(index).and_then(Option::take)
+        else {
             return Err(protocol_error(
                 "Received thinking_end for non-thinking content",
             ));
         };
-        match slot.take() {
-            Some(OpenBlock::Thinking { thinking }) => Ok(thinking),
-            Some(block) => {
-                *slot = Some(block);
-                Err(protocol_error(
-                    "Received thinking_end for non-thinking content",
-                ))
-            }
-            None => Err(protocol_error(
-                "Received thinking_end for non-thinking content",
-            )),
+        if !text.pending.is_empty() {
+            self.sender.thinking_delta(index, &text.pending).await?;
+            text.content.push_str(&text.pending);
         }
+        self.sender
+            .thinking_end(
+                index,
+                ThinkingContent {
+                    thinking: text.content,
+                    thinking_signature: signature.map(|s| self.redactor.redact(s)),
+                    redacted: None,
+                },
+            )
+            .await?;
+        Ok(())
     }
 
-    fn toolcall_delta(&mut self, index: usize) -> Result<(), ProxyFailure> {
-        match self.open_block(index, "toolcall_delta")? {
-            OpenBlock::ToolCall => Ok(()),
-            _ => Err(protocol_error(
-                "Received toolcall_delta for non-toolCall content",
-            )),
-        }
-    }
-
-    fn toolcall_end(&mut self, index: usize) -> Result<(), ProxyFailure> {
-        let Some(slot) = self.blocks.get_mut(index) else {
+    async fn toolcall_end(
+        &mut self,
+        index: usize,
+        block: AssistantContentBlock,
+    ) -> Result<(), ProxyFailure> {
+        let Some(OpenBlock::ToolCall(_)) = self.blocks.get_mut(index).and_then(Option::take) else {
             return Err(protocol_error(
                 "Received toolcall_end for non-toolCall content",
             ));
         };
-        match slot.take() {
-            Some(OpenBlock::ToolCall) => Ok(()),
-            Some(block) => {
-                *slot = Some(block);
-                Err(protocol_error(
-                    "Received toolcall_end for non-toolCall content",
-                ))
-            }
-            None => Err(protocol_error(
-                "Received toolcall_end for non-toolCall content",
-            )),
+        let AssistantContentBlock::ToolCall(call) = block else {
+            return Err(protocol_error("Expected a toolCall in toolcall_end"));
+        };
+        if tool_call_contaminated(&call, self.redactor) {
+            return Err(structured_credential_error());
         }
+        self.sender.toolcall_end_direct(index, call).await?;
+        Ok(())
     }
 }
 

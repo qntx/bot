@@ -1,6 +1,7 @@
 //! `AGENT-PROXY` — proxy transport request, event reconstruction and failure behavior.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -21,6 +22,15 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PREMATURE_EOF: &str = "Connection closed by proxy server before the response completed";
+
+static MARKER_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn generated_marker() -> String {
+    format!(
+        "generated-proxy-marker-{}",
+        MARKER_COUNTER.fetch_add(1, Ordering::SeqCst)
+    )
+}
 
 fn vectors() -> serde_json::Value {
     vector("vectors/agent/proxy.json")
@@ -215,10 +225,6 @@ expected: {}",
     );
 }
 
-fn assert_success_capture(capture: &Capture) {
-    assert_matches_vector_case(capture, &vector_case("full-flow"));
-}
-
 fn spawn_proxy_with_model(model: Model, options: ProxyStreamOptions) -> AssistantStream {
     stream_proxy(
         Arc::new(HttpClient::new(HttpClientConfig::default())),
@@ -234,13 +240,8 @@ fn spawn_proxy(options: ProxyStreamOptions) -> AssistantStream {
 }
 
 async fn wiremock_capture(status: u16, body: String) -> Capture {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/api/stream"))
-        .respond_with(ResponseTemplate::new(status).set_body_string(body))
-        .mount(&server)
-        .await;
-    capture(spawn_proxy(plain_proxy_options(&server))).await
+    let (stream, _server) = wiremock_stream(status, body, "synthetic-proxy-token").await;
+    capture(stream).await
 }
 
 async fn wiremock_message(status: u16, body: String) -> AssistantMessage {
@@ -614,7 +615,7 @@ async fn assert_no_request_reaches(server: &MockServer, message: AssistantMessag
         server
             .received_requests()
             .await
-            .unwrap_or_default()
+            .unwrap_or_else(|| panic!("requests"))
             .is_empty(),
         "a rejected credential-bearing request performs no network I/O"
     );
@@ -646,10 +647,10 @@ async fn agent_proxy_rejects_credentials_and_insecure_urls() {
         "X-Api-Key",
         "X-Client-Secret",
     ] {
-        let marker = format!("generated-model-marker-{header}");
-        assert_model_header_rejected(header, &marker).await;
-        let marker = format!("generated-option-marker-{header}");
-        assert_option_headers_rejected(json!({header: marker})).await;
+        let model_marker = format!("generated-model-marker-{header}");
+        assert_model_header_rejected(header, &model_marker).await;
+        let option_marker = format!("generated-option-marker-{header}");
+        assert_option_headers_rejected(json!({header: option_marker})).await;
     }
 
     let server = MockServer::start().await;
@@ -692,7 +693,7 @@ async fn agent_proxy_rejects_credentials_and_insecure_urls() {
         query_server
             .received_requests()
             .await
-            .unwrap_or_default()
+            .unwrap_or_else(|| panic!("requests"))
             .is_empty(),
         "a rejected query-bearing URL performs no network I/O"
     );
@@ -724,63 +725,16 @@ async fn agent_proxy_rejects_credentials_and_insecure_urls() {
 
 #[tokio::test]
 async fn agent_proxy_rejects_loopback_plaintext_through_forward_proxy() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use tokio::io::AsyncWriteExt as _;
-
-    let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap_or_else(|error| panic!("bind loopback target: {error}"));
-    let target_address = target_listener
-        .local_addr()
-        .unwrap_or_else(|error| panic!("loopback target address: {error}"));
-    let target_connections = Arc::new(AtomicUsize::new(0));
-    let target_seen = Arc::clone(&target_connections);
-    let target_task = tokio::spawn(async move {
-        loop {
-            let _ = target_listener.accept().await;
-            target_seen.fetch_add(1, Ordering::SeqCst);
-        }
-    });
-
-    let forwarder_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap_or_else(|error| panic!("bind forward proxy: {error}"));
-    let forwarder_address = forwarder_listener
-        .local_addr()
-        .unwrap_or_else(|error| panic!("forward proxy address: {error}"));
-    let forwarder_connections = Arc::new(AtomicUsize::new(0));
-    let forwarder_seen = Arc::clone(&forwarder_connections);
-    let forwarder_task = tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = forwarder_listener.accept().await else {
-                continue;
-            };
-            forwarder_seen.fetch_add(1, Ordering::SeqCst);
-            read_request(&mut socket).await;
-            let _ = socket
-                .write_all(
-                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .await;
-        }
-    });
-
+    let target = MockServer::start().await;
+    let forwarder = MockServer::start().await;
     let mut config = HttpClientConfig::default();
-    config.env = Some(object(&json!({
-        "HTTP_PROXY": format!("http://{forwarder_address}")
-    })));
+    config.env = Some(object(&json!({"HTTP_PROXY": forwarder.uri()})));
     let message = capture(
         stream_proxy(
             Arc::new(HttpClient::new(config)),
             model(),
             normalize_context(&context()),
-            proxy_options_for_url(
-                format!("http://{target_address}")
-                    .parse()
-                    .unwrap_or_else(|error| panic!("loopback proxy url: {error}")),
-                SimpleStreamOptions::default(),
-            ),
+            plain_proxy_options(&target),
         )
         .unwrap_or_else(|error| panic!("loopback proxy stream spawns: {error}")),
     )
@@ -791,50 +745,60 @@ async fn agent_proxy_rejects_loopback_plaintext_through_forward_proxy() {
         Some("loopback proxy URL must not be reached through a forward proxy"),
         "the plaintext loopback exception must not route through a forward proxy"
     );
-    assert_eq!(
-        forwarder_connections.load(Ordering::SeqCst),
-        0,
-        "the forward proxy must not see the bearer-authenticated request"
-    );
-    assert_eq!(
-        target_connections.load(Ordering::SeqCst),
-        0,
-        "the refused exchange performs no origin network I/O"
-    );
-    forwarder_task.abort();
-    target_task.abort();
+    for server in [forwarder, target] {
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_else(|| panic!("requests"))
+                .is_empty(),
+            "neither listener receives the rejected request"
+        );
+    }
 }
 
 #[tokio::test]
 async fn agent_proxy_redacts_auth_token_from_errors_and_debug() {
+    let marker = generated_marker();
     let terminal = format!(
-        "{}\ndata: {{\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":\"bad synthetic-proxy-token\",\"usage\":{}}}",
+        "{}\ndata: {{\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":\"bad {marker}\",\"usage\":{}}}",
         line(r#"{"type":"start"}"#),
         usage_json()
     );
-    let terminal = wiremock_message(200, terminal).await;
-    assert_eq!(
-        terminal.error_message.as_deref(),
-        Some("bad <redacted>"),
-        "a server-controlled terminal error cannot echo the proxy bearer token"
-    );
-    let serialized = ovo_ai::json::to_string(&terminal)
-        .unwrap_or_else(|error| panic!("serialize terminal: {error}"));
-    assert!(
-        !serialized.contains("synthetic-proxy-token"),
-        "the bearer token does not survive in serialized output"
-    );
-
-    let refusal = wiremock_message(
-        403,
-        String::from(r#"{"error":"denied synthetic-proxy-token"}"#),
-    )
-    .await;
-    assert_eq!(
-        refusal.error_message.as_deref(),
-        Some("Proxy error: denied <redacted>"),
-        "a structured proxy refusal is redacted before it becomes terminal"
-    );
+    for (status, body, expected) in [
+        (200, terminal, "bad <redacted>"),
+        (
+            403,
+            json!({"error":format!("denied {marker}")}).to_string(),
+            "Proxy error: denied <redacted>",
+        ),
+        (
+            500,
+            format!("{marker}{}", "x".repeat(MAX_ERROR_BODY_BYTES)),
+            "Proxy error: 500 Internal Server Error",
+        ),
+        (
+            200,
+            format!("{}\n{}", line(r#"{"type":"start"}"#), done_line(&marker)),
+            "Malformed proxy event",
+        ),
+    ] {
+        let (stream, server) = wiremock_stream(status, body, &marker).await;
+        let result = capture_marker_free(stream, &marker).await;
+        assert_eq!(
+            result.message.stop_reason,
+            ovo_ai::types::content::StopReason::Error
+        );
+        assert_eq!(result.message.error_message.as_deref(), Some(expected));
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_else(|| panic!("requests"))
+                .len(),
+            1
+        );
+    }
 
     let server = MockServer::start().await;
     let debug = format!("{:?}", plain_proxy_options(&server));
@@ -846,6 +810,202 @@ async fn agent_proxy_redacts_auth_token_from_errors_and_debug() {
         debug.contains("auth_token: \"<redacted>\""),
         "Debug output marks the bearer token redacted: {debug}"
     );
+}
+
+fn assert_marker_free_text(text: &str, marker: &str, label: &str) {
+    assert!(
+        !text.contains(marker),
+        "{label} exposes the proxy bearer marker: {text}"
+    );
+}
+
+fn assert_marker_free<T: serde::Serialize + std::fmt::Debug>(value: &T, marker: &str, label: &str) {
+    let serialized = json!(value).to_string();
+    assert_marker_free_text(&serialized, marker, label);
+    assert_marker_free_text(&format!("{value:?}"), marker, label);
+}
+
+async fn capture_marker_free(mut stream: AssistantStream, marker: &str) -> Capture {
+    let mut event_types = Vec::new();
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        assert_marker_free(&event, marker, "stream event");
+        assert_marker_free(stream.partial(), marker, "stream partial");
+        event_types.push(event_type(&event));
+        events.push(event_record(&event, stream.partial()));
+    }
+    let message = stream.result().await;
+    assert_marker_free(&message, marker, "terminal message");
+    Capture {
+        event_types,
+        events,
+        message,
+    }
+}
+
+#[tokio::test]
+async fn agent_proxy_redacts_server_controlled_text_and_metadata() {
+    let marker = generated_marker();
+    let response = format!(
+        "{}\n{}\n{}\ndata: {{\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":\"backend failed\",\"usage\":{},\"providerThinkingLevel\":\"{}\"}}",
+        line(r#"{"type":"start"}"#),
+        line(r#"{"type":"thinking_start","contentIndex":0}"#),
+        line(r#"{"type":"thinking_delta","contentIndex":0,"delta":"thinking"}"#),
+        usage_json(),
+        marker
+    );
+    let (error_stream, error_server) = wiremock_stream(200, response, &marker).await;
+    let terminal = capture_marker_free(error_stream, &marker).await.message;
+    assert_eq!(
+        error_server
+            .received_requests()
+            .await
+            .unwrap_or_else(|| panic!("requests"))
+            .len(),
+        1
+    );
+    assert_eq!(
+        terminal.provider_thinking_level.as_deref(),
+        Some("<redacted>"),
+        "terminal metadata is redacted before exposure"
+    );
+    assert_eq!(
+        json!(terminal.content),
+        json!([{"type":"thinking","thinking":"thinking"}]),
+        "a clean suffix matching the first bearer byte survives an error mid-block"
+    );
+    assert_marker_free(&terminal, &marker, "terminal metadata");
+
+    for split in 0..=marker.len() {
+        let delta_start = json!({
+            "type":"text_delta",
+            "contentIndex":0,
+            "delta":format!("say {}", &marker[..split])
+        })
+        .to_string();
+        let delta_end = json!({
+            "type":"text_delta",
+            "contentIndex":0,
+            "delta":format!("{} now", &marker[split..])
+        })
+        .to_string();
+        let text_end = json!({
+            "type":"text_end",
+            "contentIndex":0,
+            "contentSignature":marker.clone()
+        })
+        .to_string();
+        let body = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            line(r#"{"type":"start"}"#),
+            line(r#"{"type":"text_start","contentIndex":0}"#),
+            line(&delta_start),
+            line(&delta_end),
+            line(&text_end),
+            done_line("stop")
+        );
+        let (stream, server) = wiremock_stream(200, body, &marker).await;
+        let capture = capture_marker_free(stream, &marker).await;
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_else(|| panic!("requests"))
+                .len(),
+            1,
+            "the redacted successful stream still uses exactly one request"
+        );
+        assert_eq!(
+            json!(capture.message.content),
+            json!([{"type":"text","text":"say <redacted> now","textSignature":"<redacted>"}]),
+            "split bearer echoes are redacted across streaming text and signatures"
+        );
+    }
+}
+
+async fn wiremock_stream(status: u16, body: String, token: &str) -> (AssistantStream, MockServer) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/stream"))
+        .respond_with(ResponseTemplate::new(status).set_body_string(body))
+        .mount(&server)
+        .await;
+    let mut options = plain_proxy_options(&server);
+    options.auth_token = secrecy::SecretString::from(String::from(token));
+    let stream = spawn_proxy(options);
+    (stream, server)
+}
+
+#[tokio::test]
+async fn agent_proxy_rejects_credentials_in_structured_tool_data() {
+    let marker = generated_marker();
+    let split = marker.len() / 2;
+    let delta_start = json!({
+        "type":"toolcall_delta",
+        "contentIndex":0,
+        "delta":format!("{{\"x\":\"{}", &marker[..split])
+    })
+    .to_string();
+    let delta_end = json!({
+        "type":"toolcall_delta",
+        "contentIndex":0,
+        "delta":format!("{}\"}}", &marker[split..])
+    })
+    .to_string();
+    let tool_end = json!({
+        "type":"toolcall_end",
+        "contentIndex":0,
+        "toolCall":{
+            "type":"toolCall",
+            "id":"call-1",
+            "name":"write",
+            "arguments":{"x":marker.clone()}
+        }
+    })
+    .to_string();
+    let start = line(r#"{"type":"start"}"#);
+    let tool =
+        line(r#"{"type":"toolcall_start","contentIndex":0,"id":"call-1","toolName":"write"}"#);
+    let escaped = json!({
+        "type":"toolcall_delta", "contentIndex":0,
+        "delta":format!("{{\"x\":\"\\u0067{}", &marker[1..split])
+    })
+    .to_string();
+    for parts in [
+        vec![line(&delta_start), line(&delta_end)],
+        vec![line(&escaped), line(&delta_end)],
+        vec![line(&tool_end)],
+    ] {
+        let body = format!(
+            "{start}\n{tool}\n{}\n{}",
+            parts.join("\n"),
+            done_line("toolUse")
+        );
+        let (stream, server) = wiremock_stream(200, body, &marker).await;
+        let capture = capture_marker_free(stream, &marker).await;
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_else(|| panic!("requests"))
+                .len(),
+            1,
+            "the contaminated structured stream still uses exactly one request"
+        );
+        assert_eq!(
+            capture.message.stop_reason,
+            ovo_ai::types::content::StopReason::Error,
+            "structured tool data carrying the bearer marker is rejected"
+        );
+        assert!(
+            !capture.event_types.contains(&"toolcall_end"),
+            "the contaminated authoritative tool call is never exposed"
+        );
+        assert!(
+            !capture.event_types.contains(&"done"),
+            "the contaminated tool call cannot complete successfully"
+        );
+    }
 }
 
 #[tokio::test]
@@ -978,14 +1138,16 @@ async fn agent_proxy_header_timeout_terminates_in_band() {
             .accept()
             .await
             .unwrap_or_else(|error| panic!("accept timeout request: {error}"));
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        drop(socket);
+        let mut socket = socket;
+        read_request(&mut socket).await;
+        assert_response_closed(&mut socket).await;
     });
     let mut options = SimpleStreamOptions::default();
-    options.base.timeout_ms = Some(10);
+    options.base.timeout_ms = Some(100);
     let capture = capture(spawn_proxy_url(&format!("http://{address}"), options)).await;
-    server
+    tokio::time::timeout(Duration::from_secs(5), server)
         .await
+        .unwrap_or_else(|error| panic!("timeout waiting for close: {error}"))
         .unwrap_or_else(|error| panic!("timeout server task: {error}"));
     assert_eq!(
         capture.event_types,
@@ -1001,7 +1163,7 @@ async fn agent_proxy_header_timeout_terminates_in_band() {
 
 #[tokio::test]
 async fn agent_proxy_idle_timeout_terminates_in_band() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
 
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -1142,11 +1304,10 @@ async fn write_http_chunk(socket: &mut tokio::net::TcpStream, bytes: &[u8]) -> s
     if bytes.is_empty() {
         return Ok(());
     }
-    socket
-        .write_all(format!("{:x}\r\n", bytes.len()).as_bytes())
-        .await?;
-    socket.write_all(bytes).await?;
-    socket.write_all(b"\r\n").await
+    let mut frame = format!("{:x}\r\n", bytes.len()).into_bytes();
+    frame.extend_from_slice(bytes);
+    frame.extend_from_slice(b"\r\n");
+    socket.write_all(&frame).await
 }
 
 async fn raw_chunked_server_with_close_policy(
@@ -1227,8 +1388,12 @@ fn partition_bytes(bytes: &[u8], cuts: &[usize]) -> Vec<Vec<u8>> {
     parts
 }
 
-async fn capture_partition(cuts: &[usize]) -> Capture {
-    let body = valid_proxy_body().into_bytes();
+async fn capture_partition(case: &serde_json::Value, cuts: &[usize]) -> Capture {
+    let body = case["body"]
+        .as_str()
+        .unwrap_or_else(|| panic!("vector body"))
+        .as_bytes()
+        .to_vec();
     let (url, server) = raw_chunked_server(partition_bytes(&body, cuts)).await;
     let capture = capture(spawn_proxy_url(&url, SimpleStreamOptions::default())).await;
     server
@@ -1246,14 +1411,111 @@ proptest! {
             .build()
             .unwrap_or_else(|error| panic!("runtime: {error}"));
         runtime.block_on(async {
-            let capture = capture_partition(&cuts).await;
-            assert_success_capture(&capture);
+            for name in ["full-flow", "interleaved-tool-replay"] {
+                let case = vector_case(name);
+                let capture = capture_partition(&case, &cuts).await;
+                assert_matches_vector_case(&capture, &case);
+            }
         });
     }
 }
 
 #[tokio::test]
-async fn agent_proxy_cancellation_mid_tool_aborts() {
+async fn agent_proxy_rejects_malformed_event_tags_and_tool_calls() {
+    for malformed in [
+        "data: null",
+        "data: {}",
+        r#"data: {"type":1}"#,
+        r#"data: {"type":255}"#,
+        r#"data: {"type":0}"#,
+    ] {
+        let body = format!(
+            "{}\n{malformed}\n{}",
+            line(r#"{"type":"start"}"#),
+            done_line("stop")
+        );
+        let capture = wiremock_capture(200, body).await;
+        assert_eq!(capture.event_types, ["start", "error"], "{malformed}");
+        assert_eq!(
+            capture.message.stop_reason,
+            ovo_ai::types::content::StopReason::Error,
+            "a missing or non-string event type is malformed: {malformed}"
+        );
+    }
+
+    for tool_call in [
+        r#"{"id":"call-1","name":"write","arguments":{}}"#,
+        r#"{"type":"wrong","id":"call-1","name":"write","arguments":{}}"#,
+        r#"{"type":"text","id":"call-1","name":"write","arguments":{},"text":"not-a-call"}"#,
+    ] {
+        let body = format!(
+            "{}\n{}\ndata: {{\"type\":\"toolcall_end\",\"contentIndex\":0,\"toolCall\":{tool_call}}}\n{}",
+            line(r#"{"type":"start"}"#),
+            line(r#"{"type":"toolcall_start","contentIndex":0,"id":"call-1","toolName":"write"}"#),
+            done_line("toolUse")
+        );
+        let capture = wiremock_capture(200, body).await;
+        assert_eq!(
+            capture.message.stop_reason,
+            ovo_ai::types::content::StopReason::Error,
+            "a nested tool call without the exact discriminator is malformed"
+        );
+        assert_eq!(capture.event_types, ["start", "toolcall_start", "error"]);
+    }
+}
+
+#[tokio::test]
+async fn agent_proxy_rejects_done_with_unfinished_tool_calls() {
+    let first_end = r#"{"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"first","name":"write","arguments":{}}}"#;
+    let body = format!(
+        "{}\n{}\n{}\n{}\n{}",
+        line(r#"{"type":"start"}"#),
+        line(r#"{"type":"toolcall_start","contentIndex":0,"id":"first","toolName":"write"}"#),
+        line(r#"{"type":"toolcall_start","contentIndex":1,"id":"second","toolName":"write"}"#),
+        line(first_end),
+        done_line("toolUse")
+    );
+    let capture = wiremock_capture(200, body).await;
+    assert_eq!(
+        capture.message.stop_reason,
+        ovo_ai::types::content::StopReason::Error,
+        "done cannot complete successfully while any tool call is open"
+    );
+    assert!(
+        capture
+            .message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| error.contains("toolcall_end") && error.contains("contentIndex 1")),
+        "the unfinished interleaved tool call is identified: {:?}",
+        capture.message.error_message
+    );
+    assert_eq!(
+        capture.event_types,
+        [
+            "start",
+            "toolcall_start",
+            "toolcall_start",
+            "toolcall_end",
+            "error"
+        ]
+    );
+
+    let server_error = format!(
+        "{}\n{}\ndata: {{\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":\"backend failed\",\"usage\":{}}}",
+        line(r#"{"type":"start"}"#),
+        line(r#"{"type":"toolcall_start","contentIndex":0,"id":"open","toolName":"write"}"#),
+        usage_json()
+    );
+    let server_error = wiremock_message(200, server_error).await;
+    assert_eq!(
+        server_error.error_message.as_deref(),
+        Some("backend failed"),
+        "server errors may still terminate while a tool call is open"
+    );
+}
+
+async fn open_exchange(options: SimpleStreamOptions) -> (AssistantStream, tokio::net::TcpStream) {
     use tokio::io::AsyncWriteExt as _;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1261,24 +1523,132 @@ async fn agent_proxy_cancellation_mid_tool_aborts() {
         .unwrap_or_else(|error| panic!("bind raw server: {error}"));
     let address = listener
         .local_addr()
-        .unwrap_or_else(|error| panic!("raw server address: {error}"));
-    let signal = tokio_util::sync::CancellationToken::new();
-    let mut options = SimpleStreamOptions::default();
-    options.base.signal = Some(signal.clone());
-    let mut stream = spawn_proxy_url(&format!("http://{address}"), options);
+        .unwrap_or_else(|error| panic!("address: {error}"));
+    let stream = spawn_proxy_url(&format!("http://{address}"), options);
+    let (mut socket, _) = listener
+        .accept()
+        .await
+        .unwrap_or_else(|error| panic!("accept: {error}"));
+    read_request(&mut socket).await;
+    socket
+        .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap_or_else(|error| panic!("response head: {error}"));
+    (stream, socket)
+}
 
+async fn assert_response_closed(socket: &mut tokio::net::TcpStream) {
+    use tokio::io::AsyncReadExt as _;
+    match socket.read(&mut [0]).await {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("expected the client to close the response, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn agent_proxy_cancellation_wins_over_backpressured_events() {
+    // On the current-thread runtime the producer fills the 64-slot queue before yielding.
+    let mut lines = vec![line(r#"{"type":"start"}"#)];
+    for index in 0..32 {
+        lines.push(line(&format!(
+            r#"{{"type":"text_start","contentIndex":{index}}}"#
+        )));
+        lines.push(line(&format!(
+            r#"{{"type":"text_end","contentIndex":{index}}}"#
+        )));
+    }
+    lines.push(done_line("stop"));
+    let mut body = lines.join("\n");
+    body.push('\n');
+
+    for consumed in [0, 2, 6] {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let signal = tokio_util::sync::CancellationToken::new();
+            let mut options = SimpleStreamOptions::default();
+            options.base.signal = Some(signal.clone());
+            let (mut stream, mut socket) = open_exchange(options).await;
+            write_http_chunk(&mut socket, body.as_bytes())
+                .await
+                .unwrap_or_else(|e| panic!("write: {e}"));
+            assert!(matches!(
+                stream.next().await,
+                Some(AssistantMessageEvent::Start)
+            ));
+            for _ in 0..consumed {
+                assert!(matches!(
+                    stream.next().await,
+                    Some(
+                        AssistantMessageEvent::TextStart { .. }
+                            | AssistantMessageEvent::TextEnd { .. }
+                    )
+                ));
+            }
+            signal.cancel();
+            assert_response_closed(&mut socket).await;
+            let remaining = capture(stream).await;
+            assert_eq!(
+                remaining
+                    .event_types
+                    .iter()
+                    .filter(|&&ty| ty == "error")
+                    .count(),
+                1
+            );
+            assert!(!remaining.event_types.contains(&"done"));
+            assert_eq!(
+                remaining.message.stop_reason,
+                ovo_ai::types::content::StopReason::Aborted
+            );
+        })
+        .await
+        .unwrap_or_else(|error| panic!("backpressure cancellation test timed out: {error}"));
+    }
+}
+
+#[tokio::test]
+async fn agent_proxy_enforces_aggregate_response_budget() {
+    const LIMIT: usize = 32 * 1024 * 1024;
+    let heartbeat = format!(":{}\n", "x".repeat(65_534));
+    let done = done_line("stop");
+    for (size, suffix, expected) in [
+        (LIMIT, "", "done"),
+        (LIMIT + 1, "", "error"),
+        (LIMIT + 1, "\n!", "done"),
+    ] {
+        let mut body = format!("{}\n", line(r#"{"type":"start"}"#));
+        let padding = size - body.len() - done.len() - suffix.len() - 1;
+        body.push_str(&heartbeat.repeat(padding / heartbeat.len()));
+        body.push_str(&"x".repeat(padding % heartbeat.len()));
+        body.push('\n');
+        body.push_str(&done);
+        body.push_str(suffix);
+        assert_eq!(body.len(), size);
+        for cuts in [&[][..], &[1, LIMIT - 2, LIMIT - 1, LIMIT]] {
+            let parts = partition_bytes(body.as_bytes(), cuts);
+            let (url, server) = raw_chunked_server_with_close_policy(parts, true).await;
+            let capture = capture(spawn_proxy_url(&url, SimpleStreamOptions::default())).await;
+            server
+                .await
+                .unwrap_or_else(|error| panic!("server: {error}"));
+            assert_eq!(capture.event_types, ["start", expected]);
+            if expected == "error" {
+                assert_eq!(
+                    capture.message.error_message.as_deref(),
+                    Some("proxy response exceeded the 33554432 byte limit")
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn agent_proxy_cancellation_mid_tool_aborts() {
     tokio::time::timeout(Duration::from_secs(5), async {
-        let (mut socket, _) = listener
-            .accept()
-            .await
-            .unwrap_or_else(|error| panic!("accept raw request: {error}"));
-        read_request(&mut socket).await;
-        socket
-            .write_all(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-            )
-            .await
-            .unwrap_or_else(|error| panic!("write response head: {error}"));
+        let signal = tokio_util::sync::CancellationToken::new();
+        let mut options = SimpleStreamOptions::default();
+        options.base.signal = Some(signal.clone());
+        let (mut stream, mut socket) = open_exchange(options).await;
         let open_tool = format!(
             "{}\n{}\n{}\n",
             line(r#"{"type":"start"}"#),
@@ -1331,35 +1701,10 @@ async fn agent_proxy_cancellation_mid_tool_aborts() {
 
 #[tokio::test]
 async fn agent_proxy_drop_cancels_io() {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap_or_else(|error| panic!("bind raw server: {error}"));
-    let address = listener
-        .local_addr()
-        .unwrap_or_else(|error| panic!("raw server address: {error}"));
-    let stream = spawn_proxy_url(&format!("http://{address}"), SimpleStreamOptions::default());
-
     tokio::time::timeout(Duration::from_secs(5), async {
-        let (mut socket, _) = listener
-            .accept()
-            .await
-            .unwrap_or_else(|error| panic!("accept raw request: {error}"));
-        read_request(&mut socket).await;
-        socket
-            .write_all(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-            )
-            .await
-            .unwrap_or_else(|error| panic!("write response head: {error}"));
+        let (stream, mut socket) = open_exchange(SimpleStreamOptions::default()).await;
         drop(stream);
-        let mut byte = [0_u8; 1];
-        let closed = match socket.read(&mut byte).await {
-            Ok(0) | Err(_) => true,
-            Ok(_) => false,
-        };
-        assert!(closed, "dropping the stream closes the in-flight response");
+        assert_response_closed(&mut socket).await;
     })
     .await
     .unwrap_or_else(|error| panic!("drop test timed out: {error}"));
