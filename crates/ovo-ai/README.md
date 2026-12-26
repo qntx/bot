@@ -71,6 +71,26 @@ credential or if the text still changes after eight levels, even with no
 credential headers. Incomplete bodies are transport failures. Once more
 than 64 KiB arrive, the adapter reports `response body exceeded 65536 bytes`.
 
+## Proxy-backed stream functions
+
+With `http`, `agent_proxy::{ProxyStreamOptions, stream_proxy}` builds an
+`AssistantStream` through a pi-compatible proxy server that owns provider
+credentials. It sends one bearer-authenticated JSON POST to
+`<proxy_url>/api/stream` (HTTPS except loopback HTTP) without retries,
+redirects or provider auth resolution. The envelope carries the model,
+normalized transcript and pi's twelve serializable simple-option fields in
+their upstream order. API keys, environments, hooks, signals and the proxy
+bearer token are never serialized into that body; credential-bearing model or
+option headers are rejected before dispatch.
+
+The receiver uses the shared line decoder with its 16 MiB line cap, processes
+every nonempty `data: ` line independently (including an unterminated final
+line), validates proxy event order and content indexes before the stream
+sender, and rebuilds text, thinking, signatures and tool-argument partials
+through the standard stream accumulator. Cancellation or dropping the stream
+aborts the in-flight exchange. `crates/ovo-host` proves that the function can
+be injected through `AgentOptions::new` without linking HTTP into `ovo-agent`.
+
 With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
 builds a Bedrock `ConverseStream` path and body offline, including transcript
 conversion, reasoning controls, cache points, tool configuration and the
@@ -168,11 +188,12 @@ follow-up. `examples/stream.rs` runs a complete single-round loop.
 ## Parity
 
 Every adapter, the models registry, auth and the stream fold are verified
-against the published `@earendil-works/pi-ai` dist: `bun run vectors`
-regenerates `vectors/ai/*.json` under Node (pi's own runtime semantics),
-`parity.json` maps each capability to its vector file and the Rust replay
-test, and `bun run lint` validates the mapping. Vectors are byte-frozen;
-regenerate only when upstream or Node changes.
+against the published `@earendil-works/pi-ai` and
+`@earendil-works/pi-agent-core` dists: `bun run vectors` regenerates the
+vector tree under Node (pi's own runtime semantics), `parity.json` maps each
+capability to its vector file and the Rust replay test, and `bun run lint`
+validates the mapping. Vectors are byte-frozen; regenerate only when upstream
+or Node changes.
 
 ## License
 
