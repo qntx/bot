@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Wall-clock milliseconds — ovo-ai keeps its own `pub(crate)` copy;
@@ -26,7 +26,7 @@ use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::{
     ApiDispatch, ChatApi, Provider, ProviderAuth, ProviderSpec, create_provider,
 };
-use ovo_ai::stream::AssistantStream;
+use ovo_ai::stream::{AssistantStream, StreamTimingChain};
 use ovo_ai::transcript::TranscriptContext;
 use ovo_ai::types::content::{
     AssistantContentBlock, ImageContent, StopReason, TextContent, ThinkingContent, ToolCall,
@@ -37,6 +37,7 @@ use ovo_ai::types::message::{AssistantMessage, Message, ToolResultMessage};
 use ovo_ai::types::model::{AnyModel, Model};
 use ovo_ai::types::usage::{Usage, UsageCost};
 use serde_json::{Map, Value};
+use tokio::sync::broadcast;
 
 const DEFAULT_API: &str = "faux";
 const DEFAULT_PROVIDER: &str = "faux";
@@ -71,14 +72,6 @@ pub enum FauxResponseStep {
     Message(Box<AssistantMessage>),
     /// `(context, options, state, model) -> message`.
     Factory(FauxResponseFactory),
-    /// `Deferred` — the stream ends `done:deferred` with a handle;
-    /// `fetch_deferred` replays `then`.
-    Deferred {
-        /// `id` of the deferred handle.
-        id: String,
-        /// The eventual response `fetch_deferred` replays.
-        then: Box<AssistantMessage>,
-    },
 }
 
 /// `FauxProviderState` — observable counters.
@@ -123,6 +116,44 @@ pub struct FauxTokenSize {
     pub max: Option<u32>,
 }
 
+/// `RegisterFauxProviderOptions.deferred`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FauxDeferredOptions {
+    /// Number of fetches that return the original handle before the
+    /// scripted response becomes ready.
+    pub pending_fetches: usize,
+    /// `pollAfterMs` copied onto each handle.
+    pub poll_after_ms: Option<u64>,
+}
+
+/// Caller-controlled deferred handle IDs. Each call supplies the complete
+/// ID for one submission. Empty or reused IDs fail that submission.
+#[derive(Clone)]
+pub struct FauxDeferredIdSource {
+    source: Arc<dyn Fn() -> String + Send + Sync>,
+}
+
+impl FauxDeferredIdSource {
+    /// Create an ID source from a synchronous factory.
+    #[must_use]
+    pub fn new(source: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self {
+            source: Arc::new(source),
+        }
+    }
+
+    fn next_id(&self) -> String {
+        (self.source)()
+    }
+}
+
+impl std::fmt::Debug for FauxDeferredIdSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FauxDeferredIdSource")
+            .finish_non_exhaustive()
+    }
+}
+
 /// `RegisterFauxProviderOptions`.
 #[derive(Debug, Default)]
 pub struct FauxOptions {
@@ -132,8 +163,8 @@ pub struct FauxOptions {
     pub provider: Option<String>,
     /// `models`.
     pub models: Vec<FauxModelDefinition>,
-    /// `deferred.pendingFetches` / `pollAfterMs`.
-    pub deferred: Option<(usize, Option<u64>)>,
+    /// Deferred-response lifecycle settings.
+    pub deferred: Option<FauxDeferredOptions>,
     /// `tokensPerSecond` — pacing delay `estimateTokens(chunk) / tps`
     /// seconds per chunk; `None`/`<=0` yields to the task queue.
     pub tokens_per_second: Option<f64>,
@@ -147,6 +178,8 @@ pub struct FauxOptions {
     /// messages whose timestamp is not before it get `durationMs: 0` — the
     /// deterministic stand-in for the duration a frozen clock measures as zero.
     pub frozen_now_ms: Option<i64>,
+    /// Deferred handle IDs. `None` uses faux's ambient fresh-ID source.
+    pub deferred_id_source: Option<FauxDeferredIdSource>,
 }
 
 /// `fauxAssistantMessage` options.
@@ -162,13 +195,113 @@ pub struct FauxMessageOptions {
     pub timestamp: Option<i64>,
 }
 
-/// One deferred response slot — message plus remaining fetch count.
-#[derive(Debug)]
+type DeferredStore = Arc<Mutex<std::collections::HashMap<String, DeferredEntry>>>;
+
 struct DeferredEntry {
-    /// The eventual response.
-    message: Box<AssistantMessage>,
-    /// `pendingFetches` — the fetches remaining before `then` resolves.
-    pending_fetches: usize,
+    handle: DeferredHandle,
+    state: DeferredState,
+}
+
+enum DeferredState {
+    Pending {
+        remaining: usize,
+        request: Box<FauxRequest>,
+    },
+    Resolving(broadcast::Sender<Arc<DeferredReady>>),
+    Finished(Arc<DeferredReady>),
+    Cancelled,
+}
+
+struct FauxRequest {
+    step: FauxResponseStep,
+    context: TranscriptContext,
+    options: SimpleStreamOptions,
+    model: Model,
+}
+
+struct DeferredReady {
+    message: AssistantMessage,
+    terminal: DeferredTerminal,
+}
+
+#[derive(Default)]
+struct DeferredTerminal {
+    missing_stop: Option<Box<AssistantMessage>>,
+    timing: Arc<OnceLock<Option<u64>>>,
+}
+
+/// Constructed before spawn so even an unpolled task publishes on shutdown.
+struct Publication {
+    store: DeferredStore,
+    handle: DeferredHandle,
+    subscribers: broadcast::Sender<Arc<DeferredReady>>,
+    outcome: Option<AssistantMessage>,
+}
+
+impl Publication {
+    async fn resolve(mut self, request: FauxRequest, environment: DeferredResolutionEnvironment) {
+        let snapshot = environment
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        self.outcome = Some(
+            request
+                .resolve(
+                    &snapshot,
+                    &environment.api,
+                    &environment.provider,
+                    &environment.prompt_cache,
+                )
+                .await
+                .unwrap_or_else(|error| {
+                    create_error_message(
+                        &error,
+                        &environment.api,
+                        &environment.provider,
+                        &self.handle.model_id,
+                    )
+                }),
+        );
+    }
+}
+
+impl Drop for Publication {
+    fn drop(&mut self) {
+        let message = self.outcome.take().unwrap_or_else(|| {
+            create_error_message(
+                "Faux deferred response resolution was interrupted",
+                self.handle.api.as_str(),
+                self.handle.provider.as_str(),
+                &self.handle.model_id,
+            )
+        });
+        // Keep the scripted message for deltas, but create its error only once.
+        let terminal = DeferredTerminal {
+            missing_stop: (message.stop_reason == StopReason::Pending)
+                .then(|| Box::new(missing_stop_error(&message))),
+            ..DeferredTerminal::default()
+        };
+        let ready = Arc::new(DeferredReady { message, terminal });
+        let mut store = self
+            .store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = store.get_mut(&self.handle.id)
+            && matches!(entry.state, DeferredState::Resolving(_))
+        {
+            entry.state = DeferredState::Finished(Arc::clone(&ready));
+        }
+        drop(store);
+        // All fetches may have gone away. The cache still owns the result
+        // unless cancellation has already retired it.
+        self.subscribers.send(ready).ok();
+    }
+}
+
+enum DeferredFetch {
+    Pending(DeferredHandle),
+    Ready(Arc<DeferredReady>),
 }
 
 /// `FauxProviderHandle` — provider + scripting handles.
@@ -182,7 +315,7 @@ pub struct FauxProvider {
     /// `state`.
     pub state: Arc<Mutex<FauxState>>,
     /// `responses` queue.
-    pub responses: Arc<Mutex<VecDeque<FauxResponseStep>>>,
+    responses: Arc<Mutex<VecDeque<FauxResponseStep>>>,
 }
 
 impl std::fmt::Debug for FauxProvider {
@@ -200,7 +333,6 @@ impl std::fmt::Debug for FauxResponseStep {
         match self {
             Self::Message(m) => f.debug_tuple("Message").field(m).finish(),
             Self::Factory(_) => f.debug_tuple("Factory").finish_non_exhaustive(),
-            Self::Deferred { id, .. } => f.debug_tuple("Deferred").field(id).finish(),
         }
     }
 }
@@ -597,21 +729,6 @@ fn split_string_by_token_size(text: &str, min_token_size: u32, max_token_size: u
     chunks
 }
 
-/// `cloneMessage` — rewrite `api`/`provider`/`model`/`timestamp`/`usage`
-/// on the scripted message.
-fn clone_message(
-    message: &AssistantMessage,
-    api: &str,
-    provider: &str,
-    model_id: &str,
-) -> AssistantMessage {
-    let mut cloned = message.clone();
-    cloned.api = ovo_ai::types::api::Api::from(api.to_owned());
-    cloned.provider = ovo_ai::types::api::ProviderId::from(provider.to_owned());
-    model_id.clone_into(&mut cloned.model);
-    cloned
-}
-
 /// `createErrorMessage` — terminal message for a thrown/queued error.
 fn create_error_message(
     error: &str,
@@ -626,6 +743,47 @@ fn create_error_message(
     message.stop_reason = StopReason::Error;
     message.error_message = Some(error.to_owned());
     message
+}
+
+fn missing_stop_error(message: &AssistantMessage) -> AssistantMessage {
+    create_error_message(
+        "Faux response ended without a stop reason",
+        message.api.as_str(),
+        message.provider.as_str(),
+        &message.model,
+    )
+}
+
+/// The fixed shape of one faux stream: chunk bounds, optional pacing,
+/// terminal timing and the deterministic clock override.
+#[derive(Clone)]
+struct StreamShape {
+    min_token_size: u32,
+    max_token_size: u32,
+    tokens_per_second: Option<f64>,
+    timing: Option<StreamTimingChain>,
+    frozen_now_ms: Option<i64>,
+}
+
+/// `stampTerminal` — pi's stream timing rule. `frozen_now_ms` is the
+/// deterministic harness clock used by vector replay. Only deferred fetches
+/// need nested timing. Ordinary streams use the caller's accumulator.
+fn stamp_terminal(
+    mut terminal: AssistantMessage,
+    timing: Option<&StreamTimingChain>,
+    frozen_now_ms: Option<i64>,
+) -> AssistantMessage {
+    if terminal.duration_ms.is_some() {
+        return terminal;
+    }
+    if let Some(frozen) = frozen_now_ms {
+        if terminal.timestamp >= frozen {
+            terminal.duration_ms = Some(0);
+        }
+    } else if let Some(timing) = timing {
+        terminal.duration_ms = timing.duration_ms(terminal.timestamp);
+    }
+    terminal
 }
 
 /// `scheduleChunk` — `estimateTokens(chunk) / tokensPerSecond` seconds,
@@ -650,11 +808,9 @@ fn is_aborted(signal: Option<&tokio_util::sync::CancellationToken>) -> bool {
 async fn stream_with_deltas(
     mut sender: ovo_ai::stream::AssistantStreamSender,
     message: &AssistantMessage,
-    min_token_size: u32,
-    max_token_size: u32,
-    tokens_per_second: Option<f64>,
+    shape: StreamShape,
     signal: Option<tokio_util::sync::CancellationToken>,
-    frozen_now_ms: Option<i64>,
+    deferred: Option<&DeferredTerminal>,
 ) {
     let mut template = message.clone();
     template.content.clear();
@@ -675,9 +831,9 @@ async fn stream_with_deltas(
                 emit_thinking(
                     &mut sender,
                     thinking,
-                    min_token_size,
-                    max_token_size,
-                    tokens_per_second,
+                    shape.min_token_size,
+                    shape.max_token_size,
+                    shape.tokens_per_second,
                     signal.as_ref(),
                 )
                 .await
@@ -686,9 +842,9 @@ async fn stream_with_deltas(
                 emit_text(
                     &mut sender,
                     text,
-                    min_token_size,
-                    max_token_size,
-                    tokens_per_second,
+                    shape.min_token_size,
+                    shape.max_token_size,
+                    shape.tokens_per_second,
                     signal.as_ref(),
                 )
                 .await
@@ -697,9 +853,9 @@ async fn stream_with_deltas(
                 emit_tool_call(
                     &mut sender,
                     call,
-                    min_token_size,
-                    max_token_size,
-                    tokens_per_second,
+                    shape.min_token_size,
+                    shape.max_token_size,
+                    shape.tokens_per_second,
                     signal.as_ref(),
                 )
                 .await
@@ -711,20 +867,19 @@ async fn stream_with_deltas(
             return;
         }
     }
-    if message.stop_reason == StopReason::Pending {
-        send_error_message(
-            sender,
-            create_error_message(
-                "Faux response ended without a stop reason",
-                message.api.as_str(),
-                message.provider.as_str(),
-                &message.model,
-            ),
-        )
-        .await;
-        return;
-    }
-    finish_message(sender, message.clone(), frozen_now_ms).await;
+    let (message, timing) = match deferred {
+        Some(terminal) => (
+            terminal.missing_stop.as_deref().unwrap_or(message),
+            Some(Arc::clone(&terminal.timing)),
+        ),
+        None if message.stop_reason == StopReason::Pending => {
+            send_error_message(sender, missing_stop_error(message)).await;
+            return;
+        }
+        None => (message, None),
+    };
+    let terminal = stamp_terminal(message.clone(), shape.timing.as_ref(), shape.frozen_now_ms);
+    sender.finish_message(terminal, timing).await.ok();
 }
 
 /// One thinking block: `thinking_start`, paced chunks, `thinking_end`.
@@ -840,10 +995,11 @@ struct FauxChatApi {
     api: String,
     provider: String,
     responses: Arc<Mutex<VecDeque<FauxResponseStep>>>,
-    deferred: Arc<Mutex<std::collections::HashMap<String, DeferredEntry>>>,
+    deferred: DeferredStore,
     state: Arc<Mutex<FauxState>>,
     prompt_cache: Arc<Mutex<std::collections::HashMap<String, Vec<String>>>>,
-    deferred_options: Option<(usize, Option<u64>)>,
+    deferred_options: Option<FauxDeferredOptions>,
+    deferred_id_source: Option<FauxDeferredIdSource>,
     min_token_size: u32,
     max_token_size: u32,
     tokens_per_second: Option<f64>,
@@ -866,41 +1022,93 @@ impl FauxChatApi {
 }
 
 impl ChatApi for FauxChatApi {
+    fn supports_fetch_deferred(&self) -> bool {
+        true
+    }
+
+    fn supports_cancel_deferred(&self) -> bool {
+        true
+    }
+
     fn fetch_deferred(
         &self,
         model: &Model,
         handle: &DeferredHandle,
         options: ovo_ai::options::DeferredFetchOptions,
+        timing: StreamTimingChain,
     ) -> Option<AssistantStream> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .deferred_fetch_count += 1;
-        let (message, pending_fetches) = take_fetch(&self.deferred, &handle.id)?;
+        let deferred = Arc::clone(&self.deferred);
+        let state = Arc::clone(&self.state);
+        let prompt_cache = Arc::clone(&self.prompt_cache);
+        let api = self.api.clone();
+        let provider = self.provider.clone();
+        let min_token_size = self.min_token_size;
+        let max_token_size = self.max_token_size;
+        let tokens_per_second = self.tokens_per_second;
         let frozen_now_ms = self.frozen_now_ms;
         let base = base_message(model);
-        let model = model.clone();
-        let handle = handle.clone();
         let fallback = base.clone();
+        let request_model = model.clone();
+        let handle = handle.clone();
+        let timing = Some(timing.nested());
         Some(
-            AssistantStream::spawn(base, 16, move |mut sender| async move {
-                let mut template = message.clone();
-                template.content.clear();
-                template.stop_reason = StopReason::Pending;
-                sender.replace(template).await.ok();
-                emit_blocks(&mut sender, &message).await;
-                if let Some(on_response) = &options.on_response {
+            AssistantStream::spawn(base, 16, move |sender| async move {
+                if let Some(on_response) = &options.base.on_response {
                     let metadata = ovo_ai::options::ResponseMetadata {
                         status: 200,
                         headers: Map::new(),
                     };
-                    on_response(&metadata, &model).await;
+                    on_response(&metadata, &request_model).await;
                 }
-                if pending_fetches {
-                    finish_deferred(sender, &handle, &model).await;
-                    return;
+                let environment = DeferredResolutionEnvironment {
+                    state,
+                    prompt_cache,
+                    api: api.clone(),
+                    provider: provider.clone(),
+                };
+                let shape = StreamShape {
+                    min_token_size,
+                    max_token_size,
+                    tokens_per_second,
+                    timing,
+                    frozen_now_ms,
+                };
+                let signal = options.base.signal;
+                let result = fetch_response(&deferred, &handle, environment).await;
+                match result {
+                    Err(error) => {
+                        send_error_message(
+                            sender,
+                            create_error_message(&error, &api, &provider, &request_model.id),
+                        )
+                        .await;
+                    }
+                    Ok(DeferredFetch::Pending(pending_handle)) => {
+                        let message = create_deferred_message(&request_model, &pending_handle);
+                        stream_with_deltas(
+                            sender,
+                            &message,
+                            shape,
+                            signal,
+                            Some(&DeferredTerminal::default()),
+                        )
+                        .await;
+                    }
+                    Ok(DeferredFetch::Ready(ready)) => {
+                        stream_with_deltas(
+                            sender,
+                            &ready.message,
+                            shape,
+                            signal,
+                            Some(&ready.terminal),
+                        )
+                        .await;
+                    }
                 }
-                finish_message(sender, message, frozen_now_ms).await;
             })
             .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string())),
         )
@@ -917,7 +1125,17 @@ impl ChatApi for FauxChatApi {
         let handle = handle.clone();
         let model = model.clone();
         Some(Box::pin(async move {
-            let id = handle.id.clone();
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .cancelled_deferred
+                .push(handle.clone());
+            let retired = deferred
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_mut(&handle.id)
+                .map(|entry| std::mem::replace(&mut entry.state, DeferredState::Cancelled));
+            drop(retired);
             if let Some(on_response) = &options.on_response {
                 let metadata = ovo_ai::options::ResponseMetadata {
                     status: 200,
@@ -925,15 +1143,6 @@ impl ChatApi for FauxChatApi {
                 };
                 on_response(&metadata, &model).await;
             }
-            state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .cancelled_deferred
-                .push(handle);
-            deferred
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&id);
             Ok(())
         }))
     }
@@ -969,6 +1178,7 @@ impl ChatApi for FauxChatApi {
         let deferred_store = Arc::clone(&self.deferred);
         let prompt_cache = Arc::clone(&self.prompt_cache);
         let deferred_options = self.deferred_options;
+        let deferred_id_source = self.deferred_id_source.clone();
         let api = self.api.clone();
         let provider = self.provider.clone();
         let signal = options.base.signal.clone();
@@ -997,41 +1207,58 @@ impl ChatApi for FauxChatApi {
                 send_error_message(sender, message).await;
                 return;
             };
-            let resolved = resolve_step(&step, &context, &options, &snapshot, &model).await;
-            let mut message = match resolved {
-                Ok(message) => clone_message(&message, &api, &provider, &model.id),
+            let deferred_requested = match options.deferred {
+                Some(ovo_ai::options::DeferredRequest::Enabled(enabled)) => enabled,
+                Some(ovo_ai::options::DeferredRequest::Options { .. }) => true,
+                None => false,
+            };
+            let request = FauxRequest {
+                step,
+                context,
+                options,
+                model,
+            };
+            let model_id = request.model.id.clone();
+            let resolved = if deferred_requested {
+                let handle = create_deferred_handle(
+                    &request.model,
+                    deferred_options,
+                    deferred_id_source.as_ref(),
+                );
+                register_deferred(
+                    &deferred_store,
+                    handle,
+                    request,
+                    deferred_options.map_or(0, |d| d.pending_fetches),
+                )
+            } else {
+                request
+                    .resolve(&snapshot, &api, &provider, &prompt_cache)
+                    .await
+            };
+            let message = match resolved {
+                Ok(message) => message,
                 Err(error) => {
                     send_error_message(
                         sender,
-                        create_error_message(&error, &api, &provider, &model.id),
+                        create_error_message(&error, &api, &provider, &model_id),
                     )
                     .await;
                     return;
                 }
             };
-            // The store keeps the scripted eventual message: the resolved one
-            // already carries the deferred stop reason and handle.
-            if let FauxResponseStep::Deferred { id, then } = &step {
-                deferred_store
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(
-                        id.clone(),
-                        DeferredEntry {
-                            message: then.clone(),
-                            pending_fetches: deferred_options.map_or(0, |d| d.0),
-                        },
-                    );
-            }
-            message = with_usage_estimate(message, &context, &options.base, &prompt_cache);
             stream_with_deltas(
                 sender,
                 &message,
-                min_token_size,
-                max_token_size,
-                tokens_per_second,
+                StreamShape {
+                    min_token_size,
+                    max_token_size,
+                    tokens_per_second,
+                    timing: None,
+                    frozen_now_ms,
+                },
                 signal,
-                frozen_now_ms,
+                None,
             )
             .await;
         })
@@ -1046,6 +1273,20 @@ impl ChatApi for FauxChatApi {
 /// Returns `create_provider`'s error; the spec always supplies `api`, so it
 /// does not occur in practice.
 pub fn faux_provider(options: FauxOptions) -> Result<FauxProvider, ModelsError> {
+    let auth = faux_auth(options.auth.unwrap_or(true));
+    faux_provider_with_auth(options, auth)
+}
+
+/// `fauxProvider` with caller-supplied auth resolution. The response
+/// lifecycle is identical; only the credential decision differs.
+///
+/// # Errors
+/// Returns `create_provider`'s error; the spec always supplies `api`, so it
+/// does not occur in practice.
+pub fn faux_provider_with_auth(
+    options: FauxOptions,
+    auth: ProviderAuth,
+) -> Result<FauxProvider, ModelsError> {
     let api = options.api.unwrap_or_else(|| String::from(DEFAULT_API));
     let provider = options
         .provider
@@ -1069,6 +1310,7 @@ pub fn faux_provider(options: FauxOptions) -> Result<FauxProvider, ModelsError> 
         state: Arc::clone(&state),
         prompt_cache,
         deferred_options: options.deferred,
+        deferred_id_source: options.deferred_id_source,
         min_token_size,
         max_token_size,
         tokens_per_second: options.tokens_per_second,
@@ -1088,7 +1330,7 @@ pub fn faux_provider(options: FauxOptions) -> Result<FauxProvider, ModelsError> 
         name: None,
         base_url: Some(String::from(DEFAULT_BASE_URL)),
         headers: None,
-        auth: faux_auth(options.auth.unwrap_or(true)),
+        auth,
         models,
         api: Some(ApiDispatch::Single(chat)),
         images: BTreeMap::new(),
@@ -1175,151 +1417,170 @@ fn faux_model(def: &FauxModelDefinition, api: &str, provider: &str) -> Model {
     }
 }
 
-/// `emit_blocks` for `fetch_deferred` — the queued message's blocks
-/// without pacing (upstream replays through `streamWithDeltas`; the
-/// fetch path is a later milestone, kept working here).
-async fn emit_blocks(
-    sender: &mut ovo_ai::stream::AssistantStreamSender,
-    message: &AssistantMessage,
-) {
-    sender.start().await.ok();
-    for block in &message.content {
-        match block {
-            AssistantContentBlock::Text(t) => {
-                let index = sender.text_start().await.unwrap_or(usize::MAX);
-                sender.text_delta(index, &t.text).await.ok();
-                sender.text_end(index, t.clone()).await.ok();
-            }
-            AssistantContentBlock::Thinking(t) => {
-                let index = sender.thinking_start().await.unwrap_or(usize::MAX);
-                sender.thinking_delta(index, &t.thinking).await.ok();
-                sender.thinking_end(index, t.clone()).await.ok();
-            }
-            AssistantContentBlock::ToolCall(tc) => {
-                let index = sender
-                    .toolcall_start(tc.clone())
-                    .await
-                    .unwrap_or(usize::MAX);
-                sender.toolcall_end(index).await.ok();
-            }
-            _ => {}
-        }
-    }
-}
-
-/// `fetch_deferred`'s pending-deferred terminal — `done:deferred`
-/// with the handle when `pendingFetches > 0` remain.
-async fn finish_deferred(
-    sender: ovo_ai::stream::AssistantStreamSender,
-    handle: &DeferredHandle,
-    model: &Model,
-) {
-    let mut message = base_message(model);
-    message.deferred = Some(handle.clone());
-    message.stop_reason = StopReason::Deferred;
-    finish_message(sender, message, None).await;
-}
-
 /// The stream's base message: empty content, `pending` like upstream's
 /// `partial`, attributed to `model`.
 fn base_message(model: &Model) -> AssistantMessage {
     AssistantMessage::empty(model, wall_ms())
 }
 
-/// One `fetchDeferred` step: the scripted message and whether more fetches
-/// remain (decrementing the remaining count).
-fn take_fetch(
-    store: &Mutex<std::collections::HashMap<String, DeferredEntry>>,
-    id: &str,
-) -> Option<(AssistantMessage, bool)> {
-    let mut deferred = store
+type PromptCache = std::collections::HashMap<String, Vec<String>>;
+
+/// The provider-owned environment one deferred resolution needs after its
+/// fetch streams can have been dropped.
+struct DeferredResolutionEnvironment {
+    state: Arc<Mutex<FauxState>>,
+    prompt_cache: Arc<Mutex<PromptCache>>,
+    api: String,
+    provider: String,
+}
+
+/// The provider-facing handle created for one deferred submission. An
+/// injected source supplies the complete fresh ID; otherwise faux uses its
+/// ambient random-ID source.
+fn create_deferred_handle(
+    model: &Model,
+    deferred_options: Option<FauxDeferredOptions>,
+    deferred_id_source: Option<&FauxDeferredIdSource>,
+) -> DeferredHandle {
+    DeferredHandle {
+        provider: model.provider.as_str().to_owned(),
+        model_id: model.id.clone(),
+        api: model.api.as_str().to_owned(),
+        id: deferred_id_source.map_or_else(|| random_id("deferred"), FauxDeferredIdSource::next_id),
+        expires_at: None,
+        poll_after_ms: deferred_options.and_then(|options| options.poll_after_ms),
+        data: None,
+    }
+}
+
+fn register_deferred(
+    store: &DeferredStore,
+    handle: DeferredHandle,
+    mut request: FauxRequest,
+    remaining: usize,
+) -> Result<AssistantMessage, String> {
+    if handle.id.is_empty() {
+        return Err(String::from("Empty faux deferred response ID"));
+    }
+    request.options.deferred = None;
+    request.options.base.signal = None;
+    request.options.base.transform_headers = None;
+    request.options.base.on_response = None;
+    let message = create_deferred_message(&request.model, &handle);
+    let mut entries = store
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let entry = deferred.get_mut(id)?;
-    let has_more = entry.pending_fetches > 0;
-    if has_more {
-        entry.pending_fetches -= 1;
-    }
-    let message = (*entry.message).clone();
-    drop(deferred);
-    Some((message, has_more))
+    let std::collections::hash_map::Entry::Vacant(slot) = entries.entry(handle.id.clone()) else {
+        return Err(String::from("Duplicate faux deferred response ID"));
+    };
+    slot.insert(DeferredEntry {
+        handle,
+        state: DeferredState::Pending {
+            remaining,
+            request: Box::new(request),
+        },
+    });
+    drop(entries);
+    Ok(message)
 }
 
-/// `streamWithDeltas`'s terminal event — the message's usage and deferred
-/// handle, then `done`/`error` from its `stopReason`.
-async fn finish_message(
-    mut sender: ovo_ai::stream::AssistantStreamSender,
-    message: AssistantMessage,
-    frozen_now_ms: Option<i64>,
-) {
-    let mut terminal = message.clone();
-    if let Some(frozen) = frozen_now_ms
-        && terminal.duration_ms.is_none()
-        && terminal.timestamp >= frozen
-    {
-        terminal.duration_ms = Some(0);
-    }
-    sender.replace(terminal).await.ok();
-    sender
-        .metadata(ovo_ai::stream::Metadata::Usage(message.usage))
+/// `createDeferredMessage` — empty content, zero usage, the durable
+/// handle and the deferred terminal.
+fn create_deferred_message(model: &Model, handle: &DeferredHandle) -> AssistantMessage {
+    let mut message = base_message(model);
+    message.stop_reason = StopReason::Deferred;
+    message.deferred = Some(handle.clone());
+    message
+}
+
+async fn fetch_response(
+    store: &DeferredStore,
+    handle: &DeferredHandle,
+    environment: DeferredResolutionEnvironment,
+) -> Result<DeferredFetch, String> {
+    let mut receiver = {
+        let mut deferred = store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = deferred
+            .get_mut(&handle.id)
+            .filter(|entry| {
+                entry.handle.provider == handle.provider
+                    && entry.handle.model_id == handle.model_id
+                    && entry.handle.api == handle.api
+            })
+            .ok_or_else(|| format!("Unknown faux deferred response: {}", handle.id))?;
+
+        // Move the pending inputs out under the store lock. Only cancellation
+        // leaves the slot retired when the lock is released.
+        match std::mem::replace(&mut entry.state, DeferredState::Cancelled) {
+            DeferredState::Pending { remaining, request } if remaining > 0 => {
+                entry.state = DeferredState::Pending {
+                    remaining: remaining - 1,
+                    request,
+                };
+                return Ok(DeferredFetch::Pending(entry.handle.clone()));
+            }
+            DeferredState::Resolving(sender) => {
+                let receiver = sender.subscribe();
+                entry.state = DeferredState::Resolving(sender);
+                receiver
+            }
+            DeferredState::Finished(ready) => {
+                entry.state = DeferredState::Finished(Arc::clone(&ready));
+                return Ok(DeferredFetch::Ready(ready));
+            }
+            DeferredState::Cancelled => {
+                return Err(format!(
+                    "Faux deferred response was cancelled: {}",
+                    handle.id
+                ));
+            }
+            DeferredState::Pending { request, .. } => {
+                let (subscribers, receiver) = broadcast::channel(1);
+                entry.state = DeferredState::Resolving(subscribers.clone());
+                let publication = Publication {
+                    store: Arc::clone(store),
+                    handle: entry.handle.clone(),
+                    subscribers,
+                    outcome: None,
+                };
+                drop(deferred);
+                tokio::spawn(publication.resolve(*request, environment));
+                receiver
+            }
+        }
+    };
+    receiver
+        .recv()
         .await
-        .ok();
-    if let Some(handle) = message.deferred.clone() {
-        sender
-            .metadata(ovo_ai::stream::Metadata::Deferred(handle))
-            .await
-            .ok();
-    }
-    match message.stop_reason {
-        StopReason::Error | StopReason::Aborted => {
-            let reason = if message.stop_reason == StopReason::Aborted {
-                ovo_ai::stream::event::ErrorReason::Aborted
-            } else {
-                ovo_ai::stream::event::ErrorReason::Error
-            };
-            sender
-                .error(reason, message.error_message.clone().unwrap_or_default())
-                .await
-                .ok();
-        }
-        reason => {
-            let done = match reason {
-                StopReason::Length => ovo_ai::stream::event::DoneReason::Length,
-                StopReason::ToolUse => ovo_ai::stream::event::DoneReason::ToolUse,
-                StopReason::Deferred => ovo_ai::stream::event::DoneReason::Deferred,
-                _ => ovo_ai::stream::event::DoneReason::Stop,
-            };
-            sender.done(done).await.ok();
-        }
-    }
+        .map(DeferredFetch::Ready)
+        .map_err(|error| error.to_string())
 }
 
-/// Resolve a queued `FauxResponseStep` to its `AssistantMessage`; the
-/// `Err` is the factory's thrown error message.
-async fn resolve_step(
-    step: &FauxResponseStep,
-    context: &TranscriptContext,
-    options: &SimpleStreamOptions,
-    state: &FauxState,
-    model: &Model,
-) -> Result<AssistantMessage, String> {
-    match step {
-        FauxResponseStep::Message(m) => Ok(m.as_ref().clone()),
-        FauxResponseStep::Factory(f) => f(context, options, state, model).await,
-        FauxResponseStep::Deferred { id, then } => {
-            let mut message = then.as_ref().clone();
-            message.deferred = Some(DeferredHandle {
-                provider: model.provider.as_str().to_owned(),
-                model_id: model.id.clone(),
-                api: model.api.as_str().to_owned(),
-                id: id.clone(),
-                expires_at: None,
-                poll_after_ms: None,
-                data: None,
-            });
-            message.stop_reason = StopReason::Deferred;
-            Ok(message)
-        }
+impl FauxRequest {
+    async fn resolve(
+        self,
+        state: &FauxState,
+        api: &str,
+        provider: &str,
+        prompt_cache: &Mutex<PromptCache>,
+    ) -> Result<AssistantMessage, String> {
+        let mut message = match self.step {
+            FauxResponseStep::Message(message) => *message,
+            FauxResponseStep::Factory(factory) => {
+                factory(&self.context, &self.options, state, &self.model).await?
+            }
+        };
+        message.api = ovo_ai::types::api::Api::from(api.to_owned());
+        message.provider = ovo_ai::types::api::ProviderId::from(provider.to_owned());
+        message.model = self.model.id;
+        Ok(with_usage_estimate(
+            message,
+            &self.context,
+            &self.options.base,
+            prompt_cache,
+        ))
     }
 }
 

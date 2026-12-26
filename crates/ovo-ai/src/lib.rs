@@ -53,6 +53,8 @@ use wiremock as _;
 pub mod api;
 pub mod auth;
 #[cfg(feature = "runtime")]
+pub mod cache_warming;
+#[cfg(feature = "runtime")]
 pub mod catalog;
 pub mod cost;
 pub mod estimate;

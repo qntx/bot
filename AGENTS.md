@@ -25,7 +25,7 @@ Local gate before a pull request:
 
 ```bash
 bun run lint && bun run typecheck && bun run build && bun run test   # lint includes
-                                                    # taplo and the version check
+                                                    # taplo, version and comment checks
 cargo fmt --all --check
 cargo +"$(cat .github/nightly-toolchain)" fmt --all -- --check   # group_imports
                                                     # is nightly-only

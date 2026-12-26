@@ -23,10 +23,8 @@ use crate::support::{encoded_root, first_diff, js_value_eq, substitute, vector_c
 
 const T0: i64 = 1_767_323_045_678;
 
-// ---------------------------------------------------------------------------------------------
 // Deterministic fixture sources: clock base + 1 s per manually advanced op,
 // counter uuids, fixed-shape uuidv7 session ids.
-// ---------------------------------------------------------------------------------------------
 
 struct FixtureSources {
     now: AtomicI64,
@@ -404,10 +402,6 @@ fn rust_written_fixtures_are_current() {
         &scrub(&jsonl, &root_text, &encoded),
     );
 }
-
-// ---------------------------------------------------------------------------------------------
-// Vector replay
-// ---------------------------------------------------------------------------------------------
 
 /// The snapshot fields the interop comparison covers.
 const SNAPSHOT_FIELDS: [&str; 12] = [

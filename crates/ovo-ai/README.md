@@ -13,7 +13,7 @@ vectors.
 | `runtime` | yes     | Everything that needs an async runtime (tokio, futures): streams, providers, models registry, auth resolution, retries, HTTP. Without it only the runtime-free half remains: `types`, `json`, `text`, `transcript`, `cost`, `estimate`, `hash`, `identity`, `models_error`.               |
 | `http`    | yes     | Implies `runtime`. HTTP adapters and the built-in providers (`reqwest`). Without it the crate keeps the non-network surface: models registry, auth, streaming fold, JSON, catalogs.                                                                                                       |
 | `host`    | yes     | Implies `runtime`. Host-side capabilities: `ProcessFileExists`/`FileRead` for credential files and `ProcessCommandRunner` for `!command` config values. Without it there is no process filesystem or command implementation — `!command` values resolve exactly as a failed command does. |
-| `bedrock` | no      | Implies `http`. Adds offline Amazon Bedrock `ConverseStream` request preparation plus the opt-in AWS signing/credential dependency graph. No AWS crate is enabled by default.                                                                                                             |
+| `bedrock` | no      | Implies `http`. Adds Amazon Bedrock `ConverseStream` request preparation, bearer-token streaming and the opt-in AWS signing/credential dependency graph. No AWS crate is enabled by default.                                                                                              |
 
 ## Providers and protocols
 
@@ -75,8 +75,33 @@ With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
 builds a Bedrock `ConverseStream` path and body offline, including transcript
 conversion, reasoning controls, cache points, tool configuration and the
 payload hook. Request metadata is an insertion-ordered string map validated
-against pi's documented limits. Transport, signing and provider registration
-are separate surfaces.
+against pi's documented limits.
+
+`api::bedrock_converse_stream::BedrockConverseStreamApi` sends that payload
+through the shared HTTP client with bearer authentication. The bearer is the
+explicit `BedrockOptions::bearer_token`, then the resolved request API key,
+then `AWS_BEARER_TOKEN_BEDROCK` from scoped options before the injected
+ambient environment. Missing credentials fail before dispatch. Callers cannot
+override `authorization`, `host` or `x-amz-*` headers. The client refuses
+redirects and redacts credentials in errors and diagnostics. The
+adapter decodes AWS EventStream frames incrementally with checksum validation
+and rejects an advertised frame over 16 MiB of payload plus 128 KiB of headers
+and 16 framing bytes. The provider hook receives modeled events before
+the adapter folds them, with canonical padded base64 for binary members.
+Images, tool results and traces reach the hook without creating assistant
+blocks. Unknown events are skipped. A union with only one unknown member
+uses the SDK's `$unknown` representation. Multiple unknowns alone yield `{}`.
+
+Text, tool calls and reasoning can interleave across up to 1024 open blocks.
+Signed reasoning and opaque redacted reasoning share a 16 MiB response limit,
+counted in UTF-8 and decoded bytes respectively, including closed blocks.
+Signatures become available at block stop or stream settlement. Cancellation
+interrupts pending hooks and reads, retains accepted partials and ends with
+`aborted`. Only failures can carry a `bedrock_response_failure` diagnostic.
+The adapter reads cache-aware usage even after the raw stop reason arrives.
+
+SigV4 signing, profiles, SDK retries, strict-tool fallback policy, custom
+fetch and provider registration are outside this bearer transport.
 
 For offline Codex requests, configure a provider with only
 `auth::resolve::openai_codex_oauth()`. Each `Models::get_auth` reads the current
@@ -90,6 +115,56 @@ restrict each setting to the values Codex accepts. With `http` enabled,
 uncompressed JSON bytes, grammar map and current provider effort. The token
 claim selects the account for routing only. Preparation performs no login,
 network request or credential write.
+
+## Deferred responses
+
+At pi 1.10.0, only faux supports deferred responses. Set
+`SimpleStreamOptions::deferred` to `DeferredRequest::Enabled(true)` or
+`DeferredRequest::Options` with an optional window of `15m`, `1h` or `24h`.
+Keep the `DeferredHandle` from the submission terminal.
+
+Use `Models::stream_deferred` to resume the response as an `AssistantStream`,
+`Models::fetch_deferred` to await its terminal message, or
+`Models::cancel_deferred` to cancel it. `stream_deferred` looks up the supplied
+`Model`'s provider before returning. The stream keeps that provider or the
+lookup error even if the registry changes immediately. Fetch and cancel
+select the provider when their futures are first polled. A handle does
+not pin a provider across calls.
+
+Each operation checks support before resolving current authentication. The
+same provider resolves credentials and receives the effective model, headers,
+identity, environment, signal and response hook. Fetch errors arrive in the
+stream or final message. Cancellation returns a typed error. The optional
+`DeferredFetchOptions::wait` is in milliseconds. Zero or omitted means one
+status check. Models never polls automatically.
+
+Providers and chat APIs implement the optional methods and enable each
+independently with `supports_fetch_deferred` and `supports_cancel_deferred`.
+Both default to false. Forward `stream::StreamTimingChain` unchanged through
+delegates and add a nested layer when creating a response stream.
+
+Faux keeps handles in memory for the provider's lifetime. Empty or reused
+IDs fail submission and leave existing handles intact. After any scripted
+pending fetches, the first resolving fetch starts one factory with the
+submission context, model and payload and provider event hooks. The signal,
+response hook and deferred request belong to submission alone.
+
+Dropping a fetch leaves resolution running. All fetches share the result,
+including a factory error or an interruption if the task panics or shuts
+down. The first observed terminal fixes the duration even when absent.
+Cancellation discards pending inputs and makes subsequent fetches return
+the cancelled error, including after completion. Already resolving fetches
+can finish. Every cancellation is recorded and invokes its response hook.
+
+## Prompt cache warming policy
+
+With `runtime` enabled, `cache_warming` ports pi's cache-refresh policy:
+retention resolution, refresh delay, replay safety, one-token replay options
+and the warm-or-stop economics. The crate owns only these deterministic
+calculations; hosts own timers, cancellation and whether a replay is sent.
+Anthropic message-thread continuation is suppressed when the replay options
+set `disableContinuation`, so a warm request cannot continue the visible
+conversation.
 
 ## Quick start
 

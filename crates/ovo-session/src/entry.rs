@@ -7,6 +7,8 @@ use ovo_ai::types::message::SystemMessage;
 use ovo_ai::types::usage::Usage;
 use serde_json::{Map, Value};
 
+use crate::js::parse_date;
+
 /// A session header line (`type: "session"`), kept as its parsed object.
 ///
 /// The invariant is a string `id`; constructors that cannot guarantee it
@@ -106,6 +108,12 @@ impl Entry {
     #[must_use]
     pub fn timestamp(&self) -> Option<&str> {
         self.raw.get("timestamp").and_then(Value::as_str)
+    }
+
+    /// The entry timestamp in milliseconds since the Unix epoch.
+    #[must_use]
+    pub fn timestamp_ms(&self) -> Option<i64> {
+        self.timestamp().and_then(parse_date)
     }
 
     /// Typed view; malformed known entries are an error value, never a panic.

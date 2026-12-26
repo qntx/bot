@@ -20,19 +20,31 @@
     reason = "integration test files are test modules"
 )]
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::StreamExt;
+use ovo_ai::auth::resolve::ApiKeyAuth;
+use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore};
+use ovo_ai::auth::types::{ApiKeyCredential, AuthResult, Credential, ModelAuth};
 use ovo_ai::models::{CreateModelsOptions, Models, create_models};
-use ovo_ai::options::{CacheRetention, StreamOptions};
+use ovo_ai::options::{
+    CacheRetention, DeferredFetchOptions, DeferredRequest, DeferredWindow, RequestOptions,
+    SimpleStreamOptions, StreamOptions,
+};
+use ovo_ai::provider::ProviderAuth;
 use ovo_ai::stream::{AssistantMessageEvent, AssistantStream};
 use ovo_ai::types::content::{AssistantContentBlock, StopReason};
 use ovo_ai::types::context::Context;
+use ovo_ai::types::deferred::DeferredHandle;
 use ovo_ai::types::message::{AssistantMessage, Message};
+use ovo_ai::types::model::Model;
 use ovo_testkit::faux::{
-    FauxMessageOptions, FauxModelDefinition, FauxOptions, FauxProvider, FauxResponseStep,
-    FauxTokenSize, faux_assistant_message, faux_assistant_message_with, faux_provider, faux_text,
-    faux_thinking, faux_tool_call,
+    FauxDeferredIdSource, FauxDeferredOptions, FauxMessageOptions, FauxModelDefinition,
+    FauxOptions, FauxProvider, FauxResponseStep, FauxTokenSize, faux_assistant_message,
+    faux_assistant_message_with, faux_provider, faux_provider_with_auth, faux_text, faux_thinking,
+    faux_tool_call,
 };
 use ovo_testkit::support::{js_value_eq, vector};
 use serde_json::{Map, Value, json};
@@ -58,7 +70,7 @@ fn scripted_assistant(value: &Value) -> AssistantMessage {
 
 /// Normalize exactly like the vector generator: `durationMs` numbers and
 /// wall-clock `timestamp` numbers become zero, recursively.
-fn normalized(value: &Value, key: &str) -> Value {
+fn normalized(value: &Value, key: &str, ids: &[(String, String)]) -> Value {
     if key == "durationMs" && value.is_number() {
         return json!(0);
     }
@@ -70,13 +82,20 @@ fn normalized(value: &Value, key: &str) -> Value {
         return json!(0);
     }
     match value {
+        Value::String(text) => {
+            let mut replaced = text.clone();
+            for (actual, alias) in ids {
+                replaced = replaced.replace(actual, &format!("handle:{alias}"));
+            }
+            Value::String(replaced)
+        }
         Value::Array(items) => {
-            Value::Array(items.iter().map(|item| normalized(item, "")).collect())
+            Value::Array(items.iter().map(|item| normalized(item, "", ids)).collect())
         }
         Value::Object(object) => Value::Object(
             object
                 .iter()
-                .map(|(name, child)| (name.clone(), normalized(child, name)))
+                .map(|(name, child)| (name.clone(), normalized(child, name, ids)))
                 .collect(),
         ),
         _ => value.clone(),
@@ -167,12 +186,13 @@ async fn faux_replays_upstream_stream_vectors() {
             events.push(normalized(
                 &recorded_faux_event(&event, stream.partial()),
                 "",
+                &[],
             ));
         }
         let events = Value::Array(events);
-        let message = normalized(&message_value(stream.result().await), "");
-        let want_events = normalized(&case["events"], "");
-        let want_message = normalized(&case["message"], "");
+        let message = normalized(&message_value(stream.result().await), "", &[]);
+        let want_events = normalized(&case["events"], "", &[]);
+        let want_message = normalized(&case["message"], "", &[]);
         assert!(
             js_value_eq(&events, &want_events),
             "{name}: events\n  got:  {events}\n  want: {want_events}"
@@ -182,6 +202,547 @@ async fn faux_replays_upstream_stream_vectors() {
             "{name}: message\n  got:  {message}\n  want: {want_message}"
         );
     }
+}
+
+fn vector_account_auth() -> ProviderAuth {
+    ProviderAuth {
+        api_key: Some(ApiKeyAuth::custom(
+            "Vector account",
+            Arc::new(|input| {
+                let key = input
+                    .credential
+                    .and_then(|credential| credential.key.clone());
+                let account = input
+                    .credential
+                    .and_then(|credential| credential.env.as_ref())
+                    .and_then(|env| env.get("ACCOUNT_ID"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Box::pin(async move {
+                    let auth = match (key, account) {
+                        (Some(key), Some(account)) => {
+                            let base_url = format!("https://account.test/{account}");
+                            (
+                                ModelAuth {
+                                    api_key: Some(key),
+                                    headers: None,
+                                    base_url: Some(base_url),
+                                },
+                                Some(
+                                    json!({"ACCOUNT_ID": account})
+                                        .as_object()
+                                        .cloned()
+                                        .unwrap_or_default(),
+                                ),
+                            )
+                        }
+                        (Some(key), None) => (
+                            ModelAuth {
+                                api_key: Some(key),
+                                headers: None,
+                                base_url: None,
+                            },
+                            None,
+                        ),
+                        (None, _) => (ModelAuth::default(), None),
+                    };
+                    Ok(Some(AuthResult {
+                        auth: auth.0,
+                        env: auth.1,
+                        source: None,
+                    }))
+                })
+            }),
+        )),
+        oauth: None,
+    }
+}
+
+async fn write_vector_account(credentials: &Arc<InMemoryCredentialStore>, account: &str) {
+    let account = account.to_owned();
+    credentials
+        .modify(
+            "faux",
+            Box::new(move |_| {
+                let key = format!("{account}-key");
+                let env = json!({"ACCOUNT_ID": account})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                Box::pin(async move {
+                    Some(Credential::ApiKey(ApiKeyCredential {
+                        key: Some(key.into()),
+                        env: Some(env),
+                    }))
+                })
+            }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("write vector account: {error}"));
+}
+
+fn deferred_vector_faux(case: &Value) -> FauxProvider {
+    let deferred = case.get("deferred").map(|options| FauxDeferredOptions {
+        pending_fetches: options
+            .get("pendingFetches")
+            .and_then(Value::as_u64)
+            .map_or(0, |count| {
+                usize::try_from(count).unwrap_or_else(|_| panic!("pendingFetches too large"))
+            }),
+        poll_after_ms: options.get("pollAfterMs").and_then(Value::as_u64),
+    });
+    let models = case
+        .get("models")
+        .and_then(Value::as_array)
+        .map_or_default(|definitions| {
+            definitions
+                .iter()
+                .map(|definition| FauxModelDefinition {
+                    id: definition["id"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("model id required"))
+                        .to_owned(),
+                    name: definition
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    reasoning: false,
+                    context_window: 128_000,
+                    max_tokens: 16_384,
+                    input: None,
+                    rank: None,
+                    label: None,
+                })
+                .collect()
+        });
+    faux_provider_with_auth(
+        FauxOptions {
+            api: Some(String::from("faux")),
+            models,
+            deferred,
+            token_size: Some(FauxTokenSize {
+                min: Some(2),
+                max: Some(2),
+            }),
+            ..FauxOptions::default()
+        },
+        vector_account_auth(),
+    )
+    .unwrap_or_else(|error| panic!("deferred vector faux: {error}"))
+}
+
+fn deferred_request(value: &Value) -> Result<DeferredRequest, &'static str> {
+    match value {
+        Value::Bool(enabled) => Ok(DeferredRequest::Enabled(*enabled)),
+        Value::Object(options) => Ok(DeferredRequest::Options {
+            window: match options.get("window") {
+                None => None,
+                Some(window) => Some(match window.as_str() {
+                    Some("15m") => DeferredWindow::Minutes15,
+                    Some("1h") => DeferredWindow::Hour1,
+                    Some("24h") => DeferredWindow::Hours24,
+                    _ => return Err("invalid deferred window"),
+                }),
+            },
+        }),
+        _ => Err("expected deferred boolean or object"),
+    }
+}
+
+fn vector_model<'a>(faux: &'a FauxProvider, operation: &Value) -> &'a Model {
+    match operation.get("model").and_then(Value::as_str) {
+        Some(id) => faux
+            .model_by_id(id)
+            .unwrap_or_else(|| panic!("vector model {id}")),
+        None => faux.get_model(),
+    }
+}
+
+fn vector_handle(
+    request: &Value,
+    handles: &std::collections::HashMap<String, DeferredHandle>,
+    model: &Model,
+) -> DeferredHandle {
+    let reference = if let Some(reference) = request.as_str() {
+        reference
+    } else {
+        request["ref"]
+            .as_str()
+            .unwrap_or_else(|| panic!("handle ref"))
+    };
+    let mut handle = handles.get(reference).cloned().unwrap_or_else(|| {
+        DeferredHandle::new(
+            model.provider.as_str(),
+            model.id.clone(),
+            model.api.as_str(),
+            reference,
+        )
+    });
+    if let Some(set) = request.get("set").and_then(Value::as_object) {
+        if let Some(provider) = set.get("provider").and_then(Value::as_str) {
+            provider.clone_into(&mut handle.provider);
+        }
+        if let Some(model_id) = set.get("modelId").and_then(Value::as_str) {
+            model_id.clone_into(&mut handle.model_id);
+        }
+        if let Some(api) = set.get("api").and_then(Value::as_str) {
+            api.clone_into(&mut handle.api);
+        }
+        if let Some(id) = set.get("id").and_then(Value::as_str) {
+            id.clone_into(&mut handle.id);
+        }
+    }
+    handle
+}
+
+fn response_recorder(responses: &Arc<Mutex<Vec<Value>>>) -> ovo_ai::options::OnResponse {
+    let responses = Arc::clone(responses);
+    Arc::new(move |metadata, model| {
+        let responses = Arc::clone(&responses);
+        let record = json!({
+            "status": metadata.status,
+            "model": model.id,
+            "baseUrl": model.base_url,
+        });
+        Box::pin(async move {
+            responses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(record);
+        })
+    })
+}
+
+async fn drain_deferred_stream(mut stream: AssistantStream) -> (Vec<Value>, AssistantMessage) {
+    let mut terminals = Vec::new();
+    while let Some(event) = stream.next().await {
+        if matches!(
+            event,
+            AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. }
+        ) {
+            terminals.push(recorded_faux_event(&event, stream.partial()));
+        }
+    }
+    (terminals, stream.result().await)
+}
+
+/// One deferred vector case's replay state: the credential store, registry,
+/// current faux incarnation, handle aliases and recorded operation outputs.
+struct DeferredVectorReplay {
+    credentials: Arc<InMemoryCredentialStore>,
+    models: Arc<Models>,
+    faux: FauxProvider,
+    ctx: Context,
+    handles: std::collections::HashMap<String, DeferredHandle>,
+    handle_ids: Vec<(String, String)>,
+    operations: Vec<Value>,
+    factories: Vec<Arc<AtomicUsize>>,
+}
+
+impl DeferredVectorReplay {
+    async fn new(case: &Value, ctx: Context) -> Self {
+        let credentials = Arc::new(InMemoryCredentialStore::new());
+        write_vector_account(&credentials, "default").await;
+        let store: Arc<dyn CredentialStore> = Arc::<InMemoryCredentialStore>::clone(&credentials);
+        let mut create = CreateModelsOptions::default();
+        create.credentials = Some(store);
+        let models = create_models(create);
+        let faux = deferred_vector_faux(case);
+        models.set_provider(Arc::clone(&faux.provider));
+        Self {
+            credentials,
+            models,
+            faux,
+            ctx,
+            handles: std::collections::HashMap::new(),
+            handle_ids: Vec::new(),
+            operations: Vec::new(),
+            factories: Vec::new(),
+        }
+    }
+
+    fn observe(&mut self, operation: &Value, extra: Vec<(&str, Value)>) {
+        let mut output = operation
+            .as_object()
+            .cloned()
+            .unwrap_or_else(|| panic!("operation object"));
+        for (key, value) in extra {
+            output.insert(key.to_owned(), value);
+        }
+        let state = self
+            .faux
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let calls: Vec<_> = self
+            .factories
+            .iter()
+            .map(|count| count.load(Ordering::SeqCst))
+            .collect();
+        output.insert(
+            String::from("state"),
+            json!({
+                "callCount": state.call_count,
+                "deferredFetchCount": state.deferred_fetch_count,
+                "cancelledDeferred": state.cancelled_deferred,
+                "factoryCalls": calls,
+            }),
+        );
+        self.operations
+            .push(normalized(&Value::Object(output), "", &self.handle_ids));
+    }
+
+    fn queue(&mut self, operation: &Value) {
+        let count = Arc::new(AtomicUsize::new(0));
+        self.factories.push(Arc::clone(&count));
+        let response = match (operation["text"].as_str(), operation["throws"].as_str()) {
+            (Some(text), None) => Ok(text.to_owned()),
+            (None, Some(error)) => Err(error.to_owned()),
+            _ => panic!("expected one queued text or factory error"),
+        };
+        let count_factory = operation.get("countFactory").is_some_and(|value| {
+            value
+                .as_bool()
+                .unwrap_or_else(|| panic!("expected boolean countFactory"))
+        });
+        self.faux
+            .append_responses(vec![FauxResponseStep::Factory(Box::new(
+                move |_, _, _, _| {
+                    let calls = count.fetch_add(1, Ordering::SeqCst) + 1;
+                    let response = response.clone();
+                    Box::pin(async move {
+                        let mut text = response?;
+                        if count_factory {
+                            text = format!("{text}-{calls}");
+                        }
+                        Ok(faux_assistant_message_with(
+                            vec![faux_text(&text)],
+                            &FauxMessageOptions {
+                                timestamp: Some(1234),
+                                ..FauxMessageOptions::default()
+                            },
+                        ))
+                    })
+                },
+            ))]);
+        self.observe(operation, Vec::new());
+    }
+
+    async fn account(&mut self, operation: &Value) {
+        write_vector_account(
+            &self.credentials,
+            operation["account"]
+                .as_str()
+                .unwrap_or_else(|| panic!("account")),
+        )
+        .await;
+        self.observe(operation, Vec::new());
+    }
+
+    fn restart(&mut self, case: &Value, operation: &Value) {
+        self.faux = deferred_vector_faux(case);
+        self.models.set_provider(Arc::clone(&self.faux.provider));
+        self.observe(operation, Vec::new());
+    }
+
+    async fn submit(&mut self, operation: &Value) -> Result<(), &'static str> {
+        let model = vector_model(&self.faux, operation).clone();
+        let mut options = SimpleStreamOptions::default();
+        options.deferred = Some(deferred_request(&operation["deferred"])?);
+        options.base.signal = aborted_signal(operation);
+        let stream = self.models.stream_simple(&model, &self.ctx, Some(options));
+        let (terminals, message) = drain_deferred_stream(stream).await;
+        if let Some(handle) = message.deferred.clone() {
+            let alias = operation["as"]
+                .as_str()
+                .unwrap_or_else(|| panic!("submit alias"))
+                .to_owned();
+            if !self
+                .handle_ids
+                .iter()
+                .any(|(actual, _)| actual == &handle.id)
+            {
+                self.handle_ids.push((handle.id.clone(), alias.clone()));
+            }
+            self.handles.insert(alias, handle);
+        }
+        self.observe(
+            operation,
+            vec![
+                ("terminals", Value::Array(terminals)),
+                ("message", message_value(message)),
+            ],
+        );
+        Ok(())
+    }
+
+    async fn fetch(&mut self, operation: &Value) {
+        let model = vector_model(&self.faux, operation).clone();
+        let handle = vector_handle(&operation["handle"], &self.handles, &model);
+        let mut options = DeferredFetchOptions {
+            wait: operation.get("wait").and_then(Value::as_u64),
+            ..DeferredFetchOptions::default()
+        };
+        options.base.signal = aborted_signal(operation);
+        let responses = Arc::new(Mutex::new(Vec::new()));
+        if vector_flag(operation, "onResponse") {
+            options.base.on_response = Some(response_recorder(&responses));
+        }
+        let stream = self.models.stream_deferred(&model, &handle, Some(options));
+        let (terminals, message) = drain_deferred_stream(stream).await;
+        let mut extra = vec![
+            ("terminals", Value::Array(terminals)),
+            ("message", message_value(message)),
+        ];
+        if vector_flag(operation, "onResponse") {
+            extra.push(("onResponse", recorded_responses(&responses)));
+        }
+        self.observe(operation, extra);
+    }
+
+    async fn cancel(&mut self, operation: &Value) {
+        let model = vector_model(&self.faux, operation).clone();
+        let handle = vector_handle(&operation["handle"], &self.handles, &model);
+        let responses = Arc::new(Mutex::new(Vec::new()));
+        let times = operation.get("times").and_then(Value::as_u64).unwrap_or(1);
+        let mut results = Vec::new();
+        for _ in 0..times {
+            let mut options = RequestOptions::default();
+            if vector_flag(operation, "onResponse") {
+                options.on_response = Some(response_recorder(&responses));
+            }
+            match self
+                .models
+                .cancel_deferred(&model, &handle, Some(options))
+                .await
+            {
+                Ok(()) => results.push(json!({"ok": true})),
+                Err(error) => results.push(json!({
+                    "error": {
+                        "code": error.code.as_str(),
+                        "message": error.to_string(),
+                    }
+                })),
+            }
+        }
+        let mut extra = vec![("results", Value::Array(results))];
+        if vector_flag(operation, "onResponse") {
+            extra.push(("onResponse", recorded_responses(&responses)));
+        }
+        self.observe(operation, extra);
+    }
+
+    async fn run(mut self, case: &Value) -> Vec<Value> {
+        for operation in case["operations"].as_array().cloned().unwrap_or_default() {
+            match operation["op"].as_str().unwrap_or_else(|| panic!("op")) {
+                "queue" => self.queue(&operation),
+                "account" => self.account(&operation).await,
+                "restart" => self.restart(case, &operation),
+                "submit" => self
+                    .submit(&operation)
+                    .await
+                    .unwrap_or_else(|error| panic!("{error}")),
+                "fetch" => self.fetch(&operation).await,
+                "cancel" => self.cancel(&operation).await,
+                other => panic!("unknown deferred vector op {other}"),
+            }
+        }
+        self.operations
+    }
+}
+
+fn vector_flag(operation: &Value, name: &str) -> bool {
+    match operation.get(name) {
+        Some(Value::Bool(enabled)) => *enabled,
+        Some(Value::Array(_)) => true,
+        _ => false,
+    }
+}
+
+fn aborted_signal(operation: &Value) -> Option<CancellationToken> {
+    if !vector_flag(operation, "abort") {
+        return None;
+    }
+    let signal = CancellationToken::new();
+    signal.cancel();
+    Some(signal)
+}
+
+fn recorded_responses(responses: &Arc<Mutex<Vec<Value>>>) -> Value {
+    Value::Array(
+        responses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
+    )
+}
+
+/// parity: AI-DEFERRED
+#[tokio::test]
+async fn faux_replays_upstream_deferred_vectors() {
+    let vectors = vector("vectors/ai/deferred.json");
+    let ctx = context(vectors["context"].clone());
+    for case in vectors["cases"].as_array().expect("validated cases") {
+        let name = case["name"].as_str().unwrap_or("?");
+        let replay = DeferredVectorReplay::new(case, ctx.clone()).await;
+        let got = Value::Array(replay.run(case).await);
+        let want = case["operations"].clone();
+        assert!(
+            js_value_eq(&got, &want),
+            "{name}: operations\n  got:  {got}\n  want: {want}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn deferred_replay_requires_valid_submission() {
+    let vectors = vector("vectors/ai/deferred.json");
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "submission-request-shapes")
+        .unwrap();
+    let mut replay = DeferredVectorReplay::new(case, context(vectors["context"].clone())).await;
+    let mut submit = case["operations"][1].clone();
+    assert_eq!(submit["op"], "submit");
+    submit.as_object_mut().unwrap().shift_remove("deferred");
+    replay.queue(&case["operations"][0]);
+    assert!(replay.submit(&submit).await.is_err());
+    for invalid in [
+        Value::Null,
+        json!("false"),
+        json!(0),
+        json!([]),
+        json!({"window":null}),
+        json!({"window":24}),
+        json!({"window":"25h"}),
+    ] {
+        submit["deferred"] = invalid;
+        assert!(replay.submit(&submit).await.is_err(), "{submit}");
+    }
+    assert_eq!(replay.faux.state.lock().unwrap().call_count, 0);
+    assert_eq!(replay.faux.pending_count(), 1);
+    for request in [
+        json!(false),
+        json!(true),
+        json!({}),
+        json!({"window":"15m"}),
+        json!({"window":"1h"}),
+        json!({"window":"24h"}),
+    ] {
+        if request != false {
+            replay.queue(&case["operations"][0]);
+        }
+        submit["deferred"] = request;
+        replay.submit(&submit).await.expect("valid request");
+        assert_eq!(
+            replay.handles.remove("plain").is_some(),
+            submit["deferred"] != false
+        );
+    }
+    assert_eq!(replay.faux.state.lock().unwrap().call_count, 6);
 }
 
 fn seeded() -> (Arc<Models>, FauxProvider) {
@@ -1186,7 +1747,7 @@ async fn factory_sees_the_simple_reasoning_option() {
     use ovo_ai::types::model::ThinkingLevel;
 
     let (models, faux) = seeded();
-    let seen = Arc::new(std::sync::Mutex::new(None));
+    let seen = Arc::new(Mutex::new(None));
     let recorder = Arc::clone(&seen);
     faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
         move |_context, options, _state, _model| {
@@ -1301,6 +1862,385 @@ async fn pending_stop_reason_ends_with_a_fresh_error_message() {
     assert_eq!(message.response_id, None);
 }
 
+async fn submit_deferred(
+    models: &Arc<Models>,
+    model: &Model,
+    options: SimpleStreamOptions,
+) -> DeferredHandle {
+    let submitted = models
+        .stream_simple(model, &user_context("submit"), Some(options))
+        .result()
+        .await;
+    assert_eq!(submitted.stop_reason, StopReason::Deferred, "{submitted:?}");
+    submitted
+        .deferred
+        .clone()
+        .unwrap_or_else(|| panic!("submitted deferred handle: {submitted:?}"))
+}
+
+fn deferred_submission_options() -> SimpleStreamOptions {
+    let mut options = SimpleStreamOptions::default();
+    options.deferred = Some(DeferredRequest::Enabled(true));
+    options
+}
+
+async fn fetch_twice_with_step(
+    step: FauxResponseStep,
+    first_fetch_options: Option<DeferredFetchOptions>,
+) -> (AssistantMessage, AssistantMessage) {
+    let (models, faux) = seeded();
+    faux.set_responses(vec![step]);
+    let model = faux.get_model().clone();
+    let handle = submit_deferred(&models, &model, deferred_submission_options()).await;
+    let first = models
+        .fetch_deferred(&model, &handle, first_fetch_options)
+        .await;
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    let second = models.fetch_deferred(&model, &handle, None).await;
+    (first, second)
+}
+
+fn timestamped_step(timestamp: Arc<Mutex<Option<i64>>>) -> FauxResponseStep {
+    FauxResponseStep::Factory(Box::new(move |_context, _options, _state, _model| {
+        let timestamp = Arc::clone(&timestamp);
+        Box::pin(async move {
+            let timestamp = timestamp
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(wall_ms);
+            let mut message = faux_assistant_message(vec![faux_text("timed")]);
+            message.timestamp = timestamp;
+            Ok(message)
+        })
+    }))
+}
+
+#[tokio::test]
+async fn deferred_terminal_duration_stays_absent_when_message_predates_setup() {
+    let timestamp = Arc::new(Mutex::new(Some(wall_ms() - 1_000)));
+    let (first, second) = fetch_twice_with_step(timestamped_step(timestamp), None).await;
+    assert_eq!(first.duration_ms, None, "{first:?}");
+    assert_eq!(second.duration_ms, None, "{second:?}");
+}
+
+#[tokio::test]
+async fn deferred_terminal_duration_is_cached_when_message_is_timestamped_during_setup() {
+    let timestamp = Arc::new(Mutex::new(None));
+    let transform_timestamp = Arc::clone(&timestamp);
+    let mut fetch_options = DeferredFetchOptions::default();
+    fetch_options.base.transform_headers = Some(Arc::new(move |headers| {
+        let transform_timestamp = Arc::clone(&transform_timestamp);
+        Box::pin(async move {
+            *transform_timestamp
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(wall_ms());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            headers
+        })
+    }));
+    let (first, second) =
+        fetch_twice_with_step(timestamped_step(timestamp), Some(fetch_options)).await;
+    assert!(first.duration_ms.is_some(), "{first:?}");
+    assert_eq!(second.duration_ms, first.duration_ms, "{second:?}");
+}
+
+#[tokio::test]
+async fn deferred_terminal_duration_is_cached_when_message_is_timestamped_after_setup() {
+    let timestamp = Arc::new(Mutex::new(None));
+    let (first, second) = fetch_twice_with_step(timestamped_step(timestamp), None).await;
+    assert!(first.duration_ms.is_some(), "{first:?}");
+    assert_eq!(second.duration_ms, first.duration_ms, "{second:?}");
+}
+
+async fn models_eventually_dropped(weak: &std::sync::Weak<Models>) -> bool {
+    for _ in 0..50 {
+        if weak.upgrade().is_none() {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn deferred_completion_does_not_retain_models_through_submission_hook() {
+    let (models, faux) = seeded();
+    faux.set_responses(vec![message_step(vec![faux_text("done")])]);
+    let weak = Arc::downgrade(&models);
+    let retained_models = Arc::clone(&models);
+    let mut submission = deferred_submission_options();
+    submission.base.on_response = Some(Arc::new(move |_metadata, _model| {
+        let retained = Arc::clone(&retained_models);
+        Box::pin(async move {
+            drop(retained);
+        })
+    }));
+    let model = faux.get_model().clone();
+    let handle = submit_deferred(&models, &model, submission).await;
+    let completed = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(completed.stop_reason, StopReason::Stop, "{completed:?}");
+    models
+        .cancel_deferred(&model, &handle, None)
+        .await
+        .unwrap_or_else(|error| panic!("cancel deferred: {error}"));
+    drop(models);
+    drop(faux);
+    assert!(
+        models_eventually_dropped(&weak).await,
+        "deferred submission options must not retain the Models registry"
+    );
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .event_interval(1)
+        .enable_all()
+        .build()
+        .unwrap_or_else(|error| panic!("current-thread runtime: {error}"))
+}
+
+async fn bounded<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(2), future)
+        .await
+        .unwrap_or_else(|_| panic!("deferred operation timed out"))
+}
+
+#[derive(Clone, Default)]
+struct GatedFactory {
+    executions: Arc<AtomicUsize>,
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl GatedFactory {
+    fn step(&self) -> FauxResponseStep {
+        let gate = self.clone();
+        FauxResponseStep::Factory(Box::new(move |_, _, _, _| {
+            gate.executions.fetch_add(1, Ordering::SeqCst);
+            gate.started.notify_one();
+            let release = Arc::clone(&gate.release);
+            Box::pin(async move {
+                release.notified().await;
+                Ok(faux_assistant_message(vec![faux_text(
+                    "original resolution",
+                )]))
+            })
+        }))
+    }
+}
+
+// A current-thread runtime returns to block_on after the producer yields.
+// The response hook and subscription run in the same poll, before the
+// newly spawned factory can run.
+async fn park_fetch(
+    models: &Arc<Models>,
+    model: &Model,
+    handle: &DeferredHandle,
+) -> (AssistantStream, tokio::sync::oneshot::Receiver<()>) {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let (owner, dropped) = tokio::sync::oneshot::channel::<()>();
+    let hook = Arc::clone(&entered);
+    let mut options = DeferredFetchOptions::default();
+    options.base.on_response = Some(Arc::new(move |_, _| {
+        let _owner = &owner;
+        hook.notify_one();
+        Box::pin(async {})
+    }));
+    let stream = models.stream_deferred(model, handle, Some(options));
+    bounded(entered.notified()).await;
+    (stream, dropped)
+}
+
+#[test]
+fn deferred_publication_is_independent_of_waiters() {
+    let (models, faux) = seeded();
+    let gate = GatedFactory::default();
+    faux.set_responses(vec![gate.step()]);
+    let model = faux.get_model();
+    let a = runtime();
+    let b = runtime();
+    let handle = a.block_on(submit_deferred(
+        &models,
+        model,
+        deferred_submission_options(),
+    ));
+    a.block_on(async {
+        let (first, dropped) = park_fetch(&models, model, &handle).await;
+        bounded(gate.started.notified()).await;
+        drop(first);
+        assert!(bounded(dropped).await.is_err(), "first producer exited");
+    });
+    let (second, _) = b.block_on(park_fetch(&models, model, &handle));
+    gate.release.notify_one();
+    let third = a.block_on(bounded(models.fetch_deferred(model, &handle, None)));
+    assert_eq!(text_of(&third), "original resolution");
+    let (terminals, result) = b.block_on(bounded(drain_deferred_stream(second)));
+    assert_eq!(terminals.len(), 1);
+    assert_eq!(result, third);
+    assert_eq!(gate.executions.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn unpolled_resolution_drop_publishes_interruption() {
+    assert_shutdown(false);
+}
+
+#[test]
+fn interrupted_deferred_resolution_becomes_one_cached_error_terminal() {
+    assert_shutdown(true);
+}
+
+fn assert_shutdown(poll_factory: bool) {
+    let (models, faux) = seeded();
+    let gate = GatedFactory::default();
+    faux.set_responses(vec![gate.step()]);
+    let model = faux.get_model();
+    let first = runtime();
+    let handle = first.block_on(submit_deferred(
+        &models,
+        model,
+        deferred_submission_options(),
+    ));
+    let (fetch, _) = first.block_on(park_fetch(&models, model, &handle));
+    if poll_factory {
+        first.block_on(bounded(gate.started.notified()));
+    }
+    drop(fetch);
+    drop(first);
+    gate.release.notify_one();
+    runtime().block_on(bounded(async {
+        let (terminals, result) =
+            drain_deferred_stream(models.stream_deferred(model, &handle, None)).await;
+        assert_eq!(terminals.len(), 1, "one interruption terminal");
+        assert_eq!(result.stop_reason, StopReason::Error, "{result:?}");
+        assert_eq!(
+            result.error_message.as_deref(),
+            Some("Faux deferred response resolution was interrupted"),
+            "interruption must be explicit"
+        );
+        assert_eq!(
+            models.fetch_deferred(model, &handle, None).await,
+            result,
+            "cached interruption"
+        );
+    }));
+    assert_eq!(
+        gate.executions.load(Ordering::SeqCst),
+        usize::from(poll_factory),
+        "factory never replays"
+    );
+}
+
+#[tokio::test]
+async fn deferred_factory_failures_keep_distinct_cached_terminals() {
+    for (panics, expected) in [
+        (false, "scripted factory error"),
+        (true, "Faux deferred response resolution was interrupted"),
+    ] {
+        let (models, faux) = seeded();
+        let executions = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&executions);
+        faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+            move |_, _, _, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    assert!(!panics, "deferred factory failure");
+                    Err(String::from("scripted factory error"))
+                })
+            },
+        ))]);
+        let model = faux.get_model();
+        let handle = submit_deferred(&models, model, deferred_submission_options()).await;
+        let fetch = || async {
+            tokio::time::timeout(
+                Duration::from_millis(200),
+                drain_deferred_stream(models.stream_deferred(model, &handle, None)),
+            )
+            .await
+            .expect("factory failure must not strand fetches")
+        };
+        let (events, first) = fetch().await;
+        assert_eq!(events, [json!({"type": "error", "reason": "error"})]);
+        assert_eq!(first.stop_reason, StopReason::Error);
+        assert_eq!(first.error_message.as_deref(), Some(expected));
+        assert_eq!(fetch().await, (events, first), "cached error snapshot");
+        assert_eq!(executions.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn outstanding_deferred_resolution_survives_provider_restart_without_replay() {
+    let (models, first_faux) = seeded();
+    let gate = GatedFactory::default();
+    first_faux.set_responses(vec![gate.step()]);
+    let model = first_faux.get_model().clone();
+    let handle = submit_deferred(&models, &model, deferred_submission_options()).await;
+    let fetch_models = Arc::clone(&models);
+    let fetch_model = model.clone();
+    let fetch_handle = handle.clone();
+    let pending_fetch = tokio::spawn(async move {
+        fetch_models
+            .fetch_deferred(&fetch_model, &fetch_handle, None)
+            .await
+    });
+    bounded(gate.started.notified()).await;
+
+    let replacement = faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    models.set_provider(Arc::clone(&replacement.provider));
+    gate.release.notify_one();
+    let completed = bounded(pending_fetch)
+        .await
+        .unwrap_or_else(|error| panic!("first fetch join: {error}"));
+    assert_eq!(completed.stop_reason, StopReason::Stop, "{completed:?}");
+    assert_eq!(text_of(&completed), "original resolution");
+    let retry = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(
+        retry.error_message.as_deref(),
+        Some(format!("Unknown faux deferred response: {}", handle.id).as_str())
+    );
+    assert_eq!(gate.executions.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        first_faux.state.lock().expect("state").deferred_fetch_count,
+        1
+    );
+    assert_eq!(
+        replacement
+            .state
+            .lock()
+            .expect("state")
+            .deferred_fetch_count,
+        1
+    );
+}
+
+#[tokio::test]
+async fn injected_deferred_ids_key_each_submission_to_its_own_step() {
+    let generated = Arc::new(AtomicUsize::new(0));
+    let source_generated = Arc::clone(&generated);
+    let deferred_id_source = FauxDeferredIdSource::new(move || {
+        let index = source_generated.fetch_add(1, Ordering::SeqCst) + 1;
+        format!("injected-deferred-{index}")
+    });
+    let (models, faux) = seeded_with(FauxOptions {
+        deferred_id_source: Some(deferred_id_source),
+        ..FauxOptions::default()
+    });
+    faux.set_responses(vec![
+        message_step(vec![faux_text("first response")]),
+        message_step(vec![faux_text("second response")]),
+    ]);
+    let model = faux.get_model().clone();
+    let first_handle = submit_deferred(&models, &model, deferred_submission_options()).await;
+    let second_handle = submit_deferred(&models, &model, deferred_submission_options()).await;
+    assert_eq!(first_handle.id, "injected-deferred-1");
+    assert_eq!(second_handle.id, "injected-deferred-2");
+    let first = models.fetch_deferred(&model, &first_handle, None).await;
+    let second = models.fetch_deferred(&model, &second_handle, None).await;
+    assert_eq!(text_of(&first), "first response");
+    assert_eq!(text_of(&second), "second response");
+    assert_eq!(generated.load(Ordering::SeqCst), 2);
+}
+
 // D8: get_model is infallible — the models vec is private and the first
 // model is kept separately.
 #[test]
@@ -1308,4 +2248,412 @@ fn get_model_is_infallible() {
     let faux = faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("{e}"));
     let _model = faux.get_model();
     assert_eq!(faux.models().len(), 1);
+}
+
+#[tokio::test]
+async fn deferred_registration_preserves_existing_handles() {
+    let first = AtomicUsize::new(0);
+    let (models, faux) = seeded_with(FauxOptions {
+        deferred_id_source: Some(FauxDeferredIdSource::new(move || {
+            if first.fetch_add(1, Ordering::SeqCst) == 0 {
+                String::new()
+            } else {
+                "fixed".to_owned()
+            }
+        })),
+        deferred: Some(FauxDeferredOptions {
+            pending_fetches: 1,
+            poll_after_ms: None,
+        }),
+        ..FauxOptions::default()
+    });
+    let model = faux.get_model();
+    let reject = || async {
+        faux.set_responses(vec![message_step(vec![faux_text("replacement")])]);
+        let (events, result) = drain_deferred_stream(models.stream_simple(
+            model,
+            &user_context("duplicate"),
+            Some(deferred_submission_options()),
+        ))
+        .await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(result.stop_reason, StopReason::Error);
+        assert!(result.deferred.is_none());
+    };
+    reject().await;
+    faux.set_responses(vec![message_step(vec![faux_text("original")])]);
+    let handle = submit_deferred(&models, model, deferred_submission_options()).await;
+    let mut empty = handle.clone();
+    empty.id.clear();
+    assert_eq!(
+        models
+            .fetch_deferred(model, &empty, None)
+            .await
+            .error_message
+            .as_deref(),
+        Some("Unknown faux deferred response: ")
+    );
+    reject().await;
+    assert_eq!(
+        models
+            .fetch_deferred(model, &handle, None)
+            .await
+            .deferred
+            .as_ref(),
+        Some(&handle)
+    );
+    reject().await;
+    let answer = models.fetch_deferred(model, &handle, None).await;
+    assert_eq!(text_of(&answer), "original");
+    reject().await;
+    assert_eq!(models.fetch_deferred(model, &handle, None).await, answer);
+    models
+        .cancel_deferred(model, &handle, None)
+        .await
+        .expect("cancel");
+    reject().await;
+    assert_eq!(
+        models
+            .fetch_deferred(model, &handle, None)
+            .await
+            .error_message
+            .as_deref(),
+        Some("Faux deferred response was cancelled: fixed")
+    );
+}
+
+#[tokio::test]
+async fn deferred_factory_owns_inputs_once() {
+    for cancel in [false, true] {
+        let (models, faux) = seeded();
+        let captured = Arc::clone(&models);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        let mut options = deferred_submission_options();
+        options.base.signal = Some(CancellationToken::new());
+        options.base.on_response = Some(Arc::new(|_, _| Box::pin(async {})));
+        options.base.on_payload = Some(Arc::new(|_, _| Box::pin(async { None })));
+        options.base.on_provider_stream_event = Some(Arc::new(|_, _| Box::pin(async {})));
+        let payload = options.base.on_payload.clone().expect("payload");
+        let event = options
+            .base
+            .on_provider_stream_event
+            .clone()
+            .expect("event");
+        faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+            move |_, input, _, _| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                assert!(captured.get_model("faux", "faux-1").is_some());
+                assert!(input.base.signal.is_none());
+                assert!(input.base.on_response.is_none());
+                assert!(input.deferred.is_none());
+                assert!(
+                    input
+                        .base
+                        .on_payload
+                        .as_ref()
+                        .is_some_and(|hook| Arc::ptr_eq(hook, &payload))
+                );
+                assert!(
+                    input
+                        .base
+                        .on_provider_stream_event
+                        .as_ref()
+                        .is_some_and(|hook| Arc::ptr_eq(hook, &event))
+                );
+                Box::pin(async { Ok(faux_assistant_message(vec![faux_text("done")])) })
+            },
+        ))]);
+        let model = faux.get_model();
+        let handle = submit_deferred(&models, model, options).await;
+        if cancel {
+            models
+                .cancel_deferred(model, &handle, None)
+                .await
+                .expect("cancel");
+        }
+        for _ in 0..2 {
+            let result = bounded(models.fetch_deferred(model, &handle, None)).await;
+            assert_eq!(
+                result.stop_reason,
+                if cancel {
+                    StopReason::Error
+                } else {
+                    StopReason::Stop
+                }
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), usize::from(!cancel));
+        let registry = Arc::downgrade(&models);
+        drop(faux);
+        drop(models);
+        assert!(
+            models_eventually_dropped(&registry).await,
+            "retained factory after cancel={cancel}"
+        );
+    }
+}
+
+async fn wait_past(timestamp: i64) {
+    bounded(async {
+        while wall_ms() <= timestamp {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+async fn after_pending_fetch(
+    frozen: i64,
+    step: FauxResponseStep,
+) -> (Arc<Models>, Model, DeferredHandle) {
+    let (models, faux) = seeded_with(FauxOptions {
+        frozen_now_ms: Some(frozen),
+        deferred: Some(FauxDeferredOptions {
+            pending_fetches: 1,
+            poll_after_ms: None,
+        }),
+        ..FauxOptions::default()
+    });
+    faux.set_responses(vec![step]);
+    let model = faux.get_model();
+    let handle = submit_deferred(&models, model, deferred_submission_options()).await;
+    let (pending_events, pending) =
+        drain_deferred_stream(models.stream_deferred(model, &handle, None)).await;
+    assert_eq!(
+        pending_events,
+        [json!({"type": "done", "reason": "deferred"})],
+        "one pending terminal"
+    );
+    assert_eq!(pending.stop_reason, StopReason::Deferred, "{pending:?}");
+    assert_eq!(
+        pending.duration_ms, None,
+        "pending timestamp precedes start"
+    );
+    (models, model.clone(), handle)
+}
+
+async fn check_malformed_deferred_result(frozen: i64) {
+    let executions = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&executions);
+    let step = FauxResponseStep::Factory(Box::new(move |_, _, _, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            let mut message = faux_assistant_message(vec![faux_text("partial")]);
+            message.stop_reason = StopReason::Pending;
+            Ok(message)
+        })
+    }));
+    let (models, model, handle) = after_pending_fetch(frozen, step).await;
+    assert_eq!(executions.load(Ordering::SeqCst), 0, "still pending");
+    let mut stream = models.stream_deferred(&model, &handle, None);
+    let mut text = String::new();
+    let mut terminals = Vec::new();
+    while let Some(event) = stream.next().await {
+        match event {
+            AssistantMessageEvent::TextDelta { delta, .. } => text.push_str(&delta),
+            AssistantMessageEvent::Error { .. } | AssistantMessageEvent::Done { .. } => {
+                terminals.push(event_type(&event));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(terminals, ["error"], "one error terminal");
+    assert_eq!(text, "partial", "deltas precede the error");
+    let first = stream.result().await;
+    assert_eq!(first.stop_reason, StopReason::Error, "{first:?}");
+    assert_eq!(
+        first.error_message.as_deref(),
+        Some("Faux response ended without a stop reason"),
+        "{first:?}"
+    );
+    assert!(first.content.is_empty(), "error replaces the partial");
+    wait_past(first.timestamp).await;
+    let retry = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(executions.load(Ordering::SeqCst), 1, "no replay");
+    assert_eq!(retry, first, "cached malformed response");
+    assert_eq!(first.duration_ms, None, "error timestamp precedes start");
+}
+
+#[tokio::test]
+async fn deferred_terminal_timing_is_final() {
+    let frozen = i64::MAX - 1;
+    bounded(check_malformed_deferred_result(frozen)).await;
+    for (reason, timestamp, explicit, expected) in [
+        (StopReason::Stop, frozen - 1, None, None),
+        (StopReason::Error, frozen - 1, None, None),
+        (StopReason::Stop, frozen, None, Some(0)),
+        (StopReason::Stop, frozen + 1, None, Some(0)),
+        (StopReason::Stop, frozen - 1, Some(123), Some(123)),
+        (StopReason::Stop, frozen, Some(456), Some(456)),
+    ] {
+        let mut message = faux_assistant_message(vec![faux_text("timed")]);
+        message.stop_reason = reason;
+        if reason == StopReason::Error {
+            message.error_message = Some("scripted error".to_owned());
+        }
+        message.timestamp = timestamp;
+        message.duration_ms = explicit;
+        let step = FauxResponseStep::Message(Box::new(message));
+        let (models, model, handle) = bounded(after_pending_fetch(frozen, step)).await;
+        let (terminals, first) = bounded(drain_deferred_stream(
+            models.stream_deferred(&model, &handle, None),
+        ))
+        .await;
+        assert_eq!(terminals.len(), 1);
+        assert_eq!(first.stop_reason, reason);
+        assert_eq!(first.duration_ms, expected);
+        assert_eq!(
+            bounded(models.fetch_deferred(&model, &handle, None)).await,
+            first
+        );
+    }
+
+    let (models, faux) = seeded();
+    let timestamp = Arc::new(Mutex::new(None));
+    faux.set_responses(vec![timestamped_step(Arc::clone(&timestamp))]);
+    let model = faux.get_model();
+    let handle = submit_deferred(&models, model, deferred_submission_options()).await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let started = Arc::clone(&entered);
+    let resume = Arc::clone(&release);
+    let mut options = DeferredFetchOptions::default();
+    options.base.transform_headers = Some(Arc::new(move |headers| {
+        let resume = Arc::clone(&resume);
+        started.notify_one();
+        Box::pin(async move {
+            resume.notified().await;
+            headers
+        })
+    }));
+    let earlier = models.stream_deferred(model, &handle, Some(options));
+    bounded(entered.notified()).await;
+    let now = wall_ms();
+    *timestamp.lock().expect("timestamp") = Some(now);
+    wait_past(now).await;
+    let winner = bounded(models.fetch_deferred(model, &handle, None)).await;
+    assert_eq!(winner.duration_ms, None);
+    release.notify_one();
+    let (terminals, late) = bounded(drain_deferred_stream(earlier)).await;
+    assert_eq!(terminals.len(), 1);
+    assert_eq!(late, winner);
+    assert_eq!(models.fetch_deferred(model, &handle, None).await, winner);
+}
+
+#[tokio::test]
+async fn cancellation_survives_late_deferred_completion() {
+    let (models, faux) = seeded();
+    let gate = GatedFactory::default();
+    faux.set_responses(vec![gate.step()]);
+    let model = faux.get_model();
+    let handle = submit_deferred(&models, model, deferred_submission_options()).await;
+    let first = models.stream_deferred(model, &handle, None);
+    bounded(gate.started.notified()).await;
+    models
+        .cancel_deferred(model, &handle, None)
+        .await
+        .expect("cancel");
+    let cancelled = format!("Faux deferred response was cancelled: {}", handle.id);
+    let retry = bounded(models.fetch_deferred(model, &handle, None)).await;
+    assert_eq!(retry.error_message.as_ref(), Some(&cancelled));
+    gate.release.notify_one();
+    assert_eq!(
+        text_of(&bounded(first.result()).await),
+        "original resolution"
+    );
+    assert_eq!(
+        models
+            .fetch_deferred(model, &handle, None)
+            .await
+            .error_message,
+        Some(cancelled)
+    );
+    assert_eq!(gate.executions.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn deferred_shutdown_at_queue_boundary_cannot_commit_timing() {
+    // Five setup and text boundary items leave eleven slots for deltas
+    // and the deferred terminal in the outer 16-item queue.
+    for chunks in [9, 10, 11] {
+        let idle = Arc::new(tokio::sync::Notify::new());
+        let parked = Arc::clone(&idle);
+        let first = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_park(move || parked.notify_waiters())
+            .build()
+            .expect("first runtime");
+        let (models, faux) = seeded_with(FauxOptions {
+            frozen_now_ms: Some(1000),
+            token_size: Some(FauxTokenSize {
+                min: Some(1),
+                max: Some(1),
+            }),
+            ..FauxOptions::default()
+        });
+        let text = "abcd".repeat(chunks);
+        let mut message = faux_assistant_message(vec![faux_text(&text)]);
+        message.timestamp = 1000;
+        faux.set_responses(vec![FauxResponseStep::Message(Box::new(message))]);
+        let model = faux.get_model();
+        let (handle, stream) = first.block_on(bounded(async {
+            let handle = submit_deferred(&models, model, deferred_submission_options()).await;
+            let stream = models.stream_deferred(model, &handle, None);
+            idle.notified().await;
+            (handle, stream)
+        }));
+        drop(first);
+        runtime().block_on(bounded(async {
+            let (events, partial) = drain_deferred_stream(stream).await;
+            assert_eq!(
+                text_of(&partial),
+                text,
+                "{chunks} chunks reached the stalled queue"
+            );
+            let retry = models.fetch_deferred(model, &handle, None).await;
+            if chunks == 11 {
+                assert_eq!(events, Vec::<Value>::new());
+                assert_eq!(partial.stop_reason, StopReason::Error, "incomplete stream");
+            } else {
+                assert_eq!(events.len(), 1);
+                assert_eq!(partial, retry);
+            }
+            assert_eq!(retry.stop_reason, StopReason::Stop);
+            assert_eq!(retry.duration_ms, Some(0), "{chunks} chunks");
+            assert_eq!(text_of(&retry), text);
+        }));
+    }
+}
+
+#[tokio::test]
+async fn ordinary_duration_includes_header_setup() {
+    let (models, faux) = seeded();
+    faux.set_responses(vec![timestamped_step(Arc::new(Mutex::new(None)))]);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let entered = Arc::clone(&started);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::clone(&release);
+    let mut options = SimpleStreamOptions::default();
+    options.base.transform_headers = Some(Arc::new(move |headers| {
+        entered.notify_one();
+        let resume = Arc::clone(&resume);
+        Box::pin(async move {
+            resume.notified().await;
+            headers
+        })
+    }));
+    let stream = models.stream_simple(faux.get_model(), &user_context("ordinary"), Some(options));
+    bounded(started.notified()).await;
+    let setup = std::time::Instant::now();
+    bounded(async {
+        while setup.elapsed() < Duration::from_millis(20) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    release.notify_one();
+    let result = bounded(stream.result()).await;
+    assert_eq!(result.stop_reason, StopReason::Stop);
+    assert!(result.duration_ms.is_some_and(|ms| ms >= 20), "{result:?}");
 }

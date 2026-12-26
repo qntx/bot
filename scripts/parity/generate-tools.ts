@@ -146,10 +146,6 @@ function expandRoot(value: Json, root: string): Json {
   return value;
 }
 
-// ---------------------------------------------------------------------------------------------
-// File setup and snapshots
-// ---------------------------------------------------------------------------------------------
-
 /**
  * Text generated from a template: `count` lines `template` with `{n}` replaced by the line number
  * (from `from`, zero-padded to `pad`), joined by `sep`, plus `suffix`.
@@ -285,10 +281,6 @@ function newRoot(): string {
   return root;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Schemas, descriptions and prompt contributions
-// ---------------------------------------------------------------------------------------------
-
 function schemaCases(): Case[] {
   const definitions = [
     { name: "read", definition: createReadToolDefinition("/") },
@@ -330,10 +322,6 @@ function schemaCases(): Case[] {
     },
   }));
 }
-
-// ---------------------------------------------------------------------------------------------
-// Truncation
-// ---------------------------------------------------------------------------------------------
 
 function truncateCorpus(): Array<{ text: Json; options?: JsonObject }> {
   const corpus: Array<{ text: Json; options?: JsonObject }> = [];
@@ -478,10 +466,6 @@ function truncateCases(): Case[] {
   });
   return cases;
 }
-
-// ---------------------------------------------------------------------------------------------
-// Tool scenarios
-// ---------------------------------------------------------------------------------------------
 
 /**
  * One tool call in a fresh root. `setup` creates files (`path` relative to `$ROOT`, content as in
@@ -747,10 +731,6 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Image fixtures
-// ---------------------------------------------------------------------------------------------
-
 function pngChunk(type: string, data: Buffer): Buffer {
   const length = Buffer.alloc(4);
   length.writeUInt32BE(data.length);
@@ -889,10 +869,6 @@ function bmpVariant(spec: {
   buffer.writeUInt16LE(spec.bpp ?? 24, spec.bppAt);
   return buffer.toString("base64");
 }
-
-// ---------------------------------------------------------------------------------------------
-// read
-// ---------------------------------------------------------------------------------------------
 
 const T = "tools.test.ts: ";
 const W = "work/";
@@ -1305,10 +1281,6 @@ function readScenarios(): Scenario[] {
   ];
 }
 
-// ---------------------------------------------------------------------------------------------
-// write
-// ---------------------------------------------------------------------------------------------
-
 function writeCase(name: string, upstream: string[], setup: Json[], params: JsonObject): Scenario {
   return {
     name,
@@ -1377,10 +1349,6 @@ function writeScenarios(): Scenario[] {
     }),
   ];
 }
-
-// ---------------------------------------------------------------------------------------------
-// edit
-// ---------------------------------------------------------------------------------------------
 
 const F = "tools.test.ts (edit tool fuzzy matching): ";
 const C = "tools.test.ts (edit tool CRLF handling): ";
@@ -1838,10 +1806,6 @@ function editScenarios(): Scenario[] {
   ];
 }
 
-// ---------------------------------------------------------------------------------------------
-// bash
-// ---------------------------------------------------------------------------------------------
-
 const O = "output-file-failures.test.ts: ";
 
 /** One over-long line: `length` times `y`, then `END`. */
@@ -2147,10 +2111,6 @@ function bashScenarios(): Scenario[] {
   ];
 }
 
-// ---------------------------------------------------------------------------------------------
-// Edit matching and diffs (pure functions)
-// ---------------------------------------------------------------------------------------------
-
 /** The linear congruential generator of upstream's random line-ending test (high bits). */
 function lcg(seed: number): (n: number) => number {
   let state = seed;
@@ -2334,10 +2294,6 @@ function editDiffCases(): Case[] {
   });
   return cases;
 }
-
-// ---------------------------------------------------------------------------------------------
-// Output
-// ---------------------------------------------------------------------------------------------
 
 const write = (path: string, entries: Case[]): void => {
   mkdirSync(dirname(path), { recursive: true });

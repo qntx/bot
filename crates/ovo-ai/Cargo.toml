@@ -32,6 +32,7 @@ aws-config             = { workspace = true, optional = true }
 aws-credential-types   = { workspace = true, optional = true }
 aws-sigv4              = { workspace = true, optional = true }
 aws-smithy-eventstream = { workspace = true, optional = true }
+aws-smithy-types       = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"], optional = true }
@@ -55,7 +56,7 @@ default = ["runtime", "http", "host"]
 runtime = ["dep:tokio", "dep:tokio-util", "dep:futures", "dep:bytes", "dep:url"]
 http    = ["runtime", "dep:reqwest", "dep:hyper", "dep:jsonwebtoken", "dep:base64"]
 host    = ["runtime", "tokio/process", "dep:rustix"]
-bedrock = ["http", "dep:indexmap", "dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4", "dep:aws-smithy-eventstream"]
+bedrock = ["http", "dep:indexmap", "dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4", "dep:aws-smithy-eventstream", "dep:aws-smithy-types"]
 
 [[test]]
 name              = "e2e"

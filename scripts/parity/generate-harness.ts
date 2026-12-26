@@ -223,10 +223,6 @@ const fauxIndexPath = join(dirname(piAiPackageJson), piAiPackage.exports["."]?.i
 // oxlint-disable-next-line no-unsafe-type-assertion -- builders live in the package entry
 const builders = (await import(pathToFileURL(fauxIndexPath).href)) as FauxModule;
 
-// ---------------------------------------------------------------------------------------------
-// Scenario model
-// ---------------------------------------------------------------------------------------------
-
 type FauxModel = {
   id: string;
   name?: string;
@@ -1426,10 +1422,6 @@ function scenarios(): Scenario[] {
   ];
 }
 
-// ---------------------------------------------------------------------------------------------
-// Compaction scenarios (HARNESS-COMPACTION-SESSION)
-// ---------------------------------------------------------------------------------------------
-
 // Small context windows and compaction settings make each path reachable with short prompts. Later
 // prompts run with a later clock (`at`) and their scripted responses carry that timestamp, because
 // upstream ignores assistant messages that are not newer than the latest compaction.
@@ -2353,10 +2345,6 @@ function compactionScenarios(): Scenario[] {
   ];
 }
 
-// ---------------------------------------------------------------------------------------------
-// Runner
-// ---------------------------------------------------------------------------------------------
-
 function toJson(value: unknown): Json {
   // A JSON round trip drops `undefined` exactly like upstream's JSON.stringify.
   // oxlint-disable-next-line unicorn/prefer-structured-clone, no-unsafe-type-assertion -- JSON.parse yields Json
@@ -3038,10 +3026,6 @@ async function runScenario(scenario: Scenario): Promise<Case> {
     faux.unregisterApiProviders("faux-harness-generator");
   }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Print mode through upstream's real CLI
-// ---------------------------------------------------------------------------------------------
 
 // The CLI cases run upstream's published `pi` binary (`dist/cli.js` of @earendil-works/pi-coding-agent) as a
 // child process per step: `node --import harness-preload.js <cli> -e harness-faux-extension.js
@@ -4448,10 +4432,6 @@ function jsonScenarios(): CliScenario[] {
   ];
 }
 
-// ---------------------------------------------------------------------------------------------
-// Argument parsing (`cli/args.ts parseArgs`)
-// ---------------------------------------------------------------------------------------------
-
 // Each case records upstream's parse of one argv: the fields of the flags this slice supports, the
 // unknown flags (upstream hands them to extensions; ovo rejects them) and the diagnostics. Flags
 // upstream knows but this slice does not ship are listed in `input.unsupported` by the case.
@@ -4594,10 +4574,6 @@ function argsCases(): Case[] {
     };
   });
 }
-
-// ---------------------------------------------------------------------------------------------
-// Interoperability: pi opens and continues sessions ovo wrote
-// ---------------------------------------------------------------------------------------------
 
 // `crates/ovo-cli/tests/fixtures/interop/ovo-written/<name>.jsonl` are session files the `ovo`
 // binary wrote (test-faux build, frozen clock; its root written as `$ROOT` / `$ENCODED_ROOT`),
