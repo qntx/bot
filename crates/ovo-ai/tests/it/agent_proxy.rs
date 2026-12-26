@@ -372,6 +372,36 @@ async fn assert_invalid_indices() {
     );
 }
 
+async fn assert_terminal_ordering() {
+    let early_done = wiremock_capture(200, done_line("stop")).await;
+    assert_eq!(
+        early_done.event_types,
+        ["error"],
+        "done before start does not reach the sender"
+    );
+    assert_eq!(
+        early_done.message.error_message.as_deref(),
+        Some("Received done before start"),
+        "done before start terminates as an in-band protocol error"
+    );
+
+    let direct_error = format!(
+        "data: {{\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":\"setup failed\",\"usage\":{}}}",
+        usage_json()
+    );
+    let direct_error = wiremock_capture(200, direct_error).await;
+    assert_eq!(
+        direct_error.event_types,
+        ["error"],
+        "a server error may terminate directly before start"
+    );
+    assert_eq!(
+        direct_error.message.error_message.as_deref(),
+        Some("setup failed"),
+        "the direct server error is preserved"
+    );
+}
+
 async fn assert_terminal_and_unknown_events() {
     let terminal_twice = format!(
         "{}\n{}\ndata: {{\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":\"later\",\"usage\":{}}}\n",
@@ -500,7 +530,12 @@ async fn assert_line_cap() {
         "one byte above 16 MiB terminates in band: {rejected:?}"
     );
 
-    let terminal_then_rejected_body = format!("{}\n{}", done_line("stop"), padded_unknown_line(1));
+    let terminal_then_rejected_body = format!(
+        "{}\n{}\n{}",
+        line(r#"{"type":"start"}"#),
+        done_line("stop"),
+        padded_unknown_line(1)
+    );
     let (url, server) = raw_chunked_server_with_broken_pipe_policy(
         vec![terminal_then_rejected_body.into_bytes()],
         true,
@@ -553,6 +588,7 @@ async fn proxy_stream_matches_pi() {
     assert_vector_replays().await;
     assert_eof_and_malformed().await;
     assert_invalid_indices().await;
+    assert_terminal_ordering().await;
     assert_terminal_and_unknown_events().await;
     assert_server_error_terminal().await;
     assert_http_errors().await;

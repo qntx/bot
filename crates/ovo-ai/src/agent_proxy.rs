@@ -638,11 +638,14 @@ fn translate_event(
             reason,
             usage,
             provider_thinking_level,
-        } => Ok(ProxyAction::Terminal(ProxyTerminal::Done {
-            reason,
-            usage,
-            provider_thinking_level,
-        })),
+        } => {
+            protocol.done()?;
+            Ok(ProxyAction::Terminal(ProxyTerminal::Done {
+                reason,
+                usage,
+                provider_thinking_level,
+            }))
+        }
         ProxyAssistantMessageEvent::Error {
             reason,
             error_message,
@@ -906,6 +909,13 @@ impl ProxyProtocol {
         }
         self.started = true;
         Ok(())
+    }
+
+    fn done(&self) -> Result<(), ProxyFailure> {
+        if self.started {
+            return Ok(());
+        }
+        Err(protocol_error("Received done before start"))
     }
 
     fn block_start(&mut self, index: usize, block: OpenBlock) -> Result<(), ProxyFailure> {
