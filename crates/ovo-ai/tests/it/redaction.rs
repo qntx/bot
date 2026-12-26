@@ -373,8 +373,15 @@ mod echoes {
             format!("Bearer {token}"),
             "pi bearer on the wire"
         );
-        assert_eq!(abort_requests[0].headers["x-api-key"], content_key);
-        let message = json!(abort_result);
+        assert_eq!(
+            abort_requests[0].headers["x-api-key"], content_key,
+            "pi content control key on wire"
+        );
+        assert_pi_abort(&abort_result, &content);
+    }
+
+    fn assert_pi_abort(result: &AssistantMessage, content: &str) {
+        let message = json!(result);
         assert_eq!(
             message["content"][0]["text"], content,
             "model text survives"
@@ -1051,7 +1058,11 @@ mod echoes {
                 let sse = ResponseTemplate::new(200)
                     .set_body_raw(format!("data: {event}\n\n"), "text/event-stream");
                 let failed = bearer_failure(&responses, openai_fixture, sse, bearer, absent).await;
-                assert_eq!(failed.error_message.as_deref(), Some(expected));
+                assert_eq!(
+                    failed.error_message.as_deref(),
+                    Some(expected),
+                    "Responses SSE message for {escape}"
+                );
 
                 let body = format!(
                     r#"{{"error":{{"message":"{raw}","nested":[{{"{raw}":"{raw}","safe":42}}],"code":"perm"}}}}"#
@@ -1063,26 +1074,49 @@ mod echoes {
                 } else {
                     String::from("<redacted>")
                 };
-                assert_eq!(denied.error_message.as_ref(), Some(&message));
+                assert_eq!(
+                    denied.error_message.as_ref(),
+                    Some(&message),
+                    "pi HTTP message for {escape}"
+                );
                 let diagnostic = &json!(denied)["diagnostics"][0];
-                assert_eq!(diagnostic["error"]["message"], message);
+                assert_eq!(
+                    diagnostic["error"]["message"], message,
+                    "pi diagnostic message for {escape}"
+                );
                 assert_eq!(
                     diagnostic["details"]["error"],
                     json!({
                         "message":expected,"nested":[{(expected):expected,"safe":42}],"code":"perm"
-                    })
+                    }),
+                    "pi diagnostic keys, values and clean siblings for {escape}"
                 );
-                assert_eq!(diagnostic["error"]["code"], "perm");
+                assert_eq!(
+                    diagnostic["error"]["code"], "perm",
+                    "pi error code must survive"
+                );
 
                 let terminal = format!(
                     r#"{{"type":"error","reason":"error","usage":{usage},"errorMessage":"denied","responseId":"{raw}","responseModel":"safe"}}"#
                 );
                 let events = format!("data: {{\"type\":\"start\"}}\n\ndata: {terminal}\n\n");
-                let sse = ResponseTemplate::new(200).set_body_raw(events, "text/event-stream");
-                let result = bearer_failure(&pi, pi_fixture, sse, bearer, absent).await;
-                assert_eq!(result.response_id.as_deref(), Some(expected));
-                assert_eq!(result.response_model.as_deref(), Some("safe"));
-                assert_eq!(result.error_message.as_deref(), Some("denied"));
+                let pi_sse = ResponseTemplate::new(200).set_body_raw(events, "text/event-stream");
+                let result = bearer_failure(&pi, pi_fixture, pi_sse, bearer, absent).await;
+                assert_eq!(
+                    result.response_id.as_deref(),
+                    Some(expected),
+                    "pi response ID for {escape}"
+                );
+                assert_eq!(
+                    result.response_model.as_deref(),
+                    Some("safe"),
+                    "pi clean response model"
+                );
+                assert_eq!(
+                    result.error_message.as_deref(),
+                    Some("denied"),
+                    "pi clean terminal message"
+                );
             }
         }
     }
