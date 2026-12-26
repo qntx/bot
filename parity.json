@@ -1485,6 +1485,25 @@
       }
     },
     {
+      "id": "RUNTIME-CACHE-WARM",
+      "upstream": [
+        "packages/ai/src/cache-warming.ts",
+        "packages/coding-agent/src/core/cache-stats.ts",
+        "packages/coding-agent/src/core/cache-warmer.ts"
+      ],
+      "vectors": ["vectors/ai/cache-warming.json"],
+      "rust": [
+        "crates/ovo-ai/tests/it/cache_warming.rs",
+        "crates/ovo-harness/tests/it/cache_warming.rs"
+      ],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [311]
+      }
+    },
+    {
       "id": "RUNTIME-RECOVERY",
       "upstream": ["packages/coding-agent/src/core/agent-session.ts"],
       "vectors": [

@@ -116,6 +116,16 @@ uncompressed JSON bytes, grammar map and current provider effort. The token
 claim selects the account for routing only. Preparation performs no login,
 network request or credential write.
 
+## Prompt cache warming policy
+
+With `runtime` enabled, `cache_warming` ports pi's cache-refresh policy:
+retention resolution, refresh delay, replay safety, one-token replay options
+and the warm-or-stop economics. The crate owns only these deterministic
+calculations; hosts own timers, cancellation and whether a replay is sent.
+Anthropic message-thread continuation is suppressed when the replay options
+set `disableContinuation`, so a warm request cannot continue the visible
+conversation.
+
 ## Quick start
 
 ```rust,no_run
