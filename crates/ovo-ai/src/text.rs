@@ -320,6 +320,7 @@ fn radix_digits_to_f64(digits: &str, radix: u32) -> f64 {
 ///
 /// Unlike `Number(string)`, trailing text does not invalidate the number and
 /// hexadecimal text stops after its leading zero.
+#[cfg(feature = "runtime")]
 #[must_use]
 pub(crate) fn js_parse_float(text: &str) -> f64 {
     let trimmed = js_trim_start(text);
@@ -469,6 +470,11 @@ mod tests {
             js_number_from_str(&format!("0x{}", "f".repeat(256))),
             f64::INFINITY
         );
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn parse_float_consumes_only_its_decimal_prefix() {
         assert_eq!(js_parse_float("0x10"), 0.0);
         assert_eq!(js_parse_float("2.5 seconds"), 2.5);
         assert_eq!(js_parse_float(".5e2x"), 50.0);
