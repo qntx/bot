@@ -135,7 +135,9 @@ async fn reload_live_then_idle() {
             assert_eq!(session.active_tool_names(), tools);
             assert_eq!(session.system_prompt(), prompt);
         }
-        session.clear_queue().await;
+        let cleared = session.clear_queue().await;
+        assert_eq!(cleared.steering, ["first"]);
+        assert_eq!(cleared.follow_up, ["second"]);
         drop(slow);
         let mut settlements = Vec::new();
         while let Some(event) = run.next().await {
