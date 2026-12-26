@@ -513,6 +513,7 @@ impl Drop for NavigationOccupancy {
             let mut state = self.shared.lock();
             state.branch_summary_token = None;
             state.navigation_sender = None;
+            state.settled = None;
         }
         if let Some(settled) = self.settled.take() {
             #[expect(
@@ -521,7 +522,6 @@ impl Drop for NavigationOccupancy {
             )]
             let _ = settled.send(());
         }
-        self.shared.lock().navigation_settled = None;
     }
 }
 
@@ -542,15 +542,12 @@ impl AgentSession {
             if state.active || state.prompt_preflight > 0 {
                 return NavigationRun::finished(Err(NavigateTreeError::Streaming));
             }
-            if state.manual_compaction_active
-                || state.compaction_token.is_some()
-                || state.branch_summary_token.is_some()
-            {
+            if state.compaction_token.is_some() || state.branch_summary_token.is_some() {
                 return NavigationRun::finished(Err(NavigateTreeError::Busy));
             }
             state.branch_summary_token = Some(token.clone());
             state.navigation_sender = Some(events);
-            state.navigation_settled = Some(settled);
+            state.settled = Some(settled);
         }
         drop(activity);
         let occupancy = NavigationOccupancy {
@@ -644,9 +641,7 @@ impl AgentSession {
     #[must_use]
     pub fn is_compacting(&self) -> bool {
         let state = self.shared.lock();
-        state.manual_compaction_active
-            || state.compaction_token.is_some()
-            || state.branch_summary_token.is_some()
+        state.compaction_token.is_some() || state.branch_summary_token.is_some()
     }
 
     /// Append and publish a display name for the current session.
@@ -828,7 +823,7 @@ mod tests {
         assert!(matches!(error, NavigateTreeError::EntryNotFound(_)));
         assert!(!runtime.is_compacting());
         assert!(runtime.shared.lock().branch_summary_token.is_none());
-        assert!(runtime.shared.lock().navigation_settled.is_none());
+        assert!(runtime.shared.lock().settled.is_none());
 
         runtime
             .shared
@@ -849,7 +844,7 @@ mod tests {
         assert!(navigation.summary_entry.is_none());
         assert!(!runtime.is_compacting());
         assert!(runtime.shared.lock().branch_summary_token.is_none());
-        assert!(runtime.shared.lock().navigation_settled.is_none());
+        assert!(runtime.shared.lock().settled.is_none());
 
         let again = runtime
             .navigate_tree("missing", NavigateTreeOptions::default())
@@ -866,7 +861,7 @@ mod tests {
         }
         drop(dropped);
         assert!(runtime.shared.lock().branch_summary_token.is_none());
-        assert!(runtime.shared.lock().navigation_settled.is_none());
+        assert!(runtime.shared.lock().settled.is_none());
         runtime.close().await;
     }
 

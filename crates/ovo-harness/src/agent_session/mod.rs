@@ -254,11 +254,8 @@ pub(crate) struct MutableState {
     prompt_preflight: u32,
     preflight_token: CancellationToken,
     closing: bool,
-    manual_compaction_active: bool,
     manual_compaction_sender: Option<Route>,
-    manual_compaction_settled: Option<Settled>,
     navigation_sender: Option<Route>,
-    navigation_settled: Option<Settled>,
     subscribers: Vec<Route>,
     /// Undelivered inputs, including any batch claimed before `MessageStart`.
     steering_messages: VecDeque<UserMessage>,
@@ -354,10 +351,16 @@ impl MutableState {
         if let Some(error) = &self.persist_error {
             return Err(PromptError::Persist(error.clone()));
         }
-        if self.manual_compaction_active || self.branch_summary_token.is_some() {
+        if !self.active && self.settled.is_some() {
             return Err(PromptError::Compacting);
         }
         Ok(())
+    }
+
+    fn abort(&mut self, shared: &Shared) -> Option<Settled> {
+        std::mem::take(&mut self.preflight_token).cancel();
+        self.request_cancel(shared);
+        self.settled.clone()
     }
 
     fn request_cancel(&mut self, shared: &Shared) {
@@ -1872,7 +1875,7 @@ impl AgentSession {
         }));
         Ok(PromptOutcome::Started(PromptRun {
             _guard: RunGuard {
-                shared: self.shared.clone(),
+                shared: Arc::clone(&self.shared),
                 settled,
             },
             receiver,
@@ -2194,17 +2197,31 @@ impl AgentSession {
     /// returned stream carries the compaction lifecycle events.
     #[must_use]
     pub async fn compact(&self, custom_instructions: Option<String>) -> CompactionRun {
-        let activity = self.activity_lock.read().await;
-        self.abort().await;
         let (run, sender, outcome) = CompactionRun::channel();
         let (settled_sender, settled) = Settled::new();
-        {
-            let mut state = self.shared.lock();
-            state.manual_compaction_active = true;
-            state.manual_compaction_sender = Some(sender);
-            state.manual_compaction_settled = Some(settled);
+        let token = CancellationToken::new();
+        loop {
+            let activity = self.activity_lock.read().await;
+            let prior = {
+                let mut state = self.shared.lock();
+                if state.closing {
+                    drop(outcome.send(Err(CompactError::Persist(
+                        crate::writer::WriteError::Closed,
+                    ))));
+                    return run;
+                }
+                if let Some(prior) = state.abort(&self.shared) {
+                    prior
+                } else {
+                    state.compaction_token = Some(token.clone());
+                    state.manual_compaction_sender = Some(sender);
+                    state.settled = Some(settled);
+                    break;
+                }
+            };
+            drop(activity);
+            prior.wait().await;
         }
-        drop(activity);
         let shared = Arc::clone(&self.shared);
         let package_dir = self.package_dir.clone();
         self.spawner.spawn(Box::pin(async move {
@@ -2212,6 +2229,7 @@ impl AgentSession {
                 shared,
                 package_dir,
                 custom_instructions,
+                token,
                 outcome,
                 settled_sender,
             )
@@ -2237,24 +2255,9 @@ impl AgentSession {
 
     /// Abort the active run and cancel retry sleep, compaction, and branch summarization.
     pub async fn abort(&self) {
-        let (settled, compaction_settled, navigation_settled) = {
-            let mut state = self.shared.lock();
-            std::mem::take(&mut state.preflight_token).cancel();
-            state.request_cancel(&self.shared);
-            (
-                state.settled.clone(),
-                state.manual_compaction_settled.clone(),
-                state.navigation_settled.clone(),
-            )
-        };
+        let settled = self.shared.lock().abort(&self.shared);
         if let Some(settled) = settled {
             settled.wait().await;
-        }
-        if let Some(compaction) = compaction_settled {
-            compaction.wait().await;
-        }
-        if let Some(navigation) = navigation_settled {
-            navigation.wait().await;
         }
     }
 

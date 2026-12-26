@@ -388,9 +388,19 @@ pub(crate) async fn run_auto_compaction(
         return Ok(false);
     };
 
-    let token = CancellationToken::new();
-    shared.lock().compaction_token = Some(token.clone());
-    shared.emit(&SessionEvent::CompactionStart { reason });
+    let token = {
+        let mut state = shared.lock();
+        if state.run_token.is_cancelled() {
+            return Ok(false);
+        }
+        let token = state.run_token.child_token();
+        state.compaction_token = Some(token.clone());
+        state.push(
+            &SessionEvent::CompactionStart { reason },
+            std::iter::empty(),
+        );
+        token
+    };
     let Some(request) =
         summarization_request(shared, model, agent.state().thinking_level, token.clone())
     else {
@@ -650,11 +660,10 @@ pub(crate) async fn run_manual_compaction(
     shared: Arc<Shared>,
     package_dir: PathBuf,
     custom_instructions: Option<String>,
+    token: CancellationToken,
     outcome: oneshot::Sender<Result<CompactionResult, CompactError>>,
     settled: oneshot::Sender<()>,
 ) {
-    let token = CancellationToken::new();
-    shared.lock().compaction_token = Some(token.clone());
     shared.emit(&SessionEvent::CompactionStart {
         reason: CompactionReason::Manual,
     });
@@ -671,6 +680,9 @@ pub(crate) async fn run_manual_compaction(
         else {
             return Err(CompactError::Persist(crate::writer::WriteError::Closed));
         };
+        if token.is_cancelled() {
+            return Err(CompactError::Cancelled);
+        }
         let Some(preparation) = preparation else {
             return Err(if already_compacted {
                 CompactError::AlreadyCompacted
@@ -686,17 +698,18 @@ pub(crate) async fn run_manual_compaction(
         else {
             return Err(CompactError::Cancelled);
         };
-        let mut result = summarize_with_retry_events(
+        let result = summarize_with_retry_events(
             &preparation,
             &request,
             custom_instructions.as_deref(),
             &shared,
             CompactionReason::Manual,
         )
-        .await?;
+        .await;
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }
+        let mut result = result?;
         shared
             .append(NewEntry::Compaction {
                 summary: result.summary.clone(),
@@ -716,7 +729,6 @@ pub(crate) async fn run_manual_compaction(
     }
     .await;
 
-    shared.lock().compaction_token = None;
     let (end_result, aborted, error_message) = match &result {
         Ok(result) => (Some(result.clone()), false, None),
         Err(error) => {
@@ -732,7 +744,7 @@ pub(crate) async fn run_manual_compaction(
     // listeners may immediately submit the next prompt.
     {
         let mut state = shared.lock();
-        state.manual_compaction_active = false;
+        state.compaction_token = None;
         state.push(
             &SessionEvent::CompactionEnd {
                 reason: CompactionReason::Manual,
@@ -744,7 +756,7 @@ pub(crate) async fn run_manual_compaction(
             std::iter::empty(),
         );
         state.manual_compaction_sender = None;
-        state.manual_compaction_settled = None;
+        state.settled = None;
     }
 
     #[expect(

@@ -237,6 +237,11 @@ fn session_orders() {
             auth_preflight(close).await;
         }
         retry_cancellation().await;
+        for before_poll in [true, false] {
+            cancel_compact(before_poll).await;
+        }
+        competing_compacts(false).await;
+        competing_compacts(true).await;
         overlap(false).await;
         overlap(true).await;
         full_commands(false).await;
@@ -1030,6 +1035,130 @@ async fn auth_preflight(close: bool) {
     }
     assert_eq!(gate.starts.load(Ordering::Relaxed), 0);
     assert!(events.next().now_or_never().is_none());
+}
+
+async fn cancel_compact(before_poll: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let entered = Arc::new(Notify::new());
+    let response = if before_poll {
+        text_message("unexpected checkpoint")
+    } else {
+        waiting_step(tools(1, 1), entered.clone())
+    };
+    faux.set_responses(vec![response, text_message("prefix")]);
+    let workers = Arc::new(Workers::default());
+    let session = scripted(
+        temp.path(),
+        super::models_with(&faux),
+        Arc::new(Shell),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
+    let count = support::entry_count(&session).await;
+    let hold = before_poll.then(|| workers.hold_after(0));
+    let mut run = bounded(&session, session.compact(None)).await;
+    if !before_poll {
+        bounded(&session, entered.notified()).await;
+    }
+    let cancel = session.abort();
+    tokio::pin!(cancel);
+    assert!(cancel.as_mut().now_or_never().is_none());
+    if let Some(hold) = hold {
+        hold.release();
+    }
+    bounded(&session, cancel).await;
+    let events = bounded(&session, run.by_ref().collect::<Vec<_>>()).await;
+    let result = bounded(&session, run.outcome()).await;
+    assert!(
+        matches!(result, Err(ovo_harness::CompactError::Cancelled)),
+        "{result:?}"
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [
+            SessionEvent::CompactionStart { .. },
+            SessionEvent::CompactionEnd {
+                aborted: true,
+                result: None,
+                ..
+            }
+        ]
+    ));
+    assert_eq!(support::entry_count(&session).await, count);
+    bounded(&session, workers.join()).await;
+    session.close().await;
+}
+
+async fn competing_compacts(close: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let entered = Arc::new(Notify::new());
+    faux.set_responses(vec![
+        text_message("finish"),
+        waiting_step(tools(1, 1), entered.clone()),
+        text_message("prefix"),
+    ]);
+    let workers = Arc::new(Workers::default());
+    let session = scripted(
+        temp.path(),
+        super::models_with(&faux),
+        Arc::new(Shell),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
+    let mut hold = workers.hold_after(1);
+    let prompt = support::prompt_run(&session, "start".into(), vec![]).await;
+    bounded(&session, &mut hold.entered)
+        .await
+        .expect("post-run");
+    bounded(&session, workers.join_driver()).await;
+    let first = session.compact(None);
+    let second = session.compact(None);
+    tokio::pin!(first, second);
+    assert!(first.as_mut().now_or_never().is_none());
+    assert!(second.as_mut().now_or_never().is_none());
+    let closing = session.close();
+    tokio::pin!(closing);
+    if close {
+        assert!(closing.as_mut().now_or_never().is_none());
+    }
+    hold.release();
+    bounded(&session, prompt.outcome()).await.expect("prompt");
+    let one = bounded(&session, first).await;
+    if close {
+        bounded(&session, closing).await;
+        let two = bounded(&session, second).await;
+        for run in [one, two] {
+            assert!(matches!(
+                bounded(&session, run.outcome()).await,
+                Err(ovo_harness::CompactError::Persist(
+                    ovo_harness::WriteError::Closed
+                ))
+            ));
+        }
+    } else {
+        bounded(&session, entered.notified()).await;
+        assert!(
+            second.as_mut().now_or_never().is_none(),
+            "two concurrent compact claims"
+        );
+        assert!(matches!(
+            bounded(&session, one.outcome()).await,
+            Err(ovo_harness::CompactError::Cancelled)
+        ));
+        let two = bounded(&session, second).await;
+        assert!(session.is_compacting());
+        bounded(&session, session.abort()).await;
+        assert!(matches!(
+            bounded(&session, two.outcome()).await,
+            Err(ovo_harness::CompactError::Cancelled)
+        ));
+        session.close().await;
+    }
+    bounded(&session, workers.join()).await;
 }
 
 async fn retry_cancellation() {
