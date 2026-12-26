@@ -14,6 +14,7 @@ use ovo_ai::types::context::Context;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::{Model, ThinkingLevel};
 use ovo_ai::types::tool::ToolChoice;
+use ovo_testkit::support::{js_value_eq, vector, vector_cases};
 use proptest::prelude::*;
 use serde_json::json;
 use wiremock::matchers::{header, method, path};
@@ -21,20 +22,25 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PREMATURE_EOF: &str = "Connection closed by proxy server before the response completed";
 
+fn vectors() -> serde_json::Value {
+    vector("vectors/agent/proxy.json")
+}
+
+fn vector_case(name: &str) -> serde_json::Value {
+    vector_cases("vectors/agent/proxy.json")
+        .into_iter()
+        .find(|case| case["name"] == name)
+        .unwrap_or_else(|| panic!("vector case {name}"))
+}
+
 fn model() -> Model {
-    serde_json::from_value(json!({
-        "id":"faux-1","name":"Faux","api":"faux","provider":"faux","baseUrl":"https://provider.invalid",
-        "input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},
-        "reasoning":false,"contextWindow":128_000,"maxTokens":16_384
-    }))
-    .unwrap_or_else(|error| panic!("model: {error}"))
+    serde_json::from_value(vectors()["model"].clone())
+        .unwrap_or_else(|error| panic!("model: {error}"))
 }
 
 fn context() -> Context {
-    serde_json::from_value(json!({
-        "messages":[{"role":"user","content":"hi","timestamp":1}]
-    }))
-    .unwrap_or_else(|error| panic!("context: {error}"))
+    serde_json::from_value(vectors()["context"].clone())
+        .unwrap_or_else(|error| panic!("context: {error}"))
 }
 
 fn object(value: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
@@ -47,7 +53,7 @@ fn object(value: &serde_json::Value) -> serde_json::Map<String, serde_json::Valu
 fn proxy_options_for_url(proxy_url: url::Url, options: SimpleStreamOptions) -> ProxyStreamOptions {
     ProxyStreamOptions {
         proxy_url,
-        auth_token: secrecy::SecretString::from(String::from("proxy-token")),
+        auth_token: secrecy::SecretString::from(String::from("synthetic-proxy-token")),
         options,
     }
 }
@@ -94,7 +100,7 @@ fn full_proxy_options(server: &MockServer) -> ProxyStreamOptions {
     proxy_options(server, options)
 }
 
-fn usage_json() -> &'static str {
+const fn usage_json() -> &'static str {
     r#"{"input":3,"output":2,"cacheRead":1,"cacheWrite":0,"totalTokens":6,"cost":{"input":0.1,"output":0.2,"cacheRead":0.01,"cacheWrite":0.0,"total":0.31}}"#
 }
 
@@ -110,24 +116,13 @@ fn line(json: &str) -> String {
 }
 
 fn valid_proxy_body() -> String {
-    [
-        line(r#"{"type":"start"}"#),
-        line(r#"{"type":"text_start","contentIndex":0}"#),
-        line(r#"{"type":"text_delta","contentIndex":0,"delta":"Hel"}"#),
-        line(r#"{"type":"text_delta","contentIndex":0,"delta":"lo"}"#),
-        line(r#"{"type":"text_end","contentIndex":0,"contentSignature":"text-signature"}"#),
-        line(r#"{"type":"thinking_start","contentIndex":1}"#),
-        line(r#"{"type":"thinking_delta","contentIndex":1,"delta":"think"}"#),
-        line(r#"{"type":"thinking_end","contentIndex":1,"contentSignature":"thinking-signature"}"#),
-        line(r#"{"type":"toolcall_start","contentIndex":2,"id":"call-1","toolName":"write"}"#),
-        line(r#"{"type":"toolcall_delta","contentIndex":2,"delta":"{\"path\":\"a.ts\",\"content\":\"partial\"}"}"#),
-        line(r#"{"type":"toolcall_end","contentIndex":2,"toolCall":{"type":"toolCall","id":"call-1","name":"write","arguments":{"path":"a.ts","content":"final"},"namespace":"dynamic_tools"}}"#),
-        done_line("toolUse"),
-    ]
-    .join("\n\n")
+    vector_case("full-flow")["body"]
+        .as_str()
+        .unwrap_or_else(|| panic!("full-flow body"))
+        .to_owned()
 }
 
-fn event_type(event: &AssistantMessageEvent) -> &'static str {
+const fn event_type(event: &AssistantMessageEvent) -> &'static str {
     match event {
         AssistantMessageEvent::Start => "start",
         AssistantMessageEvent::TextStart { .. } => "text_start",
@@ -147,22 +142,81 @@ fn event_type(event: &AssistantMessageEvent) -> &'static str {
 
 struct Capture {
     event_types: Vec<&'static str>,
-    partials: Vec<serde_json::Value>,
+    events: Vec<serde_json::Value>,
     message: AssistantMessage,
+}
+
+fn comparable_message(message: &AssistantMessage, terminal_event: bool) -> serde_json::Value {
+    let mut value = json!(message);
+    let object = value
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("assistant message serialization is an object"));
+    object.insert(String::from("role"), json!("assistant"));
+    object.insert(String::from("timestamp"), json!(0));
+    if terminal_event {
+        object.shift_remove("durationMs");
+    } else if object.contains_key("durationMs") {
+        object.insert(String::from("durationMs"), json!(0));
+    }
+    value
+}
+
+fn event_record(event: &AssistantMessageEvent, partial: &AssistantMessage) -> serde_json::Value {
+    match event {
+        AssistantMessageEvent::Done { reason } => json!({
+            "type":"done",
+            "reason":reason,
+            "message":comparable_message(partial, true),
+        }),
+        AssistantMessageEvent::Error { reason, .. } => json!({
+            "type":"error",
+            "reason":reason,
+            "error":comparable_message(partial, true),
+        }),
+        _ => {
+            let mut value = json!(event);
+            value["partialContent"] = json!(partial.content);
+            value
+        }
+    }
 }
 
 async fn capture(mut stream: AssistantStream) -> Capture {
     let mut event_types = Vec::new();
-    let mut partials = Vec::new();
+    let mut events = Vec::new();
     while let Some(event) = stream.next().await {
         event_types.push(event_type(&event));
-        partials.push(json!(stream.partial().content));
+        events.push(event_record(&event, stream.partial()));
     }
     Capture {
         event_types,
-        partials,
+        events,
         message: stream.result().await,
     }
+}
+
+fn assert_matches_vector_case(capture: &Capture, case: &serde_json::Value) {
+    let name = case["name"].as_str().unwrap_or_else(|| panic!("case name"));
+    let actual_events = serde_json::Value::Array(capture.events.clone());
+    assert!(
+        js_value_eq(&actual_events, &case["events"]),
+        "{name}: events differ
+actual: {actual_events}
+expected: {}",
+        case["events"]
+    );
+    let actual_message = comparable_message(&capture.message, false);
+    assert!(
+        js_value_eq(&actual_message, &case["message"]),
+        "{name}: final message differs
+actual: {actual_message}
+expected: {}",
+        case["message"]
+    );
+}
+
+fn assert_success_capture(capture: &Capture) {
+    assert_matches_vector_case(capture, &vector_case("full-flow"));
 }
 
 fn spawn_proxy(options: ProxyStreamOptions) -> AssistantStream {
@@ -193,7 +247,7 @@ async fn assert_exact_request_and_error() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/stream"))
-        .and(header("authorization", "Bearer proxy-token"))
+        .and(header("authorization", "Bearer synthetic-proxy-token"))
         .and(header("content-type", "application/json"))
         .respond_with(ResponseTemplate::new(401).set_body_string(r#"{"error":"denied"}"#))
         .mount(&server)
@@ -205,72 +259,44 @@ async fn assert_exact_request_and_error() {
 
     assert_eq!(
         message.stop_reason,
-        ovo_ai::types::content::StopReason::Error
+        ovo_ai::types::content::StopReason::Error,
+        "a structured proxy denial is terminal"
     );
     assert_eq!(
         message.error_message.as_deref(),
-        Some("Proxy error: denied")
+        Some("Proxy error: denied"),
+        "a structured error body supplies the proxy error text"
     );
     let requests = server
         .received_requests()
         .await
         .unwrap_or_else(|| panic!("requests"));
-    assert_eq!(requests.len(), 1);
+    assert_eq!(requests.len(), 1, "the proxy exchange is one POST");
+    let full_flow = vector_case("full-flow");
+    let expected_body = full_flow["requests"][0]["body"]
+        .as_str()
+        .unwrap_or_else(|| panic!("vector request body"));
     assert_eq!(
         requests[0].body,
-        concat!(
-            r#"{"model":{"id":"faux-1","name":"Faux","api":"faux","provider":"faux","baseUrl":"https://provider.invalid","input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"reasoning":false,"contextWindow":128000,"maxTokens":16384},"context":{"messages":[{"role":"user","content":"hi","timestamp":1}]},"options":{"#,
-            r#""temperature":0.25,"samplingParams":{"top_p":0.5,"nested":{"keep":true}},"maxTokens":321,"reasoning":"high","cacheRetention":"long","sessionId":"session-1","disableContinuation":true,"headers":{"x-trace":"abc","x-null":null},"metadata":{"trace":"meta"},"transport":"websocket-cached","thinkingBudgets":{"minimal":11,"low":22,"medium":33,"high":44},"maxRetryDelayMs":1234}}"#,
-        )
-        .as_bytes()
+        expected_body.as_bytes(),
+        "request bytes match the upstream proxy envelope and twelve option fields"
     );
 }
 
-fn assert_success_capture(capture: &Capture) {
-    assert_eq!(
-        capture.event_types,
-        [
-            "start",
-            "text_start",
-            "text_delta",
-            "text_delta",
-            "text_end",
-            "thinking_start",
-            "thinking_delta",
-            "thinking_end",
-            "toolcall_start",
-            "toolcall_delta",
-            "toolcall_end",
-            "done",
-        ]
-    );
-    assert_eq!(capture.partials[2], json!([{"type":"text","text":"Hel"}]));
-    assert_eq!(capture.partials[3], json!([{"type":"text","text":"Hello"}]));
-    assert_eq!(
-        capture.message.stop_reason,
-        ovo_ai::types::content::StopReason::ToolUse
-    );
-    assert_eq!(capture.message.usage.input, 3);
-    assert_eq!(
-        capture.message.provider_thinking_level.as_deref(),
-        Some("high")
-    );
-    assert_eq!(
-        json!(capture.message.content),
-        json!([
-            {"type":"text","text":"Hello","textSignature":"text-signature"},
-            {"type":"thinking","thinking":"think","thinkingSignature":"thinking-signature"},
-            {"type":"toolCall","id":"call-1","name":"write","arguments":{"path":"a.ts","content":"final"},"namespace":"dynamic_tools"},
-        ])
-    );
+async fn assert_vector_replays() {
+    for case in vector_cases("vectors/agent/proxy.json") {
+        let status = u16::try_from(case["status"].as_u64().unwrap_or(200))
+            .unwrap_or_else(|error| panic!("vector status: {error}"));
+        let body = case["body"]
+            .as_str()
+            .unwrap_or_else(|| panic!("vector body"))
+            .to_owned();
+        let capture = wiremock_capture(status, body).await;
+        assert_matches_vector_case(&capture, &case);
+    }
 }
 
-async fn assert_success_replay() {
-    let capture = wiremock_capture(200, valid_proxy_body()).await;
-    assert_success_capture(&capture);
-}
-
-async fn assert_error_cases() {
+async fn assert_eof_and_malformed() {
     let empty = wiremock_message(200, String::new()).await;
     assert_eq!(
         empty.error_message.as_deref(),
@@ -299,16 +325,19 @@ async fn assert_error_cases() {
     let malformed = wiremock_message(200, malformed).await;
     assert_eq!(
         malformed.stop_reason,
-        ovo_ai::types::content::StopReason::Error
+        ovo_ai::types::content::StopReason::Error,
+        "a malformed frame is terminal"
     );
     assert!(
         malformed
             .error_message
             .as_deref()
-            .is_some_and(|e| !e.is_empty()),
+            .is_some_and(|error| !error.is_empty()),
         "malformed frame terminates in band"
     );
+}
 
+async fn assert_invalid_indices() {
     let sparse = format!(
         "{}\n{}\n{}",
         line(r#"{"type":"start"}"#),
@@ -334,9 +363,12 @@ async fn assert_error_cases() {
     let wrong_kind = wiremock_message(200, wrong_kind).await;
     assert_eq!(
         wrong_kind.error_message.as_deref(),
-        Some("Received thinking_delta for non-thinking content")
+        Some("Received thinking_delta for non-thinking content"),
+        "a delta for the wrong block kind is rejected before sender assertions"
     );
+}
 
+async fn assert_terminal_and_unknown_events() {
     let terminal_twice = format!(
         "{}\n{}\ndata: {{\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":\"later\",\"usage\":{}}}\n",
         line(r#"{"type":"start"}"#),
@@ -344,7 +376,11 @@ async fn assert_error_cases() {
         usage_json()
     );
     let terminal_twice = wiremock_capture(200, terminal_twice).await;
-    assert_eq!(terminal_twice.event_types, ["start", "done"]);
+    assert_eq!(
+        terminal_twice.event_types,
+        ["start", "done"],
+        "only the first terminal frame is emitted"
+    );
     assert_eq!(
         terminal_twice.message.stop_reason,
         ovo_ai::types::content::StopReason::Stop,
@@ -362,7 +398,9 @@ async fn assert_error_cases() {
         ovo_ai::types::content::StopReason::Stop,
         "unknown proxy event tags are ignored"
     );
+}
 
+async fn assert_server_error_terminal() {
     let server_error = format!(
         "{}\ndata: {{\"type\":\"error\",\"reason\":\"error\",\"errorMessage\":\"backend failed\",\"usage\":{},\"providerThinkingLevel\":\"low\"}}",
         line(r#"{"type":"start"}"#),
@@ -371,23 +409,33 @@ async fn assert_error_cases() {
     let server_error = wiremock_message(200, server_error).await;
     assert_eq!(
         server_error.error_message.as_deref(),
-        Some("backend failed")
+        Some("backend failed"),
+        "the server terminal error message is preserved"
     );
-    assert_eq!(server_error.usage.input, 3);
-    assert_eq!(server_error.provider_thinking_level.as_deref(), Some("low"));
+    assert_eq!(
+        server_error.usage.input, 3,
+        "server terminal usage is preserved"
+    );
+    assert_eq!(
+        server_error.provider_thinking_level.as_deref(),
+        Some("low"),
+        "server terminal provider thinking level is preserved"
+    );
 }
 
 async fn assert_http_errors() {
     let refused = wiremock_message(403, String::from(r#"{"error":"permission denied"}"#)).await;
     assert_eq!(
         refused.error_message.as_deref(),
-        Some("Proxy error: permission denied")
+        Some("Proxy error: permission denied"),
+        "permission refusal uses the structured proxy error"
     );
 
     let fallback = wiremock_message(503, String::from("plain failure")).await;
     assert_eq!(
         fallback.error_message.as_deref(),
-        Some("Proxy error: 503 Service Unavailable")
+        Some("Proxy error: 503 Service Unavailable"),
+        "an unstructured error body falls back to status and reason"
     );
 
     let large = wiremock_message(500, " ".repeat(70_000)).await;
@@ -448,15 +496,23 @@ async fn assert_line_cap() {
 async fn assert_restart_isolation() {
     let malformed = format!("{}\ndata: {{bad}}\n", line(r#"{"type":"start"}"#));
     let first = wiremock_capture(200, malformed).await;
-    assert_eq!(first.event_types, ["start", "error"]);
+    assert_eq!(
+        first.event_types,
+        ["start", "error"],
+        "the first invocation ends at its malformed frame"
+    );
 
     let second = wiremock_capture(200, valid_proxy_body()).await;
     assert_eq!(
-        second.partials[0],
+        second.events[0]["partialContent"],
         json!([]),
         "a fresh invocation starts from an empty partial"
     );
-    assert_eq!(second.event_types.first(), Some(&"start"));
+    assert_eq!(
+        second.event_types.first(),
+        Some(&"start"),
+        "the restarted invocation emits its own start"
+    );
     assert_eq!(
         second.message.stop_reason,
         ovo_ai::types::content::StopReason::ToolUse,
@@ -468,8 +524,11 @@ async fn assert_restart_isolation() {
 #[tokio::test]
 async fn proxy_stream_matches_pi() {
     assert_exact_request_and_error().await;
-    assert_success_replay().await;
-    assert_error_cases().await;
+    assert_vector_replays().await;
+    assert_eof_and_malformed().await;
+    assert_invalid_indices().await;
+    assert_terminal_and_unknown_events().await;
+    assert_server_error_terminal().await;
     assert_http_errors().await;
     assert_line_cap().await;
     assert_restart_isolation().await;
@@ -679,15 +738,20 @@ async fn agent_proxy_cancellation_mid_tool_aborts() {
                 ..
             })
         ));
-        assert!(stream.next().await.is_none());
+        assert!(
+            stream.next().await.is_none(),
+            "the aborted terminal event completes the stream"
+        );
         let message = stream.result().await;
         assert_eq!(
             message.stop_reason,
-            ovo_ai::types::content::StopReason::Aborted
+            ovo_ai::types::content::StopReason::Aborted,
+            "cancellation while a tool call is open aborts the result"
         );
         assert_eq!(
             message.error_message.as_deref(),
-            Some("Request aborted by user")
+            Some("Request aborted by user"),
+            "cancellation uses pi's abort text"
         );
     })
     .await

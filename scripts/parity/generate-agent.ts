@@ -9,6 +9,7 @@ import {
   runAgentLoop,
   runAgentLoopContinue,
   runToolCall,
+  streamProxy,
 } from "@earendil-works/pi-agent-core";
 import type {
   AfterToolCallResult,
@@ -28,7 +29,11 @@ import type {
   ThinkingLevel,
   ToolExecutionMode,
 } from "@earendil-works/pi-agent-core";
-import { createAssistantMessageEventStream, fauxProvider } from "@earendil-works/pi-ai";
+import {
+  createAssistantMessageEventStream,
+  fauxProvider,
+  normalizeContext,
+} from "@earendil-works/pi-ai";
 import type {
   AssistantMessage,
   AssistantMessageEventStream,
@@ -2686,3 +2691,225 @@ const write = (path: string, entries: Case[]): void => {
 mkdirSync("vectors/agent", { recursive: true });
 write("vectors/agent/loop.json", loopVectors);
 write("vectors/agent/agent.json", cases);
+
+// AGENT-PROXY vectors: byte-split mock fetch responses driven through upstream `streamProxy`.
+// The captured request proves the exact proxy envelope; events snapshot `partial.content` at emit
+// time because upstream mutates one partial object. Wall-clock timestamps are masked by `mask`.
+
+type ProxyVectorCase = {
+  name: string;
+  body: string;
+  status?: number;
+  statusText?: string;
+};
+
+const proxyModel: Model<string> = {
+  id: "faux-1",
+  name: "Faux",
+  api: "faux",
+  provider: "faux",
+  baseUrl: "https://provider.invalid",
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  reasoning: false,
+  contextWindow: 128_000,
+  maxTokens: 16_384,
+};
+const proxyContext = { messages: [{ role: "user" as const, content: "hi", timestamp: 1 }] };
+const proxyUsage = {
+  input: 3,
+  output: 2,
+  cacheRead: 1,
+  cacheWrite: 0,
+  totalTokens: 6,
+  cost: { input: 0.1, output: 0.2, cacheRead: 0.01, cacheWrite: 0, total: 0.31 },
+};
+const proxyLine = (event: Record<string, unknown>): string => `data: ${JSON.stringify(event)}`;
+const proxyDone = (reason: "stop" | "length" | "toolUse"): string =>
+  proxyLine({
+    type: "done",
+    reason,
+    usage: proxyUsage,
+    providerThinkingLevel: "high",
+  });
+
+const proxyFullFlow = [
+  proxyLine({ type: "start" }),
+  proxyLine({ type: "text_start", contentIndex: 0 }),
+  proxyLine({ type: "text_delta", contentIndex: 0, delta: "Hel" }),
+  proxyLine({ type: "text_delta", contentIndex: 0, delta: "lo" }),
+  proxyLine({ type: "text_end", contentIndex: 0, contentSignature: "text-signature" }),
+  proxyLine({ type: "thinking_start", contentIndex: 1 }),
+  proxyLine({ type: "thinking_delta", contentIndex: 1, delta: "think" }),
+  proxyLine({ type: "thinking_end", contentIndex: 1, contentSignature: "thinking-signature" }),
+  proxyLine({ type: "toolcall_start", contentIndex: 2, id: "call-1", toolName: "write" }),
+  proxyLine({
+    type: "toolcall_delta",
+    contentIndex: 2,
+    delta: JSON.stringify({ path: "a.ts", content: "partial" }),
+  }),
+  proxyLine({
+    type: "toolcall_end",
+    contentIndex: 2,
+    toolCall: {
+      type: "toolCall",
+      id: "call-1",
+      name: "write",
+      arguments: { path: "a.ts", content: "final" },
+      namespace: "dynamic_tools",
+    },
+  }),
+  proxyDone("toolUse"),
+].join("\n\n");
+
+const proxyCases: ProxyVectorCase[] = [
+  { name: "full-flow", body: proxyFullFlow },
+  {
+    name: "server-error-terminal",
+    body: [
+      proxyLine({ type: "start" }),
+      proxyLine({
+        type: "error",
+        reason: "error",
+        errorMessage: "backend failed",
+        usage: proxyUsage,
+        providerThinkingLevel: "low",
+      }),
+    ].join("\n"),
+  },
+  { name: "empty-eof", body: "" },
+  {
+    name: "unknown-event",
+    body: [
+      proxyLine({ type: "future-event", x: 1 }),
+      proxyLine({ type: "start" }),
+      proxyDone("stop"),
+    ].join("\n"),
+  },
+  {
+    name: "permission-refusal",
+    status: 403,
+    statusText: "Forbidden",
+    body: JSON.stringify({ error: "permission denied" }),
+  },
+  {
+    name: "status-fallback",
+    status: 503,
+    statusText: "Service Unavailable",
+    body: "plain failure",
+  },
+];
+
+function proxyByteStream(body: string): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const byte of new TextEncoder().encode(body)) {
+        controller.enqueue(Uint8Array.of(byte));
+      }
+      controller.close();
+    },
+  });
+}
+
+async function captureProxyCase(test: ProxyVectorCase) {
+  const requests: Json[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    requests.push(
+      mask({
+        method: init?.method,
+        headers: Object.fromEntries(new Headers(init?.headers)),
+        body: typeof init?.body === "string" ? init.body : null,
+      }),
+    );
+    return new Response(proxyByteStream(test.body), {
+      status: test.status ?? 200,
+      statusText: test.statusText ?? "",
+    });
+  };
+  try {
+    const extras = {
+      apiKey: "provider-key",
+      env: { PROVIDER_ENV: "secret" },
+      timeoutMs: 5000,
+      maxRetries: 9,
+      maxRetryDelayMs: 1234,
+      toolChoice: "auto",
+    };
+    const options = {
+      temperature: 0.25,
+      samplingParams: { top_p: 0.5, nested: { keep: true } },
+      maxTokens: 321,
+      reasoning: "high" as const,
+      cacheRetention: "long" as const,
+      sessionId: "session-1",
+      disableContinuation: true,
+      headers: { "x-trace": "abc", "x-null": null },
+      metadata: { trace: "meta" },
+      transport: "websocket-cached" as const,
+      thinkingBudgets: { minimal: 11, low: 22, medium: 33, high: 44 },
+      authToken: "synthetic-proxy-token",
+      proxyUrl: "http://proxy.test",
+      ...extras,
+    };
+    const result = streamProxy(proxyModel, normalizeContext(proxyContext), options);
+    const events: Json[] = [];
+    const push = result.push.bind(result);
+    result.push = (event) => {
+      const record: Record<string, Json> = { type: event.type };
+      if ("contentIndex" in event) {
+        record["contentIndex"] = event.contentIndex;
+      }
+      if ("delta" in event) {
+        record["delta"] = event.delta;
+      }
+      if ("content" in event) {
+        record["content"] = mask(event.content);
+      }
+      if ("toolCall" in event) {
+        record["toolCall"] = mask(event.toolCall);
+      }
+      if ("reason" in event) {
+        record["reason"] = event.reason;
+      }
+      if ("partial" in event) {
+        record["partialContent"] = mask(event.partial.content);
+      }
+      if ("message" in event) {
+        record["message"] = mask(event.message);
+      }
+      if ("error" in event) {
+        record["error"] = mask(event.error);
+      }
+      events.push(record);
+      push(event);
+    };
+    const message = mask(await result.result());
+    return { ...test, requests, events, message, classes: ["wall-clock"] };
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+const proxyCaptures = [];
+for (const test of proxyCases) {
+  proxyCaptures.push(await captureProxyCase(test));
+}
+writeFileSync(
+  "vectors/agent/proxy.json",
+  `${JSON.stringify(
+    {
+      generator: {
+        script: "scripts/parity/generate-agent.ts",
+        node: process.version,
+        upstream: "@earendil-works/pi-agent-core@1.10.0",
+      },
+      model: proxyModel,
+      context: proxyContext,
+      cases: proxyCaptures,
+    },
+    null,
+    2,
+  )}\n`,
+);
+console.log(`vectors/agent/proxy.json: ${proxyCaptures.length} cases`);

@@ -752,6 +752,18 @@
       }
     },
     {
+      "id": "AGENT-PROXY",
+      "upstream": ["packages/agent/src/proxy.ts"],
+      "vectors": ["vectors/agent/proxy.json"],
+      "rust": ["crates/ovo-ai/tests/it/agent_proxy.rs"],
+      "classes": ["wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "AGENT-STATE",
       "upstream": ["packages/agent/src/agent.ts"],
       "vectors": ["vectors/agent/agent.json"],
@@ -2286,10 +2298,7 @@
     "packages/agent/test/agent-tool-typebox.test.ts": {
       "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_schema"
     },
-    "packages/agent/test/proxy.test.ts": {
-      "milestone": "M5",
-      "capability": "AGENT-PROXY"
-    },
+    "packages/agent/test/proxy.test.ts": ["AGENT-PROXY"],
     "packages/coding-agent/test/tools.test.ts": [
       "TOOLS-READ",
       "TOOLS-WRITE",
