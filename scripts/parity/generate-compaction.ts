@@ -129,9 +129,7 @@ function asObject(value: Json): JsonObject {
   throw new Error("generator: expected a JSON object");
 }
 
-// ---------------------------------------------------------------------------------------------
 // Builders (the shapes of upstream's own test fixtures)
-// ---------------------------------------------------------------------------------------------
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 
@@ -279,10 +277,6 @@ function branchOf(session: SessionManager): JsonObject[] {
 }
 
 const asEntries = (entries: JsonObject[]): SessionEntry[] => entries as unknown as SessionEntry[];
-
-// ---------------------------------------------------------------------------------------------
-// Pure functions
-// ---------------------------------------------------------------------------------------------
 
 const cases: Case[] = [];
 
@@ -1189,9 +1183,7 @@ function fileOpsCases(): void {
   }
 }
 
-// ---------------------------------------------------------------------------------------------
 // Summarization calls through a recording stream function
-// ---------------------------------------------------------------------------------------------
 
 type Recorder = {
   requests: Json[];
@@ -1587,10 +1579,6 @@ async function completeSummarizationCase(): Promise<void> {
   });
 }
 
-// ---------------------------------------------------------------------------------------------
-// Branch summarization
-// ---------------------------------------------------------------------------------------------
-
 function branchTree(): { session: SessionManager; ids: Record<string, string> } {
   uuidCounter = 0;
   const ids: Record<string, string> = {};
@@ -1875,8 +1863,6 @@ async function branchSummaryCases(): Promise<void> {
     responses: ok,
   });
 }
-
-// ---------------------------------------------------------------------------------------------
 
 estimateCases();
 cutPointCases();

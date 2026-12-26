@@ -484,10 +484,8 @@ function systemPromptCases(): Case[] {
   }));
 }
 
-// -----------------------------------------------------------------------------------------
 // RES-SLASH-COMMANDS: the catalog snapshot and the RPC `get_commands` assembly, the latter
 // captured end to end from upstream's real binary in `--mode rpc`.
-// -----------------------------------------------------------------------------------------
 
 // Upstream's CLI entry and the preload that makes resource discovery deterministic (sorted
 // directory listings): same-rank entries of the assembly iterate file-system order otherwise.

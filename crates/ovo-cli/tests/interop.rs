@@ -397,10 +397,6 @@ fn interop_fixtures() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// HARNESS-INTEROP replay
-// ---------------------------------------------------------------------------
-
 fn short_json(value: &serde_json::Value) -> String {
     let text = value.to_string();
     if text.len() > 220 {

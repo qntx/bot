@@ -24,9 +24,7 @@ use serde_json::{Map, Value, json};
 
 use crate::support::{encoded_root, first_diff, js_value_eq, substitute, vector_cases};
 
-// ---------------------------------------------------------------------------------------------
 // Test sources: step clock, uuid queue/counter, per-step uuidv7 queue.
-// ---------------------------------------------------------------------------------------------
 
 pub(crate) struct ReplaySources {
     pub(crate) now: AtomicI64,
@@ -66,10 +64,6 @@ impl Sources for ReplaySources {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Replay context
-// ---------------------------------------------------------------------------------------------
 
 #[derive(Debug)]
 pub(crate) struct StepError {
@@ -118,10 +112,8 @@ pub(crate) fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-// ---------------------------------------------------------------------------------------------
 // Placeholder resolution in inputs (`$ROOT`, `$ref`, `$file`, `$entries`,
 // `$header`, `$repeat`), mirroring the generator's `resolve`.
-// ---------------------------------------------------------------------------------------------
 
 pub(crate) fn resolve(value: &Value, ctx: &Ctx) -> Value {
     match value {
@@ -220,9 +212,7 @@ pub(crate) fn entries_arg(value: &Value, ctx: &Ctx) -> Vec<Entry> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------------------------
 // Snapshot: exactly the generator's object shape.
-// ---------------------------------------------------------------------------------------------
 
 pub(crate) fn messages_json(messages: &[ovo_session::ContextMessage]) -> Value {
     Value::Array(
@@ -392,10 +382,6 @@ pub(crate) fn snapshot(manager: &SessionManager) -> Value {
     Value::Object(out)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Listings
-// ---------------------------------------------------------------------------------------------
-
 pub(crate) fn info_json(info: &ovo_session::SessionInfo) -> Value {
     json!({
         "path": path_string(&info.path),
@@ -460,10 +446,6 @@ impl Track {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Message/usage decoding helpers
-// ---------------------------------------------------------------------------------------------
-
 pub(crate) fn decode<T: serde::de::DeserializeOwned>(value: &Value, what: &str) -> T {
     let text = ovo_ai::json::to_string(value).expect("serialize");
     ovo_ai::json::from_str(&text).unwrap_or_else(|error| panic!("decode {what}: {error}"))
@@ -472,10 +454,6 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(value: &Value, what: &str) 
 pub(crate) fn usage_opt(value: Option<&Value>) -> Option<Usage> {
     value.filter(|v| !v.is_null()).map(|v| decode(v, "usage"))
 }
-
-// ---------------------------------------------------------------------------------------------
-// The step runner
-// ---------------------------------------------------------------------------------------------
 
 pub(crate) fn run_step(step: &Map<String, Value>, ctx: &mut Ctx) -> Outcome {
     let resolved = resolve(&Value::Object(step.clone()), ctx);
@@ -994,10 +972,6 @@ pub(crate) fn create_options(value: Option<&Value>) -> CreateOptions {
     }
     options
 }
-
-// ---------------------------------------------------------------------------------------------
-// The replay
-// ---------------------------------------------------------------------------------------------
 
 fn replay(case: &Value) {
     let name = case.get("name").and_then(Value::as_str).expect("case name");
