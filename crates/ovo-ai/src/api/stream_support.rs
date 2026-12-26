@@ -11,6 +11,7 @@ use crate::http::retry::jitter;
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
 use crate::stream::{AssistantStreamSender, DoneReason, ErrorReason, Metadata};
+use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticErrorInfo};
 use crate::types::message::AssistantMessage;
 use crate::types::model::Model;
 
@@ -208,5 +209,28 @@ pub(super) async fn on_payload_body(
 pub(super) async fn on_provider_stream_event(base: &StreamOptions, event: &Value, model: &Model) {
     if let Some(hook) = &base.on_provider_stream_event {
         hook(event, model).await;
+    }
+}
+
+/// The diagnostic recorded when strict mode is dropped after a rejection.
+pub(super) fn strict_fallback_diagnostic(
+    kind: &str,
+    message: String,
+) -> AssistantMessageDiagnostic {
+    let mut details = Map::new();
+    details.insert(
+        String::from("reason"),
+        Value::from("strict_tool_limits_exceeded"),
+    );
+    AssistantMessageDiagnostic {
+        kind: kind.into(),
+        timestamp: wall_ms(),
+        error: Some(DiagnosticErrorInfo {
+            name: None,
+            message,
+            stack: None,
+            code: None,
+        }),
+        details: Some(details),
     }
 }

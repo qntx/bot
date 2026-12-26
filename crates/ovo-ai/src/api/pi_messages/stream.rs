@@ -12,10 +12,8 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, closed, header_pairs, initial_message, notify_response,
     on_provider_stream_event, send,
 };
-use crate::auth::redact::{
-    canonical_secret_values, key_and_bearer_header_secrets, redact_with_canonical_secrets,
-};
-use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError};
+use crate::auth::redact::CredentialRedactor;
+use crate::http::client::{SendError, read_error_body};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -243,37 +241,6 @@ fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Vec<u8>)> {
         .collect()
 }
 
-/// pi-messages reads an error body whole or not at all, a stricter rule
-/// than the shared capped reader: more than `MAX_ERROR_BODY_BYTES` received
-/// is over-cap and stops the read at once, a read error anywhere is a
-/// transport failure with no part of the body, and Content-Length is not
-/// consulted. Cancellation ends the read as aborted.
-async fn read_error_body(
-    response: &mut reqwest::Response,
-    signal: &CancellationToken,
-) -> Result<(String, bool), SendError> {
-    let mut out: Vec<u8> = Vec::new();
-    let mut received = 0usize;
-    loop {
-        let next = tokio::select! {
-            biased;
-            () = signal.cancelled() => return Err(SendError::Aborted),
-            next = response.chunk() => next,
-        };
-        match next {
-            Ok(Some(chunk)) => {
-                received = received.saturating_add(chunk.len());
-                if received > MAX_ERROR_BODY_BYTES {
-                    return Ok((String::new(), true));
-                }
-                out.extend(chunk.iter().copied());
-            }
-            Ok(None) => return Ok((String::from_utf8_lossy(&out).into_owned(), false)),
-            Err(source) => return Err(SendError::Request(source)),
-        }
-    }
-}
-
 fn transport_error(error: SendError) -> String {
     match error {
         SendError::InvalidProxy { .. } => String::from("Invalid proxy URL"),
@@ -296,45 +263,6 @@ struct RawHttpFailure {
     reason: String,
     body: String,
     truncated: bool,
-}
-
-/// Credential forms canonicalized once from the prepared request headers.
-struct CredentialRedactor {
-    secrets: Vec<String>,
-}
-
-impl CredentialRedactor {
-    fn new(headers: &Map<String, Value>) -> Self {
-        let secrets = key_and_bearer_header_secrets(headers, &["api-key", "x-api-key"]);
-        Self {
-            secrets: canonical_secret_values(secrets.iter().map(String::as_str)),
-        }
-    }
-
-    /// Redact one server-controlled string. The canonical replacement and
-    /// the escape-level search inside it never depend on a JSON parser.
-    fn redact_text(&self, text: &str) -> String {
-        redact_with_canonical_secrets(text.to_owned(), &self.secrets)
-    }
-
-    fn redact_json(&self, value: &mut Value) {
-        match value {
-            Value::String(text) => *text = self.redact_text(text),
-            Value::Array(entries) => {
-                for entry in entries {
-                    self.redact_json(entry);
-                }
-            }
-            Value::Object(entries) => {
-                let entries_vec = std::mem::take(entries);
-                for (key, mut entry) in entries_vec {
-                    self.redact_json(&mut entry);
-                    entries.insert(self.redact_text(&key), entry);
-                }
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
-        }
-    }
 }
 
 /// The terminal server record after its message metadata has been applied.

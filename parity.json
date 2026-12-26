@@ -664,13 +664,23 @@
     {
       "id": "AI-API-BEDROCK",
       "upstream": ["packages/ai/src/api/bedrock-converse-stream.ts"],
-      "vectors": ["vectors/ai/bedrock-request.json", "vectors/ai/bedrock-stream.json"],
-      "rust": ["crates/ovo-ai/tests/it/bedrock.rs", "crates/ovo-ai/tests/it/bedrock_stream.rs"],
+      "vectors": [
+        "vectors/ai/bedrock-request.json",
+        "vectors/ai/bedrock-stream.json",
+        "vectors/ai/bedrock-signing.json"
+      ],
+      "rust": [
+        "crates/ovo-ai/tests/it/bedrock.rs",
+        "crates/ovo-ai/tests/it/bedrock_stream.rs",
+        "crates/ovo-ai/tests/it/bedrock_signing.rs",
+        "crates/ovo-ai/src/auth/bedrock.rs",
+        "crates/ovo-ai/src/api/bedrock_converse_stream/stream.rs"
+      ],
       "classes": ["engine-error-text", "sdk-headers", "wall-clock"],
       "audit": {
         "round": 1,
         "status": "partial",
-        "issues": [258, 259, 260]
+        "issues": [259, 260]
       }
     },
     {

@@ -226,3 +226,44 @@ async fn openai_responses_stream_replays_upstream_events() {
         );
     }
 }
+
+#[tokio::test]
+async fn short_error_preserves_retry_cap() {
+    super::http_client::short_cap_response(
+        super::http_client::BodyEnd::Short,
+        async |url, marker| {
+            let vectors = vector("vectors/ai/openai-responses-stream.json");
+            let case = &vectors["cases"][0];
+            let mut model: Model = serde_json::from_value(case["model"].clone())
+                .unwrap_or_else(|e| panic!("model: {e}"));
+            model.base_url = url;
+            let context: Context = serde_json::from_value(case["context"].clone())
+                .unwrap_or_else(|e| panic!("context: {e}"));
+            let mut options = StreamOptions::default();
+            options.api_key = Some(marker.into());
+            options.max_retries = Some(2);
+            options.max_retry_delay_ms = Some(60_000.0);
+            let api = OpenAiResponsesApi::new(Arc::new(HttpClient::default()));
+            let mut stream = api.stream(&model, normalize_context(&context), options);
+            let mut errors = 0;
+            while let Some(event) = stream.next().await {
+                assert!(!format!("{event:?} {:?}", stream.partial()).contains("partial-marker"));
+                if matches!(event, AssistantMessageEvent::Error { .. }) {
+                    errors += 1;
+                }
+            }
+            assert_eq!(errors, 1);
+            let result = stream.result().await;
+            assert!(
+                !format!("{result:?} {}", serde_json::json!(result)).contains("partial-marker")
+            );
+            assert_eq!(
+                result.error_message.as_deref(),
+                Some(
+                    "Server requested 120s retry delay (max: 60s). 429 could not read response body"
+                )
+            );
+        },
+    )
+    .await;
+}

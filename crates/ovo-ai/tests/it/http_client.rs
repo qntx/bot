@@ -199,7 +199,7 @@ async fn cap_exceeded_is_provider_error() {
         .expect(1)
         .mount(&server)
         .await;
-    let err = client()
+    let complete = client()
         .post_json(
             &format!("{}/v1", server.uri()),
             &json_body(),
@@ -211,7 +211,142 @@ async fn cap_exceeded_is_provider_error() {
         .await
         .err()
         .unwrap_or_else(|| panic!("expected error"));
-    assert!(matches!(err, SendError::Provider(_)), "{err:?}");
+    assert_cap(&complete);
+
+    for end in [BodyEnd::Short, BodyEnd::Stalled] {
+        short_cap_response(end, async |url, marker| {
+            let signal = CancellationToken::new();
+            let headers = std::sync::Arc::new(tokio::sync::Notify::new());
+            let observed = std::sync::Arc::clone(&headers);
+            let observer: ovo_ai::http::client::ErrorResponseObserver =
+                std::sync::Arc::new(move |status, _| {
+                    assert_eq!(status, 429);
+                    observed.notify_one();
+                    Box::pin(async {})
+                });
+            let request = async {
+                client()
+                    .post_json_with_error_observer(
+                        &url,
+                        &json_body(),
+                        &[("api-key", &marker)],
+                        &policy(2, Some(60_000.0)),
+                        &signal,
+                        &|| 0.5,
+                        &observer,
+                    )
+                    .await
+            };
+            tokio::pin!(request);
+            if matches!(end, BodyEnd::Stalled) {
+                // Poll past the header callback into the pending body read before cancelling.
+                tokio::select! {
+                    biased;
+                    _=&mut request=>panic!("stalled body settled before cancellation"),
+                    ()=headers.notified()=>signal.cancel(),
+                }
+            }
+            let err = request
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("expected failure"));
+            assert!(!format!("{err:?} {err}").contains("partial-marker"));
+            if matches!(end, BodyEnd::Stalled) {
+                assert!(matches!(err, SendError::Aborted));
+            } else {
+                let provider = assert_cap(&err);
+                assert_eq!(
+                    provider.body.as_deref(),
+                    Some("could not read response body")
+                );
+                assert!(provider.message.contains("could not read response body"));
+            }
+        })
+        .await;
+    }
+}
+
+fn assert_cap(error: &SendError) -> &ovo_ai::http::client::HttpError {
+    let SendError::Provider(provider) = error else {
+        panic!("lost provider error")
+    };
+    assert_eq!(provider.status, Some(429), "provider status lost");
+    assert_eq!(
+        provider.retry_delay_cap,
+        Some(ovo_ai::http::client::RetryDelayCap {
+            requested_ms: 120_000.0,
+            max_ms: 60_000.0
+        }),
+        "must retain the rejected retry delay"
+    );
+    provider
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BodyEnd {
+    Short,
+    Stalled,
+}
+
+pub(super) async fn short_cap_response(end: BodyEnd, call: impl AsyncFnOnce(String, String)) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind: {e}"));
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("address: {e}"));
+    let marker = format!("partial-marker-{}", addr.port());
+    let mut count = 0;
+    let serve = async {
+        loop {
+            let (mut socket, _) = listener
+                .accept()
+                .await
+                .unwrap_or_else(|e| panic!("accept: {e}"));
+            count += 1;
+            let mut reader = BufReader::new(&mut socket);
+            let mut length = None;
+            loop {
+                let mut line = String::new();
+                let n = reader
+                    .read_line(&mut line)
+                    .await
+                    .unwrap_or_else(|e| panic!("headers: {e}"));
+                assert_ne!(n, 0, "incomplete request headers");
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = Some(
+                        size.trim()
+                            .parse::<usize>()
+                            .unwrap_or_else(|e| panic!("length: {e}")),
+                    );
+                }
+            }
+            let mut body = vec![0; length.unwrap_or_else(|| panic!("missing content length"))];
+            reader
+                .read_exact(&mut body)
+                .await
+                .unwrap_or_else(|e| panic!("body: {e}"));
+            let reply = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{marker}"
+            );
+            socket
+                .write_all(reply.as_bytes())
+                .await
+                .unwrap_or_else(|e| panic!("write: {e}"));
+            if matches!(end, BodyEnd::Stalled) {
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::select! {
+        ()=serve=>unreachable!(),
+        result=tokio::time::timeout(std::time::Duration::from_secs(3),call(format!("http://{addr}"),marker.clone()))=>result.unwrap_or_else(|e|panic!("client: {e}")),
+    }
+    assert_eq!(count, 1, "a capped request must not retry");
 }
 
 #[tokio::test]
