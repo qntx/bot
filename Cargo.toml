@@ -49,7 +49,7 @@ aws-credential-types   = "=1.4.0"
 aws-sigv4              = "=1.7.1"
 aws-smithy-eventstream = "=0.61.6"
 aws-smithy-types       = "=1.10.1"
-sha2                   = "0.10.9"
+sha2                   = "0.11.1"
 tracing                = { version = "0.1", default-features = false, features = ["std"] }
 globset                = "0.4.18"
 ignore                 = "0.4.25"
