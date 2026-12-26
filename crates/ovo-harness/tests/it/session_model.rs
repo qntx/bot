@@ -240,6 +240,9 @@ fn session_orders() {
         }
         tokio::time::pause();
         for cut in [
+            StartupCut::RecoveryTargets,
+            StartupCut::BranchRead,
+            StartupCut::RecoveryEdit,
             StartupCut::Shell,
             StartupCut::Summary,
             StartupCut::Checkpoint,
@@ -1312,13 +1315,16 @@ async fn await_dispatch(mut entered: oneshot::Receiver<()>) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartupCut {
+    BranchRead,
+    RecoveryTargets,
+    RecoveryEdit,
     Shell,
     Summary,
     Checkpoint,
 }
 
 async fn dropped_startup(cut: StartupCut) {
-    let auto = cut != StartupCut::Shell;
+    let auto = matches!(cut, StartupCut::Summary | StartupCut::Checkpoint);
     let summarizing = Arc::new(Notify::new());
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
@@ -1332,7 +1338,20 @@ async fn dropped_startup(cut: StartupCut) {
     let gate = Arc::new(Gate::default());
     gate.release.cancel();
     let store = ovo_session::SessionStore::new(temp.path().join("agent"), sources.clone());
-    let manager = seeded_manager(&store, temp.path());
+    let mut manager = seeded_manager(&store, temp.path());
+    if matches!(
+        cut,
+        StartupCut::BranchRead | StartupCut::RecoveryTargets | StartupCut::RecoveryEdit
+    ) {
+        manager
+            .append(ovo_session::NewEntry::Message(
+                ovo_agent::AgentMessage::Assistant(Box::new(super::error_message(
+                    "prompt is too long",
+                ))),
+            ))
+            .expect("overflow");
+        faux.append_responses(vec![text_message("recovered")]);
+    }
     let mut options = scripted_options(
         temp.path(),
         super::models_with(&faux),
@@ -1351,17 +1370,45 @@ async fn dropped_startup(cut: StartupCut) {
     let session = AgentSession::new(options, manager).await.expect("runtime");
     let mut journal = Journal::new(&session).await;
     let mut events = session.subscribe();
-    let pause = Pause::default();
-    let (entered, release) = pause.arm();
-    let read = session.read_session(move |_| pause.hit());
-    tokio::pin!(read);
-    assert!(read.as_mut().now_or_never().is_none(), "hold first read");
-    entered.await.expect("read gate");
+    let mut release = hold_writer(&session).await;
     let mut prompt = Box::pin(session.prompt("start".into(), PromptOptions::default()));
     assert!(
         prompt.as_mut().now_or_never().is_none() && session.is_streaming(),
         "startup did not pause"
     );
+    if cut == StartupCut::RecoveryTargets {
+        release.send(()).expect("branch read");
+        release = hold_writer(&session).await;
+        assert!(
+            prompt.as_mut().now_or_never().is_none(),
+            "target lookup must wait"
+        );
+    }
+    if matches!(
+        cut,
+        StartupCut::BranchRead | StartupCut::RecoveryTargets | StartupCut::RecoveryEdit
+    ) {
+        let projected = session.messages();
+        if cut == StartupCut::RecoveryEdit {
+            let (writing, resume) = sources.append.arm();
+            release.send(()).expect("branch read");
+            tokio::select! {
+                ()=await_dispatch(writing)=>{},
+                _=&mut prompt=>panic!("missing recovery edit")
+            }
+            release = resume;
+        }
+        drop(prompt);
+        release.send(()).expect("resume writer");
+        bounded(&session, workers.join()).await;
+        assert_eq!(
+            faux.state.lock().expect("provider").call_count,
+            0,
+            "cancelled startup started a summary"
+        );
+        verify_recovery(&session, &workers, &mut journal, projected, cut).await;
+        return;
+    }
     if !auto {
         for command in ["one", "two"] {
             session
@@ -1376,7 +1423,6 @@ async fn dropped_startup(cut: StartupCut) {
     }
     let (writing, resume) = sources.append.arm();
     release.send(()).expect("read release");
-    read.await.expect("read");
     tokio::select! {
         ()=async {
             if cut==StartupCut::Summary {
@@ -1436,6 +1482,64 @@ async fn dropped_startup(cut: StartupCut) {
     check_projection(&session).await;
     session.close().await;
     journal.reopen(&session).await;
+}
+
+async fn verify_recovery(
+    session: &AgentSession,
+    workers: &Workers,
+    journal: &mut Journal,
+    projected: Vec<ovo_agent::AgentMessage>,
+    cut: StartupCut,
+) {
+    let assistant = journal
+        .seed
+        .iter()
+        .rev()
+        .find(|e| e["message"]["errorMessage"] == "prompt is too long")
+        .expect("overflow in history");
+    let edit =
+        serde_json::json!({"type":"context_edit","targetId":assistant["id"],"replacement":null});
+    if cut == StartupCut::RecoveryEdit {
+        assert_ne!(
+            session.messages(),
+            projected,
+            "admitted edit missing from projection"
+        );
+        journal.expected.push(edit);
+    } else {
+        journal.barrier(session, true).await;
+        assert_eq!(
+            session.messages(),
+            projected,
+            "cancelled recovery hid the assistant"
+        );
+        let mut retry = support::prompt_run(session, "retry".into(), vec![]).await;
+        let events = bounded(session, retry.by_ref().collect::<Vec<_>>()).await;
+        bounded(session, retry.outcome()).await.expect("retry");
+        bounded(session, workers.join()).await;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    SessionEvent::CompactionEnd {
+                        reason: ovo_harness::agent_session::events::CompactionReason::Overflow,
+                        result: Some(_),
+                        will_retry: true,
+                        aborted: false,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "next prompt must still recover"
+        );
+        journal.expected.push(edit);
+    }
+    journal.barrier(session, true).await;
+    check_projection(session).await;
+    session.close().await;
+    journal.reopen(session).await;
 }
 
 async fn failed_checkpoint() {
@@ -2519,10 +2623,10 @@ async fn navigation() {
 }
 
 #[derive(Default)]
-struct NavigationWorker(Mutex<Option<futures::future::BoxFuture<'static, ()>>>);
+struct NavigationWorker(Mutex<Option<BoxFuture<'static, ()>>>);
 
 impl ovo_agent::Spawn for NavigationWorker {
-    fn spawn(&self, task: futures::future::BoxFuture<'static, ()>) {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
         assert!(
             self.0.lock().expect("worker").replace(task).is_none(),
             "unexpected second worker"
