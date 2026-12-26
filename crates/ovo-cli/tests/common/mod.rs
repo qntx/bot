@@ -658,6 +658,25 @@ pub(super) fn live_group_members(group: i64) -> Vec<String> {
         .collect()
 }
 
+pub(super) async fn block_writer(
+    reader: std::sync::Arc<ovo_harness::AgentSession>,
+) -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let (entered, blocked) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let read = tokio::spawn(async move {
+        reader
+            .read_session(move |_| {
+                entered.send(()).expect("ready");
+                wait.recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("release");
+            })
+            .await
+            .expect("read");
+    });
+    blocked.await.expect("blocked");
+    (release, read)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

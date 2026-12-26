@@ -163,6 +163,7 @@ async fn run_case(case: &Value) {
             runtime
                 .session_name()
                 .await
+                .expect("session read")
                 .map_or(Value::Null, Value::String),
         );
         actual.insert(

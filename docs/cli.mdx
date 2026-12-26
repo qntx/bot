@@ -40,9 +40,9 @@ saves the session first). `--mode json` selects print mode even without `-p`.
 ## RPC mode
 
 `ovo --mode rpc` starts a session and reads UTF-8 JSON commands from stdin.
-It uses the usual model selection and requires a configured model. The only
-command is `get_state`, which reads local session state without calling the
-provider. Positional messages are ignored and `@file` arguments are rejected.
+It uses the usual model selection and requires a configured model. These
+queries read the current session offline, without contacting the provider.
+Positional messages are ignored and `@file` arguments are rejected.
 
 ```sh
 printf '%s\n' '{"type":"get_state","id":"q1"}' | ovo --mode rpc --no-session
@@ -50,14 +50,30 @@ printf '%s\n' '{"type":"get_state","id":"q1"}' | ovo --mode rpc --no-session
 
 Each response is one JSON object followed by LF. Split on LF only and read
 stdout continuously. There is no greeting or session header. A successful
-response has `type: "response"`, `command: "get_state"`, `success: true` and
-a `data` object containing the selected model, thinking level, session identity,
-streaming and compaction status, queue modes and message counts. The optional
-string `id` is echoed. Failures carry `success: false` and `error`. Malformed
-records use command `parse` without an id. The server ignores
-`extension_ui_response` records. Diagnostics go to stderr.
+response has `type: "response"`, the original `command`, `success: true` and
+a `data` object. The optional string `id` is echoed exactly, including
+the empty string. Queries may finish
+out of order. To correlate overlapping queries, give each a distinct id
+and match it in the response. Failures carry `success: false` and `error`. Malformed
+JSON, missing or non-string command types and non-string ids use command
+`parse` without an id. A malformed command payload preserves its id. The
+server ignores unmatched `extension_ui_response` records. Diagnostics go to stderr.
 
-Closing stdin dispatches any final unterminated record, disposes the session,
+| Query                     | Response data                                                                                                                                                                                                                 |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_state`               | Public model metadata, thinking level, streaming and compaction flags, both queue modes, session id, auto-compaction setting, live message count and total pending messages. Absent model, file and session name are omitted. |
+| `get_messages`            | `messages` from the active conversation.                                                                                                                                                                                      |
+| `get_session_stats`       | Session identity, message and tool counts, token totals, cost and context usage when available.                                                                                                                               |
+| `get_fork_messages`       | User `messages` with entry ids and nonempty text in file order.                                                                                                                                                               |
+| `get_commands`            | Resource `commands` in invocation order, excluding built-ins.                                                                                                                                                                 |
+| `get_last_assistant_text` | Trimmed `text` or `null`. A blank normal stop ends the search. Other blank replies are skipped.                                                                                                                               |
+| `get_entries`             | Raw non-header `entries` in append order and nullable `leafId`. An optional string `since` excludes the cursor entry and everything before it. An unknown cursor fails the request.                                           |
+| `get_tree`                | A nested `tree` of entries, children and optional label metadata, plus nullable `leafId`.                                                                                                                                     |
+
+History queries include other branches. Treat stdout as private session data.
+
+Closing stdin dispatches any final unterminated record, waits for active
+queries, disposes the session,
 flushes stdout and exits 0. On Unix, SIGHUP exits 129 and SIGTERM skips the
 final flush and exits 143. One signal during EOF cleanup leaves the EOF result
 intact. A second signal forces exit with its own status. Permanent pipe errors
@@ -69,17 +85,21 @@ exit 1.
 JSON. The first record is the session header (including its id and working
 directory, even with `--no-session`), followed by every subscribed runtime
 event in order: agent/turn/message lifecycle, reduced assistant stream
-updates, tool execution, retry, compaction and settlement. One record is one
-`JSON.stringify`-byte-compatible object plus LF; there are no partial lines
-or extra stdout records. Events are streamed while a prompt runs, and each
-prompt is drained before the next starts. Diagnostics are never mixed into
-stdout: startup and runtime failures are plain text on stderr with exit 1.
+updates, tool execution, retry, compaction and settlement. A completed write
+is one `JSON.stringify`-byte-compatible object plus LF, with no extra stdout
+records interleaved; a forced exit can leave the final line truncated. Events
+are streamed while a prompt runs, and each prompt is drained before the next
+starts. Diagnostics are never mixed into stdout: except for stdout writer
+failures, startup and runtime failures are plain text on stderr with exit 1.
 An in-band assistant error, abort or truncated (`length`) response remains a
 JSON event and exits 0, unlike text mode. Stdout accepts bounded
-backpressure; a permanent stdout, projection or prompt failure stops the
-prompt, disposes the runtime once, flushes what was already accepted, and
-exits 1. A signal still ends the run with 143/129/130 after child-process
-cleanup and the final flush.
+backpressure. A projection or prompt failure stops the prompt, disposes the
+runtime once, attempts to flush accepted output, and exits 1. A permanent
+stdout failure can exit 1 without a stderr diagnostic; its final flush is
+attempted but delivery is not guaranteed. A first signal starts shutdown:
+ovo kills child processes, disposes the runtime, attempts the final flush,
+and exits 143/129/130 when that cleanup completes. A repeated signal forces
+immediate exit without waiting for that cleanup or flush.
 
 ```bash
 ovo --mode json "Summarize this repository"

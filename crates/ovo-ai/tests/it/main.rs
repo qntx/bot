@@ -32,6 +32,8 @@ mod azure;
 mod azure_stream;
 #[cfg(feature = "bedrock")]
 mod bedrock;
+#[cfg(feature = "bedrock")]
+mod bedrock_stream;
 mod catalog;
 #[cfg(feature = "http")]
 mod codex;
@@ -56,6 +58,8 @@ mod openai_responses;
 #[cfg(feature = "http")]
 mod openai_responses_stream;
 #[cfg(feature = "http")]
+mod pi_messages;
+mod pi_messages_stream;
 mod providers;
 mod proxy_env;
 mod redaction;

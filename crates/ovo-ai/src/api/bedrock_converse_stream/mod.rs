@@ -1,11 +1,15 @@
-//! The `bedrock-converse-stream` request-preparation adapter.
+//! The `bedrock-converse-stream` request-preparation and bearer-streaming adapter.
 //!
 //! This module prepares the exact `ConverseStream` path and body bytes.
-//! Transport, signing and provider registration are separate surfaces.
+//! `BedrockConverseStreamApi` sends them with a bearer token and folds the
+//! binary AWS event stream. Signing and provider registration are separate
+//! surfaces.
 
 mod convert;
+mod stream;
 
 use serde_json::{Map, Value, json};
+pub use stream::BedrockConverseStreamApi;
 
 use crate::api::constrained_sampling::{StrictSamplingRequired, UnsupportedStrictSchema};
 use crate::auth::env::{Env, env_value};

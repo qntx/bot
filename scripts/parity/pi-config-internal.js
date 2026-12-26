@@ -20,6 +20,14 @@ export {
 } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/trust-manager.js";
 export { resolveProjectTrusted } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/project-trust.js";
 export {
+  addMcpServerConfig,
+  getMcpToolExposure,
+  loadMcpConfig,
+  removeMcpServerConfig,
+  updateMcpServerConfig,
+} from "../../node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/config.js";
+export { validateMcpServerConfig } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/mcp-servers.js";
+export {
   canonicalizePath,
   getPathComparisonKey,
   normalizePath,

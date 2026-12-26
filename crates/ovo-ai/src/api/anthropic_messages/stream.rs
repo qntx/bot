@@ -204,7 +204,7 @@ impl RenewableAttempt for FederatedAttempt<'_, '_> {
             );
             self.auth
                 .credentials
-                .extend(crate::auth::redact::credential_header_values(
+                .extend(crate::auth::redact::key_and_bearer_header_secrets(
                     self.headers,
                     &["api-key", "x-api-key", "cf-aig-authorization"],
                 ));

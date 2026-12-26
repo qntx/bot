@@ -1,0 +1,1647 @@
+//! Replays the Bedrock binary `EventStream` vectors through the bearer transport.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use aws_smithy_eventstream::frame::write_message_to;
+use aws_smithy_types::event_stream::{Header, HeaderValue, Message as EventMessage};
+use base64::Engine as _;
+use futures::StreamExt;
+use ovo_ai::api::bedrock_converse_stream::{BedrockConverseStreamApi, BedrockOptions};
+use ovo_ai::auth::MapEnv;
+use ovo_ai::http::client::{HttpClient, HttpClientConfig};
+use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
+use ovo_ai::provider::ChatApi;
+use ovo_ai::stream::{AssistantMessageEvent, AssistantStream, ErrorReason};
+use ovo_ai::transcript::normalize_context;
+use ovo_ai::types::content::{AssistantContentBlock, StopReason};
+use ovo_ai::types::context::Context;
+use ovo_ai::types::message::AssistantMessage;
+use ovo_ai::types::message::Message;
+use ovo_ai::types::model::{Model, ThinkingLevel};
+use ovo_testkit::support::{js_value_eq, vector};
+use serde_json::{Map as JsonMap, Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::timeout;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CapturedRequest {
+    path: String,
+    method: String,
+    headers: HashMap<String, String>,
+    body: String,
+}
+
+struct ServedCase {
+    uri: String,
+    captured: Arc<Mutex<Option<CapturedRequest>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<CapturedRequest> {
+    let mut received = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        if let Some(head_end) = received.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&received[..head_end]).into_owned();
+            let mut lines = head.split("\r\n");
+            let mut request_line = lines.next().unwrap_or_default().split_whitespace();
+            let method = request_line.next().unwrap_or_default().to_owned();
+            let path = request_line.next().unwrap_or_default().to_owned();
+            let mut headers = HashMap::new();
+            let mut content_length = 0_usize;
+            for line in lines {
+                let Some((header_name, value)) = line.split_once(':') else {
+                    continue;
+                };
+                let lower_name = header_name.to_ascii_lowercase();
+                let value = value.trim().to_owned();
+                if lower_name == "content-length" {
+                    content_length = value.parse().unwrap_or(0);
+                }
+                headers.insert(lower_name, value);
+            }
+            let body_start = head_end + 4;
+            if received.len() >= body_start + content_length {
+                let body =
+                    String::from_utf8_lossy(&received[body_start..body_start + content_length])
+                        .into_owned();
+                return Some(CapturedRequest {
+                    path,
+                    method,
+                    headers,
+                    body,
+                });
+            }
+        }
+        let read = socket.read(&mut buffer).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        received.extend_from_slice(&buffer[..read]);
+    }
+}
+
+/// Serve the vector chunks as real HTTP/1.1 chunks after capturing the one request.
+async fn serve_case(case: &Value) -> ServedCase {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|error| panic!("bind: {error}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("addr: {error}"))
+        .port();
+    let captured = Arc::new(Mutex::new(None));
+    let task_captured = Arc::clone(&captured);
+    let status = case["status"].as_u64().unwrap_or(200);
+    let name = case["name"].as_str().unwrap_or("case").to_owned();
+    let chunks = case["chunks"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|chunk| {
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.as_str().unwrap_or_default())
+                .unwrap_or_else(|error| panic!("vector chunk base64: {error}"))
+        })
+        .collect::<Vec<_>>();
+    let content_type = case["contentType"].as_str().map_or_else(
+        || {
+            if status == 200 {
+                "application/vnd.amazon.eventstream".to_owned()
+            } else {
+                "application/json".to_owned()
+            }
+        },
+        str::to_owned,
+    );
+    let location = case["location"].as_str().map(str::to_owned);
+    let omit_request_id = case["omitRequestId"].as_bool() == Some(true);
+    let response_headers = case["headers"].as_object().map_or_default(|headers| {
+        headers
+            .iter()
+            .filter_map(|(header_name, value)| {
+                value
+                    .as_str()
+                    .map(|value| format!("{header_name}: {value}\r\n"))
+            })
+            .collect::<String>()
+    });
+    let hold_after_write = case["holdAfterWrite"].as_bool() == Some(true);
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let Some(request) = read_request(&mut socket).await else {
+            return;
+        };
+        *lock(&task_captured) = Some(request);
+        let content_type = content_type.as_str();
+        let location_header = location
+            .as_deref()
+            .map_or_else(String::new, |target| format!("location: {target}\r\n"));
+        let request_id_header = if omit_request_id {
+            String::new()
+        } else {
+            format!("x-amzn-requestid: rid-{name}\r\n")
+        };
+        let head = format!(
+            "HTTP/1.1 {status} Status\r\ncontent-type: {content_type}\r\n{request_id_header}{location_header}{response_headers}transfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+        );
+        if socket.write_all(head.as_bytes()).await.is_err() {
+            return;
+        }
+        for chunk in chunks {
+            let part = format!("{:x}\r\n", chunk.len());
+            if socket.write_all(part.as_bytes()).await.is_err()
+                || socket.write_all(&chunk).await.is_err()
+                || socket.write_all(b"\r\n").await.is_err()
+            {
+                return;
+            }
+        }
+        if hold_after_write {
+            let mut ignored = [0_u8; 256];
+            while matches!(socket.read(&mut ignored).await, Ok(read) if read > 0) {}
+            return;
+        }
+        socket.write_all(b"0\r\n\r\n").await.ok();
+    });
+    ServedCase {
+        uri: format!("http://127.0.0.1:{port}"),
+        captured,
+    }
+}
+
+fn headers_overlay() -> JsonMap<String, Value> {
+    let mut headers = JsonMap::new();
+    headers.insert("x-custom".into(), Value::from("vector"));
+    headers.insert(
+        "authorization".into(),
+        Value::from("Bearer caller-must-not-win"),
+    );
+    headers.insert("x-amz-date".into(), Value::from("caller-must-not-win"));
+    headers
+}
+
+fn base_options(case: &Value) -> StreamOptions {
+    let mut options = StreamOptions::default();
+    options.api_key = Some(secrecy::SecretString::from(
+        "synthetic-bedrock-key".to_owned(),
+    ));
+    let mut env = JsonMap::new();
+    env.insert("AWS_BEDROCK_FORCE_HTTP1".into(), Value::from("1"));
+    options.env = Some(env);
+    options.headers = Some(headers_overlay());
+    if case["abort"].as_str() == Some("before") {
+        let signal = tokio_util::sync::CancellationToken::new();
+        signal.cancel();
+        options.signal = Some(signal);
+    }
+    options
+}
+
+fn recorded(event: &AssistantMessageEvent, partial: &AssistantMessage) -> Value {
+    let value: Value = ovo_ai::json::to_string(event)
+        .and_then(|text| ovo_ai::json::from_str(&text))
+        .unwrap_or_else(|error| panic!("event: {error}"));
+    match event {
+        AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
+            json!({ "type": value["type"], "reason": value["reason"] })
+        }
+        AssistantMessageEvent::ToolcallStart { content_index }
+        | AssistantMessageEvent::ToolcallDelta { content_index, .. }
+        | AssistantMessageEvent::ToolcallEnd { content_index, .. } => {
+            let mut partial: Value =
+                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
+                    .and_then(|text| ovo_ai::json::from_str(&text))
+                    .unwrap_or_else(|error| panic!("partial: {error}"));
+            partial
+                .as_object_mut()
+                .unwrap_or_else(|| panic!("partial object"))
+                .shift_remove("timestamp");
+            let block = partial
+                .get("content")
+                .and_then(Value::as_array)
+                .and_then(|content| content.get(*content_index))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let mut fields = value.as_object().cloned().unwrap_or_default();
+            fields.shift_remove("partial");
+            fields.insert("block".into(), block);
+            Value::Object(fields)
+        }
+        _ => value,
+    }
+}
+
+fn engine_error_case(name: &str) -> bool {
+    matches!(
+        name,
+        "malformed-json" | "denied-text" | "truncated-frame" | "bad-crc"
+    )
+}
+
+fn message_value(message: AssistantMessage) -> Value {
+    let message = Message::Assistant(Box::new(message));
+    let mut value: Value = ovo_ai::json::to_string(&message)
+        .and_then(|text| ovo_ai::json::from_str(&text))
+        .unwrap_or_else(|error| panic!("message: {error}"));
+    if let Some(object) = value.as_object_mut() {
+        object.shift_remove("timestamp");
+        object.shift_remove("durationMs");
+    }
+    if let Some(Value::Array(diagnostics)) = value.get_mut("diagnostics") {
+        for diagnostic in diagnostics {
+            if let Some(object) = diagnostic.as_object_mut() {
+                object.shift_remove("timestamp");
+            }
+        }
+    }
+    value
+}
+
+fn compare_requests(case: &Value, captured: Option<CapturedRequest>) {
+    let expected = case["requests"].as_array().cloned().unwrap_or_default();
+    match expected.first() {
+        None => {
+            assert!(captured.is_none(), "unexpected request: {captured:?}");
+        }
+        Some(expected) => {
+            let captured = captured.unwrap_or_else(|| panic!("missing captured request"));
+            assert_eq!(
+                captured.method,
+                expected["method"].as_str().unwrap_or_default(),
+                "request method"
+            );
+            assert_eq!(
+                captured.path,
+                expected["path"].as_str().unwrap_or_default(),
+                "request path"
+            );
+            assert_eq!(
+                captured.body,
+                expected["body"].as_str().unwrap_or_default(),
+                "request body"
+            );
+            let expected_token = if case["simple"].as_bool() == Some(true) {
+                "synthetic-bedrock-key"
+            } else {
+                "synthetic-bedrock-token"
+            };
+            assert_eq!(
+                captured.headers.get("authorization"),
+                Some(&format!("Bearer {expected_token}")),
+                "caller authorization must not replace the resolved bearer"
+            );
+            let mut selected = JsonMap::new();
+            for name in ["authorization", "content-type", "x-custom", "x-amz-date"] {
+                if let Some(value) = captured.headers.get(name) {
+                    let value = if name == "authorization" {
+                        "<redacted>"
+                    } else {
+                        value
+                    };
+                    selected.insert(name.into(), Value::from(value));
+                }
+            }
+            assert!(
+                js_value_eq(&Value::Object(selected.clone()), &expected["headers"]),
+                "headers\n got: {selected:?}\nwant: {}",
+                expected["headers"]
+            );
+        }
+    }
+}
+
+async fn run_case(vectors: &Value, case: &Value) {
+    let name = case["name"].as_str().unwrap_or("?");
+    let served = serve_case(case).await;
+    let mut model: Model = serde_json::from_value(vectors["model"].clone())
+        .unwrap_or_else(|error| panic!("model: {error}"));
+    model.base_url = served.uri;
+    if case["trailingSlash"] == true {
+        model.base_url.push('/');
+    }
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|error| panic!("context: {error}"));
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(MapEnv::default());
+    let api = BedrockConverseStreamApi::new(http, env);
+    let provider_events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let responses = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let mut options = base_options(case);
+    {
+        let captured = Arc::clone(&responses);
+        options.on_response = Some(Arc::new(move |metadata, _model| {
+            let captured = Arc::clone(&captured);
+            let status = metadata.status;
+            let request_id = metadata
+                .headers
+                .get("x-amzn-requestid")
+                .cloned()
+                .unwrap_or(Value::Null);
+            Box::pin(async move {
+                lock(&captured).push(json!([status, request_id]));
+            })
+        }));
+    }
+    {
+        let captured = Arc::clone(&provider_events);
+        options.on_provider_stream_event = Some(Arc::new(move |data, _model| {
+            let captured = Arc::clone(&captured);
+            let data = data.clone();
+            Box::pin(async move {
+                lock(&captured).push(data);
+            })
+        }));
+    }
+    let transcript = normalize_context(&context);
+    let mut stream = if case["simple"].as_bool() == Some(true) {
+        let mut simple = SimpleStreamOptions::default();
+        simple.base = options;
+        simple.reasoning = Some(ThinkingLevel::High);
+        api.stream_simple(&model, transcript, simple)
+    } else {
+        let mut bedrock = BedrockOptions::default();
+        bedrock.base = options;
+        bedrock.bearer_token = Some(secrecy::SecretString::from(
+            "synthetic-bedrock-token".to_owned(),
+        ));
+        api.stream_with(&model, transcript, bedrock)
+    };
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(recorded(&event, stream.partial()));
+    }
+    let mut message = message_value(stream.result().await);
+    let mut expected_message = case["message"].clone();
+    if engine_error_case(name) {
+        for value in [&mut message, &mut expected_message] {
+            if let Some(object) = value.as_object_mut() {
+                let present = object
+                    .get("errorMessage")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.is_empty());
+                assert!(present, "{name}: missing terminal errorMessage: {object:?}");
+                object.insert("errorMessage".into(), Value::from("<engine-error-text>"));
+            }
+        }
+    }
+    assert!(
+        js_value_eq(&Value::Array(events.clone()), &case["events"]),
+        "{name}: events\n got: {}\nwant: {}",
+        Value::Array(events),
+        case["events"]
+    );
+    let responses = lock(&responses).clone();
+    assert!(
+        js_value_eq(&Value::Array(responses.clone()), &case["responses"]),
+        "{name}: responses\n got: {}\nwant: {}",
+        Value::Array(responses),
+        case["responses"]
+    );
+    let provider_events = lock(&provider_events).clone();
+    assert!(
+        js_value_eq(
+            &Value::Array(provider_events.clone()),
+            &case["providerEvents"]
+        ),
+        "{name}: providerEvents\n got: {}\nwant: {}",
+        Value::Array(provider_events),
+        case["providerEvents"]
+    );
+    assert!(
+        js_value_eq(&message, &expected_message),
+        "{name}: message\n got: {message}\nwant: {expected_message}"
+    );
+    let captured = lock(&served.captured).clone();
+    compare_requests(case, captured);
+}
+
+fn vector_case<'a>(vectors: &'a Value, name: &str) -> &'a Value {
+    vectors["cases"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .find(|case| case["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("missing vector case {name}"))
+}
+
+fn test_model(vectors: &Value, uri: String) -> Model {
+    let mut model: Model = serde_json::from_value(vectors["model"].clone())
+        .unwrap_or_else(|error| panic!("model: {error}"));
+    model.base_url = uri;
+    model
+}
+
+fn test_transcript(vectors: &Value) -> ovo_ai::transcript::TranscriptContext {
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|error| panic!("context: {error}"));
+    normalize_context(&context)
+}
+
+fn map_env(pairs: &[(&str, &str)]) -> MapEnv {
+    MapEnv::new(
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+    )
+}
+
+fn test_api(ambient: MapEnv) -> BedrockConverseStreamApi {
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(ambient);
+    BedrockConverseStreamApi::new(http, env)
+}
+
+async fn run_transport(
+    vectors: &Value,
+    case: &Value,
+    options: StreamOptions,
+    bearer: Option<&str>,
+    ambient: MapEnv,
+) -> (AssistantMessage, Option<CapturedRequest>) {
+    let served = serve_case(case).await;
+    let model = test_model(vectors, served.uri);
+    let api = test_api(ambient);
+    let mut bedrock = BedrockOptions::default();
+    bedrock.base = options;
+    bedrock.bearer_token = bearer.map(|token| secrecy::SecretString::from(token.to_owned()));
+    let mut stream = api.stream_with(&model, test_transcript(vectors), bedrock);
+    let mut terminals = 0;
+    while let Some(event) = stream.next().await {
+        if matches!(
+            event,
+            AssistantMessageEvent::Error { .. } | AssistantMessageEvent::Done { .. }
+        ) {
+            terminals += 1;
+        }
+    }
+    assert_eq!(terminals, 1, "expected a single terminal event");
+    let message = stream.result().await;
+    let captured = lock(&served.captured).clone();
+    (message, captured)
+}
+
+fn transport_options(api_key: Option<&str>, scoped_token: Option<&str>) -> StreamOptions {
+    let mut options = StreamOptions::default();
+    options.api_key = api_key.map(|key| secrecy::SecretString::from(key.to_owned()));
+    let mut env = JsonMap::new();
+    env.insert("AWS_BEDROCK_FORCE_HTTP1".into(), Value::from("1"));
+    if let Some(token) = scoped_token {
+        env.insert("AWS_BEARER_TOKEN_BEDROCK".into(), Value::from(token));
+    }
+    options.env = Some(env);
+    options
+}
+
+async fn authorization_capture(
+    vectors: &Value,
+    explicit: Option<&str>,
+    api_key: Option<&str>,
+    scoped: Option<&str>,
+    ambient: MapEnv,
+) -> Option<CapturedRequest> {
+    let simple = vector_case(vectors, "simple");
+    let options = transport_options(api_key, scoped);
+    let (message, captured) = run_transport(vectors, simple, options, explicit, ambient).await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Stop,
+        "transport vector must complete"
+    );
+    captured
+}
+
+fn bytes_case(name: &str, bytes: &[u8], status: u64) -> Value {
+    json!({
+        "name": name,
+        "status": status,
+        "chunks": [base64::engine::general_purpose::STANDARD.encode(bytes)],
+    })
+}
+
+fn event_frame(event_type: &str, payload: &str) -> Vec<u8> {
+    let message = EventMessage::new(payload.as_bytes().to_vec())
+        .add_header(Header::new(
+            ":message-type",
+            HeaderValue::String("event".into()),
+        ))
+        .add_header(Header::new(
+            ":event-type",
+            HeaderValue::String(event_type.to_owned().into()),
+        ))
+        .add_header(Header::new(
+            ":content-type",
+            HeaderValue::String("application/json".into()),
+        ));
+    let mut frame = Vec::new();
+    write_message_to(&message, &mut frame)
+        .unwrap_or_else(|error| panic!("write {event_type} frame: {error}"));
+    frame
+}
+
+fn frames_case(name: &str, frames: &[Vec<u8>]) -> Value {
+    json!({
+        "name": name,
+        "status": 200,
+        "chunks": frames
+            .iter()
+            .map(|frame| base64::engine::general_purpose::STANDARD.encode(frame))
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn reasoning_frame(index: usize, member: &str, value: &str) -> Vec<u8> {
+    event_frame(
+        "contentBlockDelta",
+        &json!({
+            "contentBlockIndex":index, "delta":{"reasoningContent":{(member):value}}
+        })
+        .to_string(),
+    )
+}
+
+fn message_start_frame() -> Vec<u8> {
+    event_frame("messageStart", r#"{"role":"assistant"}"#)
+}
+
+/// parity: AI-API-BEDROCK
+#[tokio::test]
+async fn bedrock_stream_replays_upstream_events() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
+    assert!(!cases.is_empty(), "no cases");
+    for case in cases
+        .iter()
+        .filter(|case| !matches!(case["name"].as_str(), Some("truncated-frame" | "bad-crc")))
+    {
+        run_case(&vectors, case).await;
+    }
+}
+
+/// parity: AI-API-BEDROCK
+#[tokio::test]
+async fn bedrock_invalid_frames_fail_closed() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
+    for name in ["truncated-frame", "bad-crc"] {
+        let case = cases
+            .iter()
+            .find(|case| case["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing {name}"));
+        run_case(&vectors, case).await;
+    }
+}
+
+#[tokio::test]
+async fn bedrock_bearer_resolution_order_and_missing_token() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    {
+        let ambient = map_env(&[("AWS_BEARER_TOKEN_BEDROCK", "ambient-token")]);
+        let captured = authorization_capture(
+            &vectors,
+            Some("explicit-token"),
+            Some("api-key-token"),
+            Some("scoped-token"),
+            ambient,
+        )
+        .await
+        .unwrap_or_else(|| panic!("missing explicit-token request"));
+        assert!(
+            captured.headers.get("authorization") == Some(&"Bearer explicit-token".to_owned()),
+            "explicit bearer must win"
+        );
+    }
+
+    {
+        let ambient = map_env(&[("AWS_BEARER_TOKEN_BEDROCK", "ambient-token")]);
+        let captured = authorization_capture(
+            &vectors,
+            None,
+            Some("api-key-token"),
+            Some("scoped-token"),
+            ambient,
+        )
+        .await
+        .unwrap_or_else(|| panic!("missing api-key request"));
+        assert!(
+            captured.headers.get("authorization") == Some(&"Bearer api-key-token".to_owned()),
+            "resolved API key must beat the environment"
+        );
+    }
+
+    {
+        let ambient = map_env(&[("AWS_BEARER_TOKEN_BEDROCK", "ambient-token")]);
+        let captured = authorization_capture(&vectors, None, None, Some("scoped-token"), ambient)
+            .await
+            .unwrap_or_else(|| panic!("missing scoped-token request"));
+        assert!(
+            captured.headers.get("authorization") == Some(&"Bearer scoped-token".to_owned()),
+            "scoped AWS bearer must beat the ambient value"
+        );
+    }
+
+    {
+        let ambient = map_env(&[("AWS_BEARER_TOKEN_BEDROCK", "ambient-token")]);
+        let captured = authorization_capture(&vectors, None, None, None, ambient)
+            .await
+            .unwrap_or_else(|| panic!("missing ambient-token request"));
+        assert!(
+            captured.headers.get("authorization") == Some(&"Bearer ambient-token".to_owned()),
+            "ambient AWS bearer must be the fallback"
+        );
+    }
+
+    {
+        let captured = authorization_capture(
+            &vectors,
+            Some(""),
+            Some("api-key-after-empty-explicit"),
+            None,
+            MapEnv::default(),
+        )
+        .await
+        .unwrap_or_else(|| panic!("missing empty-explicit fallback request"));
+        assert!(
+            captured.headers.get("authorization")
+                == Some(&"Bearer api-key-after-empty-explicit".to_owned()),
+            "an empty explicit bearer must fall through like pi's truthy chain"
+        );
+    }
+
+    let simple = vector_case(&vectors, "simple");
+    let options = transport_options(None, None);
+    let (message, missing_capture) =
+        run_transport(&vectors, simple, options, None, MapEnv::default()).await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "missing bearer must be a terminal error"
+    );
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("No Bedrock bearer token for provider: amazon-bedrock"),
+        "missing bearer error"
+    );
+    assert!(
+        missing_capture.is_none(),
+        "missing bearer must not dispatch"
+    );
+}
+
+#[tokio::test]
+async fn bedrock_redirect_response_is_not_followed_with_credentials() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let simple = vector_case(&vectors, "simple");
+    let target = serve_case(simple).await;
+    let redirect_case = json!({
+        "name": "redirect",
+        "status": 307,
+        "chunks": [],
+        "location": target.uri,
+    });
+    let options = transport_options(None, None);
+    let (message, redirect_captured) = run_transport(
+        &vectors,
+        &redirect_case,
+        options,
+        Some("redirect-secret"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "a redirect response is an HTTP error in this transport"
+    );
+    assert!(
+        redirect_captured.is_some_and(|request| request.headers.contains_key("authorization")),
+        "the original request carries the bearer"
+    );
+    assert!(
+        lock(&target.captured).is_none(),
+        "the redirect target must not receive the bearer"
+    );
+}
+
+#[tokio::test]
+async fn bedrock_oversized_advertised_frame_fails_before_buffering() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let payload_limit = 16_u32 * 1024 * 1024;
+    let headers_limit = 128_u32 * 1024;
+    let total_limit = payload_limit + headers_limit + 16;
+    let cases = [
+        ("oversized-total", (total_limit + 1).to_be_bytes().to_vec()),
+        ("oversized-payload", {
+            let mut prelude = (payload_limit + 17).to_be_bytes().to_vec();
+            prelude.extend(0_u32.to_be_bytes());
+            prelude
+        }),
+        ("oversized-headers", {
+            let mut prelude = (headers_limit + 17).to_be_bytes().to_vec();
+            prelude.extend((headers_limit + 1).to_be_bytes());
+            prelude
+        }),
+    ];
+    for (name, bytes) in cases {
+        let case = bytes_case(name, &bytes, 200);
+        let options = transport_options(None, None);
+        let (message, _) = run_transport(
+            &vectors,
+            &case,
+            options,
+            Some("frame-token"),
+            MapEnv::default(),
+        )
+        .await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Error,
+            "{name} must fail the stream"
+        );
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|error| error.contains("exceeds")),
+            "{name} error must name the limit: {:?}",
+            message.error_message
+        );
+    }
+}
+
+#[tokio::test]
+async fn bedrock_error_text_never_contains_the_bearer() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let secret = "synthetic-bearer-secret";
+    let body = format!(
+        "{{\"__type\":\"com.amazonaws.bedrockruntime#ValidationException\",\"message\":\"token {secret} leaked\"}}"
+    );
+    let case = bytes_case("secret-error", body.as_bytes(), 400);
+    let options = transport_options(None, None);
+    let (message, _) =
+        run_transport(&vectors, &case, options, Some(secret), MapEnv::default()).await;
+    let error = message
+        .error_message
+        .as_deref()
+        .unwrap_or_else(|| panic!("missing provider error"));
+    assert!(
+        error.starts_with("Validation error: "),
+        "modeled HTTP error keeps its prefix: {error:?}"
+    );
+    assert!(
+        !error.contains(secret),
+        "provider error must not contain the bearer"
+    );
+    let diagnostic_text = message
+        .diagnostics
+        .as_ref()
+        .map(|diagnostics| format!("{diagnostics:?}"));
+    assert!(
+        diagnostic_text
+            .as_deref()
+            .is_none_or(|text| !text.contains(secret)),
+        "diagnostics must not contain the bearer"
+    );
+}
+
+#[tokio::test]
+async fn bedrock_content_before_message_start_fails_instead_of_panicking() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let simple = vector_case(&vectors, "simple");
+    let body = simple["chunks"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|chunk| {
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.as_str().unwrap_or_default())
+                .unwrap_or_else(|error| panic!("vector chunk base64: {error}"))
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    let Some(prefix) = body.get(..4) else {
+        panic!("simple vector is empty")
+    };
+    let Ok(prefix) = <&[u8; 4]>::try_from(prefix) else {
+        panic!("simple vector prefix is short")
+    };
+    let first_frame_len = u32::from_be_bytes(*prefix) as usize;
+    let Some(rest) = body.get(first_frame_len..) else {
+        panic!("simple vector second frame is missing")
+    };
+    let Some(second_prefix) = rest.get(..4) else {
+        panic!("simple vector second prefix is missing")
+    };
+    let Ok(second_prefix) = <&[u8; 4]>::try_from(second_prefix) else {
+        panic!("simple vector second prefix is short")
+    };
+    let second_frame_len = u32::from_be_bytes(*second_prefix) as usize;
+    let Some(delta_frame) = rest.get(..second_frame_len) else {
+        panic!("simple vector second frame is incomplete")
+    };
+    let case = bytes_case("content-before-start", delta_frame, 200);
+    let options = transport_options(None, None);
+    let run = run_transport(
+        &vectors,
+        &case,
+        options,
+        Some("ordering-token"),
+        MapEnv::default(),
+    );
+    let (message, _) = timeout(Duration::from_secs(5), run)
+        .await
+        .unwrap_or_else(|_| panic!("content before messageStart left the stream pending"));
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "content before messageStart must be a terminal malformed-wire error"
+    );
+    assert!(
+        message.error_message.as_deref().is_some_and(|error| {
+            error.contains("before messageStart")
+                || error.contains("Malformed Bedrock event stream")
+        }),
+        "malformed ordering error: {:?}",
+        message.error_message
+    );
+}
+
+async fn aborted(mut stream: AssistantStream) -> AssistantMessage {
+    timeout(Duration::from_secs(2), async {
+        let mut terminals = Vec::new();
+        while let Some(event) = stream.next().await {
+            match event {
+                AssistantMessageEvent::Error { reason, .. } => terminals.push(reason),
+                AssistantMessageEvent::Done { .. } => {
+                    panic!("unexpected success after cancellation")
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(terminals, [ErrorReason::Aborted], "expected one abort");
+        let message = stream.result().await;
+        assert_eq!(message.stop_reason, StopReason::Aborted, "cancelled stream");
+        assert_eq!(
+            message.error_message.as_deref(),
+            Some("Request aborted"),
+            "abort message"
+        );
+        assert!(
+            message.diagnostics.is_none(),
+            "abort must omit failure diagnostics"
+        );
+        message
+    })
+    .await
+    .unwrap_or_else(|_| panic!("cancelled stream stalled"))
+}
+
+#[tokio::test]
+async fn bedrock_cancel_pending_hooks() {
+    enum Hook {
+        Payload,
+        Response,
+        Provider,
+    }
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let case = frames_case(
+        "pending",
+        &[
+            message_start_frame(),
+            reasoning_frame(0, "redactedContent", "YQ=="),
+            reasoning_frame(0, "redactedContent", "Yg=="),
+        ],
+    );
+    for hook in [Hook::Payload, Hook::Response, Hook::Provider] {
+        let served = serve_case(&case).await;
+        let model = test_model(&vectors, served.uri);
+        let signal = tokio_util::sync::CancellationToken::new();
+        let mut options = transport_options(Some("pending"), None);
+        options.signal = Some(signal.clone());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let ready = Arc::clone(&entered);
+        match hook {
+            Hook::Payload => {
+                options.on_payload = Some(Arc::new(move |_, _| {
+                    ready.notify_one();
+                    Box::pin(std::future::pending())
+                }));
+            }
+            Hook::Response => {
+                options.on_response = Some(Arc::new(move |_, _| {
+                    ready.notify_one();
+                    Box::pin(std::future::pending())
+                }));
+            }
+            Hook::Provider => {
+                options.on_provider_stream_event = Some(Arc::new(move |event, _| {
+                    if event.pointer("/contentBlockDelta/delta/reasoningContent/redactedContent")
+                        == Some(&json!("Yg=="))
+                    {
+                        ready.notify_one();
+                        Box::pin(std::future::pending())
+                    } else {
+                        Box::pin(std::future::ready(()))
+                    }
+                }));
+            }
+        }
+        let stream = test_api(MapEnv::default()).stream(&model, test_transcript(&vectors), options);
+        timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap_or_else(|_| panic!("hook never entered"));
+        signal.cancel();
+        let message = aborted(stream).await;
+        assert_eq!(
+            lock(&served.captured).is_some(),
+            !matches!(hook, Hook::Payload)
+        );
+        if matches!(hook, Hook::Provider) {
+            assert_eq!(
+                json!(message.content),
+                json!([{"type":"thinking", "thinking":"[Reasoning redacted]", "redacted":true, "thinkingSignature":"YQ=="}])
+            );
+        } else {
+            assert_eq!(message.content, []);
+        }
+    }
+}
+
+#[tokio::test]
+async fn bedrock_cancel_midstream_ends_owned_response() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let mut case = frames_case("cancel-midstream", &[message_start_frame()]);
+    case["holdAfterWrite"] = Value::from(true);
+    let served = serve_case(&case).await;
+    let model = test_model(&vectors, served.uri);
+    let signal = tokio_util::sync::CancellationToken::new();
+    let mut options = transport_options(None, None);
+    options.signal = Some(signal.clone());
+    let mut bedrock = BedrockOptions::default();
+    bedrock.base = options;
+    bedrock.bearer_token = Some(secrecy::SecretString::from("cancel-token".to_owned()));
+    let api = test_api(MapEnv::default());
+    let mut stream = api.stream_with(&model, test_transcript(&vectors), bedrock);
+    assert!(matches!(
+        stream.next().await,
+        Some(AssistantMessageEvent::Start)
+    ));
+    signal.cancel();
+    assert_eq!(aborted(stream).await.content, []);
+}
+
+#[tokio::test]
+async fn bedrock_non_json_error_surfaces_status_body_and_retention_hint() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let body = "  data retention mode default is not available  ";
+    let case = bytes_case("non-json-retention", body.as_bytes(), 403);
+    let options = transport_options(None, None);
+    let (message, _) = run_transport(
+        &vectors,
+        &case,
+        options,
+        Some("non-json-token"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some(
+            "403: data retention mode default is not available See https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html for supported data retention modes."
+        ),
+        "non-JSON HTTP error formatting"
+    );
+}
+
+#[tokio::test]
+async fn bedrock_offline_failure_is_terminal_and_redacted() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|error| panic!("bind offline probe: {error}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("offline probe addr: {error}"))
+        .port();
+    drop(listener);
+    let model = test_model(&vectors, format!("http://127.0.0.1:{port}"));
+    let secret = "offline-bearer-secret";
+    let mut options = transport_options(None, None);
+    options.signal = None;
+    let mut bedrock = BedrockOptions::default();
+    bedrock.base = options;
+    bedrock.bearer_token = Some(secrecy::SecretString::from(secret.to_owned()));
+    let api = test_api(MapEnv::default());
+    let mut stream = api.stream_with(&model, test_transcript(&vectors), bedrock);
+    while stream.next().await.is_some() {}
+    let message = stream.result().await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "connection failure must be terminal"
+    );
+    let error = message
+        .error_message
+        .as_deref()
+        .unwrap_or_else(|| panic!("missing offline error"));
+    assert!(!error.is_empty(), "offline error text is present");
+    assert!(
+        !error.contains(secret),
+        "offline error must not contain the bearer"
+    );
+}
+
+fn malformed_fields() -> Vec<(&'static str, Vec<u8>, &'static str)> {
+    vec![
+        (
+            "object-text",
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"text":{"bad":true}}}"#,
+            ),
+            "delta.text",
+        ),
+        (
+            "duplicate-open-index",
+            event_frame(
+                "contentBlockStart",
+                r#"{"contentBlockIndex":2,"start":{"toolUse":{"toolUseId":"new","name":"read"}}}"#,
+            ),
+            "already open",
+        ),
+        (
+            "invalid-tool-start",
+            event_frame(
+                "contentBlockStart",
+                r#"{"contentBlockIndex":1,"start":{"toolUse":{"name":null}}}"#,
+            ),
+            "toolUse.name",
+        ),
+        (
+            "invalid-metrics",
+            event_frame("metadata", r#"{"metrics":{"latencyMs":"42"}}"#),
+            "metrics",
+        ),
+        (
+            "tagged-invalid-metrics",
+            event_frame(
+                "metadata",
+                r#"{"__type":"Metadata","metrics":{"__type":"Metrics","latencyMs":"42"}}"#,
+            ),
+            "metrics",
+        ),
+        (
+            "input-assessment-list",
+            event_frame(
+                "metadata",
+                r#"{"trace":{"guardrail":{"inputAssessment":{"one":[{}]}}}}"#,
+            ),
+            "metadata.trace",
+        ),
+        (
+            "output-assessment-object",
+            event_frame(
+                "metadata",
+                r#"{"trace":{"guardrail":{"outputAssessments":{"one":{}}}}}"#,
+            ),
+            "metadata.trace",
+        ),
+        (
+            "invalid-citation",
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"citation":{"title":5}}}"#,
+            ),
+            "citation",
+        ),
+        (
+            "multiple-deltas",
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"citation":{},"text":"x"}}"#,
+            ),
+            "union member",
+        ),
+        (
+            "multiple-tagged-deltas",
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"citation":{},"text":"x","__type":"Future"}}"#,
+            ),
+            "union member",
+        ),
+        (
+            "bad-alphabet",
+            reasoning_frame(0, "redactedContent", "A!=="),
+            "padded base64",
+        ),
+        (
+            "bad-padding",
+            reasoning_frame(0, "redactedContent", "A==="),
+            "padded base64",
+        ),
+        (
+            "unpadded-redacted",
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"reasoningContent":{"redactedContent":"AA"}}}"#,
+            ),
+            "padded base64",
+        ),
+        (
+            "whitespace-redacted",
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"reasoningContent":{"redactedContent":"AA\n=="}}}"#,
+            ),
+            "padded base64",
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn bedrock_malformed_modeled_fields_fail_closed() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    for (name, malformed, expected) in malformed_fields() {
+        let frames = vec![
+            message_start_frame(),
+            reasoning_frame(2, "signature", "accepted"),
+            malformed,
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":1,"delta":{"text":"after"}}"#,
+            ),
+            event_frame("contentBlockStop", r#"{"contentBlockIndex":1}"#),
+            event_frame("messageStop", r#"{"stopReason":"end_turn"}"#),
+        ];
+        let case = frames_case(name, &frames);
+        let hooks = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&hooks);
+        let mut options = transport_options(None, None);
+        options.on_provider_stream_event = Some(Arc::new(move |_, _| {
+            *lock(&count) += 1;
+            Box::pin(async {})
+        }));
+        let (message, _) = run_transport(
+            &vectors,
+            &case,
+            options,
+            Some("malformed-field-token"),
+            MapEnv::default(),
+        )
+        .await;
+        // A duplicate start is well-formed on the wire and rejected by the fold.
+        let expected_hooks = if name == "duplicate-open-index" { 3 } else { 2 };
+        assert_eq!(*lock(&hooks), expected_hooks, "{name} hook count");
+        assert!(
+            matches!(message.content.as_slice(), [AssistantContentBlock::Thinking(block)] if block.thinking_signature.as_deref() == Some("accepted")),
+            "{name} lost the accepted block or folded a rejected event"
+        );
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Error,
+            "{name} must fail closed"
+        );
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|error| error.contains(expected)),
+            "{name} error must name the malformed field: {:?}",
+            message.error_message
+        );
+    }
+}
+
+#[tokio::test]
+async fn bedrock_usage_wire_numbers_are_validated_before_cost() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let cases = [
+        (
+            "nonnumeric-cache-detail",
+            r#"{"usage":{"inputTokens":3,"outputTokens":2,"cacheDetails":[{"ttl":"1h","inputTokens":"2"}]}}"#,
+            "cacheDetails.inputTokens",
+        ),
+        (
+            "overflowing-billed-input",
+            r#"{"usage":{"inputTokens":18446744073709551615,"outputTokens":0,"cacheReadInputTokens":1}}"#,
+            "billed input token count overflows",
+        ),
+    ];
+    for (name, usage, expected) in cases {
+        let frames = vec![
+            message_start_frame(),
+            event_frame("messageStop", r#"{"stopReason":"end_turn"}"#),
+            event_frame("metadata", usage),
+        ];
+        let case = frames_case(name, &frames);
+        let (message, _) = run_transport(
+            &vectors,
+            &case,
+            transport_options(None, None),
+            Some("usage-validation-token"),
+            MapEnv::default(),
+        )
+        .await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Error,
+            "{name} must fail closed"
+        );
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|error| error.contains(expected)),
+            "{name} error must name the invalid count: {:?}",
+            message.error_message
+        );
+    }
+}
+
+#[tokio::test]
+async fn bedrock_secret_echoes_are_redacted_from_the_whole_message() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let bearer = "stop-echo-bearer-secret";
+    let frames = vec![
+        message_start_frame(),
+        event_frame(
+            "messageStop",
+            &format!(r#"{{"stopReason":"gateway echoed {bearer}"}}"#),
+        ),
+    ];
+    let stop_case = frames_case("secret-stop-reason", &frames);
+    let (stop_message, _) = run_transport(
+        &vectors,
+        &stop_case,
+        transport_options(None, None),
+        Some(bearer),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(stop_message.stop_reason, StopReason::Error);
+    assert!(
+        !format!("{stop_message:?}").contains(bearer),
+        "the whole returned message must not contain the bearer"
+    );
+    assert_eq!(
+        stop_message.raw_stop_reason.as_deref(),
+        Some("gateway echoed <redacted>"),
+        "raw provider metadata is redacted before publication"
+    );
+
+    for key in ["Api-Key", "X-aPi-kEy"] {
+        let marker = format!("echo-{key}-marker");
+        let token = format!("bearer-{key}-marker");
+        let echo = format!("{marker} {token}");
+        let mut denial = bytes_case(
+            "denial",
+            format!(r#"{{"message":"gateway {echo}"}}"#).as_bytes(),
+            403,
+        );
+        denial["headers"] = json!({"x-amzn-errortype":format!("{marker}Exception")});
+        let long = bytes_case(
+            "truncated",
+            format!("{}{echo}", "a".repeat(3992)).as_bytes(),
+            400,
+        );
+        let stop = frames_case(
+            "stop",
+            &[
+                message_start_frame(),
+                event_frame(
+                    "messageStop",
+                    &format!(r#"{{"stopReason":"gateway {echo}"}}"#),
+                ),
+                event_frame(
+                    "contentBlockDelta",
+                    r#"{"contentBlockIndex":0,"delta":{"text":"visible"}}"#,
+                ),
+            ],
+        );
+        let exception =
+            EventMessage::new(format!(r#"{{"message":"gateway {echo}"}}"#).into_bytes())
+                .add_header(Header::new(
+                    ":message-type",
+                    HeaderValue::String("exception".into()),
+                ))
+                .add_header(Header::new(
+                    ":exception-type",
+                    HeaderValue::String("validationException".into()),
+                ));
+        let mut bytes = message_start_frame();
+        write_message_to(&exception, &mut bytes).unwrap_or_else(|error| panic!("{error}"));
+        for mut case in [denial, long, stop, bytes_case("exception", &bytes, 200)] {
+            case["name"] = json!(echo);
+            let served = serve_case(&case).await;
+            let model = test_model(&vectors, served.uri);
+            let mut options = transport_options(Some(&token), None);
+            options.headers = Some(JsonMap::from_iter([(key.to_owned(), json!(marker))]));
+            let mut stream =
+                test_api(MapEnv::default()).stream(&model, test_transcript(&vectors), options);
+            let clean = |text: &str| {
+                assert!(
+                    !text.contains(&marker)
+                        && !text.contains(&token)
+                        && !text.contains("echo-Api")
+                        && !text.contains("echo-X-a"),
+                    "leaked {key}"
+                );
+            };
+            let mut errors = 0;
+            while let Some(event) = stream.next().await {
+                clean(&format!(
+                    "{event:?} {:?} {}",
+                    stream.partial(),
+                    json!(stream.partial())
+                ));
+                if matches!(event, AssistantMessageEvent::Error { .. }) {
+                    errors += 1;
+                }
+            }
+            let message = stream.result().await;
+            clean(&format!("{message:?} {}", json!(message)));
+            assert_eq!(errors, 1);
+            assert_eq!(message.stop_reason, StopReason::Error);
+            assert!(
+                message
+                    .error_message
+                    .as_deref()
+                    .is_some_and(|text| text.contains("<redact"))
+            );
+            assert!(message.diagnostics.is_some());
+            let request = lock(&served.captured).take();
+            let headers = request.unwrap_or_else(|| panic!("missing request")).headers;
+            assert_eq!(headers.get(&key.to_lowercase()), Some(&marker));
+            assert_eq!(
+                headers.get("authorization"),
+                Some(&format!("Bearer {token}"))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn bedrock_cancel_after_redacted_placeholder_keeps_private_signature() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let frames = vec![
+        message_start_frame(),
+        event_frame(
+            "contentBlockDelta",
+            r#"{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"think"}}}"#,
+        ),
+        event_frame(
+            "contentBlockDelta",
+            r#"{"contentBlockIndex":0,"delta":{"reasoningContent":{"redactedContent":"AAECAwQF"}}}"#,
+        ),
+    ];
+    let mut case = frames_case("cancel-redacted", &frames);
+    case["holdAfterWrite"] = Value::from(true);
+    let served = serve_case(&case).await;
+    let model = test_model(&vectors, served.uri);
+    let signal = tokio_util::sync::CancellationToken::new();
+    let mut options = transport_options(None, None);
+    options.signal = Some(signal.clone());
+    let mut bedrock = BedrockOptions::default();
+    bedrock.base = options;
+    bedrock.bearer_token = Some(secrecy::SecretString::from(
+        "cancel-redacted-token".to_owned(),
+    ));
+    let api = test_api(MapEnv::default());
+    let mut stream = api.stream_with(&model, test_transcript(&vectors), bedrock);
+    loop {
+        let Some(event) = stream.next().await else {
+            panic!("missing placeholder")
+        };
+        if matches!(event, AssistantMessageEvent::ThinkingDelta { delta, .. } if delta == "[Reasoning redacted]")
+        {
+            break;
+        }
+    }
+    signal.cancel();
+    let message = aborted(stream).await;
+    let Some(AssistantContentBlock::Thinking(block)) = message.content.first() else {
+        panic!("cancelled redacted stream lost its thinking block")
+    };
+    assert_eq!(block.thinking, "think[Reasoning redacted]");
+    assert_eq!(block.thinking_signature.as_deref(), Some("AAECAwQF"));
+    assert_eq!(block.redacted, Some(true));
+}
+
+#[tokio::test]
+async fn bedrock_thinking_fragment_partitions() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let signed = "abcd".repeat(256);
+    let opaque = "efgh".repeat(256);
+    for (width, reverse) in [(1024, false), (17, true), (1, false), (1, true)] {
+        let mut frames = vec![message_start_frame(), reasoning_frame(2, "text", "open")];
+        for (signed_part, opaque_part) in signed
+            .as_bytes()
+            .chunks(width)
+            .zip(opaque.as_bytes().chunks(width))
+        {
+            let signed_frame = reasoning_frame(
+                0,
+                "signature",
+                std::str::from_utf8(signed_part).unwrap_or_else(|_| panic!("ASCII")),
+            );
+            let opaque_frame = reasoning_frame(
+                1,
+                "redactedContent",
+                &base64::engine::general_purpose::STANDARD.encode(opaque_part),
+            );
+            if reverse && frames.len() > 2 {
+                frames.extend([opaque_frame, signed_frame]);
+            } else {
+                frames.extend([signed_frame, opaque_frame]);
+            }
+        }
+        frames.push(event_frame(
+            "contentBlockStop",
+            r#"{"contentBlockIndex":1}"#,
+        ));
+        frames.push(event_frame("messageStop", r#"{"stopReason":"end_turn"}"#));
+        let served = serve_case(&frames_case("partition", &frames)).await;
+        let model = test_model(&vectors, served.uri);
+        let mut stream = test_api(MapEnv::default()).stream(
+            &model,
+            test_transcript(&vectors),
+            transport_options(Some("partitions"), None),
+        );
+        let mut ends = 0;
+        let mut placeholders = 0;
+        while let Some(event) = stream.next().await {
+            match &event {
+                AssistantMessageEvent::ThinkingEnd { .. } => ends += 1,
+                AssistantMessageEvent::ThinkingDelta { delta, .. }
+                    if delta == "[Reasoning redacted]" =>
+                {
+                    placeholders += 1;
+                }
+                _ => {}
+            }
+            if !matches!(event, AssistantMessageEvent::Done { .. })
+                && let Some(AssistantContentBlock::Thinking(block)) =
+                    stream.partial().content.get(1)
+            {
+                assert!(
+                    block.thinking_signature.is_none(),
+                    "private fragments must not be republished"
+                );
+            }
+        }
+        let message = stream.result().await;
+        assert_eq!(message.stop_reason, StopReason::Stop);
+        assert_eq!((ends, placeholders), (1, 1));
+        assert_eq!(
+            json!(message.content),
+            json!([
+                {"type":"thinking","thinking":"open","thinkingSignature":""},
+                {"type":"thinking","thinking":"","thinkingSignature":signed},
+                {"type":"thinking","thinking":"[Reasoning redacted]","thinkingSignature":base64::engine::general_purpose::STANDARD.encode(&opaque),"redacted":true}
+            ])
+        );
+    }
+}
+
+#[tokio::test]
+async fn bedrock_private_redacted_storage_and_open_indices_are_bounded() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let megabyte = base64::engine::general_purpose::STANDARD.encode(vec![7_u8; 1024 * 1024]);
+    let one_byte = base64::engine::general_purpose::STANDARD.encode([7_u8]);
+    let mut redacted_frames = vec![message_start_frame()];
+    for _ in 0..16 {
+        redacted_frames.push(reasoning_frame(0, "redactedContent", &megabyte));
+    }
+    redacted_frames.push(reasoning_frame(0, "redactedContent", &one_byte));
+    let redacted_case = frames_case("redacted-storage-limit", &redacted_frames);
+    let (redacted_message, _) = run_transport(
+        &vectors,
+        &redacted_case,
+        transport_options(None, None),
+        Some("redacted-limit-token"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(redacted_message.stop_reason, StopReason::Error);
+    assert!(
+        redacted_message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| error.contains("retained redactedContent exceeds")),
+        "aggregate redacted bytes must hit their limit: {:?}",
+        redacted_message.error_message
+    );
+
+    let [AssistantContentBlock::Thinking(accepted)] = redacted_message.content.as_slice() else {
+        panic!("accepted opaque block lost")
+    };
+    assert_eq!(
+        accepted.thinking_signature.as_ref(),
+        Some(&base64::engine::general_purpose::STANDARD.encode(vec![7_u8; 16 * 1024 * 1024]))
+    );
+
+    let mut mixed = vec![message_start_frame()];
+    for _ in 0..8 {
+        mixed.push(reasoning_frame(0, "signature", &"é".repeat(512 * 1024)));
+    }
+    mixed.push(reasoning_frame(0, "redactedContent", &megabyte));
+    mixed.push(event_frame(
+        "contentBlockStop",
+        r#"{"contentBlockIndex":0}"#,
+    ));
+    for _ in 0..7 {
+        mixed.push(reasoning_frame(1, "signature", &"s".repeat(1024 * 1024)));
+    }
+    for excess in [false, true] {
+        if excess {
+            mixed.push(reasoning_frame(1, "signature", "x"));
+        }
+        mixed.push(event_frame("messageStop", r#"{"stopReason":"end_turn"}"#));
+        let (message, _) = run_transport(
+            &vectors,
+            &frames_case("mixed-budget", &mixed),
+            transport_options(Some("mixed"), None),
+            None,
+            MapEnv::default(),
+        )
+        .await;
+        mixed.pop();
+        assert_eq!(
+            message.stop_reason,
+            if excess {
+                StopReason::Error
+            } else {
+                StopReason::Stop
+            }
+        );
+        let [
+            AssistantContentBlock::Thinking(first),
+            AssistantContentBlock::Thinking(last),
+        ] = message.content.as_slice()
+        else {
+            panic!("accepted blocks lost")
+        };
+        assert_eq!(first.thinking_signature.as_ref(), Some(&megabyte));
+        assert_eq!(
+            last.thinking_signature.as_deref(),
+            Some("s".repeat(7 * 1024 * 1024).as_str())
+        );
+    }
+
+    let mut open_frames = vec![message_start_frame()];
+    for index in 0..=1024 {
+        open_frames.push(reasoning_frame(index, "text", "x"));
+    }
+    let open_case = frames_case("open-index-limit", &open_frames);
+    let (open_message, _) = run_transport(
+        &vectors,
+        &open_case,
+        transport_options(None, None),
+        Some("open-limit-token"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(open_message.stop_reason, StopReason::Error);
+    assert_eq!(open_message.content.len(), 1024);
+    assert!(
+        open_message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| error.contains("more than 1024 open content blocks")),
+        "distinct open indices must hit their limit: {:?}",
+        open_message.error_message
+    );
+}
+
+#[tokio::test]
+async fn bedrock_stop_classification_uses_the_wire_reason_before_redaction() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let frames = vec![
+        message_start_frame(),
+        event_frame("messageStop", r#"{"stopReason":"end_turn"}"#),
+    ];
+    let case = frames_case("secret-is-stop-reason", &frames);
+    let (message, _) = run_transport(
+        &vectors,
+        &case,
+        transport_options(None, None),
+        Some("end_turn"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Stop,
+        "redaction must not reclassify a valid provider stop"
+    );
+    assert_eq!(message.raw_stop_reason.as_deref(), Some("<redacted>"));
+}

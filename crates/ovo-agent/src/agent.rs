@@ -662,20 +662,35 @@ impl Agent {
             .clear();
     }
 
-    /// Clear both queues.
-    pub fn clear_all_queues(&self) {
-        self.clear_steering_queue();
-        self.clear_follow_up_queue();
+    /// Atomically remove all pending messages, returning steering then
+    /// follow-up in FIFO order. A batch already claimed by the driver is
+    /// excluded. Both polling modes remain unchanged.
+    pub fn clear_all_queues(&self) -> (Vec<AgentMessage>, Vec<AgentMessage>) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            inner.steering_queue.take_all(),
+            inner.follow_up_queue.take_all(),
+        )
+    }
+
+    /// Full pending counts in steering, follow-up order, independent of
+    /// polling mode. Both counts exclude batches already claimed by the driver.
+    #[must_use]
+    pub fn pending_queue_counts(&self) -> (usize, usize) {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (inner.steering_queue.len(), inner.follow_up_queue.len())
     }
 
     /// Whether either queue contains messages.
     #[must_use]
     pub fn has_queued_messages(&self) -> bool {
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        inner.steering_queue.has_items() || inner.follow_up_queue.has_items()
+        self.pending_queue_counts() != (0, 0)
     }
 
     /// Preview the messages selected for the next turn without consuming them.

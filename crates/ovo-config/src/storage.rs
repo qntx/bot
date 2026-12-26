@@ -19,6 +19,19 @@ pub(crate) fn read_text(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(text.trim_prefix('\u{feff}').to_owned()))
 }
 
+/// Read a text file that will be rewritten: invalid UTF-8 is an error
+/// because lossy decoding would silently replace the bytes on write.
+pub(crate) fn read_text_strict(path: &Path) -> io::Result<Option<String>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let text = String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(Some(text.trim_prefix('\u{feff}').to_owned()))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Create {
     Private,
@@ -47,14 +60,21 @@ fn set_dir_mode(_path: &Path, _mode: DirMode) -> io::Result<()> {
 }
 
 pub(crate) fn ensure_dir(path: &Path, mode: DirMode) -> io::Result<()> {
-    if path.as_os_str().is_empty() || path.is_dir() {
+    if path.as_os_str().is_empty() {
         return Ok(());
     }
-    if path.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "directory path exists and is not a directory",
-        ));
+    // One stat decides: separate is_dir/exists probes disagree when a
+    // concurrent creator makes the directory between them.
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => return Ok(()),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "directory path exists and is not a directory",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     let mut missing = Vec::new();
     let mut cursor = path;
@@ -550,6 +570,24 @@ mod tests {
         fs::write(&path, b"\xef\xbb\xbf{\"x\":\xff}").unwrap();
         assert_eq!(read_text(&path).unwrap().unwrap(), "{\"x\":�}");
         assert_eq!(read_text(&temp.path().join("missing")).unwrap(), None);
+    }
+
+    #[test]
+    fn ensure_dir_creates_accepts_dirs_and_refuses_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let nested = temp.path().join("a/b/c");
+        ensure_dir(&nested, DirMode::Default).unwrap();
+        assert!(nested.is_dir());
+        ensure_dir(&nested, DirMode::Default).unwrap();
+
+        let file = temp.path().join("file");
+        fs::write(&file, "x").unwrap();
+        let error = ensure_dir(&file, DirMode::Default).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            error.to_string(),
+            "directory path exists and is not a directory"
+        );
     }
 
     #[test]
