@@ -41,7 +41,7 @@ pub use reload::ReloadError;
 use route::Route;
 pub use route::SessionEvents;
 use serde_json::{Map, Value};
-pub use stats::{ContextUsage, SessionStats, TokenTotals};
+pub use stats::{CacheMiss, CacheWaste, CacheWasteError, ContextUsage, SessionStats, TokenTotals};
 use tokio_util::sync::CancellationToken;
 pub use tree::{
     ForkMessage, NavigateTreeError, NavigateTreeOptions, NavigationRun, TreeNavigation,
@@ -2339,7 +2339,7 @@ impl AgentSession {
     }
 
     /// Invalidate pending prompt authentication and wait for the active run
-    /// to settle, including retry, compaction or branch summarization.
+    /// to settle, including retry, compaction or [tree navigation](Self::navigate_tree).
     pub async fn abort(&self) {
         let settled = self.shared.lock().abort(&self.agent);
         if let Some(settled) = settled {

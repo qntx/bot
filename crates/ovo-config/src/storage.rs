@@ -316,30 +316,80 @@ pub(crate) const fn auth_lock_options() -> LockOptions {
     }
 }
 
+/// A lock-directory failure shared by the configuration stores.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LockError {
+    /// The lock directory is already held by another writer.
     #[error("lock file is already being held: {}", lock.display())]
-    Held { lock: PathBuf },
+    Held {
+        /// The lock directory.
+        lock: PathBuf,
+    },
+    /// Lock acquisition was cancelled.
     #[error("lock acquisition was cancelled")]
     Cancelled,
+    /// The lock directory was removed or replaced while this writer held it.
+    #[error("lock was lost: {}", lock.display())]
+    Lost {
+        /// The lock directory.
+        lock: PathBuf,
+    },
+    /// Lock-directory I/O failed.
     #[error("failed to acquire lock {}: {source}", lock.display())]
     Io {
+        /// The lock directory.
         lock: PathBuf,
+        /// The I/O error.
         #[source]
         source: io::Error,
     },
 }
 
 enum Acquire {
-    Acquired,
+    Acquired(SystemTime),
     Held,
     RetryNow,
 }
 
+fn lock_mtime(lock: &Path) -> io::Result<SystemTime> {
+    fs::metadata(lock)?.modified()
+}
+
+#[cfg(test)]
+pub(crate) fn lock_path(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn set_epoch_time(path: &Path) -> io::Result<()> {
+    let times = rustix::fs::Timestamps {
+        last_access: rustix::fs::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+        last_modification: rustix::fs::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+    };
+    rustix::fs::utimensat(rustix::fs::CWD, path, &times, rustix::fs::AtFlags::empty())
+        .map_err(io::Error::from)
+}
+
 fn acquire_once(lock: &Path, stale: Duration) -> io::Result<Acquire> {
     match fs::create_dir(lock) {
-        Ok(()) => return Ok(Acquire::Acquired),
+        Ok(()) => {
+            return match lock_mtime(lock) {
+                Ok(mtime) => Ok(Acquire::Acquired(mtime)),
+                Err(error) => {
+                    drop(fs::remove_dir(lock));
+                    Err(error)
+                }
+            };
+        }
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
         Err(_) => {}
     }
@@ -365,6 +415,7 @@ fn acquire_once(lock: &Path, stale: Duration) -> io::Result<Acquire> {
 #[derive(Debug)]
 pub(crate) struct FileLock {
     lock: PathBuf,
+    mtime: SystemTime,
 }
 
 impl FileLock {
@@ -419,7 +470,9 @@ impl FileLock {
                 source,
             })?;
             match outcome {
-                Acquire::Acquired => return Ok(Self { lock }),
+                Acquire::Acquired(mtime) => {
+                    return Ok(Self { lock, mtime });
+                }
                 Acquire::RetryNow => continue,
                 Acquire::Held => {}
             }
@@ -457,11 +510,35 @@ impl FileLock {
     pub(crate) fn path(&self) -> &Path {
         &self.lock
     }
+
+    /// Verifies that the lock directory still has the time this guard recorded.
+    ///
+    /// Verification and the atomic rename it guards are separate system calls, so a
+    /// takeover exactly between them cannot be excluded. A takeover that completes
+    /// while a suspended creator has not yet read the first directory time also
+    /// cannot be distinguished.
+    pub(crate) fn verify(&self) -> Result<(), LockError> {
+        match lock_mtime(&self.lock) {
+            Ok(mtime) if mtime == self.mtime => Ok(()),
+            Ok(_) => Err(LockError::Lost {
+                lock: self.lock.clone(),
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(LockError::Lost {
+                lock: self.lock.clone(),
+            }),
+            Err(source) => Err(LockError::Io {
+                lock: self.lock.clone(),
+                source,
+            }),
+        }
+    }
 }
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        drop(fs::remove_dir(&self.lock));
+        if self.verify().is_ok() {
+            drop(fs::remove_dir(&self.lock));
+        }
     }
 }
 
@@ -657,12 +734,6 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    fn lock_path(file: &Path) -> PathBuf {
-        let mut name = file.as_os_str().to_os_string();
-        name.push(".lock");
-        PathBuf::from(name)
-    }
-
     #[test]
     fn file_lock_acquires_and_releases() {
         let temp = tempfile::tempdir().unwrap();
@@ -695,25 +766,51 @@ mod tests {
         fs::write(&file, "{}").unwrap();
         let lock_path = lock_path(&file);
         fs::create_dir(&lock_path).unwrap();
-        let times = rustix::fs::Timestamps {
-            last_access: rustix::fs::Timespec {
-                tv_sec: 1,
-                tv_nsec: 0,
-            },
-            last_modification: rustix::fs::Timespec {
-                tv_sec: 1,
-                tv_nsec: 0,
-            },
-        };
-        rustix::fs::utimensat(
-            rustix::fs::CWD,
-            &lock_path,
-            &times,
-            rustix::fs::AtFlags::empty(),
-        )
-        .unwrap();
+        set_epoch_time(&lock_path).unwrap();
         let lock = FileLock::acquire(&file, &settings_lock_options()).unwrap();
         drop(lock);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaced_lock_is_lost_and_left_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("settings.json");
+        fs::write(&file, "{}").unwrap();
+        let lock = FileLock::acquire(&file, &settings_lock_options()).unwrap();
+        let lock_path = lock_path(&file);
+        fs::remove_dir(&lock_path).unwrap();
+        fs::create_dir(&lock_path).unwrap();
+        set_epoch_time(&lock_path).unwrap();
+
+        let error = lock.verify().unwrap_err();
+        assert!(
+            matches!(&error, LockError::Lost { lock: lost } if lost == &lock_path),
+            "expected lost lock at {}, got {error:?}",
+            lock_path.display()
+        );
+        drop(lock);
+        assert!(lock_path.is_dir());
+        fs::remove_dir(lock_path).unwrap();
+    }
+
+    #[test]
+    fn removed_lock_is_lost() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("settings.json");
+        fs::write(&file, "{}").unwrap();
+        let lock = FileLock::acquire(&file, &settings_lock_options()).unwrap();
+        let lock_path = lock_path(&file);
+        fs::remove_dir(&lock_path).unwrap();
+
+        let error = lock.verify().unwrap_err();
+        assert!(
+            matches!(&error, LockError::Lost { lock: lost } if lost == &lock_path),
+            "expected lost lock at {}, got {error:?}",
+            lock_path.display()
+        );
+        drop(lock);
+        assert!(!lock_path.exists());
     }
 
     #[test]

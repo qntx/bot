@@ -203,7 +203,7 @@ fn replay_case(case: &Value, root: &Path) -> Value {
 const REFRESH_PROVIDER: &str = "dynamic";
 const EMBEDDED_MODEL: &str = "embedded";
 
-struct NoCommands;
+pub(super) struct NoCommands;
 
 impl ovo_ai::auth::config_value::CommandRunner for NoCommands {
     fn run(

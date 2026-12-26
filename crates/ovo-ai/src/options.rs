@@ -86,6 +86,8 @@ pub struct StreamOptions {
     pub cache_retention: Option<CacheRetention>,
     /// `sessionId`.
     pub session_id: Option<String>,
+    /// `disableContinuation` — suppress provider-side conversation continuation.
+    pub disable_continuation: Option<bool>,
     /// `signal` — upstream `AbortSignal` (request cancellation).
     pub signal: Option<CancellationToken>,
     /// `transformHeaders` (Models-layer `ModelsRequestTransforms`) —
@@ -143,8 +145,35 @@ pub struct SimpleStreamOptions {
     pub tool_choice: Option<ToolChoice>,
     /// `reasoning`.
     pub reasoning: Option<ThinkingLevel>,
+    /// Ask a capable provider to return a durable handle and continue the
+    /// request asynchronously.
+    pub deferred: Option<DeferredRequest>,
     /// `thinkingBudgets`.
     pub thinking_budgets: Option<crate::simple_options::ThinkingBudgets>,
+}
+
+/// `SimpleStreamOptions.deferred` — `true`/`false` or an options object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeferredRequest {
+    /// The boolean form; `false` does not request deferred dispatch.
+    Enabled(bool),
+    /// The object form, which requests deferred dispatch even when every
+    /// field is absent.
+    Options {
+        /// Requested server-side lifetime window.
+        window: Option<DeferredWindow>,
+    },
+}
+
+/// The closed set of deferred-response lifetime windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeferredWindow {
+    /// Fifteen minutes.
+    Minutes15,
+    /// One hour.
+    Hour1,
+    /// Twenty-four hours.
+    Hours24,
 }
 
 /// `buildBaseOptions(model, context, options?, apiKey?)`.
@@ -191,6 +220,7 @@ pub fn build_base_options(
         metadata: base.metadata,
         cache_retention: base.cache_retention,
         session_id: base.session_id,
+        disable_continuation: base.disable_continuation,
         signal: base.signal,
         transform_headers: base.transform_headers,
         on_response: base.on_response,
@@ -227,8 +257,17 @@ pub struct RequestOptions {
     pub on_response: Option<OnResponse>,
 }
 
-/// `DeferredFetchOptions`.
-pub type DeferredFetchOptions = RequestOptions;
+/// `DeferredFetchOptions` — request auth/transport fields plus the
+/// provider long-poll duration.
+#[derive(Clone, Debug, Default)]
+pub struct DeferredFetchOptions {
+    /// The shared request fields.
+    pub base: RequestOptions,
+    /// Maximum provider long-poll duration in milliseconds; `None` is
+    /// upstream's default zero (one status check).
+    pub wait: Option<u64>,
+}
+
 /// `DeferredCancelOptions`.
 pub type DeferredCancelOptions = RequestOptions;
 /// `ImagesOptions`.

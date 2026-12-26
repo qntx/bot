@@ -126,10 +126,20 @@ impl Models {
         let Some(provider) = self.get_provider(provider_id) else {
             return Ok(None);
         };
+        self.auth_for(provider.as_ref(), provider_or_model, overrides)
+            .await
+    }
+
+    async fn auth_for(
+        &self,
+        provider: &dyn Provider,
+        provider_or_model: ProviderOrModel<'_>,
+        overrides: &AuthResolutionOverrides,
+    ) -> Result<Option<AuthResult>, ModelsError> {
         let fresh = CancellationToken::new();
         let signal = overrides.signal.as_ref().unwrap_or(&fresh);
         let result = self
-            .resolve_provider_auth(provider.as_ref(), overrides, signal)
+            .resolve_provider_auth(provider, overrides, signal)
             .await
             .map_err(Self::auth_wrap)?;
         // `model.headers` merges over the resolved auth headers for
@@ -259,18 +269,18 @@ impl Models {
     /// transformHeaders`, `resolution.env ?? options.env`, `identity`
     /// from `withClientIdentity`.
     ///
+    /// The caller owns the provider snapshot through dispatch. Looking it
+    /// up again by ID could resolve credentials for a replacement provider.
+    ///
     /// # Errors
-    /// `ModelsError("auth")` when unconfigured, `"provider"` for an
-    /// unknown provider.
+    /// `ModelsError("auth")` when unconfigured.
     pub(super) async fn apply_auth(
         &self,
+        provider: &dyn Provider,
         model: &AnyModel,
         options: Option<&RequestOptions>,
     ) -> Result<(AnyModel, RequestParts), ModelsError> {
-        let provider_id = model_ids(model).0;
-        // `require_provider` keeps the `"provider"` error for an unknown
-        // provider; `get_auth` re-fetches it by id internally.
-        let provider = self.require_provider(model)?;
+        let provider_id = provider.id();
         let fresh = CancellationToken::new();
         let signal = options.and_then(|o| o.signal.as_ref()).unwrap_or(&fresh);
         // `signal.throwIfAborted()` — an aborted signal fails the setup before
@@ -282,7 +292,11 @@ impl Models {
             ));
         }
         let resolution = self
-            .get_auth(ProviderOrModel::Model(model), &overrides_for(options))
+            .auth_for(
+                provider,
+                ProviderOrModel::Model(model),
+                &overrides_for(options),
+            )
             .await?;
         let Some(resolution) = resolution else {
             return Err(ModelsError::new(

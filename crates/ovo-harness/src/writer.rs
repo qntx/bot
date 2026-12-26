@@ -103,7 +103,7 @@ impl SessionWriter {
         })
     }
 
-    /// Enqueue now and return the filesystem reply.
+    /// Enqueue immediately and return the pending filesystem write result.
     pub(crate) fn append(
         &self,
         entry: NewEntry,
@@ -145,7 +145,7 @@ impl SessionWriter {
             .map(|boxed| *boxed)
     }
 
-    /// Enqueue the mutation now and return the writer reply.
+    /// Enqueue a mutation immediately and return its pending reply.
     pub(crate) fn mutate<R>(
         &self,
         mutate: impl FnOnce(&mut SessionManager) -> R + Send + 'static,

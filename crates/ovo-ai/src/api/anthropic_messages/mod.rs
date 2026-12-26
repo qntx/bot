@@ -579,6 +579,7 @@ fn assemble_request(
     // Threads engage like `threadSessionId`: `supportsMessageThreads` with a
     // `cacheRetention` other than `none`.
     let thread = (compat.supports_message_threads
+        && base.disable_continuation != Some(true)
         && resolve_cache_retention(base.cache_retention, base.env.as_ref())
             != CacheRetention::None)
         .then(|| json!({ "type": "create" }));
