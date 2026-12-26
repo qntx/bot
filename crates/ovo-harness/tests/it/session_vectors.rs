@@ -22,10 +22,10 @@ use ovo_tools::{LocalExecutor, UserBashResult};
 use serde_json::{Map, Value, json};
 
 use super::support::{
-    VectorSources, Workers, align_duration_presence, assert_json_equal, bounded, faux_for,
-    has_masked_field, mask_wall_clock, normalize_root, normalize_root_text, padded_root, pi_to_ovo,
-    record_event, request_recorder, session_lines, sorted_session_files, strings, thinking,
-    thinking_wire,
+    HeldTask, VectorSources, Workers, align_duration_presence, assert_json_equal, bounded,
+    faux_for, has_masked_field, mask_wall_clock, normalize_root, normalize_root_text, padded_root,
+    pi_to_ovo, record_event, request_recorder, session_lines, sorted_session_files, strings,
+    thinking, thinking_wire,
 };
 
 fn print_outcome(runtime: &AgentSession) -> Value {
@@ -386,6 +386,7 @@ struct ActionDriver {
     runtime: Arc<AgentSession>,
     actions: Vec<Value>,
     fired: Vec<bool>,
+    settlement: Option<(usize, HeldTask)>,
     results: Arc<Mutex<Vec<Value>>>,
     pending_bash: Arc<Mutex<Vec<Option<BashTask>>>>,
     spill_paths: Arc<Mutex<BTreeSet<PathBuf>>>,
@@ -396,7 +397,6 @@ impl ActionDriver {
     fn new(
         runtime: Arc<AgentSession>,
         actions: Vec<Value>,
-        result_count: usize,
         spill_paths: Arc<Mutex<BTreeSet<PathBuf>>>,
         root: PathBuf,
     ) -> Self {
@@ -405,13 +405,29 @@ impl ActionDriver {
             runtime,
             actions,
             fired: vec![false; action_count],
-            results: Arc::new(Mutex::new(vec![Value::Null; result_count])),
+            settlement: None,
+            results: Arc::new(Mutex::new(vec![Value::Null; action_count])),
             pending_bash: Arc::new(Mutex::new(
-                std::iter::repeat_with(|| None).take(result_count).collect(),
+                std::iter::repeat_with(|| None).take(action_count).collect(),
             )),
             spill_paths,
             root,
         }
+    }
+
+    // Subscription delivery can lag settlement. Keep the post-run worker behind
+    // the last agent_end action, or the first delta reload if no end action exists.
+    fn hold_settlement(&mut self, workers: &Workers) {
+        let trigger = self
+            .actions
+            .iter()
+            .rposition(|action| action["on"] == "agent_end")
+            .or_else(|| {
+                self.actions.iter().position(|action| {
+                    action["on"] == "text_delta" && action["op"]["type"] == "reload"
+                })
+            });
+        self.settlement = trigger.map(|index| (index, workers.hold_after(1)));
     }
 
     async fn handle_event(&mut self, event: &SessionEvent) {
@@ -432,10 +448,6 @@ impl ActionDriver {
             self.fired[index] = true;
             let mut action = self.actions[index].clone();
             action["i"] = json!(index);
-            // Upstream's promise microtask runs before the next faux
-            // stream event. Spawning here would let the runtime emit
-            // text_end/message_end first on Tokio, so actions execute in
-            // the listener turn itself.
             run_action(
                 Arc::clone(&self.runtime),
                 action,
@@ -444,6 +456,9 @@ impl ActionDriver {
                 &self.root,
             )
             .await;
+            if let Some((_, task)) = self.settlement.take_if(|(trigger, _)| *trigger == index) {
+                task.release();
+            }
         }
     }
 
@@ -943,7 +958,6 @@ pub(super) async fn run_case(case: &Value) -> usize {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            let at_end = actions.iter().any(|action| action["on"] == "agent_end");
             let after_idle = prompt_input
                 .get("afterIdle")
                 .and_then(Value::as_array)
@@ -952,16 +966,23 @@ pub(super) async fn run_case(case: &Value) -> usize {
             let has_action_replay =
                 prompt_input.get("actions").is_some() || prompt_input.get("afterIdle").is_some();
             let mut action_driver = has_action_replay.then(|| {
-                let action_count = actions.len();
                 ActionDriver::new(
                     Arc::clone(&runtime),
                     actions,
-                    action_count,
                     Arc::clone(&spill_paths),
                     root.clone(),
                 )
             });
-            if let Some(compact_input) = prompt_input.get("compact") {
+            let compact_input = prompt_input.get("compact");
+            if compact_input.is_none()
+                && let Some(driver) = &mut action_driver
+            {
+                driver.hold_settlement(&workers);
+            }
+            let gated = action_driver
+                .as_ref()
+                .is_some_and(|driver| driver.settlement.is_some());
+            if let Some(compact_input) = compact_input {
                 let run = runtime
                     .compact(
                         compact_input
@@ -998,7 +1019,6 @@ pub(super) async fn run_case(case: &Value) -> usize {
                 prompt_options.images = vector_images(prompt_input.get("images"));
                 prompt_options.streaming_behavior =
                     vector_streaming_behavior(prompt_input.get("streamingBehavior"));
-                let mut release = at_end.then(|| workers.hold_after(1));
                 let prompt_result = runtime
                     .prompt(
                         prompt_input
@@ -1017,7 +1037,7 @@ pub(super) async fn run_case(case: &Value) -> usize {
                             tokio::select! {
                                 biased;
                                 event = async {
-                                    if release.is_some() {
+                                    if gated {
                                         bounded(&runtime, subscription.next()).await
                                     } else {
                                         subscription.next().await
@@ -1034,11 +1054,6 @@ pub(super) async fn run_case(case: &Value) -> usize {
                                             &mut events,
                                         )
                                         .await;
-                                        if matches!(event, SessionEvent::AgentEnd { .. })
-                                            && let Some(release) = release.take()
-                                        {
-                                            release.release();
-                                        }
                                     }
                                 }
                                 next = run.next() => {
@@ -1137,7 +1152,15 @@ pub(super) async fn run_case(case: &Value) -> usize {
                     }
                 }
             }
-            workers.join().await;
+            if gated {
+                assert!(
+                    action_driver.as_ref().expect("driver").settlement.is_none(),
+                    "missing settlement trigger"
+                );
+                bounded(&runtime, workers.join()).await;
+            } else {
+                workers.join().await;
+            }
             let print = error.as_ref().map_or_else(
                 || print_outcome(&runtime),
                 |error| json!({"stdout":"","stderr":format!("{error}\n"),"exitCode":1}),
@@ -1335,6 +1358,151 @@ async fn harness_compaction_session_vectors_realtime_aborts() {
     for case in vector_cases("vectors/harness/compaction-session.json") {
         if has_abort(&case) {
             run_case(&case).await;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReloadOp {
+    Finish,
+    Delta,
+    Reload,
+}
+
+async fn reload_order(case: &Value, order: &[ReloadOp], gated: bool) {
+    use ReloadOp::{Delta, Finish, Reload};
+
+    let input = &case["input"];
+    let prompt = &input["phases"][0]["prompts"][0];
+    let faux = faux_for(input);
+    faux.set_responses(request_recorder(
+        prompt["responses"].as_array().expect("responses"),
+        &Arc::default(),
+        false,
+    ));
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let sources = super::sources();
+    let session = SessionStore::new(root.join("agent"), sources.clone())
+        .create(&root.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let workers = Arc::new(Workers::default());
+    let options = AgentSessionOptions::new(
+        root.to_owned(),
+        super::models_with(&faux),
+        SettingsManager::in_memory(Map::new()),
+        Arc::new(LocalExecutor::new()),
+        workers.clone(),
+        sources,
+        root.to_owned(),
+    );
+    let runtime = Arc::new(AgentSession::new(options, session).await.expect("runtime"));
+    let actions = prompt["actions"].as_array().expect("actions").clone();
+    let mut driver = ActionDriver::new(runtime.clone(), actions, Arc::default(), root.to_owned());
+    let mut subscription = runtime.subscribe();
+    let field = "/phases/0/prompts/0/actionResults/0/error";
+    let expected = if gated {
+        driver.hold_settlement(&workers);
+        case["expected"].pointer(field).expect("pi reload error")
+    } else {
+        &Value::Null
+    };
+    let replay = async {
+        let text = prompt["text"].as_str().expect("text").to_owned();
+        let mut run = super::support::prompt_run(&runtime, text, vec![]).await;
+        for (index, op) in order.iter().enumerate() {
+            let prior = &order[..index];
+            match op {
+                Finish => {
+                    while !matches!(
+                        run.next().await.expect("agent end"),
+                        SessionEvent::AgentEnd { .. }
+                    ) {}
+                    if let Some((_, task)) = &mut driver.settlement {
+                        (&mut task.entered).await.expect("post-run worker");
+                        assert!(run.next().now_or_never().is_none(), "{order:?}");
+                        continue;
+                    }
+                }
+                Delta => {
+                    loop {
+                        let event = subscription.next().await.expect("first delta");
+                        driver.handle_event(&event).await;
+                        if action_event_matches("text_delta", &event) {
+                            break;
+                        }
+                    }
+                    assert_eq!(
+                        driver.results()[0].get("error"),
+                        Some(expected),
+                        "{order:?} {field}"
+                    );
+                    assert!(driver.settlement.is_none(), "{order:?}");
+                    if !prior.contains(&Finish) || !gated {
+                        continue;
+                    }
+                }
+                Reload => {
+                    if prior.contains(&Delta) {
+                        runtime.reload().expect("settled");
+                    } else {
+                        assert!(
+                            matches!(runtime.reload(), Err(ovo_harness::ReloadError::Streaming)),
+                            "{order:?}"
+                        );
+                    }
+                    continue;
+                }
+            }
+            assert!(
+                matches!(
+                    run.next().await,
+                    Some(SessionEvent::AgentSettled { aborted: false })
+                ),
+                "{order:?}"
+            );
+        }
+        assert!(
+            run.next().await.is_none(),
+            "event after settlement in {order:?}"
+        );
+        run.outcome().await.expect("outcome");
+        loop {
+            let event = subscription.next().await.expect("subscription settlement");
+            driver.handle_event(&event).await;
+            if matches!(event, SessionEvent::AgentSettled { .. }) {
+                break;
+            }
+        }
+        assert_eq!(driver.unfired_count(), 0, "missed delta in {order:?}");
+        workers.join().await;
+        runtime.close().await;
+    };
+    bounded(&runtime, Box::pin(replay)).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn reload_orders() {
+    use ReloadOp::{Delta, Finish, Reload};
+
+    let case = vector_cases("vectors/harness/reload.json")
+        .into_iter()
+        .find(|case| case["name"] == "reload-errors")
+        .expect("reload-errors");
+    reload_order(&case, &[Finish, Delta], false).await;
+    // Reload may precede Delta or follow both, so Delta must immediately
+    // precede Finish whenever it comes first.
+    for len in 2..=4 {
+        for delta in (0..len).rev() {
+            for finish in 0..len {
+                if finish == delta || finish > delta + 1 {
+                    continue;
+                }
+                let mut order = vec![Reload; len];
+                order[delta] = Delta;
+                order[finish] = Finish;
+                reload_order(&case, &order, true).await;
+            }
         }
     }
 }

@@ -1,5 +1,7 @@
 //! The producer half of `AssistantStream::channel` and its protocol state.
 
+use std::sync::{Arc, OnceLock};
+
 use tokio::sync::mpsc;
 
 #[cfg(feature = "http")]
@@ -7,7 +9,9 @@ use crate::auth::redact::CredentialRedactor;
 #[cfg(feature = "http")]
 use crate::http::headers::ProviderHeaders;
 use crate::stream::event::{AssistantMessageEvent, DoneReason, ErrorReason};
-use crate::types::content::{AssistantContentBlock, TextContent, ThinkingContent, ToolCall};
+use crate::types::content::{
+    AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
+};
 use crate::types::deferred::DeferredHandle;
 use crate::types::diagnostic::AssistantMessageDiagnostic;
 #[cfg(feature = "http")]
@@ -50,6 +54,11 @@ pub struct StreamClosed;
 #[derive(Debug)]
 pub(crate) enum Item {
     Event(AssistantMessageEvent),
+    DeferredTerminal {
+        message: Box<AssistantMessage>,
+        timing: Arc<OnceLock<Option<u64>>>,
+        event: AssistantMessageEvent,
+    },
     Meta(Metadata),
     /// Authoritative block fields (signatures, tool-call id/name, initial
     /// arguments) which the wire events do not carry — upstream assigns
@@ -558,6 +567,55 @@ impl AssistantStreamSender {
     /// already terminated.
     pub(crate) async fn send_item(&mut self, item: Item) -> Result<(), StreamClosed> {
         self.send(item).await
+    }
+
+    /// Finish with a full message. For a shared deferred response, forward
+    /// the snapshot, timing decision and terminal event as one queue item.
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    pub async fn finish_message(
+        mut self,
+        mut message: AssistantMessage,
+        timing: Option<Arc<OnceLock<Option<u64>>>>,
+    ) -> Result<(), StreamClosed> {
+        let done = |reason| AssistantMessageEvent::Done { reason };
+        let event = match message.stop_reason {
+            StopReason::Error | StopReason::Aborted => AssistantMessageEvent::Error {
+                reason: if message.stop_reason == StopReason::Aborted {
+                    ErrorReason::Aborted
+                } else {
+                    ErrorReason::Error
+                },
+                error_message: message.error_message.get_or_insert_default().clone(),
+            },
+            StopReason::Length => done(DoneReason::Length),
+            StopReason::ToolUse => done(DoneReason::ToolUse),
+            StopReason::Deferred => done(DoneReason::Deferred),
+            StopReason::Stop => done(DoneReason::Stop),
+            StopReason::Pending => {
+                return self
+                    .error(
+                        ErrorReason::Error,
+                        String::from("Expected a terminal message"),
+                    )
+                    .await;
+            }
+        };
+        if let Some(timing) = timing {
+            self.check(
+                self.open.is_empty(),
+                "finish_message() while a block is open",
+            );
+            self.send(Item::DeferredTerminal {
+                message: Box::new(message),
+                timing,
+                event,
+            })
+            .await
+        } else {
+            self.replace(message).await?;
+            self.emit(event).await
+        }
     }
 
     /// Terminal: the response finished normally.

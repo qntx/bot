@@ -527,8 +527,25 @@
       "classes": [],
       "audit": {
         "round": 1,
-        "status": "partial",
-        "issues": [283]
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "AI-DEFERRED",
+      "upstream": [
+        "packages/ai/src/models.ts",
+        "packages/ai/src/api/lazy.ts",
+        "packages/ai/src/providers/faux.ts",
+        "packages/ai/src/types.ts"
+      ],
+      "vectors": ["vectors/ai/deferred.json"],
+      "rust": ["crates/ovo-testkit/tests/faux.rs", "crates/ovo-ai/tests/it/models.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
       }
     },
     {
@@ -1546,6 +1563,25 @@
         "round": 1,
         "status": "proven",
         "issues": []
+      }
+    },
+    {
+      "id": "RUNTIME-CACHE-WARM",
+      "upstream": [
+        "packages/ai/src/cache-warming.ts",
+        "packages/coding-agent/src/core/cache-stats.ts",
+        "packages/coding-agent/src/core/cache-warmer.ts"
+      ],
+      "vectors": ["vectors/ai/cache-warming.json"],
+      "rust": [
+        "crates/ovo-ai/tests/it/cache_warming.rs",
+        "crates/ovo-harness/tests/it/cache_warming.rs"
+      ],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [311]
       }
     },
     {

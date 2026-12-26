@@ -12,6 +12,7 @@
 pub mod accumulator;
 pub mod event;
 pub mod sender;
+mod timing;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -22,6 +23,7 @@ use accumulator::is_terminal;
 pub use event::{AssistantMessageEvent, DoneReason, ErrorReason};
 use sender::Item;
 pub use sender::{AssistantStreamSender, Metadata, StreamClosed};
+pub use timing::StreamTimingChain;
 use tokio::sync::mpsc;
 
 use crate::types::content::StopReason;
@@ -187,6 +189,15 @@ impl AssistantStream {
                 .acc
                 .toolcall_replace(index, &text)
                 .map(|delta| toolcall_delta_event(index, delta)),
+            Item::DeferredTerminal {
+                mut message,
+                timing,
+                event,
+            } => {
+                message.duration_ms = *timing.get_or_init(|| message.duration_ms);
+                self.acc.replace(*message);
+                Some(event)
+            }
             Item::Event(event) => {
                 self.acc.apply(&event);
                 Some(event)
