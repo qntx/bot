@@ -3013,7 +3013,7 @@ async fn submit_to_provider(
         .complete_simple(faux.get_model(), &text_context("hi"), Some(options))
         .await
         .deferred
-        .expect("deferred submission")
+        .unwrap_or_else(|| panic!("missing handle for {text}"))
 }
 
 async fn check_deferred_selection(replacement_answer: Option<&str>) {
@@ -3023,30 +3023,57 @@ async fn check_deferred_selection(replacement_answer: Option<&str>) {
             deferred_id_source: Some(FauxDeferredIdSource::new(|| "shared".to_owned())),
             ..FauxOptions::default()
         })
-        .expect("faux provider")
+        .unwrap_or_else(|error| panic!("faux provider: {error}"))
     });
     let model = first.get_model();
     let handle = submit_to_provider(&models, &first, "first").await;
     if let Some(answer) = replacement_answer {
-        assert_eq!(submit_to_provider(&models, &second, answer).await, handle);
+        assert_eq!(
+            submit_to_provider(&models, &second, answer).await,
+            handle,
+            "the replacement must own an identical handle"
+        );
         models.set_provider(Arc::clone(&first.provider));
     }
-    let counts = || [&first, &second].map(|faux| faux.state.lock().unwrap().deferred_fetch_count);
+    let counts = || {
+        [&first, &second].map(|faux| {
+            faux.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .deferred_fetch_count
+        })
+    };
     let stream = models.stream_deferred(model, &handle, None);
     models.set_provider(Arc::clone(&second.provider));
     let result = stream.result().await;
     assert_eq!(result.stop_reason, StopReason::Stop, "{result:?}");
-    assert_eq!(result.content, vec![faux_text("first")]);
-    assert_eq!(counts(), [1, 0]);
+    assert_eq!(
+        result.content,
+        vec![faux_text("first")],
+        "stream belongs to the original provider"
+    );
+    assert_eq!(
+        counts(),
+        [1, 0],
+        "only the original provider serves the stream"
+    );
 
     if let Some(answer) = replacement_answer {
-        let result = models.fetch_deferred(model, &handle, None).await;
-        assert_eq!(result.stop_reason, StopReason::Stop);
-        assert_eq!(result.content, vec![faux_text(answer)]);
+        let next = models.fetch_deferred(model, &handle, None).await;
+        assert_eq!(next.stop_reason, StopReason::Stop, "{next:?}");
+        assert_eq!(
+            next.content,
+            vec![faux_text(answer)],
+            "the next call selects the replacement"
+        );
     } else {
         assert_unknown_deferred_fetch(&models, model, &handle).await;
     }
-    assert_eq!(counts(), [1, 1]);
+    assert_eq!(
+        counts(),
+        [1, 1],
+        "only the replacement serves the next fetch"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
