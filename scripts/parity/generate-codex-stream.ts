@@ -633,6 +633,32 @@ const CASES: Case[] = [
   responseCase("default-zero-retries", [{ status: 503, body: "unavailable" }]),
   responseCase("abort-before-request", TEXT, { abort: "before" }),
   responseCase("abort-on-response", TEXT, { abort: "on-response" }),
+  ...["max", "output", "tokens"].map((mode) =>
+    responseCase(
+      `incomplete-header-${mode}`,
+      successResponses(
+        sse(
+          terminal("response.incomplete", {
+            status: "incomplete",
+            incomplete_details: { reason: "max_output_tokens" },
+          }),
+        ),
+      ),
+      { options: { headers: { "x-mode": mode } } },
+    ),
+  ),
+  ...[
+    ...["1", "01"].map((day) => `Thu, ${day} Jan 2099 00:00:00 GMT`),
+    ...["", ":00"].flatMap((seconds) =>
+      ["", ".5"].map((fraction) => `2099-01-01T00:00${seconds}${fraction}Z`),
+    ),
+  ].map((date) =>
+    responseCase(
+      `retry-after-date-${date}`,
+      [{ status: 503, body: "temporary", headers: { "retry-after": date } }, { sse: SUCCESS }],
+      { options: { maxRetries: 1 } },
+    ),
+  ),
 ];
 
 type CapturedRequest = {
@@ -759,7 +785,10 @@ for (const testCase of CASES) {
   const responseStatuses: unknown[] = [];
   let payloadCount = 0;
   const realDateNow = Date.now;
-  if (testCase.name === "retry-after-iso-date-over-cap") {
+  if (
+    testCase.name.startsWith("retry-after-date-") ||
+    testCase.name === "retry-after-iso-date-over-cap"
+  ) {
     Date.now = () => 0;
   }
   const run = testCase.simple === true ? codexModule.streamSimple : codexModule.stream;

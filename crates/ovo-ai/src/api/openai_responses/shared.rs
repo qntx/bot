@@ -2,8 +2,7 @@
 //! `openai-responses-shared.ts`): SDK record iteration, raw event hooks,
 //! output blocks, usage, signatures and terminal errors.
 //!
-//! Both the `OpenAI` Responses adapter and the Azure `OpenAI` Responses adapter
-//! fold the same wire events through this state.
+//! `OpenAI`, Azure and Codex fold Responses events through the same state.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,8 +14,10 @@ use super::ServiceTier;
 use crate::api::constrained_sampling::GrammarToolInputJsonBuffer;
 use crate::api::openai_sdk::{SdkError, SdkRecord, read_record};
 use crate::api::stream_support::{closed, send};
+use crate::auth::redact::redact_header_values;
 use crate::cost::calculate_cost;
 use crate::http::error_body::format_provider_error;
+use crate::http::headers::ProviderHeaders;
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::json::is_truthy;
 use crate::json::streaming::ToolCallArgumentsStream;
@@ -114,13 +115,23 @@ struct Reasoning {
     signature: String,
 }
 
-/// The provider-specific service-tier rules.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ServiceTierRule {
-    /// `OpenAI` Responses: the response tier wins; `fast` prices like priority.
-    OpenAiResponses,
-    /// Codex: a response `default` preserves a requested flex or priority tier.
-    Codex,
+#[derive(Clone, Copy)]
+enum Provider<'a> {
+    OpenAi(Option<&'a ServiceTier>),
+    Azure,
+    Codex {
+        tier: Option<&'a ServiceTier>,
+        headers: &'a ProviderHeaders,
+    },
+}
+
+impl Provider<'_> {
+    fn diagnostic(self, text: String) -> String {
+        match self {
+            Self::Codex { headers, .. } => redact_header_values(text, headers),
+            Self::OpenAi(_) | Self::Azure => text,
+        }
+    }
 }
 
 fn codex_service_tier<'a>(
@@ -140,8 +151,7 @@ fn codex_service_tier<'a>(
 pub(crate) struct ResponsesState<'a> {
     model: &'a Model,
     grammar_properties: &'a BTreeMap<String, String>,
-    service_tier: Option<ServiceTier>,
-    service_tier_rule: Option<ServiceTierRule>,
+    provider: Provider<'a>,
     /// Keyed like upstream's `Map`: a missing `output_index` is a key too.
     slots: HashMap<Option<u64>, Slot>,
     /// Tool calls whose `output_item.done` has not arrived, in start order.
@@ -157,14 +167,9 @@ impl<'a> ResponsesState<'a> {
     pub(crate) fn new(
         model: &'a Model,
         grammar_properties: &'a BTreeMap<String, String>,
-        service_tier: Option<ServiceTier>,
+        service_tier: Option<&'a ServiceTier>,
     ) -> Self {
-        Self::with_rule(
-            model,
-            grammar_properties,
-            service_tier,
-            Some(ServiceTierRule::OpenAiResponses),
-        )
+        Self::with_provider(model, grammar_properties, Provider::OpenAi(service_tier))
     }
 
     /// Azure shares the fold without upstream's service-tier pricing callback.
@@ -172,34 +177,28 @@ impl<'a> ResponsesState<'a> {
         model: &'a Model,
         grammar_properties: &'a BTreeMap<String, String>,
     ) -> Self {
-        Self::with_rule(model, grammar_properties, None, None)
+        Self::with_provider(model, grammar_properties, Provider::Azure)
     }
 
     /// Codex shares the fold, with its response-tier fallback rule.
     pub(crate) fn codex(
         model: &'a Model,
         grammar_properties: &'a BTreeMap<String, String>,
-        service_tier: Option<ServiceTier>,
+        tier: Option<&'a ServiceTier>,
+        headers: &'a ProviderHeaders,
     ) -> Self {
-        Self::with_rule(
-            model,
-            grammar_properties,
-            service_tier,
-            Some(ServiceTierRule::Codex),
-        )
+        Self::with_provider(model, grammar_properties, Provider::Codex { tier, headers })
     }
 
-    fn with_rule(
+    fn with_provider(
         model: &'a Model,
         grammar_properties: &'a BTreeMap<String, String>,
-        service_tier: Option<ServiceTier>,
-        service_tier_rule: Option<ServiceTierRule>,
+        provider: Provider<'a>,
     ) -> Self {
         Self {
             model,
             grammar_properties,
-            service_tier,
-            service_tier_rule,
+            provider,
             slots: HashMap::new(),
             unfinished: Vec::new(),
             reasoning_by_id: HashMap::new(),
@@ -221,7 +220,11 @@ impl<'a> ResponsesState<'a> {
         match event.get("type").and_then(Value::as_str) {
             Some("response.created") => {
                 if let Some(id) = event.pointer("/response/id").and_then(Value::as_str) {
-                    send(sender, Metadata::ResponseId(id.to_owned())).await?;
+                    send(
+                        sender,
+                        Metadata::ResponseId(self.provider.diagnostic(id.to_owned())),
+                    )
+                    .await?;
                 }
             }
             Some("response.output_item.added") => {
@@ -548,22 +551,19 @@ impl<'a> ResponsesState<'a> {
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
         {
-            send(sender, Metadata::ResponseId(id.to_owned())).await?;
+            send(
+                sender,
+                Metadata::ResponseId(self.provider.diagnostic(id.to_owned())),
+            )
+            .await?;
         }
         let mut usage = response
             .get("usage")
             .filter(|usage| is_truthy(usage))
             .map_or_default(parse_usage);
         calculate_cost(self.model, &mut usage);
-        if let Some(rule) = self.service_tier_rule {
-            let response_tier = response.get("service_tier").and_then(Value::as_str);
-            let request_tier = self.service_tier.map(ServiceTier::as_str);
-            let tier = match rule {
-                ServiceTierRule::OpenAiResponses => response_tier.or(request_tier),
-                ServiceTierRule::Codex => codex_service_tier(response_tier, request_tier),
-            };
-            apply_service_tier_pricing(&mut usage, tier, self.model, rule);
-        }
+        let response_tier = response.get("service_tier").and_then(Value::as_str);
+        apply_service_tier_pricing(&mut usage, response_tier, self.model, self.provider);
         send(sender, Metadata::Usage(usage)).await?;
 
         // An incomplete response keeps the provider's reason, so output
@@ -579,7 +579,11 @@ impl<'a> ResponsesState<'a> {
             (None, None) => None,
         };
         if let Some(raw) = raw {
-            send(sender, Metadata::RawStopReason(raw)).await?;
+            send(
+                sender,
+                Metadata::RawStopReason(self.provider.diagnostic(raw)),
+            )
+            .await?;
         }
         let (stop_reason, error_message) = map_stop_reason(status, reason)?;
         self.stop_reason = if stop_reason == StopReason::Stop && self.has_tool_calls {
@@ -859,12 +863,19 @@ fn parse_usage(raw: &Value) -> Usage {
 /// Codex leaves `fast` and every other tier unchanged.
 fn apply_service_tier_pricing(
     usage: &mut Usage,
-    tier: Option<&str>,
+    response_tier: Option<&str>,
     model: &Model,
-    rule: ServiceTierRule,
+    provider: Provider<'_>,
 ) {
+    let tier = match provider {
+        Provider::Azure => None,
+        Provider::OpenAi(request) => response_tier.or(request.copied().map(ServiceTier::as_str)),
+        Provider::Codex { tier, .. } => {
+            codex_service_tier(response_tier, tier.copied().map(ServiceTier::as_str))
+        }
+    };
     let priority_like = matches!(tier, Some("priority"))
-        || (rule == ServiceTierRule::OpenAiResponses && matches!(tier, Some("fast")));
+        || (matches!(provider, Provider::OpenAi(_)) && matches!(tier, Some("fast")));
     let multiplier = match tier {
         Some("flex") => 0.5,
         _ if priority_like && model.id == "gpt-5.5" => 2.5,

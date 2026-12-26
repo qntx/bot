@@ -75,7 +75,11 @@ built-in `api::openai_codex_responses::OpenAiCodexResponsesApi` SSE transport.
 prepared JSON once with zstd, uses `timeout_ms` for response headers only,
 follows pi's Codex retry classifications and server-delay cap, emits raw
 provider events before the shared Responses fold, and records the active
-provider thinking level before failures. `prepare` remains available for
+provider thinking level before failures. Hooks receive the original events.
+The fold classifies the original stop reason and redacts request header values,
+including the token and account, from response IDs, raw stop reasons and error
+messages. A partial HTTP error body can guide retries but is withheld from
+diagnostics because it can end inside a credential. `prepare` remains available for
 offline inspection: it returns the URL, sensitive SSE headers, uncompressed
 JSON bytes, grammar map and current provider effort. The token claim selects
 the account for routing only. Preparation performs no login, network request

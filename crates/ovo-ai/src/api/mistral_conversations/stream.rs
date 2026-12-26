@@ -118,7 +118,7 @@ impl MistralConversationsApi {
             let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
                 .await
                 .map_err(|error| error.to_string())?;
-            let detail = error_detail(&response, &body, &request.headers);
+            let detail = error_detail(&response, &body.text, &request.headers);
             return Err(format!("Mistral API error ({}): {detail}", status.as_u16()));
         }
         if matches!(status.as_u16(), 204 | 205) {

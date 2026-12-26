@@ -583,16 +583,23 @@ fn now_ms() -> f64 {
 /// keeps enough for the JSON error object to parse.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// A partial body can end inside a credential echo. Preserve the prefix for
+/// retry classification independently of whether it can be shown.
+pub(crate) struct CappedBody {
+    pub(crate) text: String,
+    pub(crate) complete: bool,
+}
+
 /// Read at most `cap` bytes of the response body, lossy-decoded.
 pub(crate) async fn read_capped_body(
     response: &mut reqwest::Response,
     cap: usize,
     token: &CancellationToken,
-) -> Result<String, SendError> {
+) -> Result<CappedBody, SendError> {
     let mut out: Vec<u8> = Vec::new();
-    loop {
+    let complete = loop {
         if out.len() >= cap {
-            break;
+            break false;
         }
         let next = tokio::select! {
             biased;
@@ -604,10 +611,14 @@ pub(crate) async fn read_capped_body(
                 let remaining = cap - out.len();
                 out.extend(chunk.iter().copied().take(remaining));
             }
-            Ok(None) | Err(_) => break,
+            Ok(None) => break true,
+            Err(_) => break false,
         }
-    }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    };
+    Ok(CappedBody {
+        text: String::from_utf8_lossy(&out).into_owned(),
+        complete,
+    })
 }
 
 /// The typed transport error for a response-less attempt, when one was
@@ -662,7 +673,9 @@ async fn finish_error(
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
+    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token)
+        .await?
+        .text;
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));
     Ok(HttpError {

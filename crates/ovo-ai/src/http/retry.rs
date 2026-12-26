@@ -3,6 +3,7 @@
 //! `sleep` and the request loop live with the transport.
 
 use crate::http::headers::HeaderRecord;
+use crate::text::parse_date_digits;
 
 /// `DEFAULT_MAX_RETRY_DELAY_MS`: upstream's server-delay cap.
 pub const DEFAULT_MAX_RETRY_DELAY_MS: f64 = 60_000.0;
@@ -105,7 +106,11 @@ fn js_date_ms(text: &str) -> Option<f64> {
 fn httpdate_ms(text: &str) -> Option<f64> {
     let after_comma = text.trim().split_once(',')?.1.trim();
     let mut parts = after_comma.split_whitespace();
-    let day = parse_bounded_digits(parts.next()?.as_bytes(), 2)?;
+    let field = |text: &str, width: std::ops::RangeInclusive<usize>| {
+        (width.contains(&text.len()) && text.as_bytes().iter().all(u8::is_ascii_digit))
+            .then(|| parse_date_digits(text.as_bytes()))
+    };
+    let day = field(parts.next()?, 1..=2)?;
     let month_name = parts.next()?;
     let month = i64::try_from(
         [
@@ -116,45 +121,23 @@ fn httpdate_ms(text: &str) -> Option<f64> {
     )
     .ok()?
         + 1;
-    let year = parse_bounded_digits(parts.next()?.as_bytes(), 4)?;
-    let hms = parts.next()?.as_bytes();
-    if parts.next() != Some("GMT")
+    let year = field(parts.next()?, 4..=4)?;
+    let mut clock = parts.next()?.split(':');
+    let hour = field(clock.next()?, 2..=2)?;
+    let minute = field(clock.next()?, 2..=2)?;
+    let second = field(clock.next()?, 2..=2)?;
+    if clock.next().is_some()
+        || parts.next() != Some("GMT")
         || parts.next().is_some()
-        || hms.len() != 8
-        || hms.get(2) != Some(&b':')
-        || hms.get(5) != Some(&b':')
-    {
-        return None;
-    }
-    let hour = parse_bounded_digits(hms.get(0..2)?, 2)?;
-    let minute = parse_bounded_digits(hms.get(3..5)?, 2)?;
-    let second = parse_bounded_digits(hms.get(6..8)?, 2)?;
-    if !(1..=31).contains(&day)
+        || !(1..=31).contains(&day)
         || !(0..=23).contains(&hour)
         || !(0..=59).contains(&minute)
         || !(0..=59).contains(&second)
     {
         return None;
     }
-    let days = crate::text::js_days_from_civil(year, month, 1) + (day - 1);
-    let time = days
-        .checked_mul(86_400_000)?
-        .checked_add(hour * 3_600_000 + minute * 60_000 + second * 1_000)?;
-    if time.abs() > 8_640_000_000_000_000 {
-        return None;
-    }
-    Some(time as f64)
-}
-
-/// Parse exactly `width` ASCII digits. The width bound is what makes the
-/// later calendar arithmetic overflow-free for every accepted input.
-fn parse_bounded_digits(digits: &[u8], width: usize) -> Option<i64> {
-    if digits.len() != width || !digits.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    digits.iter().try_fold(0i64, |value, digit| {
-        value.checked_mul(10)?.checked_add(i64::from(digit - b'0'))
-    })
+    let days = crate::text::js_days_from_civil(year, month, day);
+    Some((days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1_000) as f64)
 }
 
 /// Exponential backoff with jitter:

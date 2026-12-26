@@ -13,8 +13,9 @@ use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::ChatApi;
 use ovo_ai::stream::{AssistantMessageEvent, AssistantStream};
 use ovo_ai::transcript::{TranscriptContext, normalize_context};
+use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
-use ovo_ai::types::message::Message;
+use ovo_ai::types::message::{AssistantMessage, Message};
 use ovo_ai::types::model::Model;
 use ovo_testkit::support::{js_value_eq, vector};
 use serde_json::{Map, Value, json};
@@ -106,6 +107,7 @@ struct Capture {
 fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptions, Capture) {
     let mut options = StreamOptions::default();
     options.api_key = Some(secrecy::SecretString::from(token(account)));
+    options.headers = case["options"]["headers"].as_object().cloned();
     options.max_retries = case["options"]["maxRetries"]
         .as_u64()
         .and_then(|count| u32::try_from(count).ok());
@@ -255,7 +257,15 @@ fn normalize_dynamic_message(name: &str, mut got: Value, mut want: Value) -> (Va
             value["errorMessage"] = Value::from("Invalid Codex SSE JSON: <engine>");
         }
     }
-    if name == "retry-after-iso-date-over-cap" {
+    if let Some(mode) = name.strip_prefix("incomplete-header-") {
+        assert_eq!(want["stopReason"], "length");
+        assert_eq!(want["rawStopReason"], "incomplete.max_output_tokens");
+        want["rawStopReason"] =
+            Value::from("incomplete.max_output_tokens".replace(mode, "<redacted>"));
+    }
+    if name == "retry-after-iso-date-over-cap"
+        || (name.starts_with("retry-after-date-") && want["stopReason"] == "error")
+    {
         for value in [&mut got, &mut want] {
             let error = value["errorMessage"].as_str().unwrap_or_default();
             let prefix = "Server requested ";
@@ -438,6 +448,7 @@ async fn replay_case(http: &Arc<HttpClient>, identity: &Value, case: &Value, acc
     } else {
         collect.await
     };
+    assert_request_replay(&server, case, name, account).await;
     let events = Value::Array(events);
     assert!(
         js_value_eq(&events, &case["events"]),
@@ -445,7 +456,6 @@ async fn replay_case(http: &Arc<HttpClient>, identity: &Value, case: &Value, acc
         case["events"]
     );
     assert_callback_replay(name, case, &capture);
-    assert_request_replay(&server, case, name, account).await;
     let (got_message, want_message) =
         normalize_dynamic_message(name, got_message, case["message"].clone());
     assert!(
@@ -477,47 +487,55 @@ async fn codex_denial_redacts_token_account_and_header_echoes() {
     let access = token(account);
     let header_secret = "denial-header-secret";
     let echoed = format!("denied Bearer {access}; account {account}; header {header_secret}");
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/codex/responses"))
-        .respond_with(ResponseTemplate::new(403).set_body_string(echoed))
-        .mount(&server)
-        .await;
-    let vectors = vector("vectors/ai/codex-stream.json");
-    let case = &vectors["cases"][0];
-    let mut model: Model =
-        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
-    model.base_url = server.uri();
-    let context: Context =
-        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
-    let mut base = StreamOptions::default();
-    base.api_key = Some(secrecy::SecretString::from(access.clone()));
-    base.headers = Some(
-        json!({"x-denial-secret": header_secret})
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-    );
-    base.max_retries = Some(0);
-    let mut full = OpenAiCodexResponsesOptions::default();
-    full.base = base;
-    let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
-    let message = api
-        .stream_with(&model, normalize_context(&context), full)
-        .result()
-        .await;
-    let error = message.error_message.unwrap_or_default();
-    assert_eq!(
-        message.stop_reason,
-        ovo_ai::types::content::StopReason::Error
-    );
-    for secret in [&access, account, header_secret] {
-        assert!(!error.contains(secret), "error leaked {secret}: {error}");
+    for denial in [
+        echoed,
+        format!(
+            "{}{header_secret}",
+            "a".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES - 10)
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(ResponseTemplate::new(403).set_body_string(denial))
+            .mount(&server)
+            .await;
+        let vectors = vector("vectors/ai/codex-stream.json");
+        let case = &vectors["cases"][0];
+        let mut model: Model =
+            serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+        model.base_url = server.uri();
+        let context: Context = serde_json::from_value(case["context"].clone())
+            .unwrap_or_else(|e| panic!("context: {e}"));
+        let mut base = StreamOptions::default();
+        base.api_key = Some(secrecy::SecretString::from(access.clone()));
+        base.headers = Some(
+            json!({"x-denial-secret": header_secret})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        base.max_retries = Some(0);
+        let mut full = OpenAiCodexResponsesOptions::default();
+        full.base = base;
+        let api =
+            OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+        let message = api
+            .stream_with(&model, normalize_context(&context), full)
+            .result()
+            .await;
+        assert_private(
+            &message,
+            &[&access, account, header_secret, &header_secret[..10]],
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        let error = message.error_message.unwrap_or_default();
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert!(
+            error.contains("<redacted>"),
+            "error was not redacted: {error}"
+        );
     }
-    assert!(
-        error.contains("<redacted>"),
-        "error was not redacted: {error}"
-    );
 }
 
 #[derive(Clone, Copy)]
@@ -639,120 +657,111 @@ async fn codex_blocked_hooks_are_cancellable() {
     }
 }
 
-/// Terminal response ids and incomplete reasons are provider-controlled
-/// diagnostics too: the folded message must not retain echoed credentials
-/// even though the raw provider-event hook saw the unmodified event.
-#[tokio::test]
-async fn codex_terminal_diagnostics_redact_token_account_and_header_echoes() {
-    let account = "diagnostic-account";
-    let access = token(account);
-    let header_secret = "diagnostic-header-secret";
-    let response_id = format!("resp-{access}");
-    let reason = format!("max_output_tokens {account} {header_secret}");
-    let event = json!({
-        "type": "response.incomplete",
-        "response": {
-            "id": response_id,
-            "status": "incomplete",
-            "incomplete_details": {"reason": reason},
-            "output": [],
-            "usage": {
-                "input_tokens": 1,
-                "output_tokens": 1,
-                "total_tokens": 2
-            }
-        }
-    });
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(format!("data: {event}\n\n")),
-        )
-        .mount(&server)
-        .await;
+fn assert_private(message: &AssistantMessage, markers: &[&str]) {
+    let serialized = ovo_ai::json::to_string(message).unwrap();
+    let debug = format!("{message:?}");
+    for marker in markers {
+        assert!(!serialized.contains(marker), "serialized diagnostic leaked");
+        assert!(!debug.contains(marker), "Debug diagnostic leaked");
+    }
+}
+
+async fn check_diagnostics(
+    events: &[Value],
+    account: &str,
+    header: &str,
+    expected_id: &str,
+    stop: StopReason,
+) -> AssistantMessage {
+    let sse: String = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    let server = serve(&json!({"responses":[{"sse":sse}]})).await;
     let vectors = vector("vectors/ai/codex-stream.json");
     let case = &vectors["cases"][0];
-    let mut model: Model =
-        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    let mut model: Model = serde_json::from_value(case["model"].clone()).unwrap();
     model.base_url = server.uri();
-    let context: Context =
-        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
-    let mut base = StreamOptions::default();
-    base.api_key = Some(secrecy::SecretString::from(access.clone()));
-    base.headers = Some(
-        json!({"x-diagnostic-secret": header_secret})
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-    );
-    base.max_retries = Some(0);
-    let raw_events = Arc::new(Mutex::new(Vec::<Value>::new()));
-    {
-        let captured = Arc::clone(&raw_events);
-        base.on_provider_stream_event = Some(Arc::new(move |provider_event, _model| {
-            let captured = Arc::clone(&captured);
-            let captured_event = provider_event.clone();
-            Box::pin(async move {
-                captured
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(captured_event);
-            })
-        }));
-    }
-    let mut full = OpenAiCodexResponsesOptions::default();
-    full.base = base;
+    let context: Context = serde_json::from_value(case["context"].clone()).unwrap();
+    let (mut base, capture) = stream_options(case, &vectors["identity"], account);
+    base.headers = Some(Map::from_iter([(
+        "x-diagnostic".into(),
+        Value::from(header),
+    )]));
     let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
-    let message = api
-        .stream_with(&model, normalize_context(&context), full)
-        .result()
-        .await;
-    let serialized = ovo_ai::json::to_string(&message).unwrap_or_else(|e| panic!("json: {e}"));
-    let debug = format!("{message:?}");
-    for secret in [&access, account, header_secret] {
-        assert!(
-            !serialized.contains(secret),
-            "serialized message leaked {secret}: {serialized}"
-        );
-        assert!(
-            !debug.contains(secret),
-            "debug message leaked {secret}: {debug}"
-        );
+    let mut stream = api.stream(&model, normalize_context(&context), base);
+    let access = token(account);
+    let markers = [access.as_str(), account, header];
+    while stream.next().await.is_some() {
+        assert_private(stream.partial(), &markers);
     }
-    {
-        let raw_events = raw_events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(raw_events.len(), 1, "raw provider event missing");
-        assert_eq!(
-            raw_events[0]["response"]["id"].as_str(),
-            Some(response_id.as_str()),
-            "raw provider event was redacted before its callback"
-        );
-        assert_eq!(
-            raw_events[0]["response"]["incomplete_details"]["reason"].as_str(),
-            Some(reason.as_str()),
-            "raw incomplete reason was redacted before its callback"
-        );
+    let message = stream.result().await;
+    assert_private(&message, &markers);
+    assert_eq!(message.stop_reason, stop);
+    assert_eq!(message.response_id.as_deref(), Some(expected_id));
+    assert_eq!(*capture.provider_events.lock().unwrap(), events);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].headers["x-diagnostic"], header);
+    assert_eq!(requests[0].headers["chatgpt-account-id"], account);
+    assert_eq!(
+        requests[0].headers["authorization"],
+        format!("Bearer {access}")
+    );
+    message
+}
+
+#[tokio::test]
+async fn codex_terminal_diagnostics_redact_token_account_and_header_echoes() {
+    for index in 0..3 {
+        let account = format!("account-{index}-synthetic");
+        let header = format!("header-{index}-synthetic");
+        let access = token(&account);
+        let marker = [&access, &account, &header][index];
+        let created =
+            json!({"type":"response.created","response":{"id":format!("created-{marker}")}});
+        let added = json!({"type":"response.output_item.added","output_index":0,
+            "item":{"type":"message","id":"msg_1","content":[]}});
+        let failed = json!({"type":"response.failed","response":{"error":{"message":marker}}});
+        let fallback = json!({"type":"error","detail":marker});
+        for ending in [Some(failed), Some(fallback), None] {
+            let mut events = vec![created.clone(), added.clone()];
+            events.extend(ending);
+            let message = check_diagnostics(
+                &events,
+                &account,
+                &header,
+                "created-<redacted>",
+                StopReason::Error,
+            )
+            .await;
+            if events.len() == 3 {
+                assert!(message.error_message.unwrap().contains("<redacted>"));
+            }
+        }
+        for kind in ["response.done", "response.completed", "response.incomplete"] {
+            let terminal = json!({"type":kind,"response":{
+                "id":format!("terminal-{marker}"),"status":"incomplete",
+                "incomplete_details":{"reason":format!("unknown-{marker}")}
+            }});
+            let message = check_diagnostics(
+                &[created.clone(), added.clone(), terminal],
+                &account,
+                &header,
+                "terminal-<redacted>",
+                StopReason::Error,
+            )
+            .await;
+            assert_eq!(
+                message.raw_stop_reason.as_deref(),
+                Some("incomplete.unknown-<redacted>")
+            );
+            assert_eq!(
+                message.error_message.as_deref(),
+                Some("Response incomplete: unknown-<redacted>")
+            );
+        }
     }
-    assert!(
-        message
-            .response_id
-            .as_deref()
-            .is_some_and(|id| id.contains("<redacted>")),
-        "response id was not redacted: {:?}",
-        message.response_id
-    );
-    assert!(
-        message
-            .raw_stop_reason
-            .as_deref()
-            .is_some_and(|raw| raw.contains("<redacted>")),
-        "raw stop reason was not redacted: {:?}",
-        message.raw_stop_reason
-    );
 }
 
 /// A connection failure before headers ends once in-band; no start event is

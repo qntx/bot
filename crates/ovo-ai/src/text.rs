@@ -389,7 +389,7 @@ fn take_two_digits(bytes: &[u8], pos: &mut usize) -> Option<i64> {
         return None;
     }
     *pos += 2;
-    parse_date_digits(pair)
+    Some(parse_date_digits(pair))
 }
 
 /// V8's ISO date-time parser (not the legacy parser).
@@ -421,7 +421,7 @@ pub fn js_iso_date_parse(text: &str) -> Option<i64> {
     if !year_text.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let magnitude: i64 = parse_date_digits(year_text)?;
+    let magnitude = parse_date_digits(year_text);
     pos += digits;
     if negative && magnitude == 0 {
         return None;
@@ -468,10 +468,12 @@ pub fn js_iso_date_parse(text: &str) -> Option<i64> {
     }
 
     let days = js_days_from_civil(year, month, 1) + (day - 1);
-    let time_ms = days.checked_mul(MS_PER_DAY)?.checked_add(
-        time.hour * 3_600_000 + time.minute * 60_000 + time.second * 1000 + time.millis,
-    )?;
-    let time_ms = time_ms.checked_sub(time.offset_ms)?;
+    let time_ms = days * MS_PER_DAY
+        + time.hour * 3_600_000
+        + time.minute * 60_000
+        + time.second * 1000
+        + time.millis
+        - time.offset_ms;
     if time_ms.abs() > MAX_JS_TIME_MS {
         return None;
     }
@@ -496,26 +498,23 @@ fn iso_time_and_offset(bytes: &[u8], pos: &mut usize) -> Option<IsoTime> {
     }
     *pos += 1;
     let minute = take_two_digits(bytes, pos)?;
-    let second = if bytes.get(*pos) == Some(&b':') {
-        *pos += 1;
-        take_two_digits(bytes, pos)?
-    } else {
-        0
-    };
+    let mut second = 0;
     let mut millis = 0;
-    if bytes.get(*pos) == Some(&b'.') {
+    if bytes.get(*pos) == Some(&b':') {
         *pos += 1;
-        let start = *pos;
-        while bytes.get(*pos).is_some_and(u8::is_ascii_digit) {
+        second = take_two_digits(bytes, pos)?;
+        if bytes.get(*pos) == Some(&b'.') {
             *pos += 1;
+            let start = *pos;
+            while bytes.get(*pos).is_some_and(u8::is_ascii_digit) {
+                *pos += 1;
+            }
+            let count = (*pos - start).min(3);
+            if count == 0 {
+                return None;
+            }
+            millis = parse_date_digits(&bytes[start..start + count]) * [100, 10, 1][count - 1];
         }
-        let count = *pos - start;
-        if count == 0 {
-            return None;
-        }
-        let significant = bytes.get(start..start + count.min(3))?;
-        millis = parse_date_digits(significant)?;
-        millis *= 10i64.pow(3 - u32::try_from(count.min(3)).unwrap_or(3));
     }
     let mut offset_ms = 0;
     match bytes.get(*pos) {
@@ -560,14 +559,11 @@ pub(crate) fn js_days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-fn parse_date_digits(digits: &[u8]) -> Option<i64> {
-    let mut value = 0i64;
-    for byte in digits {
-        value = value
-            .checked_mul(10)?
-            .checked_add(i64::from(byte.checked_sub(b'0')?))?;
-    }
-    Some(value)
+/// Callers have checked the field width (at most six) and ASCII digits.
+pub(crate) fn parse_date_digits(digits: &[u8]) -> i64 {
+    digits
+        .iter()
+        .fold(0, |value, digit| value * 10 + i64::from(digit - b'0'))
 }
 
 #[cfg(test)]

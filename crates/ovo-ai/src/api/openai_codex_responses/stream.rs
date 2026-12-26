@@ -148,18 +148,10 @@ impl OpenAiCodexResponsesApi {
         let mut state = ResponsesState::codex(
             model,
             &request.grammar_tool_input_properties,
-            options.service_tier,
-        );
-        process_events(
-            &mut state,
-            response,
-            signal,
-            sender,
-            &options.base,
-            model,
+            options.service_tier.as_ref(),
             &request.headers,
-        )
-        .await?;
+        );
+        process_events(&mut state, response, signal, sender, &options.base, model).await?;
         if signal.is_cancelled() {
             return Err(String::from(ABORTED));
         }
@@ -193,6 +185,7 @@ struct AttemptFailure {
 enum FailureKind {
     /// Transport or friendly provider error; pi's `catch` can retry both.
     Ordinary,
+    IncompleteBody,
     /// `RetryDelayExceededError`, which pi never retries.
     RetryDelayCap,
 }
@@ -230,7 +223,12 @@ async fn send_sse(
                     && failure.message != ABORTED
                     && !failure.message.contains("usage limit");
                 if !retry {
-                    return Err(failure.message);
+                    return Err(match failure.kind {
+                        FailureKind::IncompleteBody => {
+                            String::from("Incomplete Codex error response: <redacted>")
+                        }
+                        FailureKind::Ordinary | FailureKind::RetryDelayCap => failure.message,
+                    });
                 }
                 if !sleep(backoff_ms(attempt), input.signal).await {
                     return Err(String::from(ABORTED));
@@ -282,7 +280,7 @@ async fn send_attempt(
             kind: FailureKind::Ordinary,
         });
     };
-    let retryable = match is_retryable_error(status.as_u16(), &error_body) {
+    let retryable = match is_retryable_error(status.as_u16(), &error_body.text) {
         Ok(retryable) => retryable,
         Err(message) => {
             return Attempt::Failure(AttemptFailure {
@@ -324,8 +322,12 @@ async fn send_attempt(
         };
     }
     Attempt::Failure(AttemptFailure {
-        message: parse_error_response(&response, &error_body),
-        kind: FailureKind::Ordinary,
+        message: parse_error_response(&response, &error_body.text),
+        kind: if error_body.complete {
+            FailureKind::Ordinary
+        } else {
+            FailureKind::IncompleteBody
+        },
     })
 }
 
@@ -486,7 +488,7 @@ fn reset_seconds(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => number.as_f64(),
         Value::String(text) => Some(crate::text::js_number_from_str(text)),
-        Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
+        Value::Bool(_) => Some(1.0),
         Value::Null | Value::Array(_) | Value::Object(_) => None,
     }
 }
@@ -544,7 +546,6 @@ async fn process_events(
     sender: &mut AssistantStreamSender,
     base: &StreamOptions,
     model: &Model,
-    headers: &serde_json::Map<String, Value>,
 ) -> Result<(), String> {
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     loop {
@@ -566,11 +567,7 @@ async fn process_events(
             EventMapping::Ignore => {}
             EventMapping::Error(message) => return Err(message),
             EventMapping::Pass(event) => state.apply(event, sender).await?,
-            EventMapping::Terminal {
-                mut event,
-                end_turn,
-            } => {
-                redact_terminal_diagnostics(&mut event, headers);
+            EventMapping::Terminal { event, end_turn } => {
                 if let Some(end_turn) = end_turn {
                     send(sender, Metadata::EndTurn(end_turn)).await?;
                 }
@@ -580,33 +577,6 @@ async fn process_events(
         }
     }
     state.finish_checks()
-}
-
-fn redact_json_string(value: &mut Value, headers: &serde_json::Map<String, Value>) {
-    let Some(text) = value.as_str() else {
-        return;
-    };
-    *value = Value::from(redact_header_values(text.to_owned(), headers));
-}
-
-/// The raw provider-event hook has already seen the original terminal event.
-/// Before the shared fold stores provider diagnostics in the final message,
-/// remove credential echoes from the fields that become `responseId` and
-/// `rawStopReason`.
-fn redact_terminal_diagnostics(event: &mut Value, headers: &serde_json::Map<String, Value>) {
-    let Some(response) = event.get_mut("response").and_then(Value::as_object_mut) else {
-        return;
-    };
-    if let Some(id) = response.get_mut("id") {
-        redact_json_string(id, headers);
-    }
-    if let Some(reason) = response
-        .get_mut("incomplete_details")
-        .and_then(Value::as_object_mut)
-        .and_then(|details| details.get_mut("reason"))
-    {
-        redact_json_string(reason, headers);
-    }
 }
 
 /// `mapCodexEvents`: hook ordering lives in the caller; this maps one raw
