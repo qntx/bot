@@ -1,5 +1,7 @@
 //! The producer half of `AssistantStream::channel` and its protocol state.
 
+use std::sync::{Arc, OnceLock};
+
 use tokio::sync::mpsc;
 
 use crate::stream::event::{AssistantMessageEvent, DoneReason, ErrorReason};
@@ -32,6 +34,9 @@ pub enum Metadata {
     /// Unix timestamp in milliseconds (upstream faux's aborted message stamps
     /// `Date.now()`).
     Timestamp(i64),
+    /// Share a deferred response's duration across fetches. The first
+    /// terminal folded commits the supplied duration, including absence.
+    DeferredTiming(Arc<OnceLock<Option<u64>>>),
 }
 
 /// The receiving half is gone.

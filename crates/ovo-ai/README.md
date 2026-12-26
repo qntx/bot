@@ -93,36 +93,38 @@ network request or credential write.
 
 ## Deferred responses
 
-Providers can expose pi 1.10.0's deferred-response methods through optional
-`fetch_deferred` and `cancel_deferred` implementations. Implementing a method
-alone is not enough: the corresponding `supports_fetch_deferred` or
-`supports_cancel_deferred` method also has to return true, because the default
-capability checks are false. `fetch_deferred` also receives a
-`stream::StreamTimingChain`: pure forwarders pass it through unchanged, while
-an implementation that creates the inner response stream adds one nested layer
-so a shared cached terminal keeps its first observable duration. At this pin
-only the faux test provider implements them. A caller opts in to deferred
-submission with `SimpleStreamOptions::deferred`; `DeferredRequest` is either
-a boolean or an options object whose window is exactly `15m`, `1h` or `24h`.
-A deferred terminal carries a `DeferredHandle`.
+At pi 1.10.0, only faux supports deferred responses. Set
+`SimpleStreamOptions::deferred` to `DeferredRequest::Enabled(true)` or
+`DeferredRequest::Options` with an optional window of `15m`, `1h` or `24h`.
+Keep the `DeferredHandle` from the submission terminal.
 
-`Models::stream_deferred` resumes a handle as an `AssistantStream`,
-`Models::fetch_deferred` awaits the same stream's terminal message, and
-`Models::cancel_deferred` cancels it. Dispatch routes by the supplied `Model`,
-not by fields stored in the handle, checks provider capability before
-authentication, then reports a missing or incapable per-API implementation in
-the operation-specific stream or typed error, and forwards the effective
-model plus the authenticated headers, identity, environment, signal and
-response callback.
+Use `Models::stream_deferred` to resume the response as an `AssistantStream`,
+`Models::fetch_deferred` to await its terminal message, or
+`Models::cancel_deferred` to cancel it. Each call routes by the supplied
+`Model`, checks provider support before resolving current authentication,
+and forwards the effective model, headers, identity, environment, signal
+and response callback. Fetch errors arrive in the stream or final message.
+Cancellation returns a typed error. The optional `DeferredFetchOptions::wait`
+is in milliseconds. Zero or omitted means one status check. Models never
+polls automatically.
 
-`DeferredFetchOptions` adds an optional `wait` in milliseconds to the shared
-request options; the default, like explicit zero, performs one status check.
-There is no automatic polling. Faux keeps the completed scripted response in
-memory, so repeated fetches return the same terminal message until the faux
-provider instance is recreated or the process restarts, unless the handle is
-cancelled: cancellation of even a completed handle makes later fetches return
-the faux cancelled error. Repeated cancellation is still recorded and invokes
-the response callback.
+Providers and chat APIs implement the optional methods and enable each
+independently with `supports_fetch_deferred` and `supports_cancel_deferred`.
+Both default to false. Forward `stream::StreamTimingChain` unchanged through
+delegates and add a nested layer when creating a response stream.
+
+Faux keeps handles in memory for the provider's lifetime. Empty or reused
+IDs fail submission and leave existing handles intact. After any scripted
+pending fetches, the first resolving fetch starts one factory with the
+submission context, model and payload and provider event hooks. The signal,
+response hook and deferred request belong to submission alone.
+
+Dropping a fetch leaves resolution running. All fetches share the result,
+including a factory error or an interruption if the task panics or shuts
+down. The first observed terminal fixes the duration even when absent.
+Cancellation discards pending inputs and makes subsequent fetches return
+the cancelled error, including after completion. Already resolving fetches
+can finish. Every cancellation is recorded and invokes its response hook.
 
 ## Quick start
 
