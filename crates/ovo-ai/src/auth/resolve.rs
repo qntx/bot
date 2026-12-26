@@ -326,7 +326,12 @@ pub type OauthToAuthFuture = Pin<Box<dyn Future<Output = ModelAuth> + Send>>;
 /// `toAuth(credential)` — request auth from a valid credential.
 pub type OauthToAuth = Arc<dyn Fn(&OAuthCredential) -> OauthToAuthFuture + Send + Sync>;
 
-/// Stored `ChatGPT` OAuth handler for the Codex provider.
+/// Stored `ChatGPT` OAuth handler for a custom Codex provider.
+///
+/// Every `Models::get_auth` call reads the current stored credential. `Models`
+/// refuses an empty access token or one with five minutes or less of remaining
+/// validity instead of attempting a refresh; this handler performs no login,
+/// network request or credential write.
 #[must_use]
 pub fn openai_codex_oauth() -> OAuthAuth {
     OAuthAuth {

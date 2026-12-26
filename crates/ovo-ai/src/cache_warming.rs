@@ -1,4 +1,9 @@
 //! Prompt-cache warming economics: upstream `cache-warming.ts`.
+//!
+//! The crate owns the deterministic retention, delay, replayability and
+//! warm-or-stop calculations. Hosts own timers, cancellation and whether a
+//! replay is sent. On Anthropic, the replay options suppress message-thread
+//! continuation so a warm request cannot continue the visible conversation.
 
 use tokio_util::sync::CancellationToken;
 
@@ -126,7 +131,8 @@ pub fn is_cache_warming_replayable(model: &Model, options: Option<&SimpleStreamO
     AnthropicMessagesCompat::of(model).force_adaptive_thinking
 }
 
-/// Copy request options for the one-token warming replay.
+/// Copy request options for the one-token warming replay: one output token,
+/// `disable_continuation`, no retries and the supplied cancellation signal.
 #[must_use]
 pub fn get_cache_warming_request_options(
     options: &SimpleStreamOptions,

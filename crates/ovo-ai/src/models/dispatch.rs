@@ -241,7 +241,8 @@ impl Models {
         self.stream_simple(model, context, options).result().await
     }
     /// `streamDeferred` — select the provider now and resume the response
-    /// as a stream, including any lookup error.
+    /// as a stream. The stream keeps that provider, or the lookup error,
+    /// even when the registry changes immediately afterwards.
     #[must_use]
     pub fn stream_deferred(
         self: &Arc<Self>,
