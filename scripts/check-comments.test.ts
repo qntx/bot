@@ -1,21 +1,23 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, test } from "vite-plus/test";
 
-import { findings, scanFiles } from "./check-comments.ts";
+import { findings } from "./check-comments.ts";
 
 const bannerChars = ["-", "─", "━", "═", "=", "*", "~", "#"];
 const unfinishedWords = ["TODO", "FIXME", "HACK", "XXX"];
+const note = `// ${unfinishedWords[0]}`;
 
 describe("check-comments", () => {
   test("reports banners and unfinished work with path and line", () => {
     const bannerLines = bannerChars.map((char) => `// ${char.repeat(4)} section`);
     const unfinishedLines = unfinishedWords.map((word) => `// ${word}: finish this`);
     const source = [
-      'const stringLiteral = "// TODO inside a string";',
-      "const trailing = 1; // FIXME trailing comments do not start the line",
+      `const stringLiteral = "${note} inside a string";`,
+      `const trailing = 1; ${note} trailing`,
       ...bannerLines,
       ...unfinishedLines,
     ].join("\n");
@@ -26,13 +28,15 @@ describe("check-comments", () => {
       ),
     ];
     expect(findings("src/example.ts", source)).toStrictEqual(expected);
-    expect(findings("src/example.toml", "# ----\n# FIXME later")).toStrictEqual([
+    expect(findings("src/example.toml", `# ----\n# ${unfinishedWords[1]} later`)).toStrictEqual([
       "src/example.toml:1: banner comment",
       "src/example.toml:2: unfinished-work comment",
     ]);
-    expect(findings("src/example.rs", "/* ----\n/* HACK later")).toStrictEqual([
+    const blocks = ["/* ---- */", `/* ${unfinishedWords[2]} later */`, "/***** title */"];
+    expect(findings("src/example.rs", blocks.join("\n"))).toStrictEqual([
       "src/example.rs:1: banner comment",
       "src/example.rs:2: unfinished-work comment",
+      "src/example.rs:3: banner comment",
     ]);
   });
 
@@ -42,27 +46,44 @@ describe("check-comments", () => {
       "// ---",
       'const text = "TODO";',
       'const quoted = "# ----";',
-      "const trailing = 1; // TODO trailing",
+      `const trailing = 1; ${note} trailing`,
+      `${note}S are plural`,
     ].join("\n");
     expect(findings("src/example.ts", source)).toStrictEqual([]);
   });
 
   test("reports Windows line ends with the right line", () => {
-    const source = "first\r\n// FIXME finish this\r\nthird";
+    const source = `first\r\n  // ${unfinishedWords[1]} finish this\r\nthird`;
     expect(findings("src/example.ts", source)).toStrictEqual([
       "src/example.ts:2: unfinished-work comment",
     ]);
   });
 
-  test("fails a missing tracked file with its path", () => {
-    const root = mkdtempSync(join(tmpdir(), "check-comments-"));
+  test("checks only tracked sources and reports a deleted path verbatim", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "check-comments-"));
+    const path = "例.ts";
+    const check = () =>
+      spawnSync("bun", [join(import.meta.dirname, "check-comments.ts")], { cwd, encoding: "utf8" });
     try {
-      const missing = join(root, "missing.ts");
-      expect(scanFiles([missing], (path) => readFileSync(path, "utf8"))).toStrictEqual([
-        `${missing}: unreadable`,
-      ]);
+      execFileSync("git", ["init", "-q"], { cwd });
+      for (const dir of ["vectors", "3rdparty"]) {
+        mkdirSync(join(cwd, dir));
+        writeFileSync(join(cwd, dir, "example.ts"), note);
+      }
+      writeFileSync(join(cwd, "example.gen.ts"), note);
+      execFileSync("git", ["add", "-f", "."], { cwd });
+      writeFileSync(join(cwd, path), note);
+      expect(check().status).toBe(0);
+      execFileSync("git", ["add", path], { cwd });
+      const flagged = check();
+      expect(flagged.status).toBe(1);
+      expect(flagged.stderr).toContain(`${path}:1: unfinished-work comment`);
+      unlinkSync(join(cwd, path));
+      const missing = check();
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toContain(`${path}: unreadable`);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
     }
   });
 });

@@ -24,8 +24,6 @@ use serde_json::{Map, Value, json};
 
 use crate::support::{encoded_root, first_diff, js_value_eq, substitute, vector_cases};
 
-// Test sources: step clock, uuid queue/counter, per-step uuidv7 queue.
-
 pub(crate) struct ReplaySources {
     pub(crate) now: AtomicI64,
     pub(crate) uuids: Mutex<VecDeque<String>>,
