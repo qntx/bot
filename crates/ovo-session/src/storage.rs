@@ -34,6 +34,8 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(windows)]
+use same_file::is_same_file;
 use serde_json::Value;
 
 use crate::entry::Entry;
@@ -837,15 +839,17 @@ fn export_io(path: &Path, source: std::io::Error) -> BranchExportError {
 }
 
 #[cfg(unix)]
-fn same_file_metadata(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+fn is_same_file(left: &Path, right: &Path) -> std::io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
 
-    left.dev() == right.dev() && left.ino() == right.ino()
+    let left = fs::metadata(left)?;
+    let right = fs::metadata(right)?;
+    Ok(left.dev() == right.dev() && left.ino() == right.ino())
 }
 
-#[cfg(not(unix))]
-fn same_file_metadata(_left: &fs::Metadata, _right: &fs::Metadata) -> bool {
-    false
+#[cfg(not(any(unix, windows)))]
+fn is_same_file(_left: &Path, _right: &Path) -> std::io::Result<bool> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 #[derive(Default)]
@@ -886,17 +890,10 @@ impl ExportLocation {
     }
 
     fn conflicts_with(&self, source: &Self, role: SourceRole) -> std::io::Result<bool> {
-        if self.existing != source.existing
-            && !same_file_metadata(
-                &fs::metadata(&self.existing)?,
-                &fs::metadata(&source.existing)?,
-            )
-        {
-            return Ok(self.missing.as_os_str().is_empty()
-                && source.existing.starts_with(&self.existing)
-                || matches!(role, SourceRole::File)
-                    && source.missing.as_os_str().is_empty()
-                    && self.existing.starts_with(&source.existing));
+        if self.existing != source.existing && !is_same_file(&self.existing, &source.existing)? {
+            return Ok(matches!(role, SourceRole::File)
+                && source.missing.as_os_str().is_empty()
+                && self.existing.starts_with(&source.existing));
         }
 
         // Ask the same filesystem about case and Unicode aliases without
@@ -946,6 +943,12 @@ fn source_conflict(output: &Path, source: &Path) -> std::io::Result<bool> {
             return Ok(true);
         }
         reserved.push(component)?;
+        // A later symlink or `..` can leave this required directory behind.
+        if destination.missing.as_os_str().is_empty()
+            && reserved.existing.starts_with(&destination.existing)
+        {
+            return Ok(true);
+        }
     }
     destination.conflicts_with(&reserved, SourceRole::File)
 }
@@ -1066,7 +1069,10 @@ impl SessionManager {
     /// with appropriate access controls.
     ///
     /// Relative paths resolve against `cwd` and a leading `~` expands to
-    /// `home`. With no `output`, the file is `session-<timestamp>.jsonl` in
+    /// `home`. Windows drive-relative paths require the same drive as `cwd`
+    /// (ignoring letter case) or return [`BranchExportError::Io`] before
+    /// destination I/O. Absolute paths can name any drive.
+    /// With no `output`, the file is `session-<timestamp>.jsonl` in
     /// `cwd`, using the ISO UTC export timestamp with `:` and `.` replaced by
     /// `-`. After checking the destination, the exporter creates missing
     /// parents recursively and atomically replaces the destination with a
@@ -1093,9 +1099,8 @@ impl SessionManager {
             || PathBuf::from(default_export_file_name(&serialization.timestamp)),
             Path::to_path_buf,
         );
-        let cwd = std::path::absolute(cwd).map_err(|error| export_io(cwd, error))?;
-        let home = std::path::absolute(home).map_err(|error| export_io(home, error))?;
-        let output = paths::resolve_host_path(&requested, &cwd, &home);
+        let output = paths::resolve_host_path(&requested, cwd, home)
+            .map_err(|error| export_io(&requested, error))?;
         let Some(parent) = output.parent() else {
             return Err(export_io(
                 &output,

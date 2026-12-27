@@ -20,6 +20,9 @@ thiserror  = { workspace = true }
 uuid       = { workspace = true }
 tempfile   = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+same-file = { workspace = true }
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"

@@ -83,20 +83,41 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
-fn expand_home(path: &Path, home: &Path) -> PathBuf {
-    path.strip_prefix("~")
-        .map_or_else(|_| path.to_path_buf(), |rest| home.join(rest))
-}
-
 /// Resolve `input` against `base`, expanding a leading `~` component with
 /// `home`, then lexically removing `.` and resolving `..` as Node `resolve`.
-pub(crate) fn resolve_host_path(input: &Path, base: &Path, home: &Path) -> PathBuf {
-    let input = expand_home(input, home);
+pub(crate) fn resolve_host_path(
+    input: &Path,
+    base: &Path,
+    home: &Path,
+) -> std::io::Result<PathBuf> {
     if input.is_absolute() {
-        lexical(&input)
-    } else {
-        lexical(&base.join(input))
+        return Ok(lexical(input));
     }
+    let (base, input) = input
+        .strip_prefix("~")
+        .map_or((base, input), |rest| (home, rest));
+    let base = std::path::absolute(base)?;
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+
+        // Joining a prefixed path would discard the caller's directory.
+        let mut parts = input.components();
+        if let Some(Component::Prefix(prefix)) = parts.next() {
+            if let Prefix::Disk(drive) = prefix.kind()
+                && let Some(Component::Prefix(root)) = base.components().next()
+                && let Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) = root.kind()
+                && drive.eq_ignore_ascii_case(&letter)
+            {
+                return Ok(lexical(&base.join(parts.as_path())));
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "drive-relative export requires a working directory on the same drive",
+            ));
+        }
+    }
+    Ok(lexical(&base.join(input)))
 }
 
 /// `pathsEqual`: compare normalised paths; on Windows both sides are

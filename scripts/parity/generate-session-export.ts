@@ -31,10 +31,10 @@ type Case = {
 const T0 = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
 mock.timers.enable({ apis: ["Date"], now: T0 });
 
-const user = (text: string, timestamp = 1): UserMessage => ({
+const user = (text: string): UserMessage => ({
   role: "user",
   content: text,
-  timestamp,
+  timestamp: 1,
 });
 
 const header = (id: string): SessionHeader => ({
