@@ -15,6 +15,7 @@ use super::ServiceTier;
 use crate::api::constrained_sampling::GrammarToolInputJsonBuffer;
 use crate::api::openai_sdk::{SdkError, SdkRecord, read_record};
 use crate::api::stream_support::{closed, send};
+use crate::auth::redact::Record;
 use crate::cost::calculate_cost;
 use crate::http::error_body::{NormalizedProviderError, format_provider_error};
 use crate::http::sse::{EndOfStream, SseEventStream};
@@ -46,15 +47,26 @@ pub(crate) async fn process(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        let event = match read_record(&sse)
-            .map_err(|error| catch_message(&error, state.model, sender.redactor()))?
-        {
+        let model = state.model;
+        let record = sender.redactor().record(&sse.data);
+        let failure = |message: String| {
+            if record != Record::Echo {
+                return message;
+            }
+            let hint = if model.api.as_str() == "openai-responses" {
+                super::stream::usage_limit_hint(&message)
+            } else {
+                ""
+            };
+            format!("<redacted>{hint}")
+        };
+        let event = match read_record(&sse).map_err(|error| failure(error.message))? {
             SdkRecord::Done => break,
             SdkRecord::Skip => continue,
             SdkRecord::Data(event) => event,
         };
         crate::api::stream_support::on_provider_stream_event(base, &event, state.model).await;
-        state.apply(&event, sender).await?;
+        state.apply(&event, record, sender).await.map_err(failure)?;
     }
     if !state.saw_terminal {
         return Err(String::from(
@@ -76,14 +88,11 @@ pub(crate) async fn process(
 /// pi's `catch` for an SDK error: `formatProviderError` with the provider's
 /// `API error` prefix.
 pub(crate) fn catch_message(
-    error: &SdkError,
+    mut error: SdkError<'_>,
     model: &Model,
     redactor: &crate::auth::redact::CredentialRedactor,
 ) -> String {
-    match error.normalized(redactor) {
-        Ok(value) => format_error(&value, model),
-        Err(error) => error.to_string(),
-    }
+    format_error(&error.normalized(redactor), model)
 }
 
 pub(super) fn format_error(error: &NormalizedProviderError, model: &Model) -> String {
@@ -200,6 +209,7 @@ impl<'a> ResponsesState<'a> {
     async fn apply(
         &mut self,
         event: &Value,
+        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         let key = event.get("output_index").and_then(Value::as_u64);
@@ -207,7 +217,7 @@ impl<'a> ResponsesState<'a> {
         match event.get("type").and_then(Value::as_str) {
             Some("response.created") => {
                 if let Some(id) = event.pointer("/response/id").and_then(Value::as_str) {
-                    send(sender, Metadata::ResponseId(id.to_owned())).await?;
+                    send(sender, Metadata::ResponseId(record.text(id))).await?;
                 }
             }
             Some("response.output_item.added") => {
@@ -276,7 +286,7 @@ impl<'a> ResponsesState<'a> {
             }
             Some("response.completed" | "response.incomplete") => {
                 let response = event.get("response").unwrap_or(&Value::Null);
-                self.finalize(response, sender).await?;
+                self.finalize(response, record, sender).await?;
             }
             Some("error") => {
                 return Err(format!(
@@ -285,7 +295,7 @@ impl<'a> ResponsesState<'a> {
                     js_template(event.get("message"))
                 ));
             }
-            Some("response.failed") => return Err(self.failed(event, sender).await?),
+            Some("response.failed") => return Err(self.failed(event, record, sender).await?),
             _ => {}
         }
         Ok(())
@@ -525,6 +535,7 @@ impl<'a> ResponsesState<'a> {
     async fn finalize(
         &mut self,
         response: &Value,
+        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         self.saw_terminal = true;
@@ -534,7 +545,7 @@ impl<'a> ResponsesState<'a> {
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
         {
-            send(sender, Metadata::ResponseId(id.to_owned())).await?;
+            send(sender, Metadata::ResponseId(record.text(id))).await?;
         }
         let mut usage = response
             .get("usage")
@@ -563,7 +574,7 @@ impl<'a> ResponsesState<'a> {
             (None, None) => None,
         };
         if let Some(raw) = raw {
-            send(sender, Metadata::RawStopReason(raw)).await?;
+            send(sender, Metadata::RawStopReason(record.text(raw))).await?;
         }
         let (stop_reason, error_message) = map_stop_reason(status, reason)?;
         self.stop_reason = if stop_reason == StopReason::Stop && self.has_tool_calls {
@@ -571,7 +582,7 @@ impl<'a> ResponsesState<'a> {
         } else {
             stop_reason
         };
-        self.error_message = error_message;
+        self.error_message = error_message.map(|text| record.text(text));
         Ok(())
     }
 
@@ -621,12 +632,13 @@ impl<'a> ResponsesState<'a> {
     async fn failed(
         &mut self,
         event: &Value,
+        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<String, String> {
         self.saw_terminal = true;
         let response = event.get("response").unwrap_or(&Value::Null);
         if let Some(status) = response.get("status").and_then(Value::as_str) {
-            send(sender, Metadata::RawStopReason(status.to_owned())).await?;
+            send(sender, Metadata::RawStopReason(record.text(status))).await?;
         }
         let truthy_text = |value: Option<&Value>, fallback: &str| {
             value

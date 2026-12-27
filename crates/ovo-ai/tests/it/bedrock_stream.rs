@@ -1294,7 +1294,7 @@ async fn bedrock_secret_echoes_are_redacted_from_the_whole_message() {
     );
     assert_eq!(
         stop_message.raw_stop_reason.as_deref(),
-        Some("gateway echoed <redacted>"),
+        Some("<redacted>"),
         "raw provider metadata is redacted before publication"
     );
 

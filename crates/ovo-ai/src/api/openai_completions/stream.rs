@@ -19,6 +19,7 @@ use crate::api::openai_sdk::{SdkError, SdkRecord, read_record, status_error};
 use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json, send,
 };
+use crate::auth::redact::Record;
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, SendError};
 use crate::http::error_body::format_provider_error;
@@ -132,13 +133,7 @@ async fn run(
         // `retryProviderRequest` replaces any failure of an aborted request.
         Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
         Err(SendError::Provider(error)) => {
-            let sdk_error = status_error(&error);
-            if let Some(message) =
-                crate::http::client::retry_delay_cap_error_message(&error, &sdk_error.message)
-            {
-                return Err(message);
-            }
-            return Err(catch_message(&sdk_error, sender.redactor()));
+            return Err(catch_message(status_error(&error), sender.redactor()));
         }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
         Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
@@ -175,13 +170,15 @@ async fn fold(
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
         let data =
-            match read_record(&sse).map_err(|error| catch_message(&error, sender.redactor()))? {
+            match read_record(&sse).map_err(|error| catch_message(error, sender.redactor()))? {
                 SdkRecord::Done => break,
                 SdkRecord::Skip => continue,
                 SdkRecord::Data(data) => data,
             };
         crate::api::stream_support::on_provider_stream_event(base, &data, state.model).await;
-        state.apply(&data, sender).await?;
+        state
+            .apply(&data, sender.redactor().record(&sse.data), sender)
+            .await?;
     }
     state.finish_blocks(sender).await?;
     if signal.is_cancelled() {
@@ -214,20 +211,14 @@ async fn fold(
 
 /// pi's `catch` for an SDK error: `formatProviderError(normalizeProviderError(error))`,
 /// then `error.error.metadata.raw` unless the message already shows it.
-fn catch_message(error: &SdkError, redactor: &crate::auth::redact::CredentialRedactor) -> String {
-    let normalized = match error.normalized(redactor) {
-        Ok(value) => value,
-        Err(error) => return error.to_string(),
-    };
+fn catch_message(
+    mut error: SdkError<'_>,
+    redactor: &crate::auth::redact::CredentialRedactor,
+) -> String {
+    let normalized = error.normalized(redactor);
     let mut rendered = format_provider_error(&normalized, None);
     if let Some(raw) = error
         .raw_metadata()
-        .map(|mut raw| {
-            if error.status.is_some() {
-                redactor.redact_field(&mut raw);
-            }
-            raw
-        })
         .filter(|raw| !rendered.contains(raw.as_str()))
     {
         rendered.push('\n');
@@ -332,12 +323,13 @@ impl<'a> ChunkState<'a> {
     async fn apply(
         &mut self,
         chunk: &Value,
+        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         if !chunk.is_object() {
             return Ok(());
         }
-        self.response_fields(chunk, sender).await?;
+        self.response_fields(chunk, record, sender).await?;
         let chunk_usage = chunk.get("usage").filter(|usage| is_truthy(usage));
         if let Some(usage) = chunk_usage {
             send(
@@ -369,11 +361,11 @@ impl<'a> ChunkState<'a> {
             .and_then(Value::as_str)
             .filter(|reason| !reason.is_empty())
         {
-            send(sender, Metadata::RawStopReason(reason.to_owned())).await?;
+            send(sender, Metadata::RawStopReason(record.text(reason))).await?;
             let (stop_reason, error_message) = map_stop_reason(reason);
             self.stop_reason = stop_reason;
             if error_message.is_some() {
-                self.error_message = error_message;
+                self.error_message = error_message.map(|text| record.text(text));
             }
             self.has_finish_reason = true;
         }
@@ -387,13 +379,14 @@ impl<'a> ChunkState<'a> {
     async fn response_fields(
         &mut self,
         chunk: &Value,
+        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         if self.response_id.as_deref().is_none_or(str::is_empty)
             && let Some(id) = chunk.get("id").and_then(Value::as_str)
         {
             self.response_id = Some(id.to_owned());
-            send(sender, Metadata::ResponseId(id.to_owned())).await?;
+            send(sender, Metadata::ResponseId(record.text(id))).await?;
         }
         if self.response_model.is_none()
             && let Some(response_model) = chunk
@@ -402,7 +395,7 @@ impl<'a> ChunkState<'a> {
                 .filter(|m| !m.is_empty() && *m != self.model.id)
         {
             self.response_model = Some(response_model.to_owned());
-            send(sender, Metadata::ResponseModel(response_model.to_owned())).await?;
+            send(sender, Metadata::ResponseModel(record.text(response_model))).await?;
         }
         Ok(())
     }

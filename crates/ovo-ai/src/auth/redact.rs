@@ -21,9 +21,10 @@ fn hex_digit(nibble: u8) -> char {
 
 /// `URLSearchParams` percent-encoding: `*` unescaped, space as `+`, every
 /// other byte outside the unreserved range as uppercase `%XX`.
-pub(crate) fn form_encode(input: &str) -> String {
+pub(crate) fn form_encode(input: impl AsRef<[u8]>) -> String {
+    let input = input.as_ref();
     let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
+    for &byte in input {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
                 out.push(char::from(byte));
@@ -46,9 +47,13 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    CredentialRedactor::new(secrets.into_iter().enumerate())
-        .checked_text(text.as_ref())
-        .unwrap_or_else(|| "<redacted>".into())
+    let mut forms = Vec::new();
+    for secret in secrets {
+        add_forms(&mut forms, secret.as_ref().as_bytes());
+    }
+    let mut output = text.as_ref().to_owned();
+    CredentialRedactor::new(forms).redact_field(&mut output);
+    output
 }
 
 /// Only the credential spellings of the current outgoing request survive.
@@ -56,7 +61,7 @@ where
 #[derive(Debug)]
 pub(crate) struct CredentialRedactor {
     // A request with no credentials still enforces the escape-depth limit.
-    forms: Option<Vec<(SecretString, usize)>>,
+    forms: Option<Vec<SecretString>>,
 }
 
 #[cfg(feature = "http")]
@@ -65,7 +70,7 @@ impl From<&crate::http::headers::ProviderHeaders> for CredentialRedactor {
         Self::from_headers(
             headers
                 .iter()
-                .filter_map(|(name, value)| value.as_str().map(|text| (name.as_str(), text))),
+                .filter_map(|(name, value)| Some((name.as_str(), value.as_str()?.as_bytes()))),
         )
     }
 }
@@ -80,12 +85,34 @@ impl CredentialRedactor {
         self.forms.is_some()
     }
 
-    fn forms(&self) -> &[(SecretString, usize)] {
-        self.forms.as_deref().unwrap_or_default()
+    pub(crate) fn from_headers<'a>(headers: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Self {
+        Self::snapshot(headers, add_forms)
     }
 
-    pub(crate) fn from_headers<'a, S: AsRef<str>>(
-        headers: impl IntoIterator<Item = (&'a str, S)>,
+    pub(crate) fn from_byte_strings(headers: &[(&str, Vec<u8>)]) -> Self {
+        let wire = headers
+            .iter()
+            .map(|(name, bytes)| (*name, bytes.as_slice()));
+        Self::snapshot(wire, |forms, bytes| {
+            let original: String = bytes.iter().copied().map(char::from).collect();
+            add_forms(forms, original.as_bytes());
+            add_forms(forms, bytes);
+            // ByteString has one byte per character, including non-UTF-8
+            // whitespace. Trim before lossy decoding can destroy that boundary.
+            let visible = |&byte: &u8| !crate::text::is_js_whitespace(char::from(byte));
+            if let (Some(start), Some(end)) = (
+                bytes.iter().position(visible),
+                bytes.iter().rposition(visible),
+            ) && let Some(trimmed) = bytes.get(start..=end).filter(|s| *s != bytes)
+            {
+                add_forms(forms, trimmed);
+            }
+        })
+    }
+
+    fn snapshot<'a>(
+        headers: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+        add: fn(&mut Vec<String>, &[u8]),
     ) -> Self {
         const NAMES: [&str; 5] = [
             "authorization",
@@ -94,185 +121,134 @@ impl CredentialRedactor {
             "x-goog-api-key",
             "cf-aig-authorization",
         ];
-        let mut values = Vec::new();
-        for (name, value) in headers {
-            let Some(id) = NAMES.iter().position(|key| name.eq_ignore_ascii_case(key)) else {
-                continue;
-            };
-            let raw = value.as_ref();
-            let trimmed = crate::http::headers::trim_http_whitespace(raw);
-            values.extend([(id, raw.to_owned()), (id, trimmed.to_owned())]);
-            if let Some((scheme, token)) = trimmed.split_once(' ')
-                && scheme.eq_ignore_ascii_case("Bearer")
-            {
-                values.push((id, token.to_owned()));
-                values.push((
-                    id,
-                    crate::http::headers::trim_http_whitespace(token).to_owned(),
-                ));
-            }
-        }
-        Self::new(values)
-    }
-
-    fn new<S: AsRef<str>>(values: impl IntoIterator<Item = (usize, S)>) -> Self {
         let mut forms = Vec::new();
-        let mut add = |id, text: &str| {
-            if text.is_empty() {
-                return;
-            }
-            forms.push((text.to_owned(), id));
-            forms.push((form_encode(text), id));
-            if let Ok(json) = crate::json::to_string(text)
-                && let Some(escaped) = quoted_payload(&json)
-            {
-                forms.push((escaped.to_owned(), id));
-            }
-        };
-        for (id, value) in values {
-            let raw = value.as_ref();
-            add(id, raw);
-            let trimmed = crate::text::js_trim(raw);
-            if trimmed != raw {
-                add(id, trimmed);
-            }
-        }
-        forms.sort_unstable_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.cmp(b)));
-        forms.dedup_by(|a, b| a.0 == b.0);
-        Self {
-            forms: Some(
-                forms
-                    .into_iter()
-                    .map(|(s, id)| (SecretString::from(s), id))
-                    .collect(),
-            ),
-        }
-    }
-
-    /// Merge matches on the intact input. A bearer and its own token can
-    /// nest; intersecting credentials cannot safely be edited in place.
-    fn literals(&self, text: &str) -> Option<String> {
-        let mut scans: Vec<_> = self
-            .forms()
-            .iter()
-            .map(|(form, id)| {
-                text.match_indices(form.expose_secret())
-                    .map(move |(start, s)| (start, start + s.len(), id))
-                    .peekable()
-            })
-            .collect();
-        let mut result = String::new();
-        let mut cursor = 0;
-        let mut owner = None;
-        while let Some((_, scan)) = scans
-            .iter_mut()
-            .filter_map(|scan| Some((scan.peek()?.0, scan)))
-            .min_by_key(|&(start, _)| start)
-        {
-            let (start, end, id) = scan.next()?;
-            if start < cursor && (owner != Some(id) || end > cursor) {
-                return None;
-            }
-            if start < cursor {
+        for (name, bytes) in headers {
+            if !NAMES.iter().any(|key| name.eq_ignore_ascii_case(key)) {
                 continue;
             }
-            result.push_str(&text[cursor..start]);
-            result.push_str("<redacted>");
-            cursor = end;
-            owner = Some(id);
-        }
-        result.push_str(&text[cursor..]);
-        Some(result)
-    }
-
-    fn contains_form(&self, text: &str) -> bool {
-        self.forms()
-            .iter()
-            .any(|(form, _)| text.contains(form.expose_secret()))
-    }
-
-    // Masking before and after rendering must agree. Otherwise a match
-    // exists only in the rendering, or one credential obscures another.
-    fn agrees(&self, original: &str, masked: &str) -> bool {
-        !self.contains_form(masked)
-            && (!self.contains_form(original) || self.literals(original).as_deref() == Some(masked))
-    }
-
-    /// Commit only after checking the intact field and its proposed display.
-    pub(crate) fn redact_field(&self, text: &mut String) {
-        *text = self
-            .checked_field(text)
-            .unwrap_or_else(|| "<redacted>".into());
-    }
-
-    fn checked_field(&self, text: &str) -> Option<String> {
-        let masked = self.checked_text(text)?;
-        if self.forms().is_empty() {
-            return Some(masked);
-        }
-        let check = |before: &str, after: &str| {
-            self.agrees(quoted_payload(before)?, quoted_payload(after)?)
-                .then_some(())
-        };
-        check(
-            &crate::json::to_string(text).ok()?,
-            &crate::json::to_string(&masked).ok()?,
-        )?;
-        check(&format!("{text:?}"), &format!("{masked:?}"))?;
-        Some(masked)
-    }
-
-    fn checked_text(&self, text: &str) -> Option<String> {
-        let masked = self.literals(text)?;
-        if !text.contains('\\') {
-            return Some(masked);
-        }
-        let mut original = std::borrow::Cow::Borrowed(text);
-        let mut probe = std::borrow::Cow::Borrowed(masked.as_str());
-        for _ in 0..8 {
-            let next = unescape_json_level(&original);
-            if next == original {
-                return Some(masked);
-            }
-            original = next.into();
-            probe = unescape_json_level(&probe).into();
-            if !self.agrees(&original, &probe) {
-                return None;
+            add(&mut forms, bytes);
+            if let Some((scheme, token)) = bytes.trim_ascii().split_at_checked(7)
+                && scheme.eq_ignore_ascii_case(b"Bearer ")
+            {
+                add(&mut forms, token);
             }
         }
-        (unescape_json_level(&original) == original).then_some(masked)
+        Self::new(forms)
     }
 
-    pub(crate) fn redact_json(&self, value: &mut Value) {
-        self.redact_strings(value, Self::redact_field);
+    fn new(mut forms: Vec<String>) -> Self {
+        forms.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        forms.dedup();
+        Self {
+            forms: Some(forms.into_iter().map(SecretString::from).collect()),
+        }
     }
 
-    /// A field that needs no edit stays intact until the JSON display is
-    /// rendered. A literal in that display can still be replaced in place.
-    pub(crate) fn prepare_display(&self, value: &mut Value) {
-        self.redact_strings(value, |redactor, text| {
-            if text.contains('\\') || redactor.contains_form(text) {
-                redactor.redact_field(text);
+    fn matches(&self, text: &str) -> bool {
+        let forms = self.forms.as_deref().unwrap_or_default();
+        let contains = |s: &str| forms.iter().any(|form| s.contains(form.expose_secret()));
+        if forms.is_empty() {
+            return false;
+        }
+        let rendered = |quoted: &str| quoted_payload(quoted).is_none_or(contains);
+        contains(text)
+            || crate::json::to_string(text).map_or(true, |json| rendered(&json))
+            || rendered(&format!("{text:?}"))
+    }
+
+    /// Inspect the intact field and bounded escape layers. Only a real echo
+    /// suppresses the rest of an event; the depth limit applies per string.
+    pub(crate) fn record(&self, text: &str) -> Record {
+        let mut probe = std::borrow::Cow::Borrowed(text);
+        for depth in 0..=8 {
+            if self.matches(&probe) {
+                return Record::Echo;
             }
-        });
+            if !probe.contains('\\') {
+                break;
+            }
+            let next = unescape_json_level(&probe);
+            if next == probe {
+                break;
+            }
+            if depth == 8 {
+                return Record::Deep;
+            }
+            probe = next.into();
+        }
+        Record::Clean
     }
 
-    fn redact_strings(&self, value: &mut Value, redact: fn(&Self, &mut String)) {
+    pub(crate) fn redact_field(&self, text: &mut String) -> bool {
+        let record = self.record(text);
+        if record != Record::Clean {
+            *text = "<redacted>".into();
+        }
+        record == Record::Echo
+    }
+
+    pub(crate) fn exposed(&self, text: &str) -> bool {
+        self.record(text) == Record::Echo
+    }
+
+    /// An echo discards the entire event. Only over-deep strings can be
+    /// withheld individually in a clean display copy.
+    pub(crate) fn check_json(&self, value: &mut Value) -> bool {
         match value {
-            Value::String(text) => redact(self, text),
-            Value::Array(items) => {
-                for item in items {
-                    self.redact_strings(item, redact);
-                }
-            }
+            Value::String(text) => self.redact_field(text),
+            Value::Array(items) => items.iter_mut().any(|v| self.check_json(v)),
             Value::Object(entries) => {
-                for (mut key, mut entry) in std::mem::take(entries) {
-                    self.redact_strings(&mut entry, redact);
-                    redact(self, &mut key);
-                    entries.insert(key, entry);
-                }
+                std::mem::take(entries)
+                    .into_iter()
+                    .any(|(mut key, mut entry)| {
+                        let echo = self.redact_field(&mut key) || self.check_json(&mut entry);
+                        entries.insert(key, entry);
+                        echo
+                    })
             }
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+            _ => false,
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Record {
+    Clean,
+    Deep,
+    Echo,
+}
+
+#[cfg(feature = "http")]
+impl Record {
+    pub(crate) fn text(self, value: impl Into<String>) -> String {
+        if self == Self::Echo {
+            "<redacted>".into()
+        } else {
+            value.into()
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+fn add_forms(forms: &mut Vec<String>, bytes: &[u8]) {
+    // ByteString need not be UTF-8. Encode the wire bytes before lossy decoding.
+    for value in [bytes, bytes.trim_ascii()] {
+        if !value.is_empty() {
+            forms.push(form_encode(value));
+        }
+    }
+    let raw = String::from_utf8_lossy(bytes);
+    for text in [raw.as_ref(), crate::text::js_trim(&raw)] {
+        if text.is_empty() {
+            continue;
+        }
+        forms.push(text.to_owned());
+        forms.push(form_encode(text));
+        if let Ok(json) = crate::json::to_string(text)
+            && let Some(escaped) = quoted_payload(&json)
+        {
+            forms.push(escaped.to_owned());
         }
     }
 }
@@ -288,82 +264,45 @@ fn quoted_payload(quoted: &str) -> Option<&str> {
 /// One pass, left to right: decoded output is never re-examined in the same
 /// pass, so nested encodings peel one level at a time.
 #[cfg(feature = "http")]
-fn unescape_json_level(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len());
-    let mut index = 0;
-    while let Some(&current) = chars.get(index) {
-        if current != '\\' {
-            out.push(current);
-            index += 1;
-            continue;
+fn unescape_json_level(mut text: &str) -> String {
+    let mut units = Vec::with_capacity(text.len());
+    while let Some((prefix, rest)) = text.split_once('\\') {
+        units.extend(prefix.encode_utf16());
+        if let Some((unit, suffix)) = decode_json_escape(rest) {
+            units.push(unit);
+            text = suffix;
+        } else {
+            units.push(u16::from(b'\\'));
+            text = rest;
         }
-        if let Some((decoded, consumed)) = decode_json_escape(&chars, index) {
-            out.push(decoded);
-            index += consumed;
-            continue;
-        }
-        out.push('\\');
-        index += 1;
     }
-    out
+    units.extend(text.encode_utf16());
+    String::from_utf16_lossy(&units)
 }
 
-/// The escape starting at the backslash at `start`, as the decoded character
-/// and the number of input characters it spans.
 #[cfg(feature = "http")]
-fn decode_json_escape(chars: &[char], start: usize) -> Option<(char, usize)> {
-    let simple = match chars.get(start + 1)? {
-        '"' => '"',
-        '\\' => '\\',
-        '/' => '/',
-        'b' => '\u{0008}',
-        'f' => '\u{000C}',
-        'n' => '\n',
-        'r' => '\r',
-        't' => '\t',
-        'u' => return decode_unicode_escape(chars, start),
+fn decode_json_escape(rest: &str) -> Option<(u16, &str)> {
+    let (tag, suffix) = rest.split_at_checked(1)?;
+    let simple = match tag {
+        "\"" => b'"',
+        "\\" => b'\\',
+        "/" => b'/',
+        "b" => 8,
+        "f" => 12,
+        "n" => b'\n',
+        "r" => b'\r',
+        "t" => b'\t',
+        "u" => {
+            let (digits, tail) = suffix.split_at_checked(4)?;
+            let unit = digits.bytes().try_fold(0u16, |value, byte| {
+                let digit = char::from(byte).to_digit(16)?;
+                Some(value * 16 + u16::try_from(digit).ok()?)
+            })?;
+            return Some((unit, tail));
+        }
         _ => return None,
     };
-    Some((simple, 2))
-}
-
-/// A `\uXXXX` escape at the backslash at `start`; surrogate pairs combine,
-/// a lone surrogate becomes U+FFFD.
-#[cfg(feature = "http")]
-fn decode_unicode_escape(chars: &[char], start: usize) -> Option<(char, usize)> {
-    let value = hex4(chars, start + 2)?;
-    if (0xDC00..0xE000).contains(&value) {
-        return Some(('\u{FFFD}', 6));
-    }
-    if !(0xD800..0xE000).contains(&value) {
-        return char::from_u32(value).map(|character| (character, 6));
-    }
-    low_surrogate_escape(chars, start).map_or(Some(('\u{FFFD}', 6)), |low| {
-        let combined = 0x1_0000 + ((value - 0xD800) << 10) + (low - 0xDC00);
-        char::from_u32(combined).map(|character| (character, 12))
-    })
-}
-
-/// The low half of a surrogate pair directly after the `\uXXXX` at `start`.
-#[cfg(feature = "http")]
-fn low_surrogate_escape(chars: &[char], start: usize) -> Option<u32> {
-    if chars.get(start + 6) != Some(&'\\') || chars.get(start + 7) != Some(&'u') {
-        return None;
-    }
-    let low = hex4(chars, start + 8)?;
-    (0xDC00..0xE000).contains(&low).then_some(low)
-}
-
-/// Four hexadecimal digits of a `\uXXXX` escape as a number.
-#[cfg(feature = "http")]
-fn hex4(chars: &[char], start: usize) -> Option<u32> {
-    let mut value = 0u32;
-    for offset in 0..4 {
-        let digit = chars.get(start + offset)?.to_digit(16)?;
-        value = (value << 4) | digit;
-    }
-    Some(value)
+    Some((u16::from(simple), suffix))
 }
 
 #[cfg(test)]
@@ -384,7 +323,7 @@ mod tests {
         for credential in [secret.to_owned(), format!(" \t{secret}\r\n")] {
             assert_eq!(
                 redact_secret_values(text.clone(), [credential]),
-                "<redacted>|<redacted>|<redacted>"
+                "<redacted>"
             );
         }
     }

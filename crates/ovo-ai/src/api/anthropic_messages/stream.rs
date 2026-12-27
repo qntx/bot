@@ -22,6 +22,7 @@ use crate::api::stream_support::{
     PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
     request_policy, send,
 };
+use crate::auth::redact::Record;
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, HttpError, SendError};
 use crate::http::retry::jitter;
@@ -184,21 +185,23 @@ async fn run(
             Ok(response) => break response,
             // `retryProviderRequest` replaces any failure of an aborted request.
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
-            Err(SendError::Provider(error))
-                if !disable_preferred_strict_tools
+            Err(SendError::Provider(error)) => {
+                let retry = !disable_preferred_strict_tools
                     && request.has_preferred_strict_tools
-                    && is_strict_tool_limit_rejection(&error) =>
-            {
-                // Only a rejected request is downgraded, never a started stream.
+                    && is_strict_tool_limit_rejection(&error);
+                let withheld = error.withheld(sender.redactor());
+                let message = if withheld {
+                    error.message
+                } else {
+                    sdk_error_message(&error)
+                };
+                if !retry {
+                    return Err(message);
+                }
                 disable_preferred_strict_tools = true;
-                let message = sdk_error_message(&error);
-                send(
-                    sender,
-                    Metadata::Diagnostic(strict_fallback_diagnostic(message)),
-                )
-                .await?;
+                let diagnostic = strict_fallback_diagnostic(message, withheld);
+                send(sender, Metadata::Diagnostic(diagnostic)).await?;
             }
-            Err(SendError::Provider(error)) => return Err(sdk_error_message(&error)),
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }
@@ -223,7 +226,7 @@ async fn run(
             if let Some(hook) = &base.on_provider_stream_event {
                 hook(&event, model).await;
             }
-            state.apply(&event, sender).await?;
+            state.apply(&event, &sse.data, sender).await?;
         }
     }
     gate.finish()?;
@@ -231,7 +234,7 @@ async fn run(
         return Err(String::from("Request was aborted"));
     }
     let reason = state.outcome()?;
-    if let Some(diagnostic) = state.input_transformations_diagnostic() {
+    if let Some(diagnostic) = state.input_transformations {
         send(sender, Metadata::Diagnostic(diagnostic)).await?;
     }
     Ok(reason)
@@ -296,7 +299,7 @@ fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
 }
 
 /// The diagnostic recorded when strict mode is dropped after a rejection.
-fn strict_fallback_diagnostic(message: String) -> AssistantMessageDiagnostic {
+fn strict_fallback_diagnostic(message: String, withheld: bool) -> AssistantMessageDiagnostic {
     let mut details = Map::new();
     details.insert(
         String::from("reason"),
@@ -311,7 +314,7 @@ fn strict_fallback_diagnostic(message: String) -> AssistantMessageDiagnostic {
             stack: None,
             code: None,
         }),
-        details: Some(details),
+        details: (!withheld).then_some(details),
     }
 }
 
@@ -383,7 +386,7 @@ struct EventState<'a> {
     error_message: Option<String>,
     content_len: usize,
     open: HashMap<u64, OpenBlock>,
-    input_transformations: Option<Vec<Value>>,
+    input_transformations: Option<AssistantMessageDiagnostic>,
 }
 
 impl<'a> EventState<'a> {
@@ -406,14 +409,21 @@ impl<'a> EventState<'a> {
     async fn apply(
         &mut self,
         event: &Value,
+        raw: &str,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         match event.get("type").and_then(Value::as_str) {
-            Some("message_start") => self.message_start(event, sender).await,
+            Some("message_start") => {
+                self.message_start(event, sender.redactor().record(raw), sender)
+                    .await
+            }
             Some("content_block_start") => self.block_start(event, sender).await,
             Some("content_block_delta") => self.block_delta(event, sender).await,
             Some("content_block_stop") => self.block_stop(event, sender).await,
-            Some("message_delta") => self.message_delta(event, sender).await,
+            Some("message_delta") => {
+                self.message_delta(event, sender.redactor().record(raw), sender)
+                    .await
+            }
             _ => Ok(()),
         }
     }
@@ -421,18 +431,17 @@ impl<'a> EventState<'a> {
     async fn message_start(
         &mut self,
         event: &Value,
+        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         let message = event.get("message").unwrap_or(&Value::Null);
-        if let Some(Value::Array(items)) = message.get("input_transformations") {
-            self.input_transformations = Some(items.clone());
-        }
+        self.transformations(message, record);
         if let Some(id) = message.get("id").and_then(Value::as_str) {
-            send(sender, Metadata::ResponseId(id.to_owned())).await?;
+            send(sender, Metadata::ResponseId(record.text(id))).await?;
         }
         let response_model = message.get("model").and_then(Value::as_str);
         if let Some(response_model) = response_model.filter(|m| *m != self.model.id) {
-            send(sender, Metadata::ResponseModel(response_model.to_owned())).await?;
+            send(sender, Metadata::ResponseModel(record.text(response_model))).await?;
             if let Some(cost) = fallback_cost(self.model, response_model) {
                 response_model.clone_into(&mut self.usage_model.id);
                 self.usage_model.cost = cost;
@@ -585,22 +594,22 @@ impl<'a> EventState<'a> {
     async fn message_delta(
         &mut self,
         event: &Value,
+        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
-        if let Some(Value::Array(items)) = event.get("input_transformations") {
-            self.input_transformations = Some(items.clone());
-        }
+        self.transformations(event, record);
         let delta = event.get("delta").unwrap_or(&Value::Null);
         if let Some(reason) = delta
             .get("stop_reason")
             .and_then(Value::as_str)
             .filter(|r| !r.is_empty())
         {
-            send(sender, Metadata::RawStopReason(reason.to_owned())).await?;
-            let (stop_reason, error_message) = map_stop_reason(reason, delta.get("stop_details"))?;
+            send(sender, Metadata::RawStopReason(record.text(reason))).await?;
+            let (stop_reason, error_message) =
+                map_stop_reason(reason, delta.get("stop_details")).map_err(|e| record.text(e))?;
             self.stop_reason = stop_reason;
             if error_message.is_some() {
-                self.error_message = error_message;
+                self.error_message = error_message.map(|text| record.text(text));
             }
         }
         let usage = event.get("usage").filter(|u| u.is_object());
@@ -646,30 +655,21 @@ impl<'a> EventState<'a> {
         send(sender, Metadata::Usage(self.usage)).await
     }
 
-    /// The terminal decision upstream makes after the event loop.
-    /// `appendAssistantMessageDiagnostic` at stream end — emitted only when
-    /// transformations were reported (upstream :902-912).
-    fn input_transformations_diagnostic(&self) -> Option<AssistantMessageDiagnostic> {
-        let transformations = self
-            .input_transformations
-            .as_ref()?
-            .iter()
-            .map(transformation_entry)
-            .collect::<Vec<_>>();
-        if transformations.is_empty() {
-            return None;
-        }
-        let mut details = Map::new();
-        details.insert(
-            String::from("transformations"),
-            Value::Array(transformations),
-        );
-        Some(AssistantMessageDiagnostic {
-            kind: String::from(crate::stream::sender::INPUT_TRANSFORMATIONS),
+    fn transformations(&mut self, event: &Value, record: Record) {
+        let Some(Value::Array(items)) = event.get("input_transformations") else {
+            return;
+        };
+        self.input_transformations = (!items.is_empty()).then(|| AssistantMessageDiagnostic {
+            kind: "anthropic_input_transformations".into(),
             timestamp: wall_ms(),
             error: None,
-            details: Some(details),
-        })
+            details: (record != Record::Echo).then(|| {
+                Map::from_iter([(
+                    "transformations".into(),
+                    Value::Array(items.iter().map(transformation_entry).collect()),
+                )])
+            }),
+        });
     }
 
     fn outcome(&self) -> Result<DoneReason, String> {

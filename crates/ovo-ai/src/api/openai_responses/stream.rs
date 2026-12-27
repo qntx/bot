@@ -134,13 +134,8 @@ async fn run(
         Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
         Err(SendError::Provider(error)) => {
             let sdk_error = status_error(&error);
-            if let Some(message) =
-                crate::http::client::retry_delay_cap_error_message(&error, &sdk_error.message)
-            {
-                return Err(with_usage_limit_hint(message));
-            }
             let hint = status_usage_limit_hint(&sdk_error, model);
-            let mut message = catch_message(&sdk_error, model, sender.redactor());
+            let mut message = catch_message(sdk_error, model, sender.redactor());
             message.push_str(hint);
             return Err(message);
         }
@@ -177,7 +172,7 @@ async fn run(
 
 // Even with unrelated credentials, withholding deep escapes can move a
 // usage code inside the display limit. Only the original rendering counts.
-fn status_usage_limit_hint(error: &SdkError, model: &Model) -> &'static str {
+fn status_usage_limit_hint(error: &SdkError<'_>, model: &Model) -> &'static str {
     let fields = serde_json::json!({"status": error.status, "error": error.error});
     let original = normalize_provider_error(&error.message, Some(&fields));
     usage_limit_hint(&format_error(&original, model))
@@ -190,7 +185,7 @@ fn with_usage_limit_hint(mut message: String) -> String {
 
 /// The hint pi appends when Sign in with `ChatGPT` hits a usage limit
 /// shared with other apps or set by a workspace admin.
-fn usage_limit_hint(message: &str) -> &'static str {
+pub(super) fn usage_limit_hint(message: &str) -> &'static str {
     if message.contains("subscription_sharing_usage_limit_exceeded") {
         CHATGPT_USAGE_HINT
     } else if message.contains("subscription_sharing_workplace_individual_usage_limit_exceeded") {

@@ -189,10 +189,7 @@ async fn mistral_redacts_before_truncating() {
         .await;
     assert_eq!(
         message.error_message,
-        Some(format!(
-            "Mistral API error (401): <redacted> {}<re... [truncated 7 chars]",
-            "a".repeat(3986)
-        ))
+        Some("Mistral API error (401): <redacted>".into())
     );
 }
 
@@ -280,7 +277,7 @@ async fn mistral_replays_custom_status_text() {
         ),
         (
             "Rejected Bearer synthetic",
-            "Mistral API error (403): Rejected <redacted>",
+            "Mistral API error (403): <redacted>",
         ),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -395,13 +395,12 @@ mod echoes {
         );
         assert_eq!(
             result.error_message.as_deref(),
-            Some("400 Bad Request: echo <redacted> overridden"),
-            "deleted credentials must not be masked"
+            Some("400 Bad Request: <redacted>"),
+            "withhold complete denial"
         );
-        assert_eq!(
-            json!(result)["diagnostics"][0]["details"]["error"]["details"],
-            json!([{"<redacted>":[true,42,"<redacted>"]}]),
-            "nested provider keys and values"
+        assert!(
+            json!(result)["diagnostics"][0].get("details").is_none(),
+            "pi denial kept details"
         );
         server.reset().await;
         let terminal = json!({
@@ -459,9 +458,9 @@ mod echoes {
         ] {
             assert_eq!(message[key], "<redacted>", "{key}");
         }
-        assert_eq!(
-            message["diagnostics"][0]["details"]["policyId"], "<redacted>",
-            "rewrite policy"
+        assert!(
+            message["diagnostics"][0].get("details").is_none(),
+            "pi abort kept details"
         );
     }
 
@@ -612,8 +611,40 @@ mod echoes {
         );
         for form in forms {
             let (got, _) = route.invoke(marker, cut(form)).await;
-            assert_eq!(got, want, "body cut for {api}");
+            assert!(
+                got["errorMessage"]
+                    .as_str()
+                    .is_some_and(|text| text.ends_with(": <redacted>")),
+                "body cut for {api}: {got}"
+            );
         }
+    }
+
+    async fn raw_stop(route: &Route<'_>, marker: &str) {
+        let token = format!(r"{marker}\u0061tail");
+        let body = stop(route.api, "placeholder").replace("placeholder", &token);
+        route.server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(route.server)
+            .await;
+        let mut opts = StreamOptions::default();
+        opts.api_key = Some(token.clone().into());
+        opts.headers = json!({"Api-Key":token}).as_object().cloned();
+        let result = observe((route.stream)(opts), marker, StopReason::Error).await;
+        let requests = captured(route.server).await;
+        assert_eq!(requests.len(), 1, "raw stop on {}", route.api);
+        assert_eq!(requests[0].headers["api-key"], token, "wire marker");
+        assert_eq!(
+            result.raw_stop_reason.as_deref(),
+            Some("<redacted>"),
+            "raw stop"
+        );
+        assert_eq!(
+            result.error_message.as_deref(),
+            Some("<redacted>"),
+            "stop failure"
+        );
     }
 
     async fn route(server: &MockServer, provider: &dyn Provider, model: &Model, marker: &str) {
@@ -631,6 +662,7 @@ mod echoes {
             ResponseTemplate::new(400)
                 .set_body_json(json!({"error":{"message":format!("echo|{text}|{text}")}}))
         };
+        raw_stop(&route, marker).await;
         let forms = route.control(marker, http("permission denied")).await;
         route_limits(&route, marker, &forms).await;
         let error = |text: &str| {
@@ -643,8 +675,7 @@ mod echoes {
             ResponseTemplate::new(200)
                 .set_body_raw(format!("{prefix}data: {body}\n\n"), "text/event-stream")
         };
-        let (denied, _) = route.invoke("different-marker", http("<redacted>")).await;
-        let (failed, _) = route.invoke("different-marker", error("<redacted>")).await;
+        route.control(marker, error("denied")).await;
         for form in forms {
             let stream =
                 ResponseTemplate::new(200).set_body_raw(stop(api, &form), "text/event-stream");
@@ -665,15 +696,29 @@ mod echoes {
                     "generated text must survive"
                 );
             }
-            for (actual, expected) in [(http(&form), &denied), (error(&form), &failed)] {
-                let (got, _) = route.invoke(marker, actual).await;
-                assert_eq!(&got, expected, "{}/{api}", provider.id());
-                assert!(
-                    got.to_string().contains("<redacted>")
-                        || got["errorMessage"] == "Invalid Mistral streaming event",
-                    "missing error echo on {api}"
-                );
-            }
+            let (got, _) = route.invoke(marker, http(&form)).await;
+            let prefix = match api {
+                "openai-responses" if model.provider.as_str() == "openai" => {
+                    "OpenAI API error (400)".to_owned()
+                }
+                "openai-responses" => format!("{} API error (400)", model.provider.as_str()),
+                "azure-openai-responses" => "Azure OpenAI API error (400)".to_owned(),
+                "mistral-conversations" => "Mistral API error (400)".to_owned(),
+                _ => "400".to_owned(),
+            };
+            assert_eq!(
+                got["errorMessage"],
+                format!("{prefix}: <redacted>"),
+                "{}/{api}",
+                provider.id()
+            );
+            let (failed, _) = route.invoke(marker, error(&form)).await;
+            let expected = if api == "mistral-conversations" {
+                "Invalid Mistral streaming event"
+            } else {
+                "<redacted>"
+            };
+            assert_eq!(failed["errorMessage"], expected, "{}/{api}", provider.id());
         }
     }
 
@@ -777,14 +822,17 @@ mod echoes {
             diagnostics[0].kind, "anthropic_strict_tools_fallback",
             "fallback kind"
         );
-        assert!(
+        assert_eq!(
             diagnostics[0]
                 .error
                 .as_ref()
-                .unwrap_or_else(|| panic!("missing diagnostic error"))
-                .message
-                .contains("<redacted>42)"),
-            "fallback message"
+                .map(|info| info.message.as_str()),
+            Some("400: <redacted>"),
+            "strict fallback message"
+        );
+        assert!(
+            diagnostics[0].details.is_none(),
+            "strict fallback kept details"
         );
     }
 
@@ -821,31 +869,21 @@ mod echoes {
         };
         let forms = route.control(marker, http("denied")).await;
         route.control(marker, failed("denied")).await;
-        let (denied, _) = route.invoke("different-marker", http("<redacted>")).await;
-        let (error, _) = route.invoke("different-marker", failed("<redacted>")).await;
-        assert_eq!(
-            denied["diagnostics"][0]["details"]["error"]["details"],
-            json!([{"<redacted>":["<redacted>",1]}]),
-            "pi provider fields"
-        );
-        assert_eq!(
-            error["diagnostics"][0]["details"]["policyId"], "<redacted>",
-            "pi rewrite"
-        );
         let prefix = format!("😀{}", "a".repeat(8184));
         for form in forms {
-            for (response, want) in [(http(&form), &denied), (failed(&form), &error)] {
+            let cut = ResponseTemplate::new(400).set_body_string(format!("{prefix}{form}tail"));
+            for (response, want) in [
+                (http(&form), "400 Bad Request: <redacted>"),
+                (failed(&form), "<redacted>"),
+                (cut, "400 Bad Request: <redacted>"),
+            ] {
                 let (got, _) = route.invoke(marker, response).await;
-                assert_eq!(&got, want, "pi independent echo");
+                assert_eq!(got["errorMessage"], want, "pi independent echo");
+                assert!(
+                    got["diagnostics"][0].get("details").is_none(),
+                    "pi kept provider details"
+                );
             }
-            let response =
-                ResponseTemplate::new(400).set_body_string(format!("{prefix}{form}tail"));
-            let (cut, _) = route.invoke(marker, response).await;
-            assert_eq!(
-                cut["diagnostics"][0]["details"]["body"],
-                format!("{prefix}<redac…"),
-                "pi cut"
-            );
         }
     }
 
@@ -911,32 +949,29 @@ mod echoes {
             format!("403: {prefix}<redac... [truncated 8 chars]"),
             "Bedrock cut"
         );
-        let mut expected = Vec::new();
-        for (clean, masked) in bedrock_responses("denied")
-            .into_iter()
-            .zip(bedrock_responses("<redacted>"))
-        {
+        for clean in bedrock_responses("denied") {
             route.control(marker, clean).await;
-            let (message, _) = route.invoke("different-marker", masked).await;
-            assert_eq!(
-                message["diagnostics"][0]["details"]["requestId"], "<redacted>",
-                "Bedrock request ID"
-            );
-            assert!(
-                message["errorMessage"]
-                    .as_str()
-                    .is_some_and(|s| s.contains("<redacted>")),
-                "Bedrock error"
-            );
-            expected.push(message);
         }
-        assert_eq!(expected[2]["rawStopReason"], "<redacted>", "Bedrock stop");
         for form in forms {
             let (got, _) = route.invoke(marker, cut(&form)).await;
-            assert_eq!(got, expected_cut, "Bedrock independent cut");
-            for (response, want) in bedrock_responses(&form).into_iter().zip(&expected) {
+            assert_eq!(
+                got["errorMessage"], "403: <redacted>",
+                "Bedrock independent cut"
+            );
+            for (response, want) in bedrock_responses(&form).into_iter().zip([
+                "403: <redacted>",
+                "Validation error: <redacted>",
+                "<redacted>",
+            ]) {
                 let (message, _) = route.invoke(marker, response).await;
-                assert_eq!(&message, want, "Bedrock independent echo");
+                assert_eq!(message["errorMessage"], want, "Bedrock independent echo");
+                assert!(
+                    message["diagnostics"][0].get("details").is_none(),
+                    "Bedrock kept details"
+                );
+                if want == "<redacted>" {
+                    assert_eq!(message["rawStopReason"], want, "Bedrock stop");
+                }
             }
         }
     }
@@ -953,36 +988,22 @@ mod echoes {
         let wire_marker = marker.replace("echo", "wire");
         let wire_token = format!(r"{wire_marker}\nTail");
         let over = "response body exceeded 65536 bytes";
-        for (raw, display, pi) in [
-            (
-                format!("{}{marker}tail", prefix(3994)),
-                format!("{}<redac... [truncated 8 chars]", prefix(3994)),
-                format!("{}<redacted>tail", prefix(3994)),
-            ),
-            (
-                format!("{}{marker}tail", prefix(8186)),
-                format!("{}... [truncated 4200 chars]", prefix(4000)),
-                format!("{}<redac…", prefix(8186)),
-            ),
-            (
-                String::from(r#"{  "clean" : [ "unchanged\n" ] }"#),
-                String::from(r#"{  "clean" : [ "unchanged\n" ] }"#),
-                String::from(r#"{  "clean" : [ "unchanged\n" ] }"#),
-            ),
+        let clean = r#"{  "clean" : [ "unchanged\n" ] }"#;
+        for (raw, display) in [
+            (format!("{}{marker}tail", prefix(3994)), "<redacted>"),
+            (format!("{}{marker}tail", prefix(8186)), "<redacted>"),
+            (clean.to_owned(), clean),
             (
                 format!(r#"{{  "{escaped}" : [ "{escaped}" ] }}"#),
-                String::from(r#"{"<redacted>":["<redacted>"]}"#),
-                String::from("<redacted>"),
+                "<redacted>",
             ),
             (
                 format!(r#"{{ "message": "{wire_token}", "other": "{escaped}" }}"#),
-                String::from(r#"{"message":"<redacted>","other":"<redacted>"}"#),
-                String::from("<redacted>"),
+                "<redacted>",
             ),
             (
                 format!("{}{marker}", "a".repeat(65537 - marker.len())),
-                over.to_owned(),
-                over.to_owned(),
+                over,
             ),
         ] {
             server.reset().await;
@@ -1033,10 +1054,16 @@ mod echoes {
             )
             .await;
             assert_eq!(
-                json!(result)["diagnostics"][0]["details"]["body"],
-                pi,
-                "pi diagnostic text"
+                result.error_message,
+                Some(format!("400 Bad Request: {display}")),
+                "pi limit"
             );
+            let details = &json!(result)["diagnostics"][0]["details"];
+            if display == "<redacted>" {
+                assert!(details.is_null(), "pi retained body after a match");
+            } else {
+                assert_eq!(details["body"], display, "pi clean body");
+            }
             let requests = captured(&server).await;
             assert_eq!(requests.len(), 2, "one HTTP request and one pi request");
             assert_eq!(requests[0].headers["x-api-key"], marker, "HTTP key on wire");
@@ -1113,10 +1140,15 @@ mod echoes {
             let response =
                 ResponseTemplate::new(403).set_body_raw(raw.as_str(), "application/json");
             let result = bearer_failure(&api, &fixture, response, bearer, absent).await;
+            let withheld = bearer == token;
             assert_eq!(
                 result.error_message,
-                Some(format!("{expected}: denied")),
-                "Bedrock code before the colon"
+                Some(if withheld {
+                    "403: <redacted>".into()
+                } else {
+                    format!("{expected}: denied")
+                }),
+                "Bedrock code before splitting"
             );
             let diagnostic = &json!(result)["diagnostics"][0];
             assert_eq!(
@@ -1125,7 +1157,11 @@ mod echoes {
             );
             assert_eq!(
                 diagnostic["details"],
-                json!({"status":403,"errorCode":expected}),
+                if withheld {
+                    Value::Null
+                } else {
+                    json!({"status":403,"errorCode":expected})
+                },
                 "original exception classification and displayed code"
             );
         }
@@ -1179,11 +1215,82 @@ mod echoes {
     }
 
     #[tokio::test]
+    async fn pi_withholds_form_encoded_wire_bytes() {
+        let bytes = b"wireMarker\xe9tail";
+        let form: String = url::form_urlencoded::byte_serialize(bytes).collect();
+        for echo in [form.clone(), format!("Bearer+{form}")] {
+            pi_bytes("wireMarkerétail", bytes, &echo, "wireMarker").await;
+            pi_bytes(
+                "wireMarkerétail\u{a0}",
+                b"wireMarker\xe9tail\xa0",
+                &echo,
+                "wireMarker",
+            )
+            .await;
+        }
+    }
+
+    async fn raw_json_cut(second: &str) {
+        let key = r"exampleProbePrefix\u0061sharedTail";
+        let headers = [("Api-Key", key), ("X-Api-Key", second)];
+        let start = r#"{"message":""#;
+        let pad = "a".repeat(4000 - start.len() - "exampleProbePrefix".len());
+        let raw = format!(r#"{start}{pad}{key}","other":"{second}"}}"#);
+        assert_eq!(
+            transport_denial(&headers, &headers, &raw, "exampleProbePrefix").await,
+            "400: <redacted>",
+            "intact JSON before decoding {second}"
+        );
+    }
+
+    #[tokio::test]
+    async fn raw_match_precedes_nested_edit() {
+        raw_json_cut("sharedTail").await;
+    }
+
+    #[tokio::test]
+    async fn raw_match_precedes_sibling_edit() {
+        raw_json_cut("unrelatedKey").await;
+    }
+
+    #[tokio::test]
+    async fn mixed_echoes_are_withheld() {
+        let key = r"exampleProbePrefix\nsharedTail";
+        let headers = [("Api-Key", key)];
+        let raw = format!("before {key} and exampleProbePrefix%5CnsharedTail after");
+        assert_eq!(
+            transport_denial(&headers, &headers, &raw, "exampleProbePrefix").await,
+            "400: <redacted>"
+        );
+    }
+
+    #[tokio::test]
+    async fn nested_bearer_is_independent_of_header_order() {
+        let mut messages = Vec::new();
+        for (a, b) in [
+            ("Bearer sharedKey", "sharedKey"),
+            ("sharedKey", "Bearer sharedKey"),
+        ] {
+            let headers = [("Authorization", a), ("X-Api-Key", b)];
+            messages.push(
+                transport_denial(
+                    &headers,
+                    &headers,
+                    "before Bearer sharedKey after",
+                    "sharedKey",
+                )
+                .await,
+            );
+        }
+        assert_eq!(messages, ["400: <redacted>"; 2]);
+    }
+
+    #[tokio::test]
     async fn transport_masks_only_the_last_header_value() {
         let headers = [("api-key", "oldValue"), ("Api-Key", "newValue")];
         for (body, expected) in [
             ("oldValue denied", "400: oldValue denied"),
-            ("oldValue newValue", "400: oldValue <redacted>"),
+            ("oldValue newValue", "400: <redacted>"),
         ] {
             assert_eq!(
                 transport_denial(&headers, &[("api-key", "newValue")], body, "newValue").await,
@@ -1193,7 +1300,7 @@ mod echoes {
         }
     }
 
-    async fn pi_bytes(key: &str, bytes: &[u8], echo: &str, marker: &str) {
+    async fn pi_bytes(key: &str, bytes: &[u8], echo: impl AsRef<[u8]>, marker: &str) {
         let server = MockServer::start().await;
         let (model, context) =
             local_fixture(&server, &vector("vectors/ai/pi-messages-stream.json"));
@@ -1204,7 +1311,7 @@ mod echoes {
         let mut opts = StreamOptions::default();
         opts.api_key = Some(key.to_owned().into());
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(400).set_body_bytes(echo.as_bytes()))
+            .respond_with(ResponseTemplate::new(400).set_body_bytes(echo.as_ref()))
             .mount(&server)
             .await;
         let result = observe(
@@ -1225,10 +1332,9 @@ mod echoes {
             Some("400 Bad Request: <redacted>"),
             "pi byte echo"
         );
-        assert_eq!(
-            json!(result)["diagnostics"][0]["details"]["body"],
-            "<redacted>",
-            "pi byte diagnostic"
+        assert!(
+            json!(result)["diagnostics"][0].get("details").is_none(),
+            "pi byte denial kept details"
         );
     }
 
@@ -1264,9 +1370,10 @@ mod echoes {
         let fixture = vector("vectors/ai/bedrock-stream.json");
         let phrase = "example data retention mode";
         let hint = " See https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html for supported data retention modes.";
-        for end in [phrase.len(), 4000, 4001] {
+        let deep = format!("{}u0041", "\\".repeat(256));
+        for (end, suffix) in [(phrase.len(), ""), (4000, ""), (4001, ""), (4000, &deep)] {
             let pad = "a".repeat(end - phrase.len());
-            let raw = format!("{pad}{phrase} unavailable");
+            let raw = format!("{pad}{phrase} unavailable{suffix}");
             for key in ["unrelatedKey", phrase] {
                 let server = MockServer::start().await;
                 let (model, context) = local_fixture(&server, &fixture);
@@ -1297,9 +1404,9 @@ mod echoes {
                     usize::from(end <= 4000),
                     "original phrase ends at {end}, key={key}"
                 );
-                if key == phrase {
+                if key == phrase || !suffix.is_empty() {
                     assert!(
-                        text.starts_with(&format!("403: {pad}<redacted> unavailable")),
+                        text == format!("403: <redacted>{}", if end <= 4000 { hint } else { "" }),
                         "masked Bedrock body"
                     );
                 }
@@ -1307,7 +1414,61 @@ mod echoes {
         }
     }
 
-    pub(super) async fn overlaps(head: &str, tail: &str) {
+    async fn wire_spellings(head: &str, tail: &str) {
+        let key = format!("{head}é+%\"\\n{tail}\u{a0}");
+        let wire = key
+            .chars()
+            .map(|ch| u8::try_from(ch).unwrap_or_else(|_| panic!("non-ByteString input")))
+            .collect::<Vec<_>>();
+        let mut forms = std::collections::BTreeSet::new();
+        let mut http_forms = std::collections::BTreeSet::new();
+        for prefix in ["", "Bearer "] {
+            let bytes = [prefix.as_bytes(), &wire].concat();
+            pi_bytes(&key, &wire, &bytes, &head[..5]).await;
+            for (raw, text) in [
+                (&bytes[..], key.as_str()),
+                (&bytes[..bytes.len() - 1], key.trim()),
+            ] {
+                forms.insert(url::form_urlencoded::byte_serialize(raw).collect::<String>());
+                let lossy = String::from_utf8_lossy(raw).into_owned();
+                for (set, value) in [
+                    (&mut forms, lossy),
+                    (&mut http_forms, format!("{prefix}{text}")),
+                ] {
+                    let quoted = json!(value).to_string();
+                    set.insert(quoted[1..quoted.len() - 1].to_owned());
+                    set.insert(url::form_urlencoded::byte_serialize(value.as_bytes()).collect());
+                    set.insert(value);
+                }
+            }
+        }
+        let bearer = format!("Bearer {key}");
+        let headers = [("Authorization", bearer.as_str())];
+        for echo in forms.union(&http_forms) {
+            let clean = [("Authorization", "Bearer unrelatedKey")];
+            let control = format!("before {echo} after");
+            assert_eq!(
+                transport_denial(&clean, &clean, &control, "unrelatedKey").await,
+                format!("400: {control}"),
+                "clean spelling"
+            );
+            for offset in 0..=echo.encode_utf16().count() + 2 {
+                let body =
+                    |limit: usize| format!("{}{echo} denied", "a".repeat(limit + 1 - offset));
+                pi_bytes(&key, &wire, body(8192), &head[..5]).await;
+                if http_forms.contains(echo) {
+                    assert_eq!(
+                        transport_denial(&headers, &headers, &body(4000), &head[..5]).await,
+                        "400: <redacted>",
+                        "HTTP spelling at offset {offset}"
+                    );
+                }
+            }
+        }
+    }
+
+    async fn overlaps(head: &str, tail: &str) {
+        wire_spellings(head, tail).await;
         for (escape, decoded, edge) in [
             (r"\n", "\n", ""),
             ("-", "-", ""),
@@ -1327,8 +1488,8 @@ mod echoes {
                     "overlap at offset {offset}, spelling {escape:?}"
                 );
                 let pi = pi_overlap_denial(&token, tail, &body(8192), &head[..5]).await;
-                assert_eq!(
-                    pi["body"], "<redacted>",
+                assert!(
+                    pi.is_null(),
                     "pi overlap at offset {offset}, spelling {escape:?}"
                 );
             }
@@ -1344,11 +1505,7 @@ mod echoes {
             r#"{{"error":{{"message":"before {token} after","{token}":"{token}","safe":1}}}}"#
         );
         let details = pi_overlap_denial(&token, tail, &raw, &head[..5]).await;
-        assert_eq!(
-            details["error"],
-            json!({"message":"<redacted>","<redacted>":"<redacted>","safe":1}),
-            "overlapping key and values"
-        );
+        assert!(details.is_null(), "overlapping key and values");
     }
 
     #[tokio::test]
@@ -1357,10 +1514,7 @@ mod echoes {
         let headers = [("Api-Key", token), ("X-Api-Key", "sharedTail")];
         let raw = format!(r#"{{ "message": "before {token} after", "safe": 1 }}"#);
         let result = transport_denial(&headers, &headers, &raw, "exampleProbePrefix").await;
-        assert_eq!(
-            result, r#"400: {"message":"<redacted>","safe":1}"#,
-            "whole decoded field"
-        );
+        assert_eq!(result, "400: <redacted>", "whole decoded field");
     }
 
     async fn pi_overlap_denial(token: &str, tail: &str, raw: &str, absent: &str) -> Value {
@@ -1392,6 +1546,11 @@ mod echoes {
             "pi long key"
         );
         assert_eq!(requests[0].headers["x-api-key"], tail, "pi short key");
+        assert_eq!(
+            result.error_message.as_deref(),
+            Some("400 Bad Request: <redacted>"),
+            "whole pi overlap"
+        );
         json!(result)["diagnostics"][0]["details"].take()
     }
 
@@ -1458,6 +1617,10 @@ mod echoes {
                 "pi untruncated error message"
             );
             let details = &json!(pi_error)["diagnostics"][0]["details"];
+            if bearer == token {
+                assert!(details.is_null(), "pi cut kept details");
+                continue;
+            }
             assert_eq!(details["status"], 400, "pi denial status");
             assert_eq!(
                 details["body"], body,
@@ -1509,7 +1672,7 @@ mod echoes {
                 let message = if bearer == other {
                     format!("400 Bad Request: {clean} (perm)")
                 } else {
-                    String::from("<redacted>")
+                    String::from("400 Bad Request: <redacted>")
                 };
                 assert_eq!(
                     denied.error_message.as_ref(),
@@ -1521,17 +1684,25 @@ mod echoes {
                     diagnostic["error"]["message"], message,
                     "pi diagnostic message for {escape}"
                 );
-                assert_eq!(
-                    diagnostic["details"]["error"],
-                    json!({
-                        "message":expected,"nested":[{(expected):expected,"safe":42}],"code":"perm"
-                    }),
-                    "pi diagnostic keys, values and clean siblings for {escape}"
-                );
-                assert_eq!(
-                    diagnostic["error"]["code"], "perm",
-                    "pi error code must survive"
-                );
+                if bearer == other {
+                    assert_eq!(
+                        diagnostic["details"]["error"],
+                        json!({
+                            "message":expected,"nested":[{(expected):expected,"safe":42}],"code":"perm"
+                        }),
+                        "pi diagnostic keys, values and clean siblings for {escape}"
+                    );
+                    assert_eq!(
+                        diagnostic["error"]["code"], "perm",
+                        "pi error code must survive"
+                    );
+                } else {
+                    assert!(
+                        diagnostic.get("details").is_none()
+                            && diagnostic["error"].get("code").is_none(),
+                        "pi kept a sibling after {escape}"
+                    );
+                }
 
                 let terminal = format!(
                     r#"{{"type":"error","reason":"error","usage":{usage},"errorMessage":"denied","responseId":"{raw}","responseModel":"safe"}}"#
@@ -1546,13 +1717,21 @@ mod echoes {
                 );
                 assert_eq!(
                     result.response_model.as_deref(),
-                    Some("safe"),
-                    "pi clean response model"
+                    Some(if bearer == other {
+                        "safe"
+                    } else {
+                        "<redacted>"
+                    }),
+                    "pi terminal model"
                 );
                 assert_eq!(
                     result.error_message.as_deref(),
-                    Some("denied"),
-                    "pi clean terminal message"
+                    Some(if bearer == other {
+                        "denied"
+                    } else {
+                        "<redacted>"
+                    }),
+                    "pi terminal message"
                 );
             }
         }
@@ -1576,9 +1755,7 @@ mod echoes {
             let text = response_error(json!({"message":"limit","code":code}), code).await;
             assert_eq!(
                 text,
-                format!(
-                    r#"OpenAI API error (400): {{"message":"limit","code":"<redacted>"}}{hint}"#
-                ),
+                format!("OpenAI API error (400): <redacted>{hint}"),
                 "a visible code must select exactly one hint even when masked"
             );
         }
@@ -1587,8 +1764,7 @@ mod echoes {
         let error = json!({"message":format!("{padding}{marker}\nTail")});
         let text = response_error(error, &format!(r"{marker}\nTail")).await;
         assert_eq!(
-            text,
-            format!(r#"OpenAI API error (400): {{"message":"{padding}<redacted>"}}"#),
+            text, "OpenAI API error (400): <redacted>",
             "mask the serialized credential before truncation"
         );
     }
@@ -1633,12 +1809,12 @@ mod echoes {
                 );
                 assert_eq!(
                     message.error_message.as_deref(),
-                    Some("<redacted>: denied"),
+                    Some("403: <redacted>"),
                     "masked code"
                 );
                 assert_eq!(
-                    json!(message)["diagnostics"][0]["details"]["errorCode"],
-                    "<redacted>",
+                    json!(message)["diagnostics"][0]["details"],
+                    Value::Null,
                     "exception classification"
                 );
             }
@@ -1646,7 +1822,7 @@ mod echoes {
     }
 
     #[tokio::test]
-    async fn anthropic_keeps_transformation_fields_and_masks_their_contents() {
+    async fn anthropic_withholds_matching_transformation_details() {
         use ovo_ai::api::anthropic_messages::AnthropicMessagesApi;
         let server = MockServer::start().await;
         let (model, context) = local_fixture(&server, &vector("vectors/ai/anthropic-stream.json"));
@@ -1678,9 +1854,9 @@ mod echoes {
             "transformation stream"
         );
         assert_eq!(
-            json!(result)["diagnostics"][0]["details"]["transformations"],
-            json!([{"path":"safe"},{"path":{"<redacted>":"<redacted>"}}]),
-            "only provider-owned keys change"
+            json!(result)["diagnostics"][0]["details"],
+            Value::Null,
+            "no sibling details after a match"
         );
     }
 
@@ -1695,9 +1871,14 @@ mod echoes {
         );
         let api = OpenAiCompletionsApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
         let token = "completionMarker";
-        for (detail, expected) in [(token, "<redacted>"), ("detail", "<redacted>\ndetail")] {
+        for (message, detail, expected) in [
+            (token, token, "<redacted>"),
+            (token, "detail", "<redacted>"),
+            ("denied", token, "<redacted>"),
+            ("denied", "detail", "denied\ndetail"),
+        ] {
             server.reset().await;
-            let event = json!({"error":{"message":token,"metadata":{"raw":detail}}});
+            let event = json!({"error":{"message":message,"metadata":{"raw":detail}}});
             Mock::given(method("POST"))
                 .respond_with(
                     ResponseTemplate::new(200)
@@ -1724,6 +1905,27 @@ mod echoes {
                 result.error_message.as_deref(),
                 Some(expected),
                 "metadata containment"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn responses_withhold_entire_stream_failure_but_keep_the_hint() {
+        use ovo_ai::api::openai_responses::OpenAiResponsesApi;
+        let api = OpenAiResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+        let fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
+        let (code, hint) = LIMITS[0];
+        for event in [
+            json!({"error":{"message":code,"other":"safe"}}),
+            json!({"type":"response.failed","response":{"error":{"message":code,"code":"safe"}}}),
+        ] {
+            let sse = ResponseTemplate::new(200)
+                .set_body_raw(format!("data: {event}\n\n"), "text/event-stream");
+            let result = bearer_failure(&api, fixture, sse, code, code).await;
+            assert_eq!(
+                result.error_message,
+                Some(format!("<redacted>{hint}")),
+                "SSE failure keeps only fixed guidance"
             );
         }
     }
@@ -1764,7 +1966,8 @@ mod echoes {
         }
     }
 
-    pub(super) async fn matrix(marker: &str) {
+    pub(super) async fn matrix(marker: &str, head: &str, tail: &str) {
+        overlaps(head, tail).await;
         decoded_transport_body(marker).await;
         #[cfg(feature = "bedrock")]
         decoded_bedrock_code(marker).await;
@@ -1791,20 +1994,11 @@ proptest::proptest! {
         ..proptest::test_runner::Config::default()
     })]
     #[test]
-    fn overlapping_credentials_are_withheld(head in "[A-Z]{18}", tail in "[a-z]{10}") {
+    fn provider_credential_echoes_are_redacted(marker in "echo[A-Z0-9]{10}", head in "[A-Z]{18}", tail in "[a-z]{10}") {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap_or_else(|error| panic!("test runtime: {error}"))
-            .block_on(echoes::overlaps(&head, &tail));
-    }
-
-    #[test]
-    fn provider_credential_echoes_are_redacted(marker in "echo[A-Z0-9]{10}") {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap_or_else(|error| panic!("test runtime: {error}"))
-            .block_on(echoes::matrix(&marker));
+            .block_on(echoes::matrix(&marker, &head, &tail));
     }
 }

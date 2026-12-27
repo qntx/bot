@@ -293,17 +293,16 @@ pub(crate) use stream::{SdkError, SdkRecord, read_record, status_error};
 mod stream {
     use serde_json::Value;
 
+    use crate::auth::redact::CredentialRedactor;
     use crate::http::client::HttpError;
-    use crate::http::error_body::{
-        NormalizedProviderError, display_body, is_plain_non_empty_object, normalize_provider_error,
-    };
+    use crate::http::error_body::{NormalizedProviderError, normalize_provider_error};
     use crate::http::sse::SseEvent;
     use crate::json::is_truthy;
 
     /// An error as the SDK throws it: the `APIError` message with its
     /// `status` and `error` fields, or a plain error's message.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub(crate) struct SdkError {
+    pub(crate) struct SdkError<'a> {
+        raw: &'a str,
         /// `error.message`.
         pub message: String,
         /// `APIError.status`.
@@ -312,9 +311,10 @@ mod stream {
         pub error: Option<Value>,
     }
 
-    impl SdkError {
+    impl<'a> SdkError<'a> {
         fn plain(message: &str) -> Self {
             Self {
+                raw: "",
                 message: message.to_owned(),
                 status: None,
                 error: None,
@@ -322,35 +322,38 @@ mod stream {
         }
 
         /// `new APIError(status, error, message)`.
-        fn api(status: Option<u16>, error: Option<&Value>, message: Option<&str>) -> Self {
+        fn api(
+            raw: &'a str,
+            status: Option<u16>,
+            error: Option<&Value>,
+            message: Option<&str>,
+        ) -> Self {
             let error = error.filter(|error| is_truthy(error));
             Self {
+                raw,
                 message: api_error_message(status, error, message),
                 status,
                 error: error.cloned(),
             }
         }
 
-        /// `normalizeProviderError` of this error.
+        /// Consume the private error only after classification. Withholding
+        /// discards metadata too, so no caller can append a sibling later.
         pub(crate) fn normalized(
-            &self,
-            redactor: &crate::auth::redact::CredentialRedactor,
-        ) -> Result<NormalizedProviderError, crate::json::JsonError> {
-            // Without a status only the original SDK message is displayed.
-            // Leave it available for stream classification until enqueue.
-            if self.status.is_none() {
-                return Ok(normalize_provider_error(&self.message, None));
+            &mut self,
+            redactor: &CredentialRedactor,
+        ) -> NormalizedProviderError {
+            if redactor.exposed(self.raw)
+                || self.error.as_mut().is_some_and(|v| redactor.check_json(v))
+            {
+                self.error = None;
+                let fields = serde_json::json!({"status":self.status,"body":"<redacted>"});
+                let message = self.status.map_or("<redacted>", |_| "");
+                return normalize_provider_error(message, Some(&fields));
             }
-            let body = self
-                .error
-                .as_ref()
-                .filter(|value| is_plain_non_empty_object(value))
-                .map(|value| display_body(redactor, value))
-                .transpose()?;
-            let fields = serde_json::json!({"status":self.status,"body":body});
-            let mut message = self.message.clone();
-            redactor.redact_field(&mut message);
-            Ok(normalize_provider_error(&message, Some(&fields)))
+            redactor.redact_field(&mut self.message);
+            let fields = serde_json::json!({"status":self.status,"error":self.error});
+            normalize_provider_error(&self.message, Some(&fields))
         }
 
         /// `String(error.error.metadata.raw)` when it is truthy: extra detail
@@ -370,16 +373,16 @@ mod stream {
     /// the response body, or its connection error when no response arrived
     /// (timeouts are not told apart from it).
     #[must_use]
-    pub(crate) fn status_error(error: &HttpError) -> SdkError {
+    pub(crate) fn status_error(error: &HttpError) -> SdkError<'_> {
         let Some(status) = error.status.filter(|status| *status != 0) else {
             return SdkError::plain("Connection error.");
         };
         let text = error.body.as_deref().unwrap_or_default();
-        crate::json::from_str::<Value>(text)
+        let sdk = crate::json::from_str::<Value>(text)
             .ok()
             .filter(is_truthy)
             .map_or_else(
-                || SdkError::api(Some(status), None, Some(text)),
+                || SdkError::api(text, Some(status), None, Some(text)),
                 |json| {
                     // A JSON body without an `error` field is the error itself.
                     let field = match json.get("error") {
@@ -388,9 +391,24 @@ mod stream {
                         }
                         field => field,
                     };
-                    SdkError::api(Some(status), field, None)
+                    SdkError::api(text, Some(status), field, None)
                 },
-            )
+            );
+        // Failover is a plain SDK error, but it still carries the original
+        // provider text and must go through the same publication decision.
+        let Some(cap) = error.retry_delay_cap else {
+            return sdk;
+        };
+        SdkError {
+            raw: text,
+            message: crate::http::retry::retry_delay_cap_message(
+                cap.requested_ms,
+                cap.max_ms,
+                &sdk.message,
+            ),
+            status: None,
+            error: None,
+        }
     }
 
     /// One SSE record as the SDK's stream iteration sees it.
@@ -410,7 +428,7 @@ mod stream {
     /// # Errors
     /// Returns the SDK's error for malformed JSON, an `error` event, or a
     /// payload with an `error` field.
-    pub(crate) fn read_record(sse: &SseEvent) -> Result<SdkRecord, SdkError> {
+    pub(crate) fn read_record(sse: &SseEvent) -> Result<SdkRecord, SdkError<'_>> {
         if sse.data == "[DONE]" {
             return Ok(SdkRecord::Done);
         }
@@ -426,10 +444,10 @@ mod stream {
                 .get("error")
                 .filter(|error| !error.is_null())
                 .unwrap_or(&data);
-            return Err(SdkError::api(None, Some(error), None));
+            return Err(SdkError::api(&sse.data, None, Some(error), None));
         }
         if let Some(error) = data.get("error").filter(|error| is_truthy(error)) {
-            return Err(SdkError::api(None, Some(error), None));
+            return Err(SdkError::api(&sse.data, None, Some(error), None));
         }
         Ok(SdkRecord::Data(data))
     }

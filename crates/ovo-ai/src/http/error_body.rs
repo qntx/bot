@@ -8,39 +8,17 @@ use serde_json::Value;
 use crate::auth::redact::CredentialRedactor;
 use crate::text::{js_len, owned_slice};
 
-/// Render before applying any UTF-16 limit. Retain raw formatting unless
-/// decoded escapes require replacing keys or string values.
+/// Inspect the original text before any parsing or display cut. The bounded
+/// escape walk also checks decoded spellings in malformed JSON.
 #[cfg(feature = "http")]
-pub(crate) fn display_body(
-    redactor: &CredentialRedactor,
-    body: &Value,
-) -> Result<String, crate::json::JsonError> {
-    let mut text = if let Value::String(text) = body {
-        let mut rendered = text.clone();
-        if text.contains('\\')
-            && let Ok(parsed) = crate::json::from_str::<Value>(text)
-        {
-            let mut masked = parsed.clone();
-            redactor.redact_json(&mut masked);
-            if masked != parsed {
-                rendered = crate::json::to_string(&masked)?;
-            }
-        }
-        rendered
-    } else {
-        let mut masked = body.clone();
-        redactor.prepare_display(&mut masked);
-        crate::json::to_string(&masked)?
-    };
-    // JSON or Debug escaping can restore a credential even in plain text.
-    redactor.redact_field(&mut text);
-    Ok(text)
+pub(crate) fn display_body(redactor: &CredentialRedactor, mut body: String) -> String {
+    redactor.redact_field(&mut body);
+    body
 }
 
 /// Normalized error body limit in UTF-16 units, excluding the truncation notice.
 ///
-/// HTTP adapters mask credentials before cutting the display text. They
-/// compact escaped JSON when masking changes decoded keys or values.
+/// HTTP adapters withhold credential echoes before cutting the display text.
 pub const MAX_PROVIDER_ERROR_BODY_CHARS: usize = 4000;
 
 /// `NormalizedProviderError`: the struct each provider composes into

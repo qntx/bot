@@ -123,6 +123,14 @@ pub struct HttpError {
     pub retry_delay_cap: Option<RetryDelayCap>,
 }
 
+impl HttpError {
+    pub(crate) fn withheld(&self, redactor: &CredentialRedactor) -> bool {
+        self.body
+            .as_deref()
+            .is_some_and(|raw| redactor.exposed(raw))
+    }
+}
+
 impl std::fmt::Debug for HttpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpError")
@@ -141,19 +149,21 @@ impl std::fmt::Display for HttpError {
 
 impl std::error::Error for HttpError {}
 
-/// The upstream failover message for a rejected server retry delay, using
-/// the SDK error message that carried the response.
-#[cfg(feature = "runtime")]
-pub(crate) fn retry_delay_cap_error_message(
-    error: &HttpError,
-    provider_error_message: &str,
-) -> Option<String> {
-    let cap = error.retry_delay_cap?;
-    Some(crate::http::retry::retry_delay_cap_message(
-        cap.requested_ms,
-        cap.max_ms,
-        provider_error_message,
-    ))
+/// Fetch exposes a noncanonical HTTP/1 reason phrase as one character per byte.
+pub(crate) fn response_status_text(response: &reqwest::Response) -> String {
+    response
+        .extensions()
+        .get::<hyper::ext::ReasonPhrase>()
+        .map_or_else(
+            || {
+                response
+                    .status()
+                    .canonical_reason()
+                    .unwrap_or_default()
+                    .to_owned()
+            },
+            |phrase| phrase.as_bytes().iter().copied().map(char::from).collect(),
+        )
 }
 
 /// The error `post_json` surfaces.
@@ -589,15 +599,11 @@ async fn finish_error(
     let redactor = CredentialRedactor::from_headers(
         headers
             .iter()
-            .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
+            .map(|(name, value)| (name.as_str(), value.as_bytes())),
     );
-    let message = match display_body(&redactor, &Value::String(body.clone())) {
-        Ok(text) => {
-            let fields = serde_json::json!({"status":status,"body":text});
-            format_provider_error(&normalize_provider_error("", Some(&fields)), None)
-        }
-        Err(error) => error.to_string(),
-    };
+    let text = display_body(&redactor, body.clone());
+    let fields = serde_json::json!({"status":status,"body":text});
+    let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
     Ok(HttpError {
         message,
         status: Some(status),

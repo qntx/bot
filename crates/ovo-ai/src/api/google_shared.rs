@@ -2030,6 +2030,9 @@ pub(crate) mod stream {
                 return Err(String::from("Request aborted"));
             }
             Err(crate::http::client::SendError::Provider(error)) => {
+                if error.withheld(sender.redactor()) {
+                    return Err(error.message);
+                }
                 return Err(sdk_error_message(&error));
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
@@ -2217,25 +2220,24 @@ pub(crate) mod stream {
         }
         let data = trimmed[5..].trim();
         let parsed: Value = crate::json::from_str(data).map_err(|error| error.to_string())?;
-        if let Some(error_object) = parsed.get("error").and_then(Value::as_object) {
-            let code = error_object.get("code").and_then(Value::as_i64);
-            if let Some(code) = code
-                && (400..600).contains(&code)
-            {
-                let status = error_object
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("undefined");
-                let reserialized = crate::json::to_string(&parsed).unwrap_or_default();
-                return Err(format!("got status: {status}. {reserialized}"));
-            }
+        let record = sender.redactor().record(data);
+        if let Some(error_object) = parsed.get("error").and_then(Value::as_object)
+            && let Some(code) = error_object.get("code").and_then(Value::as_i64)
+            && (400..600).contains(&code)
+        {
+            let status = error_object
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("undefined");
+            let reserialized = crate::json::to_string(&parsed).unwrap_or_default();
+            return Err(record.text(format!("got status: {status}. {reserialized}")));
         }
         let mut converted = convert_response(&parsed, variant);
         if let Some(object) = converted.as_object_mut() {
             object.insert("sdkHttpResponse".into(), sdk_http_response.clone());
         }
         on_provider_stream_event(base, &converted, model).await;
-        state.apply(&converted, model, sender).await
+        state.apply(&converted, model, record, sender).await
     }
 
     /// `throwErrorIfNotOK` + `formatProviderError(normalizeProviderError(...))`.
@@ -2311,6 +2313,7 @@ pub(crate) mod stream {
             &mut self,
             chunk: &Value,
             model: &Model,
+            record: crate::auth::redact::Record,
             sender: &mut AssistantStreamSender,
         ) -> Result<(), String> {
             self.chunks += 1;
@@ -2319,7 +2322,7 @@ pub(crate) mod stream {
                 && self.prompt_block_error.is_none()
             {
                 self.prompt_block_error =
-                    Some(format_google_prompt_block_error(self.label, feedback));
+                    Some(record.text(format_google_prompt_block_error(self.label, feedback)));
             }
             // `output.responseId ||= chunk.responseId` — first non-empty.
             if !self.response_id_seen
@@ -2328,7 +2331,7 @@ pub(crate) mod stream {
             {
                 self.response_id_seen = true;
                 sender
-                    .metadata(Metadata::ResponseId(id.to_owned()))
+                    .metadata(Metadata::ResponseId(record.text(id)))
                     .await
                     .map_err(|_| closed())?;
             }
@@ -2350,11 +2353,11 @@ pub(crate) mod stream {
                 .and_then(Value::as_str)
             {
                 sender
-                    .metadata(Metadata::RawStopReason(finish.to_owned()))
+                    .metadata(Metadata::RawStopReason(record.text(finish)))
                     .await
                     .map_err(|_| closed())?;
-                self.raw_stop_reason = Some(finish.to_owned());
-                self.stop_reason = map_stop_reason(finish)?;
+                self.raw_stop_reason = Some(record.text(finish));
+                self.stop_reason = map_stop_reason(finish).map_err(|e| record.text(e))?;
                 if self.saw_tool_call && self.stop_reason == StopReason::Stop {
                     self.stop_reason = StopReason::ToolUse;
                 }

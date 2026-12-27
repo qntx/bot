@@ -214,10 +214,16 @@ async fn collect_replay(mut stream: AssistantStream) -> (Vec<Value>, Value) {
 
 fn expected_message(case: &Value, base_url: &str, status: u16) -> Value {
     let mut expected = case["message"].clone();
-    // pi does not redact provider-controlled error text; ovo does. The
-    // fixture key is the ordinary ASCII token `synthetic`, so the
-    // structured denial that echoes it differs exactly by the redaction.
-    replace_strings(&mut expected, "synthetic", "<redacted>");
+    // This denial echoes the fixture key. Only the status and local
+    // diagnostic identity survive, not the provider code or details.
+    if matches!(
+        case["name"].as_str(),
+        Some("denied-structured" | "simple-denied-structured")
+    ) {
+        expected["errorMessage"] = json!("403 Forbidden: <redacted>");
+        expected["diagnostics"] = json!([{"type":"pi_messages_response_failure", "timestamp":0,
+            "error":{"name":"PiMessagesResponseError", "message":"403 Forbidden: <redacted>"}}]);
+    }
     if let Some(phrase) = case.get("statusText").and_then(Value::as_str)
         && let Some(canonical) = reqwest::StatusCode::from_u16(status)
             .ok()
@@ -416,19 +422,16 @@ async fn pi_messages_redacts_before_diagnostics_and_truncation() {
         .as_ref()
         .and_then(|diagnostics| diagnostics.first())
         .unwrap_or_else(|| panic!("missing response diagnostic"));
-    let body = diagnostic.details.as_ref().unwrap()["body"]
-        .as_str()
-        .unwrap_or_default();
+    assert!(diagnostic.details.is_none());
     assert_eq!(
-        body,
-        format!("{}<redact…", "a".repeat(8185)),
-        "redaction must happen before the UTF-16 truncation"
+        truncated_message.error_message.as_deref(),
+        Some("401 Unauthorized: <redacted>")
     );
 }
 
 #[tokio::test]
 async fn pi_error_selection_precedes_redaction() {
-    for key in ["error", "message", "code"] {
+    for key in ["error", "message", "code", "unrelated"] {
         let response = ResponseTemplate::new(401).set_body_string(
             r#"{"error":{"message":"permission denied","code":"perm","source":"validator"}}"#,
         );
@@ -439,18 +442,21 @@ async fn pi_error_selection_precedes_redaction() {
             .stream(&model, normalize_context(&context), options)
             .result()
             .await;
-        let expected = "401 Unauthorized: permission denied (perm)";
-        assert_eq!(message.error_message.as_deref(), Some(expected), "{key}");
         let diagnostic = &json!(message)["diagnostics"][0];
+        let expected = if key == "unrelated" {
+            assert_eq!(diagnostic["error"]["code"], "perm");
+            assert_eq!(
+                diagnostic["details"]["error"],
+                json!({"message":"permission denied","code":"perm","source":"validator"})
+            );
+            "401 Unauthorized: permission denied (perm)"
+        } else {
+            assert!(diagnostic.get("details").is_none());
+            assert!(diagnostic["error"].get("code").is_none());
+            "401 Unauthorized: <redacted>"
+        };
+        assert_eq!(message.error_message.as_deref(), Some(expected), "{key}");
         assert_eq!(diagnostic["error"]["message"], expected);
-        assert_eq!(diagnostic["error"]["code"], "perm");
-        let details = &diagnostic["details"];
-        assert!(details.get("body").is_none());
-        let mut error = json!({"message":"permission denied","code":"perm","source":"validator"});
-        if let Some(value) = error.as_object_mut().unwrap().shift_remove(key) {
-            error["<redacted>"] = value;
-        }
-        assert_eq!(details["error"], error, "{key}");
     }
 }
 
@@ -578,7 +584,11 @@ async fn pi_messages_error_body_redacts_before_diagnostic_utf16_cut() {
     let message = unauthorized_message(body).await;
     let serialized = json!(message).to_string();
     assert!(!serialized.contains("synthetic"), "{serialized}");
-    assert!(response_body_detail(&message).ends_with('…'));
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("401 Unauthorized: <redacted>")
+    );
+    assert!(json!(message)["diagnostics"][0].get("details").is_none());
 }
 
 #[tokio::test]
@@ -999,13 +1009,10 @@ async fn run_secret_property(secret: &str, escapes: &[bool]) {
         let message =
             message_with_secret_response(secret, ResponseTemplate::new(401).set_body_string(body))
                 .await;
-        assert!(
-            message
-                .error_message
-                .as_deref()
-                .is_some_and(|error| error.starts_with("401 Unauthorized: ")),
-            "{}",
-            message.error_message.as_deref().unwrap_or_default()
+        assert_eq!(
+            message.error_message.as_deref(),
+            Some("401 Unauthorized: <redacted>"),
+            "denial"
         );
     }
 
@@ -1033,36 +1040,28 @@ async fn run_secret_property(secret: &str, escapes: &[bool]) {
     );
 
     let mut nested = format!(r#""{spelling}""#);
-    for wraps in 0..=3 {
+    for _ in 0..=3 {
         let invalid_reason =
             format!(r#"{{"type":"error","reason":{nested},"usage":{usage},"errorMessage":"x"}}"#);
         let invalid_index =
             format!(r#"{{"type":"text_delta","contentIndex":{nested},"delta":"x"}}"#);
-        for (body, expected) in [
-            (
-                sse_records(&[r#"{"type":"start"}"#, &invalid_reason]),
-                "unknown variant",
-            ),
-            (
-                sse_records(&[
-                    r#"{"type":"start"}"#,
-                    r#"{"type":"text_start","contentIndex":0}"#,
-                    &invalid_index,
-                ]),
-                "Invalid contentIndex",
-            ),
+        for body in [
+            sse_records(&[r#"{"type":"start"}"#, &invalid_reason]),
+            sse_records(&[
+                r#"{"type":"start"}"#,
+                r#"{"type":"text_start","contentIndex":0}"#,
+                &invalid_index,
+            ]),
         ] {
             let message = message_with_secret_response(
                 secret,
                 ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"),
             )
             .await;
-            assert!(
-                message.error_message.as_deref().is_some_and(
-                    |error| error.contains(expected) || (wraps > 0 && error == "<redacted>")
-                ),
-                "{}",
-                message.error_message.as_deref().unwrap_or_default()
+            assert_eq!(
+                message.error_message.as_deref(),
+                Some("<redacted>"),
+                "invalid record"
             );
         }
         nested = Value::String(nested).to_string();
@@ -1082,7 +1081,10 @@ async fn run_secret_property(secret: &str, escapes: &[bool]) {
             message
                 .error_message
                 .as_deref()
-                .is_some_and(|error| error.starts_with("401 ") && error.ends_with("denied")),
+                .is_some_and(|error| matches!(
+                    error,
+                    "401 Unauthorized: <redacted>" | "401 : denied"
+                )),
             "{}",
             message.error_message.as_deref().unwrap_or_default()
         );

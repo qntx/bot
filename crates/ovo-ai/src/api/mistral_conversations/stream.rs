@@ -14,7 +14,7 @@ use crate::api::stream_support::{
     on_provider_stream_event, send,
 };
 use crate::cost::calculate_cost;
-use crate::http::client::{SendError, read_error_body};
+use crate::http::client::{SendError, read_error_body, response_status_text};
 use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, display_body, truncate_error_text};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -125,9 +125,16 @@ impl MistralConversationsApi {
             let body = read_error_body(&mut response, signal)
                 .await
                 .map_err(|error| error.to_string())?;
-            let body = display_body(sender.redactor(), &Value::String(body))
-                .map_err(|error| error.to_string())?;
-            let detail = error_detail(&response, js_trim(&body));
+            let body = display_body(sender.redactor(), body);
+            let detail = match js_trim(&body) {
+                "" => match response_status_text(&response) {
+                    phrase if phrase.is_empty() => {
+                        format!("Request failed with status {}", status.as_u16())
+                    }
+                    phrase => display_body(sender.redactor(), phrase),
+                },
+                text => truncate_error_text(text, MAX_PROVIDER_ERROR_BODY_CHARS),
+            };
             return Err(format!("Mistral API error ({}): {detail}", status.as_u16()));
         }
         if matches!(status.as_u16(), 204 | 205) {
@@ -148,34 +155,11 @@ impl MistralConversationsApi {
                 return Err(invalid_event());
             }
             on_provider_stream_event(&options.base, &chunk, model).await;
-            state.apply(&mut chunk, model, sender).await?;
+            state
+                .apply(&mut chunk, model, sender.redactor().record(data), sender)
+                .await?;
         }
         state.finish(sender).await
-    }
-}
-
-fn error_detail(response: &reqwest::Response, body: &str) -> String {
-    let status = response.status();
-    if body.is_empty() {
-        // Hyper stores only noncanonical HTTP/1 reason phrases. Fetch
-        // exposes statusText as a ByteString, one character per byte.
-        let phrase = response
-            .extensions()
-            .get::<hyper::ext::ReasonPhrase>()
-            .map(|phrase| {
-                phrase
-                    .as_bytes()
-                    .iter()
-                    .copied()
-                    .map(char::from)
-                    .collect::<String>()
-            });
-        match phrase.as_deref().or_else(|| status.canonical_reason()) {
-            None | Some("") => format!("Request failed with status {}", status.as_u16()),
-            Some(text) => text.to_owned(),
-        }
-    } else {
-        truncate_error_text(body, MAX_PROVIDER_ERROR_BODY_CHARS)
     }
 }
 
@@ -232,6 +216,7 @@ impl State {
         &mut self,
         chunk: &mut Value,
         model: &Model,
+        record: crate::auth::redact::Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         if !self.response_id_seen
@@ -241,7 +226,7 @@ impl State {
                 .filter(|id| !id.is_empty())
         {
             self.response_id_seen = true;
-            send(sender, Metadata::ResponseId(id.to_owned())).await?;
+            send(sender, Metadata::ResponseId(record.text(id))).await?;
         }
         if let Some(usage) = chunk.get("usage").filter(|usage| !usage.is_null()) {
             send(sender, Metadata::Usage(parse_usage(model, usage)?)).await?;
@@ -258,9 +243,9 @@ impl State {
                 "stop" => Ok(DoneReason::Stop),
                 "length" | "model_length" => Ok(DoneReason::Length),
                 "tool_calls" => Ok(DoneReason::ToolUse),
-                other => Err(format!("Provider stopped with: {other}")),
+                other => Err(record.text(format!("Provider stopped with: {other}"))),
             };
-            send(sender, Metadata::RawStopReason(reason)).await?;
+            send(sender, Metadata::RawStopReason(record.text(reason))).await?;
             self.outcome = Some(outcome);
         }
         match choice.delta.content {

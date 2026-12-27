@@ -110,18 +110,15 @@ pub(crate) enum Item {
 /// # Echoed credentials
 ///
 /// Before publishing events, partials or results, the HTTP chat adapters
-/// mask echoes in error messages, response metadata, raw stop reasons and
-/// diagnostics, including provider-supplied keys. Each request uses its
+/// check error messages, response metadata, raw stop reasons and diagnostics,
+/// including provider-supplied keys, for echoes. Each request uses its
 /// final `authorization`, `api-key`, `x-api-key`, `x-goog-api-key` and
 /// `cf-aig-authorization` values. This covers trimmed values, bearer tokens,
-/// form encoding and JSON string escaping. For pi-messages it includes both
-/// the prepared value and the UTF-8 interpretation of the transmitted bytes.
-/// Generated content and raw hooks are unchanged.
-///
-/// A field or key becomes `<redacted>` if different credentials overlap,
-/// decoding escapes reveals a remaining match, the string still changes
-/// after eight levels, or JSON or Rust `Debug` escaping would reproduce a
-/// credential. Fixed diagnostic envelope keys keep their protocol names.
+/// form encoding and JSON string escaping, including pi's transmitted bytes.
+/// A match in raw or decoded text, JSON or Rust `Debug` withholds the entire
+/// provider text as `<redacted>` and drops the affected diagnostic details.
+/// Strings still changing after eight escape levels are withheld even with
+/// no credentials. Generated content and raw hooks are unchanged.
 #[derive(Debug)]
 pub struct AssistantStreamSender {
     sender: mpsc::Sender<Item>,
@@ -662,9 +659,6 @@ impl AssistantStreamSender {
 }
 
 #[cfg(feature = "http")]
-pub(crate) const INPUT_TRANSFORMATIONS: &str = "anthropic_input_transformations";
-
-#[cfg(feature = "http")]
 impl CredentialRedactor {
     fn redact_item(&self, mut item: Item) -> Item {
         match &mut item {
@@ -677,7 +671,9 @@ impl CredentialRedactor {
                 | Metadata::ResponseId(text)
                 | Metadata::ResponseModel(text)
                 | Metadata::ProviderThinkingLevel(text),
-            ) => self.redact_field(text),
+            ) => {
+                self.redact_field(text);
+            }
             Item::Meta(Metadata::Diagnostic(diagnostic)) => self.redact_diagnostic(diagnostic),
             Item::Replace(message) => {
                 for text in [
@@ -702,30 +698,33 @@ impl CredentialRedactor {
     }
 
     fn redact_diagnostic(&self, diagnostic: &mut AssistantMessageDiagnostic) {
-        let transformations = diagnostic.kind == INPUT_TRANSFORMATIONS;
-        self.redact_field(&mut diagnostic.kind);
-        if let Some(error) = &mut diagnostic.error {
-            self.redact_field(&mut error.message);
-            for text in [&mut error.name, &mut error.stack].into_iter().flatten() {
-                self.redact_field(text);
-            }
-            if let Some(DiagnosticCode::Text(code)) = &mut error.code {
-                self.redact_field(code);
-            }
-        }
-        let Some(details) = &mut diagnostic.details else {
-            return;
-        };
-        for value in details.values_mut() {
-            // The adapter constructs each transformation record too.
-            if transformations && let serde_json::Value::Array(entries) = value {
-                entries
-                    .iter_mut()
-                    .filter_map(serde_json::Value::as_object_mut)
-                    .flat_map(serde_json::Map::values_mut)
-                    .for_each(|field| self.redact_json(field));
-            } else {
-                self.redact_json(value);
+        let withheld = diagnostic
+            .details
+            .iter_mut()
+            .flat_map(serde_json::Map::values_mut)
+            .any(|v| self.check_json(v))
+            || diagnostic.error.as_mut().is_some_and(|error| {
+                let code = match &mut error.code {
+                    Some(DiagnosticCode::Text(text)) => Some(text),
+                    _ => None,
+                };
+                [
+                    Some(&mut error.message),
+                    error.name.as_mut(),
+                    error.stack.as_mut(),
+                    code,
+                ]
+                .into_iter()
+                .flatten()
+                .any(|s| self.redact_field(s))
+            });
+        if withheld {
+            diagnostic.details = None;
+            if let Some(error) = &mut diagnostic.error {
+                error.message = "<redacted>".into();
+                error.stack = None;
+                error.name = None;
+                error.code = None;
             }
         }
     }

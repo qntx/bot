@@ -926,7 +926,7 @@ pub mod acquire {
                 "expected TokenExchange, got {error:?}"
             );
             let text = error.to_string();
-            assert!(text.contains("invalid_grant"), "{text}");
+            assert!(text.contains("<redacted>"), "{text}");
             assert!(!text.contains("refresh-token-value"), "{text}");
             assert!(!text.contains("client-secret-value"), "{text}");
         }
