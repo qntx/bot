@@ -1641,6 +1641,7 @@ async fn thinking_startup(cut: ThinkingCut) {
         "off",
         "saved thinking"
     );
+    let events = session.subscribe();
     let mut prompt = Box::pin(session.prompt("start".into(), PromptOptions::default()));
     if cut == ThinkingCut::Before {
         let branch = hold_writer(&session).await;
@@ -1723,6 +1724,16 @@ async fn thinking_startup(cut: ThinkingCut) {
                 .expected
                 .push(serde_json::json!({"type":"thinking_level_change","thinkingLevel":"high"}));
         }
+    }
+    assert!(
+        !session.is_streaming() && !session.is_compacting(),
+        "thinking startup still owns the session"
+    );
+    let settled = settlements(events).await;
+    if cut == ThinkingCut::Before {
+        assert_settled(&settled, true);
+    } else {
+        assert!(settled.is_empty(), "dropped startup emitted AgentSettled");
     }
     assert_eq!(
         faux.state.lock().expect("provider").call_count,
@@ -2614,7 +2625,7 @@ async fn overlap(cut: PromptCut, action: Command) {
     let old = old_handle(&session, &workers).await;
     let hold = (cut == PromptCut::Spawn).then(|| workers.hold_after(0));
     let mut journal = Journal::new(&session).await;
-    let mut events = session.subscribe();
+    let events = session.subscribe();
     let run = support::prompt_run(&session, "cancel".into(), vec![]).await;
     if matches!(cut, PromptCut::Tool | PromptCut::SecondReply) {
         bounded(&session, gate.entered.notified()).await;
@@ -2676,12 +2687,7 @@ async fn overlap(cut: PromptCut, action: Command) {
         expected,
         "worker still active"
     );
-    events.close();
-    let settlements = events
-        .filter(|e| futures::future::ready(matches!(e, SessionEvent::AgentSettled { .. })))
-        .collect::<Vec<_>>()
-        .await;
-    assert_settled(&settlements, action != Command::Prompt);
+    assert_settled(&settlements(events).await, action != Command::Prompt);
     if matches!(action, Command::Drop | Command::CancelOutcome) {
         journal.barrier(&session, true).await;
         faux.set_responses(vec![text_message("restart")]);
@@ -3240,6 +3246,14 @@ impl Scenario {
     fn calls(&self) -> usize {
         self.faux.state.lock().expect("faux").call_count
     }
+}
+
+async fn settlements(mut events: ovo_harness::SessionEvents) -> Vec<SessionEvent> {
+    events.close();
+    events
+        .filter(|e| futures::future::ready(matches!(e, SessionEvent::AgentSettled { .. })))
+        .collect()
+        .await
 }
 
 fn assert_settled(events: &[SessionEvent], aborted: bool) {
