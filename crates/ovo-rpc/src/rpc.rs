@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use futures::{Stream, StreamExt as _};
+use futures::{FutureExt as _, Stream, StreamExt as _};
 use ovo_harness::AgentSessionRuntime;
 use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -120,10 +120,45 @@ impl Dispatcher {
     }
 }
 
-/// Run a session until EOF, a signal or an I/O failure. The caller owns
-/// process exit and must allow blocked stdio to be abandoned on termination.
+/// A prepared host result. Only a session transfers disposal to the RPC loop.
+#[derive(Debug)]
+pub enum Startup {
+    /// A live session, ready to accept requests.
+    Session(AgentSessionRuntime),
+    /// Startup failed and the caller already reported the diagnostic.
+    Failure,
+    /// A complete listing, including its final newline.
+    Listing(String),
+}
+
+/// Run RPC through startup, service and disposal, returning a process status.
+///
+/// Supply a Tokio handle, a diagnostic callback and a signal stream connected
+/// to host cleanup. Startup must yield so the loop can observe signals. The CLI
+/// offloads blocking work to Tokio and exits with the returned status. On Unix
+/// it connects the stream to the scoped command runner in `HostOptions`.
+///
+/// A queued signal takes priority over [`Startup`], even if it arrives during
+/// the final startup poll. The loop disposes a late session without accepting
+/// requests, discards a late listing and preserves the signal status on late
+/// failure. Without a signal, startup failure returns 1.
+///
+/// EOF drains accepted queries and returns 0 on success, even if one signal
+/// arrives during cleanup. If a signal initiates shutdown,
+/// [SIGTERM](ShutdownSignal::Term) skips the final flush and returns 143,
+/// while [SIGHUP](ShutdownSignal::Hup) waits for it and returns 129.
+/// The loop kills tracked executor children on each signal and before
+/// normal return.
+///
+/// The caller prepares the text for [`Startup::Listing`]. Once submitted,
+/// a listing drains exactly once, even after one signal. A permanent write
+/// failure calls `report` once and returns 1.
+///
+/// A second signal returns its own status immediately, even during startup,
+/// disposal or a blocked write. Bytes already written remain visible and
+/// may form only a prefix of the listing.
 pub async fn run_rpc_mode(
-    runtime: AgentSessionRuntime,
+    startup: impl Future<Output = Startup>,
     executor: Arc<LocalExecutor>,
     handle: tokio::runtime::Handle,
     mut input: impl AsyncRead + Unpin,
@@ -131,43 +166,68 @@ pub async fn run_rpc_mode(
     signals: impl Stream<Item = ShutdownSignal> + Unpin,
     report: impl Fn(&str),
 ) -> u8 {
-    let mut dispatcher = Dispatcher {
-        runtime,
-        writer: StdoutWriter::spawn(output, &handle),
-        handle,
-        pending: JoinSet::new(),
-    };
     let mut signals = signals.fuse().inspect(|_| executor.kill_all());
-    let (initiator, tail) = tokio::select! {
+    let (stop, mut shutdown) = tokio::sync::watch::channel(None);
+    let mut writer = StdoutWriter::spawn(output, &handle);
+    let mut repeated = std::pin::pin!(
+        async {
+            stop.send_replace(Some(signals.next().await?));
+            signals.next().await
+        }
+        .fuse()
+    );
+    // A signal can arrive inside the poll that produces the startup result.
+    // Give the same signal owner priority again before committing that result.
+    let started = tokio::select! {
         biased;
-        Some(signal) = signals.next() => (Some(signal), Ok(None)),
-        result = dispatcher.serve(&mut input) => (None, result),
+        Some(signal) = &mut repeated => return signal.code(),
+        result = startup => result,
     };
-    let cleanup = async {
-        let result = match tail {
-            Ok(tail) if initiator.is_none() => dispatcher.finish(tail).await,
-            Ok(_) => Ok(()),
-            Err(error) => Err(error),
+    let run = async {
+        let service_result = match started {
+            Startup::Failure if shutdown.borrow().is_none() => return Ok(1),
+            Startup::Listing(text) if shutdown.borrow().is_none() => {
+                writer.write(text).await?;
+                writer.drain().await?;
+                None
+            }
+            Startup::Failure | Startup::Listing(_) => None,
+            Startup::Session(runtime) => {
+                let mut live = Dispatcher {
+                    runtime,
+                    writer,
+                    handle,
+                    pending: JoinSet::new(),
+                };
+                let stopped = tokio::select! {
+                    biased;
+                    _ = shutdown.changed() => None,
+                    result = live.serve(&mut input) => Some(match result {
+                        Ok(tail) => live.finish(tail).await,
+                        Err(error) => Err(error),
+                    })
+                };
+                live.pending.shutdown().await;
+                live.runtime.dispose().await;
+                writer = live.writer;
+                stopped
+            }
         };
-        dispatcher.pending.shutdown().await;
-        dispatcher.runtime.dispose().await;
         drop(input);
-        if initiator != Some(ShutdownSignal::Term) {
-            dispatcher.writer.finish().await?;
+        // EOF owns the outcome once service stops, even if disposal sees one signal.
+        if service_result.is_some() || *shutdown.borrow() != Some(ShutdownSignal::Term) {
+            writer.finish().await?;
         }
-        result
-    };
-    let repeated = async {
-        if initiator.is_none() {
-            signals.next().await?;
-        }
-        signals.next().await
+        service_result.map_or_else(
+            || Ok(shutdown.borrow().map_or(0, ShutdownSignal::code)),
+            |result| result.map(|()| 0),
+        )
     };
     let code = tokio::select! {
         biased;
         Some(signal) = repeated => return signal.code(),
-        result = cleanup => match result {
-            Ok(()) => initiator.map_or(0, ShutdownSignal::code),
+        result = run => match result {
+            Ok(code) => code,
             Err(error) => {
                 report(&error.to_string());
                 1

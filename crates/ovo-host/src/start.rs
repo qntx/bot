@@ -123,7 +123,7 @@ async fn build_models(
     let http = ovo_ai::http::client::HttpClient::new(http_config);
     let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(ovo_ai::auth::env::ProcessEnv);
     let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> =
-        Arc::new(ovo_ai::auth::resolve::ProcessCommandRunner::default());
+        Arc::<ovo_ai::auth::resolve::ProcessCommandRunner>::clone(&options.command_runner);
     let cache = Arc::new(ovo_ai::auth::config_value::CommandCache::default());
     let auth_store = Arc::new(ovo_config::AuthStore::new(&options.agent_dir.auth_path()));
     // pi writes `auth.json` = `{}` at startup; the store creates it on first
