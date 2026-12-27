@@ -87,7 +87,7 @@ fn lexical(path: &Path) -> PathBuf {
 fn check_windows_components(path: &Path) -> std::io::Result<()> {
     for part in path.components() {
         // A drive prefix inside a normal component would reset the base
-        // when the preflight pushes that component on its own.
+        // when joining the leaf to the resolved parent.
         if let Component::Normal(name) = part
             && name.as_encoded_bytes().contains(&b':')
         {
@@ -101,7 +101,7 @@ fn check_windows_components(path: &Path) -> std::io::Result<()> {
 }
 
 /// Resolve `input` against `base` or `home` using the same spelling for
-/// the preflight and publication. Verbatim Windows paths stay literal.
+/// lookup and publication. Verbatim Windows paths stay literal.
 pub(crate) fn resolve_host_path(
     input: &Path,
     base: &Path,

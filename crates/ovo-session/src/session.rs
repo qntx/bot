@@ -299,7 +299,7 @@ pub enum BranchExportError {
         #[source]
         reason: InvalidTrailingEntry,
     },
-    /// The paths alias or one file would occupy a directory required by the other.
+    /// The export would replace the source or occupy its unwritten file reservation.
     #[error("export destination {} conflicts with source session file {}", output.display(), source_file.display())]
     SourceConflict {
         /// The resolved output path.
@@ -310,7 +310,7 @@ pub enum BranchExportError {
     /// An output record could not be encoded or read back as JSON.
     #[error("failed to round-trip a branch export record")]
     Json(#[source] JsonError),
-    /// Reading or writing the export destination failed.
+    /// Checking the source, preparing directories or publishing the export failed.
     #[error("failed to export session branch to {}", path.display())]
     Io {
         /// The resolved output path.

@@ -29,11 +29,10 @@
     reason = "clone assignment keeps error-path ownership simple"
 )]
 
-use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[cfg(windows)]
 use same_file::is_same_file;
@@ -265,7 +264,6 @@ pub enum ListError {
 /// The on-disk state of a persisted session.
 #[derive(Debug)]
 struct FileState {
-    export: Mutex<()>,
     file: PathBuf,
     session_dir: PathBuf,
     custom_session_dir: Option<PathBuf>,
@@ -360,7 +358,6 @@ impl SessionStore {
         Ok(SessionManager {
             session,
             file: Some(FileState {
-                export: Mutex::new(()),
                 file,
                 session_dir: dir,
                 custom_session_dir: custom,
@@ -489,7 +486,6 @@ impl SessionStore {
         SessionManager {
             session,
             file: Some(FileState {
-                export: Mutex::new(()),
                 file: file.to_path_buf(),
                 session_dir: dir,
                 custom_session_dir: custom,
@@ -856,8 +852,23 @@ fn is_same_file(_left: &Path, _right: &Path) -> std::io::Result<bool> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-// Ask the filesystem about missing spellings without occupying a reserved name.
-fn names_alias(parent: &Path, left: &OsStr, right: &OsStr) -> std::io::Result<bool> {
+// Both parent directories now exist. Probe the two leaf names in isolation:
+// creating even an empty file at the reservation would break the first append.
+fn reserved_name(source: &Path, output: &Path) -> std::io::Result<bool> {
+    use std::io;
+
+    let source = std::path::absolute(source)?;
+    let (Some(parent), Some(left), Some(directory), Some(right)) = (
+        source.parent(),
+        source.file_name(),
+        output.parent(),
+        output.file_name(),
+    ) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    if !is_same_file(parent, directory)? {
+        return Ok(false);
+    }
     #[cfg(unix)]
     let probe = {
         use std::os::unix::fs::PermissionsExt;
@@ -873,112 +884,50 @@ fn names_alias(parent: &Path, left: &OsStr, right: &OsStr) -> std::io::Result<bo
     Ok(equal)
 }
 
-#[derive(Default)]
-struct ExportLocation {
-    existing: PathBuf,
-    missing: PathBuf,
-}
-
-#[derive(Clone, Copy)]
-enum SourceRole {
-    File,
-    Directory,
-}
-
-impl ExportLocation {
-    // Include a blocking ancestor in the comparison: it could be the
-    // session file itself, including through an existing hard link.
-    fn destination(output: &Path) -> std::io::Result<(Self, fs::Metadata)> {
-        use std::io::ErrorKind::{NotADirectory, NotFound};
-
-        for prefix in output.ancestors() {
-            let metadata = match fs::symlink_metadata(prefix) {
-                Ok(metadata) => metadata,
-                Err(error) if matches!(error.kind(), NotFound | NotADirectory) => continue,
-                Err(error) => return Err(error),
-            };
-            let missing = output.strip_prefix(prefix).map_err(std::io::Error::other)?;
-            let location = Self {
-                existing: prefix.to_owned(),
-                missing: missing.to_owned(),
-            };
-            return Ok((location, metadata));
-        }
-        Err(NotFound.into())
-    }
-
-    // A source link reserves the directories traversed to reach its target.
-    fn push(&mut self, component: Component<'_>) -> std::io::Result<Option<PathBuf>> {
-        match component {
-            Component::Prefix(_) | Component::RootDir => self.existing.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !self.missing.pop() {
-                    if !fs::metadata(&self.existing)?.is_dir() {
-                        return Err(std::io::ErrorKind::NotADirectory.into());
-                    }
-                    self.existing.pop();
-                }
-            }
-            Component::Normal(name) if self.missing.as_os_str().is_empty() => {
-                let next = self.existing.join(name);
-                match fs::symlink_metadata(&next) {
-                    Ok(metadata) if metadata.is_symlink() => return Ok(Some(next)),
-                    Ok(_) => self.existing = fs::canonicalize(next)?,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        self.missing.push(name);
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Component::Normal(name) => self.missing.push(name),
-        }
-        Ok(None)
-    }
-
-    fn conflicts_with(&self, source: &Self, role: SourceRole) -> std::io::Result<bool> {
-        // Once a missing prefix has been compared at the destination's
-        // depth, descending further cannot change that comparison.
-        let depth = self.missing.iter().count();
-        let source_depth = source.missing.iter().count();
-        if source_depth > depth || (matches!(role, SourceRole::Directory) && depth > source_depth) {
+impl FileState {
+    // Materialize the reservation's parent first. Only the first new mkdir
+    // entry could then occupy the reserved slot, even if another export is
+    // concurrently creating directories. Never create a directory there.
+    fn prepare_reservation(&self, mut parent: &Path) -> std::io::Result<bool> {
+        if self.flushed {
             return Ok(false);
         }
-        if self.existing != source.existing && !is_same_file(&self.existing, &source.existing)? {
-            return Ok(false);
+        let directory = self.file.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+        if let Err(error) = fs::create_dir_all(directory) {
+            // Recursive mkdir can report AlreadyExists for a blocking file.
+            // Preserve the system's lookup error through the stored path.
+            self.file.try_exists()?;
+            return Err(error);
         }
-        for (left, right) in self.missing.iter().zip(&source.missing) {
-            if left != right && !names_alias(&self.existing, left, right)? {
-                return Ok(false);
-            }
+        let mut missing = None;
+        while !parent.try_exists()? {
+            missing = Some(parent);
+            parent = parent.parent().ok_or(std::io::ErrorKind::NotFound)?;
         }
-        Ok(true)
+        missing.map_or(Ok(false), |path| reserved_name(&self.file, path))
     }
 
-    fn conflicts_with_source(&self, source: &Path) -> std::io::Result<bool> {
-        let mut reserved = Self::default();
-        let mut remaining = std::path::absolute(source)?;
-        let mut components = remaining.components();
-        while let Some(component) = components.next() {
-            if let Some(link) = reserved.push(component)? {
-                // A missing link target isn't an uncreated session directory.
-                fs::metadata(&link)?;
-                remaining = fs::read_link(link)?.join(components.as_path());
-                components = remaining.components();
-            } else if matches!(component, Component::Normal(_))
-                && !components.as_path().as_os_str().is_empty()
-                && self.conflicts_with(&reserved, SourceRole::Directory)?
-            {
-                return Ok(true);
+    fn conflicts_with(&self, output: &Path) -> std::io::Result<bool> {
+        use std::io::ErrorKind;
+
+        // Check type before opening: a FIFO can block waiting for a writer.
+        match fs::metadata(&self.file) {
+            Ok(meta) if meta.is_file() => {
+                fs::File::open(&self.file)?;
+                Ok(output.try_exists()? && is_same_file(&self.file, output)?)
             }
+            Ok(_) => Err(ErrorKind::InvalidInput.into()),
+            Err(error) if !self.flushed && error.kind() == ErrorKind::NotFound => {
+                reserved_name(&self.file, output)
+            }
+            Err(error) => Err(error),
         }
-        self.conflicts_with(&reserved, SourceRole::File)
     }
 }
 
 fn publish_export(
     output: &Path,
-    source: Option<&Path>,
+    source: Option<&FileState>,
     bytes: &[u8],
 ) -> Result<(), BranchExportError> {
     use std::io;
@@ -990,26 +939,32 @@ fn publish_export(
             "export destination needs a file name",
         )));
     };
-    let (destination, metadata) = ExportLocation::destination(output).map_err(fail)?;
-    if let Some(source) = source
-        && destination.conflicts_with_source(source).map_err(fail)?
+    let conflict = |file: &FileState| BranchExportError::SourceConflict {
+        output: output.to_path_buf(),
+        source_file: file.file.clone(),
+    };
+    if let Some(file) = source
+        && file.prepare_reservation(parent).map_err(fail)?
     {
-        return Err(BranchExportError::SourceConflict {
-            output: output.to_path_buf(),
-            source_file: source.to_path_buf(),
-        });
+        return Err(conflict(file));
     }
-    if destination.missing.as_os_str().is_empty() {
-        if !metadata.is_file() {
+    fs::create_dir_all(parent).map_err(fail)?;
+    if let Some(file) = source
+        && file.conflicts_with(output).map_err(fail)?
+    {
+        return Err(conflict(file));
+    }
+    match fs::symlink_metadata(output) {
+        Ok(metadata) if metadata.is_file() => drop(fs::File::open(output).map_err(fail)?),
+        Ok(_) => {
             return Err(fail(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "export destination is not a regular file",
             )));
         }
-        fs::File::open(output).map_err(fail)?;
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(fail(error)),
     }
-
-    fs::create_dir_all(parent).map_err(fail)?;
     let directory = fs::canonicalize(parent).map_err(fail)?;
     #[cfg(windows)]
     let mut temporary = tempfile::Builder::new()
@@ -1107,21 +1062,21 @@ impl SessionManager {
     /// explicitly verbatim path keeps its literal spelling.
     /// With no `output`, the file is `session-<timestamp>.jsonl` in
     /// `cwd`, using the ISO UTC export timestamp with `:` and `.` replaced by
-    /// `-`. After checking the destination, the exporter creates missing
-    /// parents recursively and atomically replaces the destination with a
-    /// private temporary sibling. Exports on the same file-backed manager
-    /// serialize their filesystem operations after the trailing factory runs.
-    /// The file is synced before replacement. On Unix, syncing the parent
-    /// directory after replacement is best effort.
+    /// `-`. The exporter creates missing parent directories for the source
+    /// reservation and output, then checks the files before writing a private
+    /// temporary sibling. It syncs the file and atomically replaces the output.
+    /// On Unix, syncing the parent after replacement is best effort.
     ///
     /// # Errors
-    /// Propagates [`Session::serialize_branch`] errors. Before creating parents,
-    /// the exporter returns [`BranchExportError::SourceConflict`] if the paths
-    /// alias or either file would occupy a directory required by the other.
-    /// This protection starts at session creation, even before the first flush.
+    /// Propagates [`Session::serialize_branch`] errors. Exporting onto the
+    /// source file (including a link) or using its unwritten reservation as
+    /// a file or directory returns [`BranchExportError::SourceConflict`].
+    /// Created directories can remain after an error.
     ///
+    /// A flushed source must be readable through its stored path.
     /// Existing destinations must be readable regular files, not symlinks.
-    /// Lookup, read and publication failures return [`BranchExportError::Io`],
+    /// Directories at the destination, files blocking directory creation,
+    /// lookup, read and publication failures return [`BranchExportError::Io`],
     /// including when Windows cannot establish an owner-only ACL on the
     /// temporary file.
     /// Any error leaves the previous destination unchanged.
@@ -1139,20 +1094,7 @@ impl SessionManager {
         );
         let output = paths::resolve_host_path(&requested, cwd, home)
             .map_err(|error| export_io(&requested, error))?;
-        // A sibling can materialize every missing prefix of the reservation.
-        // Serialize that entire operation, never the caller's trailing factory.
-        let _guard = self
-            .file
-            .as_ref()
-            .map(|file| file.export.lock())
-            .transpose()
-            .map_err(|_| {
-                export_io(
-                    &output,
-                    std::io::Error::other("session export lock poisoned"),
-                )
-            })?;
-        publish_export(&output, self.session_file(), serialization.jsonl.as_bytes())?;
+        publish_export(&output, self.file.as_ref(), serialization.jsonl.as_bytes())?;
         Ok(output)
     }
 

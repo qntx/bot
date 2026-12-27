@@ -1084,7 +1084,15 @@ fn install_links(root: &Path, links: &[(&str, &str)]) {
     }
 }
 
-fn can_coexist(source: &Path, output: &Path, links: &[(&str, &str)]) -> bool {
+#[derive(Clone, Copy)]
+enum Location {
+    Distinct,
+    SameFile,
+    Directory,
+    BlockedParent,
+}
+
+fn location(source: &Path, output: &Path, links: &[(&str, &str)]) -> Location {
     let oracle = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     install_links(oracle.path(), links);
@@ -1097,20 +1105,18 @@ fn can_coexist(source: &Path, output: &Path, links: &[(&str, &str)]) -> bool {
     // Creating a file over an existing directory can report AccessDenied
     // on Windows. The directory's existence already proves the conflict.
     if output.is_dir() {
-        return false;
+        return Location::Directory;
     }
-    match fs::create_dir_all(output.parent().unwrap()).and_then(|()| fs::File::create_new(output)) {
-        Ok(_) => true,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::AlreadyExists
-                    | std::io::ErrorKind::NotADirectory
-                    | std::io::ErrorKind::IsADirectory
-            ) =>
-        {
-            false
-        }
+    if let Err(error) = fs::create_dir_all(output.parent().unwrap()) {
+        assert!(matches!(
+            error.kind(),
+            std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotADirectory
+        ));
+        return Location::BlockedParent;
+    }
+    match fs::File::create_new(output) {
+        Ok(_) => Location::Distinct,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Location::SameFile,
         Err(error) => panic!("unexpected oracle error: {error}"),
     }
 }
@@ -1169,7 +1175,7 @@ fn export_preserves_source_location() {
         ];
         let stored = dir.join(source.file_name().unwrap());
         for output in outputs {
-            let distinct = can_coexist(&stored, &output, links);
+            let expected = location(&stored, &output, links);
             for flushed in [false, true] {
                 let temp = tempfile::tempdir().unwrap();
                 let root = temp.path();
@@ -1187,13 +1193,21 @@ fn export_preserves_source_location() {
                 }
                 let before = manager.session().to_jsonl().unwrap();
                 let result = manager.export_jsonl(root, root, Some(&output), |_, _| Vec::new());
-                if distinct {
+                if matches!(expected, Location::Distinct) {
                     let path = result.unwrap();
                     assert_eq!(path, root.join(&output));
                     assert_eq!(fs::read_to_string(path).unwrap(), before);
                 } else {
+                    // Existing directories and blocked mkdir calls are native
+                    // I/O errors. Unwritten file slots must never be occupied.
+                    let reserved = matches!(expected, Location::SameFile)
+                        || (!flushed && matches!(expected, Location::BlockedParent));
                     assert!(
-                        matches!(result, Err(BranchExportError::SourceConflict { .. })),
+                        matches!(
+                            (&result, reserved),
+                            (Err(BranchExportError::SourceConflict { .. }), true)
+                                | (Err(BranchExportError::Io { .. }), false)
+                        ),
                         "{dir:?}, {links:?}, {output:?}, flushed={flushed}: {result:?}"
                     );
                     if flushed {
@@ -1207,7 +1221,16 @@ fn export_preserves_source_location() {
                         }
                         assert!(fs::read_dir(root.join("real")).unwrap().next().is_none());
                     } else {
-                        assert!(fs::read_dir(root).unwrap().next().is_none());
+                        // Preparing the parent directories must not occupy
+                        // the reservation or create anything below it.
+                        assert!(file.parent().unwrap().is_dir());
+                        assert!(!file.try_exists().unwrap());
+                        assert!(
+                            fs::read_dir(file.parent().unwrap())
+                                .unwrap()
+                                .next()
+                                .is_none()
+                        );
                     }
                 }
                 manager.append(NewEntry::Message(user("after"))).unwrap();
@@ -1244,15 +1267,26 @@ fn export_rejects_unresolvable_source_links() {
 #[cfg(unix)]
 #[test]
 fn export_checks_native_source_lookup() {
+    use std::os::unix::fs::PermissionsExt;
+
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let store = SessionStore::new(root, ExportSources::new());
     fs::write(root.join("ordinary"), "file").unwrap();
     fs::create_dir(root.join("real")).unwrap();
-    for dir in [
+    let restricted = root.join("unsearchable");
+    fs::create_dir(&restricted).unwrap();
+    let mut dirs = vec![
         root.join("ordinary/../real"),
         root.join("missing/../ordinary/../real"),
-    ] {
+    ];
+    fs::set_permissions(&restricted, fs::Permissions::from_mode(0o600)).unwrap();
+    if let Err(error) = fs::metadata(restricted.join("../real")) {
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        dirs.push(restricted.join("../real"));
+        dirs.push(root.join("missing/../unsearchable/../real"));
+    }
+    for dir in dirs {
         let mut options = CreateOptions::default();
         options.session_dir = Some(dir);
         let manager = store.create("/project", options).unwrap();
@@ -1269,13 +1303,53 @@ fn export_checks_native_source_lookup() {
             let result = manager.export_jsonl(root, root, Some(output), |_, _| Vec::new());
             assert!(
                 matches!(result, Err(BranchExportError::Io { ref source, .. }) if source.kind() == native.kind()),
-                "{result:?}"
+                "{file:?}: expected {native:?}, got {result:?}"
             );
             assert_eq!(fs::read(&previous).unwrap(), b"previous");
             assert!(!root.join("new").try_exists().unwrap());
-            assert!(!root.join("missing").try_exists().unwrap());
+            if root.join("missing").try_exists().unwrap() {
+                fs::remove_dir(root.join("missing")).unwrap();
+            }
         }
     }
+    fs::set_permissions(&restricted, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn export_requires_readable_flushed_source() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = SessionStore::new(root, ExportSources::new());
+    let mut manager = store
+        .create(root.to_str().unwrap(), CreateOptions::default())
+        .unwrap();
+    manager.append(NewEntry::Message(user("before"))).unwrap();
+    let file = manager.session_file().unwrap();
+    let previous = root.join("previous");
+    fs::write(&previous, "previous").unwrap();
+    let check = |native: std::io::Error| {
+        let result = manager.export_jsonl(root, root, Some(&previous), |_, _| Vec::new());
+        assert!(
+            matches!(result, Err(BranchExportError::Io { ref source, .. }) if source.kind() == native.kind()),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(&previous).unwrap(), b"previous");
+    };
+    fs::set_permissions(file, fs::Permissions::from_mode(0o000)).unwrap();
+    if let Err(error) = fs::File::open(file) {
+        check(error);
+    }
+    fs::remove_file(file).unwrap();
+    check(fs::File::open(file).unwrap_err());
+    fs::create_dir(file).unwrap();
+    assert!(matches!(
+        manager.export_jsonl(root, root, Some(&previous), |_, _| Vec::new()),
+        Err(BranchExportError::Io { .. })
+    ));
+    assert_eq!(fs::read(previous).unwrap(), b"previous");
 }
 
 #[cfg(target_os = "macos")]
@@ -1300,7 +1374,12 @@ fn export_preserves_directory_identity() {
         if flushed {
             manager.append(NewEntry::Message(user("before"))).unwrap();
         }
-        let result = manager.export_jsonl(root, root, Some(&output), |_, _| Vec::new());
+        assert!(matches!(
+            manager.export_jsonl(root, root, Some(&output), |_, _| Vec::new()),
+            Err(BranchExportError::Io { .. })
+        ));
+        let alias = output.join(manager.session_file().unwrap().file_name().unwrap());
+        let result = manager.export_jsonl(root, root, Some(&alias), |_, _| Vec::new());
         assert!(
             matches!(result, Err(BranchExportError::SourceConflict { .. })),
             "{result:?}"
@@ -1341,13 +1420,15 @@ fn concurrent_siblings(root: &Path, first: &SessionManager, second: &SessionMana
 fn export_concurrent_memory_siblings() {
     let temp = tempfile::tempdir().unwrap();
     let session = Session::new(
-        "/project",
+        temp.path().to_str().unwrap(),
         NewSessionOptions::default(),
         ExportSources::new(),
     )
     .unwrap();
     let manager = SessionManager::in_memory(session);
     concurrent_siblings(temp.path(), &manager, &manager);
+    assert_eq!(manager.session().cwd(), temp.path().to_str().unwrap());
+    race_reservation(Some(&manager), 32);
 }
 
 #[test]
@@ -1361,7 +1442,9 @@ fn export_concurrent_independent_siblings() {
         options.id = Some(id.to_owned());
         store.create(root.to_str().unwrap(), options).unwrap()
     };
-    concurrent_siblings(root, &create("first"), &create("second"));
+    let second = create("second");
+    concurrent_siblings(root, &create("first"), &second);
+    race_reservation(Some(&second), 32);
 }
 
 #[cfg(unix)]
@@ -1391,12 +1474,19 @@ fn export_refuses_non_regular_destination() {
 
 #[test]
 fn export_concurrent_sibling_preserves_reservation() {
+    race_reservation(None, 128);
+}
+
+fn race_reservation(peer: Option<&SessionManager>, trials: usize) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let store = SessionStore::new(root, ExportSources::new());
     #[cfg(unix)]
     std::os::unix::fs::symlink(".", root.join("link")).unwrap();
-    for i in 0..128 {
+    let insensitive = root.join("CASE");
+    fs::File::create_new(&insensitive).unwrap();
+    let case_alias = root.join("case").try_exists().unwrap();
+    for i in 0..trials {
         let dir = root.join(i.to_string());
         let mut options = CreateOptions::default();
         options.session_dir = Some(if cfg!(unix) {
@@ -1408,28 +1498,39 @@ fn export_concurrent_sibling_preserves_reservation() {
         let file = manager.session_file().unwrap().to_owned();
         let sibling = dir.join("copy.jsonl");
         #[cfg(unix)]
-        let reserved = root
+        let alias = root
             .join("link/".repeat(i % 16))
             .join(file.strip_prefix(root).unwrap());
         #[cfg(not(unix))]
-        let reserved = file.clone();
+        let alias = file.clone();
+        let reserved = match i % 3 {
+            0 => file.clone(),
+            1 if case_alias => alias.with_extension("JSONL"),
+            _ => alias,
+        };
         let barrier = std::sync::Barrier::new(2);
-        let export = |path: &Path| {
+        let export = |manager: &SessionManager, path: &Path| {
             manager.export_jsonl(root, root, Some(path), |_, _| {
                 barrier.wait();
                 Vec::new()
             })
         };
+        let sender = peer.unwrap_or(&manager);
         std::thread::scope(|scope| {
-            let other = scope.spawn(|| export(&sibling));
-            let result = export(&reserved);
+            let other = scope.spawn(|| export(sender, &sibling));
+            let result = export(&manager, &reserved);
             assert_eq!(other.join().unwrap().unwrap(), sibling);
+            assert_eq!(
+                fs::read_to_string(&sibling).unwrap(),
+                sender.session().to_jsonl().unwrap()
+            );
             assert!(
                 matches!(result, Err(BranchExportError::SourceConflict { .. })),
                 "{i}: {result:?}"
             );
         });
         assert!(!file.try_exists().unwrap());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         manager.append(NewEntry::Message(user("after"))).unwrap();
         let reopened = store.open(&file, OpenOptions::default()).unwrap();
         assert_eq!(

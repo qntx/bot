@@ -42,11 +42,22 @@ pub(crate) fn interrupt_export(output: &std::path::Path) {
 
 #[test]
 fn export_crash_before_rename_keeps_previous_output() {
+    let create = |root: &std::path::Path| {
+        let (store, _) = store(root);
+        store
+            .create(
+                root.to_str().unwrap(),
+                CreateOptions {
+                    session_dir: Some(root.to_owned()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
     if let Some(output) = std::env::var_os(CRASH_OUTPUT) {
         let output = std::path::Path::new(&output);
         let root = output.parent().unwrap();
-        let (store, _) = store(root);
-        let manager = store.create("/repo", CreateOptions::default()).unwrap();
+        let manager = create(root);
         manager
             .export_jsonl(root, root, Some(output), |_, _| Vec::new())
             .unwrap();
@@ -67,14 +78,15 @@ fn export_crash_before_rename_keeps_previous_output() {
         .unwrap();
     assert_eq!(status.code(), Some(77));
     assert_eq!(fs::read(&output).unwrap(), b"previous");
-    let staged = fs::read_dir(root)
+    let mut staged = fs::read_dir(root)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .find(|path| *path != output)
-        .unwrap();
-    let (store, _) = store(root);
-    let expected = store.create("/repo", CreateOptions::default()).unwrap();
-    assert_eq!(read_file(&staged), expected.session().to_jsonl().unwrap());
+        .filter(|path| *path != output);
+    let sibling = staged.next().unwrap();
+    assert!(staged.next().is_none());
+    let expected = create(root);
+    assert_eq!(expected.session().cwd(), root.to_str().unwrap());
+    assert_eq!(read_file(&sibling), expected.session().to_jsonl().unwrap());
 }
 
 mod flush {
