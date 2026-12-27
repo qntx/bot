@@ -1,16 +1,21 @@
-//! The pi RPC query and response shapes.
+//! The pi RPC command and response shapes.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use futures::StreamExt as _;
 use ovo_agent::{AgentMessage, QueueMode};
 use ovo_ai::json;
+use ovo_ai::types::content::ImageContent;
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
+use ovo_harness::resources::expand::ExpansionError;
 use ovo_harness::resources::slash::{SlashCommandInfo, assemble_rpc_commands};
 use ovo_harness::{AgentSession, ForkMessage, SessionStats, WriteError};
+use ovo_harness::{PromptError, PromptOptions, PromptOutcome, StreamingBehavior};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::sync::{mpsc, oneshot, watch};
 
 // Deserialize the command as a map so extra keys stay opaque even when
 // another workspace crate enables serde_json's raw_value feature.
@@ -25,18 +30,117 @@ enum RpcEnvelope {
 #[serde(untagged)]
 enum Field {
     Text(String),
+    Images(Vec<Attachment>),
     Other(IgnoredAny),
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Attachment {
+    Image(ImageContent),
+}
+
+struct Input {
+    message: String,
+    images: Vec<ImageContent>,
+}
+
+impl Input {
+    fn parse(fields: &mut HashMap<String, Field>) -> Option<Self> {
+        let Field::Text(message) = fields.remove("message")? else {
+            return None;
+        };
+        let images = match fields.remove("images") {
+            None => Vec::new(),
+            Some(Field::Images(images)) => images
+                .into_iter()
+                .map(|Attachment::Image(image)| image)
+                .collect(),
+            Some(_) => return None,
+        };
+        Some(Self { message, images })
+    }
+}
+
+enum RpcCommand {
+    Prompt(Input, Option<StreamingBehavior>),
+    Steer(Input),
+    FollowUp(Input),
+    ClearQueue,
+    Abort,
+    Query(Query),
+}
+
+impl RpcCommand {
+    fn parse(name: &str, fields: &mut HashMap<String, Field>) -> Result<Self, QueryError> {
+        let invalid = || QueryError::Invalid(name.to_owned());
+        Ok(match name {
+            "prompt" => {
+                let behavior = match fields.remove("streamingBehavior") {
+                    None => None,
+                    Some(Field::Text(mode)) if mode == "steer" => Some(StreamingBehavior::Steer),
+                    Some(Field::Text(mode)) if mode == "followUp" => {
+                        Some(StreamingBehavior::FollowUp)
+                    }
+                    Some(_) => return Err(invalid()),
+                };
+                Self::Prompt(Input::parse(fields).ok_or_else(invalid)?, behavior)
+            }
+            "steer" => Self::Steer(Input::parse(fields).ok_or_else(invalid)?),
+            "follow_up" => Self::FollowUp(Input::parse(fields).ok_or_else(invalid)?),
+            "clear_queue" => Self::ClearQueue,
+            "abort" => Self::Abort,
+            _ => Self::Query(Query::parse(name, fields.remove("since"))?),
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum QueuedInputDisposition {
+    Queued,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "reserved by pi for extension interception")
+    )]
+    Handled,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PromptDisposition {
+    Started,
+    #[serde(untagged)]
+    Input(QueuedInputDisposition),
+}
+
+#[derive(Serialize)]
+struct Disposition<T> {
+    disposition: T,
+}
+
+fn disposition(value: impl Serialize) -> Result<EncodedData, QueryError> {
+    Ok(EncodedData(json::to_string(&Disposition {
+        disposition: value,
+    })?))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Cleared {
+    steering: Vec<String>,
+    follow_up: Vec<String>,
+}
+
 #[non_exhaustive]
-enum RpcCommand<'a> {
+enum Query {
     State,
     Messages,
     SessionStats,
     ForkMessages,
     Commands,
     LastAssistantText,
-    Entries { since: Option<&'a str> },
+    Entries { since: Option<String> },
     Tree,
 }
 
@@ -54,10 +158,14 @@ enum QueryError {
     Encode(#[from] json::JsonError),
     #[error("Invalid session tree")]
     InvalidTree,
+    #[error(transparent)]
+    Prompt(PromptError),
+    #[error("Authentication check failed")]
+    Auth,
 }
 
-impl<'a> RpcCommand<'a> {
-    fn parse(name: &str, since: Option<&'a Field>) -> Result<Self, QueryError> {
+impl Query {
+    fn parse(name: &str, since: Option<Field>) -> Result<Self, QueryError> {
         Ok(match name {
             "get_state" => Self::State,
             "get_messages" => Self::Messages,
@@ -68,7 +176,7 @@ impl<'a> RpcCommand<'a> {
             "get_entries" => Self::Entries {
                 since: match since {
                     Some(Field::Text(id)) => Some(id),
-                    Some(Field::Other(_)) => return Err(QueryError::Invalid(name.to_owned())),
+                    Some(_) => return Err(QueryError::Invalid(name.to_owned())),
                     None => None,
                 },
             },
@@ -98,7 +206,7 @@ impl<'a> RpcCommand<'a> {
             Self::LastAssistantText => RpcData::LastAssistantText {
                 text: session.last_assistant_text(),
             },
-            Self::Entries { since } => read_entries(session, since.map(str::to_owned)).await?,
+            Self::Entries { since } => read_entries(session, since).await?,
             Self::Tree => return read_tree(session).await,
         };
         Ok(EncodedData(json::to_string(&data)?))
@@ -266,55 +374,187 @@ struct EncodedData(String);
 struct RpcResponse<'a> {
     id: Option<&'a str>,
     command: &'a str,
-    result: Result<EncodedData, String>,
+    result: Result<Option<EncodedData>, String>,
+}
+
+pub(crate) enum Output {
+    Reply(String),
+    Start(String, oneshot::Sender<()>),
+    Diagnostic(String),
+    Eof,
+}
+
+#[derive(Clone)]
+pub(crate) struct Replies {
+    pub output: mpsc::Sender<Output>,
+    pub closing: watch::Receiver<()>,
+}
+
+impl Replies {
+    async fn expansion(&self, error: Option<ExpansionError>) {
+        if let Some(error) = error {
+            let message = format!(
+                "Extension error ({}): {}",
+                error.skill_file.display(),
+                error.message
+            );
+            drop(self.output.send(Output::Diagnostic(message)).await);
+        }
+    }
+
+    async fn prompt(
+        &self,
+        session: &AgentSession,
+        id: Option<&str>,
+        input: Input,
+        behavior: Option<StreamingBehavior>,
+    ) -> Result<Option<EncodedData>, QueryError> {
+        let record = RpcResponse {
+            command: "prompt",
+            id,
+            result: Ok(Some(disposition(PromptDisposition::Started)?)),
+        }
+        .encode()?;
+        let output = self.output.clone();
+        let (started, mut accepted) = oneshot::channel();
+        let mut options = PromptOptions::default();
+        options.images = input.images;
+        options.streaming_behavior = behavior;
+        options.on_started = Some(Box::pin(async move {
+            let (ready, written) = oneshot::channel();
+            output
+                .send(Output::Start(record, ready))
+                .await
+                .map_err(|_| PromptError::Cancelled)?;
+            written.await.map_err(|_| PromptError::Cancelled)?;
+            started.send(()).map_err(|()| PromptError::Cancelled)?;
+            Ok(())
+        }));
+        let result = session.prompt(input.message, options).await;
+        let outcome = match result {
+            Ok(PromptOutcome::Queued { expansion_error }) => {
+                self.expansion(expansion_error).await;
+                return disposition(PromptDisposition::Input(QueuedInputDisposition::Queued))
+                    .map(Some);
+            }
+            Ok(PromptOutcome::Started(mut run)) => {
+                self.expansion(run.expansion_error.take()).await;
+                while run.next().await.is_some() {}
+                run.outcome().await
+            }
+            Err(error) if accepted.try_recv().is_err() => {
+                return Err(match error {
+                    PromptError::AuthProbe(_) => QueryError::Auth,
+                    error => QueryError::Prompt(error),
+                });
+            }
+            Err(error) => Err(error),
+        };
+        if outcome.is_err() {
+            drop(
+                self.output
+                    .send(Output::Diagnostic("Prompt failed after startup".into()))
+                    .await,
+            );
+        }
+        Ok(None)
+    }
 }
 
 pub(crate) async fn dispatch(
     session: &AgentSession,
     line: &str,
-) -> Result<Option<String>, json::JsonError> {
-    let envelope = json::from_str(line);
-    let response = match &envelope {
-        Ok(value) => RpcResponse::query(session, value).await,
-        Err(error) => Some(RpcResponse::parse_error(error)),
+    replies: Replies,
+) -> Result<(), json::JsonError> {
+    let record = match json::from_str(line) {
+        Ok(RpcEnvelope::Object(mut fields)) => {
+            let command = fields.remove("type");
+            let id = fields.remove("id");
+            match (command, id) {
+                (Some(Field::Text(name)), None) => {
+                    execute(session, &name, None, fields, &replies).await?
+                }
+                (Some(Field::Text(name)), Some(Field::Text(id))) => {
+                    execute(session, &name, Some(&id), fields, &replies).await?
+                }
+                _ => Some(RpcResponse::parse_error("Invalid command envelope").encode()?),
+            }
+        }
+        Ok(RpcEnvelope::Invalid(_)) => {
+            Some(RpcResponse::parse_error("Invalid command envelope").encode()?)
+        }
+        Err(error) => Some(RpcResponse::parse_error(error).encode()?),
     };
-    response.map(RpcResponse::encode).transpose()
+    if let Some(record) = record {
+        drop(replies.output.send(Output::Reply(record)).await);
+    }
+    Ok(())
 }
 
-impl<'a> RpcResponse<'a> {
+async fn execute(
+    session: &AgentSession,
+    command: &str,
+    id: Option<&str>,
+    mut fields: HashMap<String, Field>,
+    replies: &Replies,
+) -> Result<Option<String>, json::JsonError> {
+    if command == "extension_ui_response" {
+        return Ok(None);
+    }
+    let result = match RpcCommand::parse(command, &mut fields) {
+        Ok(RpcCommand::Query(query)) => query.read(session).await.map(Some),
+        Ok(RpcCommand::Prompt(input, behavior)) => {
+            let mut closing = replies.closing.clone();
+            tokio::select! {
+                biased;
+                _ = closing.changed() => return Ok(None),
+                result = replies.prompt(session, id, input, behavior) => match result {
+                    Ok(None) => return Ok(None),
+                    other => other,
+                },
+            }
+        }
+        Ok(RpcCommand::Steer(input)) => {
+            replies
+                .expansion(session.steer(input.message, input.images).await)
+                .await;
+            disposition(QueuedInputDisposition::Queued).map(Some)
+        }
+        Ok(RpcCommand::FollowUp(input)) => {
+            replies
+                .expansion(session.follow_up(input.message, input.images).await)
+                .await;
+            disposition(QueuedInputDisposition::Queued).map(Some)
+        }
+        Ok(RpcCommand::ClearQueue) => {
+            let queues = session.clear_queue().await;
+            Ok(Some(EncodedData(json::to_string(&Cleared {
+                steering: queues.steering,
+                follow_up: queues.follow_up,
+            })?)))
+        }
+        Ok(RpcCommand::Abort) => {
+            session.abort().await;
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    };
+    RpcResponse {
+        id,
+        command,
+        result: result.map_err(|e| e.to_string()),
+    }
+    .encode()
+    .map(Some)
+}
+
+impl RpcResponse<'_> {
     fn parse_error(detail: impl std::fmt::Display) -> Self {
         Self {
             id: None,
             command: "parse",
             result: Err(format!("Failed to parse command: {detail}")),
         }
-    }
-
-    async fn query(session: &AgentSession, envelope: &'a RpcEnvelope) -> Option<Self> {
-        let invalid = || Some(Self::parse_error("Invalid command envelope"));
-        let RpcEnvelope::Object(fields) = envelope else {
-            return invalid();
-        };
-        let Some(Field::Text(command)) = fields.get("type") else {
-            return invalid();
-        };
-        let id = match fields.get("id") {
-            Some(Field::Text(id)) => Some(id.as_str()),
-            Some(Field::Other(_)) => return invalid(),
-            None => None,
-        };
-        if command == "extension_ui_response" {
-            return None;
-        }
-        let result = match RpcCommand::parse(command, fields.get("since")) {
-            Ok(query) => query.read(session).await,
-            Err(error) => Err(error),
-        };
-        Some(Self {
-            id,
-            command,
-            result: result.map_err(|e| e.to_string()),
-        })
     }
 
     fn encode(self) -> Result<String, json::JsonError> {
@@ -325,7 +565,8 @@ impl<'a> RpcResponse<'a> {
             line.push_str(&json::to_string(id)?);
         }
         match self.result {
-            Ok(data) => {
+            Ok(None) => line.push_str(r#","success":true"#),
+            Ok(Some(data)) => {
                 line.push_str(r#","success":true,"data":"#);
                 line.push_str(&data.0);
             }
@@ -336,5 +577,27 @@ impl<'a> RpcResponse<'a> {
         }
         line.push_str("}\n");
         Ok(line)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intercepted_input_dispositions() {
+        let expected = r#"{"disposition":"handled"}"#;
+        assert_eq!(
+            disposition(QueuedInputDisposition::Handled)
+                .expect("queue")
+                .0,
+            expected
+        );
+        assert_eq!(
+            disposition(PromptDisposition::Input(QueuedInputDisposition::Handled))
+                .expect("prompt")
+                .0,
+            expected
+        );
     }
 }

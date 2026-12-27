@@ -779,7 +779,7 @@ impl AgentListener for Listener {
 ///
 /// Templates always expand: the upstream `expandPromptTemplates` opt-out only
 /// serves `sendUserMessage`, which is M5 surface.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 #[non_exhaustive]
 pub struct PromptOptions {
     /// Image attachments.
@@ -787,6 +787,19 @@ pub struct PromptOptions {
     /// Where the prompt goes when a run is active; without it a mid-run
     /// prompt fails with the upstream already-processing error.
     pub streaming_behavior: Option<StreamingBehavior>,
+    /// Awaited once after preparation and before the first agent request.
+    /// A failed acknowledgement cancels startup.
+    pub on_started: Option<BoxFuture<'static, Result<(), PromptError>>>,
+}
+
+impl std::fmt::Debug for PromptOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PromptOptions")
+            .field("streaming_behavior", &self.streaming_behavior)
+            .field("on_started", &self.on_started.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What became of one `prompt` call (the upstream preflight disposition,
@@ -1957,6 +1970,9 @@ impl AgentSession {
         startup
             .complete(|shared| async move { bash::flush_pending_bash_messages(&shared).await })
             .await;
+        if let Some(on_started) = options.on_started {
+            on_started.await?;
+        }
         let admission = {
             let state = self.shared.lock();
             if state.run_token.is_cancelled() {

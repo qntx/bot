@@ -137,6 +137,8 @@ pub(super) fn run_case(input: &Value) -> Value {
         .env("TMPDIR", root.join("tmp"))
         .env("TZ", "UTC")
         .env("OVO_CODING_AGENT_DIR", root.join("agent"))
+        .env("OVO_PACKAGE_DIR", "/pi-package")
+        .env("OVO_TEST_FAUX_LOG", root.join("requests.jsonl"))
         .env("OVO_TEST_FAUX_SCRIPT", script)
         .env("OVO_TEST_CLOCK_MS", input["t0"].to_string())
         .stdin(Stdio::piped())

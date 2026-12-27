@@ -49,6 +49,255 @@ mod tests {
         super::rpc::replay(&case("responses"));
     }
 
+    /// parity: RPC-DISPOSITION
+    #[test]
+    fn prompt_dispositions_match_pi() {
+        let mut input = case("memory")["input"].take();
+        input["steps"] = json!([
+            {"send":[r#"{"type":"prompt","id":"bad","message":"hello","images":[{"type":"text","data":"private","mimeType":"image/png"}]}"#], "waitFor":{"kind":"response","id":"bad"}},
+            {"send":[], "waitFor":{"kind":"quiet"}}
+        ]);
+        assert_eq!(
+            super::rpc::run_case(&input)["stdout"],
+            json!([
+                {"type":"response","id":"bad","command":"prompt","success":false,"error":"Invalid command: prompt"}
+            ])
+        );
+        super::rpc::replay(&case("dispositions"));
+    }
+
+    async fn record(rx: &mut mpsc::Receiver<Vec<u8>>) -> Value {
+        serde_json::from_slice(&rx.recv().await.expect("output")).expect("JSON")
+    }
+
+    async fn request(input: &mut tokio::io::DuplexStream, command: Value) {
+        use tokio::io::AsyncWriteExt as _;
+        input
+            .write_all(format!("{command}\n").as_bytes())
+            .await
+            .expect("request");
+    }
+
+    async fn queue_while_streaming(
+        input: &mut tokio::io::DuplexStream,
+        rx: &mut mpsc::Receiver<Vec<u8>>,
+    ) {
+        let mut steering = Vec::new();
+        let mut follow = Vec::new();
+        for (name, behavior, message) in [
+            ("prompt", Some("steer"), "a"),
+            ("follow_up", None, "b"),
+            ("steer", None, "c"),
+            ("prompt", Some("followUp"), "d"),
+            ("clear_queue", None, ""),
+        ] {
+            let mut line = json!({"id":message, "type":name, "message":message});
+            if let Some(mode) = behavior {
+                line["streamingBehavior"] = json!(mode);
+            }
+            request(input, line).await;
+            let data = if name == "clear_queue" {
+                json!({"steering":std::mem::take(&mut steering),"followUp":std::mem::take(&mut follow)})
+            } else {
+                if name == "steer" || behavior == Some("steer") {
+                    steering.push(message);
+                } else {
+                    follow.push(message);
+                }
+                json!({"disposition":"queued"})
+            };
+            assert_eq!(
+                record(rx).await,
+                json!({"type":"queue_update","steering":steering,"followUp":follow})
+            );
+            assert_eq!(
+                record(rx).await,
+                json!({"type":"response","success":true,"command":name,"id":message,"data":data})
+            );
+            request(input, json!({"type":"get_state"})).await;
+            let state = record(rx).await;
+            assert_eq!(
+                state["data"]["pendingMessageCount"],
+                steering.len() + follow.len()
+            );
+            assert_eq!(state["data"]["isStreaming"], true);
+        }
+    }
+
+    async fn assert_started(
+        client: &mut tokio::io::DuplexStream,
+        rx: &mut mpsc::Receiver<Vec<u8>>,
+        session: &ovo_harness::AgentSession,
+        entered: &tokio::sync::Notify,
+    ) {
+        let mut replies = Vec::new();
+        let mut starts = 0;
+        while replies.len() < 2 || starts == 0 {
+            let line = record(rx).await;
+            if line["type"] == "response" {
+                replies.push(line);
+            } else if line["type"] == "agent_start" {
+                assert!(
+                    replies
+                        .iter()
+                        .any(|r| r["data"]["disposition"] == "started")
+                );
+                starts += 1;
+            }
+        }
+        assert_ne!(replies[0]["id"], replies[1]["id"]);
+        replies.sort_by_key(|r| r["success"] == true);
+        assert_eq!(
+            replies[0]["error"],
+            "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."
+        );
+        assert_eq!(replies[1]["data"]["disposition"], "started");
+        entered.notified().await;
+        assert!(matches!(
+            session.reload(),
+            Err(ovo_harness::ReloadError::Streaming)
+        ));
+        request(client, json!({"type":"get_state"})).await;
+        loop {
+            let line = record(rx).await;
+            if line["type"] == "response" {
+                assert_eq!(line["command"], "get_state");
+                break;
+            }
+            assert_ne!(line["type"], "agent_start");
+        }
+        assert_eq!(starts, 1);
+    }
+
+    async fn reject_during_compaction(
+        client: &mut tokio::io::DuplexStream,
+        rx: &mut mpsc::Receiver<Vec<u8>>,
+        session: &Arc<ovo_harness::AgentSession>,
+    ) {
+        let (release, read) = super::common::block_writer(Arc::clone(session)).await;
+        let run = session.compact(None).await;
+        assert_eq!(record(rx).await["type"], "compaction_start");
+        request(client, json!({"type":"prompt","id":"blocked","message":"during compact","streamingBehavior":"steer"})).await;
+        assert_eq!(
+            record(rx).await,
+            json!({
+                "type":"response", "command":"prompt", "id":"blocked", "success":false,
+                "error":"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry."
+            })
+        );
+        assert_eq!(session.pending_message_count(), 0);
+        drop(run);
+        release.send(()).expect("release");
+        read.await.expect("read");
+        assert_eq!(record(rx).await["type"], "compaction_end");
+    }
+
+    #[tokio::test]
+    async fn concurrent_preflight_admits_one_prompt() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use ovo_testkit::faux::{FauxOptions, FauxResponseStep, faux_provider_with_auth};
+        use tokio::sync::{Barrier, Notify};
+
+        let dir = tempfile::tempdir().expect("temp");
+        let mut options = ovo_host::HostOptions::new(
+            dir.path().to_owned(),
+            ovo_config::AgentDir::new(dir.path().join("agent")),
+            Arc::new(ovo_session::SystemSources),
+        );
+        options.session.mode = ovo_host::SessionMode::InMemory;
+        options.model.pattern = Some("faux/faux-1".into());
+        let mut auth = ovo_testkit::faux::faux_provider(FauxOptions::default())
+            .expect("provider")
+            .provider
+            .auth()
+            .clone();
+        let gate = Arc::new(Barrier::new(3));
+        let armed = Arc::new(AtomicBool::new(false));
+        let probes = Arc::clone(&gate);
+        let hold = Arc::clone(&armed);
+        auth.api_key.as_mut().expect("api").check = Some(Arc::new(move |_| {
+            let probes = Arc::clone(&probes);
+            let wait = hold.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if wait {
+                    probes.wait().await;
+                }
+                Ok(Some("faux".into()))
+            })
+        }));
+        let faux = faux_provider_with_auth(FauxOptions::default(), auth).expect("faux");
+        let entered = Arc::new(Notify::new());
+        let notify = Arc::clone(&entered);
+        faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+            move |_, options, _, _| {
+                let signal = options.base.signal.clone().expect("signal");
+                notify.notify_one();
+                Box::pin(async move {
+                    signal.cancelled().await;
+                    Err("cancelled".into())
+                })
+            },
+        ))]);
+        let provider = Arc::clone(&faux.provider);
+        options.providers.push(Arc::new(move |models| {
+            models.set_provider(Arc::clone(&provider));
+            Ok(())
+        }));
+        let executor = Arc::new(LocalExecutor::new());
+        let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
+            .await
+            .expect("host");
+        let session = Arc::clone(runtime.session());
+        armed.store(true, Ordering::SeqCst);
+        let (mut client, input) = tokio::io::duplex(256);
+        let (tx, mut rx) = mpsc::channel(8);
+        let server = run_rpc_mode(
+            std::future::ready(Startup::Session(runtime)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input,
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |e| panic!("{e}"),
+        );
+        let exercise = async move {
+            for id in ["one", "two"] {
+                request(&mut client, json!({"type":"prompt","message":id,"id":id})).await;
+            }
+            gate.wait().await;
+            armed.store(false, Ordering::SeqCst);
+            assert_started(&mut client, &mut rx, &session, &entered).await;
+            queue_while_streaming(&mut client, &mut rx).await;
+            request(&mut client, json!({"type":"abort"})).await;
+            let mut settled = 0;
+            loop {
+                let line = record(&mut rx).await;
+                if line["type"] == "response" {
+                    assert_eq!(line["command"], "abort");
+                    assert_eq!(line["success"], true);
+                    break;
+                }
+                if line["type"] == "agent_settled" {
+                    assert_eq!(line["aborted"], true);
+                    settled += 1;
+                }
+            }
+            assert_eq!(settled, 1);
+            assert!(!session.is_streaming());
+            reject_during_compaction(&mut client, &mut rx, &session).await;
+            drop(client);
+            assert!(rx.recv().await.is_none());
+        };
+        let (code, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(server, exercise)
+        })
+        .await
+        .expect("preflight or settlement blocked");
+        assert_eq!(code, 0);
+        assert_eq!(faux.state.lock().expect("state").call_count, 1);
+    }
+
     /// parity: RPC-STATE
     #[test]
     fn state_matches_pi() {

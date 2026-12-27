@@ -4,14 +4,15 @@ use std::io::Write;
 use std::sync::Arc;
 
 use futures::{FutureExt as _, Stream, StreamExt as _};
-use ovo_harness::AgentSessionRuntime;
+use ovo_harness::{AgentSessionRuntime, SessionEvent, SessionEvents};
 use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use crate::jsonl::JsonlLines;
+use crate::jsonl::{JsonlEncoder, JsonlLines};
 use crate::output::{StdoutWriteError, StdoutWriter};
-use crate::protocol::dispatch;
+use crate::protocol::{Output, Replies, dispatch};
 
 /// Signals that initiate RPC shutdown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,64 +59,142 @@ enum RpcError {
     Encode(#[from] ovo_ai::json::JsonError),
     #[error(transparent)]
     Write(#[from] StdoutWriteError),
+    #[error(transparent)]
+    Projection(#[from] crate::JsonEventError),
+    #[error("RPC event stream closed unexpectedly")]
+    Closed,
 }
 
 struct Dispatcher {
     runtime: AgentSessionRuntime,
-    writer: StdoutWriter,
     handle: tokio::runtime::Handle,
-    pending: JoinSet<Result<Option<String>, ovo_ai::json::JsonError>>,
+    pending: JoinSet<Result<(), ovo_ai::json::JsonError>>,
 }
 
 impl Dispatcher {
-    async fn start(&mut self, line: String) -> Result<(), RpcError> {
+    async fn start(&mut self, line: String, replies: &Replies) -> Result<(), RpcError> {
         const MAX_IN_FLIGHT: usize = 256;
         if self.pending.len() == MAX_IN_FLIGHT
             && let Some(result) = self.pending.join_next().await
         {
-            self.emit(result??).await?;
+            result??;
         }
         let session = Arc::clone(self.runtime.session());
-        self.pending
-            .spawn_on(async move { dispatch(&session, &line).await }, &self.handle);
-        Ok(())
-    }
-
-    async fn emit(&mut self, record: Option<String>) -> Result<(), RpcError> {
-        if let Some(record) = record {
-            self.writer.write(record).await?;
-            self.writer.drain().await?;
-        }
-        Ok(())
-    }
-
-    async fn finish(&mut self, tail: Option<String>) -> Result<(), RpcError> {
-        if let Some(line) = tail {
-            self.start(line).await?;
-        }
-        while let Some(result) = self.pending.join_next().await {
-            self.emit(result??).await?;
-        }
+        let replies = replies.clone();
+        self.pending.spawn_on(
+            async move { dispatch(&session, &line, replies).await },
+            &self.handle,
+        );
         Ok(())
     }
 
     async fn serve(
         &mut self,
         input: &mut (impl AsyncRead + Unpin),
+        replies: &Replies,
     ) -> Result<Option<String>, RpcError> {
         let mut lines = JsonlLines::default();
         let mut bytes = [0; 8192];
         loop {
             let count = tokio::select! {
                 result = input.read(&mut bytes) => result?,
-                Some(result) = self.pending.join_next() => { self.emit(result??).await?; continue; }
+                Some(result) = self.pending.join_next() => { result??; continue; }
             };
             if count == 0 {
                 return Ok(lines.finish());
             }
             for line in lines.push(bytes.split_at(count).0) {
-                self.start(line).await?;
+                self.start(line, replies).await?;
             }
+        }
+    }
+
+    async fn drive(
+        &mut self,
+        input: &mut (impl AsyncRead + Unpin),
+        writer: &mut StdoutWriter,
+        shutdown: &mut watch::Receiver<Option<ShutdownSignal>>,
+        report: &impl Fn(&str),
+    ) -> Result<bool, RpcError> {
+        let (output, requests) = mpsc::channel(1);
+        let (stop, closing) = watch::channel(());
+        let replies = Replies { output, closing };
+        let events = self.runtime.session().subscribe();
+        let mut forwarder = std::pin::pin!(forward(events, requests, stop, writer, report));
+        let tail = tokio::select! {
+            biased;
+            _ = shutdown.changed() => return Ok(false),
+            result = &mut forwarder => return result.map(|()| true),
+            result = self.serve(input, &replies) => result?,
+        };
+        let finish = async move {
+            if let Some(line) = tail {
+                self.start(line, &replies).await?;
+            }
+            drop(replies.output.send(Output::Eof).await);
+            drop(replies);
+            while let Some(result) = self.pending.join_next().await {
+                result??;
+            }
+            Ok(())
+        };
+        tokio::try_join!(finish, forwarder)?;
+        Ok(true)
+    }
+}
+
+async fn emit(writer: &mut StdoutWriter, record: String) -> Result<(), RpcError> {
+    writer.write(record).await?;
+    writer.drain().await?;
+    Ok(())
+}
+
+async fn event(writer: &mut StdoutWriter, event: &SessionEvent) -> Result<(), RpcError> {
+    emit(writer, JsonlEncoder::encode(&crate::to_json_event(event)?)?).await
+}
+
+async fn forward(
+    events: SessionEvents,
+    mut requests: mpsc::Receiver<Output>,
+    stop: watch::Sender<()>,
+    writer: &mut StdoutWriter,
+    report: &impl Fn(&str),
+) -> Result<(), RpcError> {
+    let mut subscription = Some((events, stop));
+    loop {
+        let request = if let Some((events, _)) = &mut subscription {
+            tokio::select! {
+                biased;
+                request = requests.recv() => request,
+                item = events.next() => {
+                    event(writer, &item.ok_or(RpcError::Closed)?).await?;
+                    continue;
+                }
+            }
+        } else {
+            requests.recv().await
+        };
+        let Some(request) = request else {
+            return Ok(());
+        };
+        if let Some((events, _)) = &mut subscription
+            && matches!(request, Output::Reply(_) | Output::Start(..))
+        {
+            // A fixed prefix orders prior emissions without waiting for a busy producer to go idle.
+            for _ in 0..events.size_hint().0 {
+                event(writer, &events.next().await.ok_or(RpcError::Closed)?).await?;
+            }
+        }
+        match request {
+            Output::Reply(record) => emit(writer, record).await?,
+            Output::Start(record, ready) if subscription.is_some() => {
+                emit(writer, record).await?;
+                ready.send(()).map_err(|()| RpcError::Closed)?;
+            }
+            Output::Diagnostic(message) => report(&message),
+            Output::Start(..) => {}
+            // Release the subscriber before waking handlers to cancel active work.
+            Output::Eof => subscription = None,
         }
     }
 }
@@ -167,7 +246,7 @@ pub async fn run_rpc_mode(
     report: impl Fn(&str),
 ) -> u8 {
     let mut signals = signals.fuse().inspect(|_| executor.kill_all());
-    let (stop, mut shutdown) = tokio::sync::watch::channel(None);
+    let (stop, mut shutdown) = watch::channel(None);
     let mut writer = StdoutWriter::spawn(output, &handle);
     let mut repeated = std::pin::pin!(
         async {
@@ -195,22 +274,15 @@ pub async fn run_rpc_mode(
             Startup::Session(runtime) => {
                 let mut live = Dispatcher {
                     runtime,
-                    writer,
                     handle,
                     pending: JoinSet::new(),
                 };
-                let stopped = tokio::select! {
-                    biased;
-                    _ = shutdown.changed() => None,
-                    result = live.serve(&mut input) => Some(match result {
-                        Ok(tail) => live.finish(tail).await,
-                        Err(error) => Err(error),
-                    })
-                };
+                let stopped = live
+                    .drive(&mut input, &mut writer, &mut shutdown, &report)
+                    .await;
                 live.pending.shutdown().await;
                 live.runtime.dispose().await;
-                writer = live.writer;
-                stopped
+                stopped.map(|eof| eof.then_some(())).transpose()
             }
         };
         drop(input);

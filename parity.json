@@ -1305,6 +1305,18 @@
       "audit": { "round": 1, "status": "proven", "issues": [] }
     },
     {
+      "id": "RPC-DISPOSITION",
+      "upstream": [
+        "packages/coding-agent/src/modes/rpc/rpc-mode.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-types.ts",
+        "packages/coding-agent/src/core/agent-session.ts"
+      ],
+      "vectors": ["vectors/harness/rpc.json"],
+      "rust": ["crates/ovo-cli/tests/rpc_vectors.rs"],
+      "classes": ["engine-error-text"],
+      "audit": { "round": 1, "status": "proven", "issues": [] }
+    },
+    {
       "id": "RPC-STATE",
       "upstream": [
         "packages/coding-agent/src/modes/rpc/rpc-mode.ts",

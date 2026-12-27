@@ -29,6 +29,10 @@ impl SessionEvents {
 impl Stream for SessionEvents {
     type Item = SessionEvent;
 
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.0.len(), None)
+    }
+
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.0
             .poll_recv(cx)
