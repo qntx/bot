@@ -252,7 +252,9 @@ async fn stored_catalog_is_restored_before_model_selection_without_network() {
         last_modified: Some(1_699_999_999_999),
         etag: Some(String::from("\"W/quoted\"")),
     };
-    store.write("synthetic", &entry).expect("seed catalog");
+    store
+        .write("synthetic", &entry, || false)
+        .expect("seed catalog");
     std::fs::write(
         agent.join("models.json"),
         r#"{"providers":{"synthetic":{"apiKey":"configured-key","modelOverrides":{"remote-chat":{"contextWindow":65002}}}}}"#,

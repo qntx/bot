@@ -339,6 +339,7 @@ fn advance(
         BashProjection::Unchanged => {}
     }
     state.active = false;
+    state.settled = None;
     state.push(&SessionEvent::AgentSettled { aborted }, std::iter::empty());
     state.active_sender = None;
     Next::Settled
@@ -349,7 +350,6 @@ pub(super) async fn post_run_loop(
     shared: Arc<Shared>,
     mut handle: ovo_agent::RunHandle,
     context_window: u64,
-    settled: oneshot::Sender<()>,
     outcome: oneshot::Sender<Result<(), PromptError>>,
 ) {
     let mut projection = BashProjection::Unchanged;
@@ -380,11 +380,6 @@ pub(super) async fn post_run_loop(
             }
         }
     };
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the last settlement waiter may have gone away"
-    )]
-    let _ = settled.send(());
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the prompt stream may be dropped before outcome() is awaited"
@@ -477,6 +472,9 @@ async fn post_run_step(
 
     let (retry_attempt, error_message) = {
         let mut state = shared.lock();
+        if state.run_token.is_cancelled() {
+            return Ok(PostRun::Stop);
+        }
         state.retry_attempt += 1;
         let retry_attempt = state.retry_attempt;
         let error = assistant
@@ -521,7 +519,7 @@ async fn post_run_step(
         error_message,
     });
     if let Some(assistant) = assistant.as_ref() {
-        omit_recovery_attempt(shared, assistant).await;
+        omit_recovery_attempt(shared, assistant, Omission::Retry).await;
     }
     if let Some(projected) = shared.writer.projection_messages().await {
         agent.replace_messages(projected);
@@ -619,9 +617,18 @@ fn recovery_targets(entries: &[&Entry], assistant: &AssistantMessage) -> Vec<Str
     targets
 }
 
+enum Omission {
+    Retry,
+    Overflow,
+}
+
 /// Persistently omit one failed assistant attempt and its matching tool
 /// results, then refresh agent messages from the canonical projection.
-pub(crate) async fn omit_recovery_attempt(shared: &Arc<Shared>, assistant: &AssistantMessage) {
+async fn omit_recovery_attempt(
+    shared: &Arc<Shared>,
+    assistant: &AssistantMessage,
+    reason: Omission,
+) {
     let assistant = assistant.clone();
     let Some(targets) = shared
         .writer
@@ -639,17 +646,34 @@ pub(crate) async fn omit_recovery_attempt(shared: &Arc<Shared>, assistant: &Assi
     else {
         return;
     };
-    for target_id in targets {
-        if let Ok(appended) = shared
-            .append(NewEntry::ContextEdit {
-                target_id,
-                replacement: None,
-            })
-            .await
-        {
-            for entry in appended {
-                shared.emit(&SessionEvent::EntryAppended { entry });
+    let mut edits = targets.into_iter().map(|target_id| NewEntry::ContextEdit {
+        target_id,
+        replacement: None,
+    });
+    let Some(first) = edits.next() else {
+        return;
+    };
+    // Cancellation can still win during either read. The first enqueue
+    // consumes the overflow attempt and commits the whole omission batch.
+    let reply = match reason {
+        Omission::Retry => shared.append(first),
+        Omission::Overflow => {
+            let mut state = shared.lock();
+            if state.run_token.is_cancelled() {
+                return;
             }
+            state.overflow_recovery_attempted = true;
+            let reply = shared.append(first);
+            drop(state);
+            reply
+        }
+    };
+    for pending in std::iter::once(reply).chain(edits.map(|entry| shared.append(entry))) {
+        let Ok(appended) = pending.await else {
+            break;
+        };
+        for entry in appended {
+            shared.emit(&SessionEvent::EntryAppended { entry });
         }
     }
     if let Some(projected) = shared.writer.projection_messages().await
@@ -710,8 +734,7 @@ pub(crate) async fn check_compaction(
             compaction::run_auto_compaction(shared, CompactionReason::Overflow, false).await
         }
         CompactionDecision::Recover => {
-            shared.lock().overflow_recovery_attempted = true;
-            omit_recovery_attempt(shared, assistant).await;
+            omit_recovery_attempt(shared, assistant, Omission::Overflow).await;
             compaction::run_auto_compaction(shared, CompactionReason::Overflow, true).await
         }
         CompactionDecision::RecoveryExhausted(message) => {

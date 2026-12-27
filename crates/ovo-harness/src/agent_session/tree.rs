@@ -29,7 +29,7 @@ pub struct NavigateTreeOptions {
     pub custom_instructions: Option<String>,
     /// Replace the default summarization instructions.
     pub replace_instructions: bool,
-    /// Label for the summary entry, or for the target when not summarizing.
+    /// Label for the new summary entry, or for the target if no summary is written.
     pub label: Option<String>,
 }
 
@@ -43,12 +43,23 @@ pub struct TreeNavigation {
     pub editor_text: Option<String>,
     /// Whether navigation was cancelled before mutating the session.
     pub cancelled: bool,
-    /// Whether cancellation aborted the branch-summary call.
+    /// Whether an abort stopped navigation before its first mutating writer enqueue.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub aborted: bool,
     /// The appended branch-summary entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_entry: Option<Map<String, Value>>,
+}
+
+impl TreeNavigation {
+    const fn cancelled() -> Self {
+        Self {
+            editor_text: None,
+            cancelled: true,
+            aborted: true,
+            summary_entry: None,
+        }
+    }
 }
 
 /// Why navigation failed (Display = upstream message, exact).
@@ -78,7 +89,9 @@ pub enum NavigateTreeError {
 }
 
 /// The event stream and outcome of one `navigate_tree` call.
+/// Dropping the run or its pending outcome requests cancellation before mutation.
 pub struct NavigationRun {
+    guard: Option<super::RunGuard>,
     receiver: SessionEvents,
     outcome: SharedFuture<oneshot::Receiver<Result<TreeNavigation, NavigateTreeError>>>,
 }
@@ -123,6 +136,7 @@ impl NavigationRun {
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         (
             Self {
+                guard: None,
                 receiver,
                 outcome: outcome_receiver.shared(),
             },
@@ -317,6 +331,12 @@ struct NavigationContext {
     token: CancellationToken,
 }
 
+impl NavigationContext {
+    fn admit<T>(&self, enqueue: impl FnOnce() -> T) -> Option<T> {
+        self.shared.dispatch(&self.token, enqueue)
+    }
+}
+
 enum NavigationSummary {
     None,
     Aborted,
@@ -364,80 +384,90 @@ async fn summarize_navigation(
 }
 
 async fn mutate_navigation(
+    context: NavigationContext,
+) -> Result<TreeNavigation, NavigateTreeError> {
+    let summary_entry = match summarize_navigation(&context).await? {
+        NavigationSummary::Aborted => return Ok(TreeNavigation::cancelled()),
+        NavigationSummary::Summary(summary) => {
+            let (summary, usage, details) = *summary;
+            let entry = NewEntry::BranchSummary {
+                branch_from_id: context.new_leaf.clone(),
+                summary,
+                details: Some(details),
+                from_hook: Some(false),
+                usage,
+            };
+            let Some(reply) = context.admit(|| context.shared.append(entry)) else {
+                return Ok(TreeNavigation::cancelled());
+            };
+            // The writer skips distinct IDs over retained entries. Only the last
+            // map is guaranteed to be the single summary we just appended.
+            Some(reply.await?.pop().ok_or(WriteError::Closed)?)
+        }
+        NavigationSummary::None => {
+            let leaf = context.new_leaf.clone();
+            let select = move |session: &mut SessionManager| {
+                if let Some(id) = leaf {
+                    session.branch(&id)
+                } else {
+                    session.reset_leaf();
+                    Ok(())
+                }
+            };
+            let Some(reply) = context.admit(|| context.shared.writer.mutate(select)) else {
+                return Ok(TreeNavigation::cancelled());
+            };
+            reply
+                .await
+                .ok_or(WriteError::Closed)?
+                .map_err(|error| match error {
+                    ovo_session::BranchError::EntryNotFound(id) => {
+                        NavigateTreeError::EntryNotFound(id)
+                    }
+                    other => NavigateTreeError::Summary(other.to_string()),
+                })?;
+            None
+        }
+    };
+    let label = label_navigation(&context, summary_entry.as_ref()).await;
+    let refresh = refresh_after_navigation(&context).await;
+    label?;
+    refresh?;
+    Ok(TreeNavigation {
+        editor_text: context.editor_text,
+        cancelled: false,
+        aborted: false,
+        summary_entry,
+    })
+}
+
+async fn label_navigation(
     context: &NavigationContext,
-    summary: Option<(String, Option<ovo_ai::types::usage::Usage>, Value)>,
-) -> Result<Option<Map<String, Value>>, NavigateTreeError> {
-    let label = context
+    summary_entry: Option<&Map<String, Value>>,
+) -> Result<(), WriteError> {
+    if let Some(label) = context
         .options
         .label
         .as_ref()
         .filter(|label| !label.is_empty())
-        .cloned();
-    if let Some((summary_text, usage, details)) = summary {
-        let appended = context
-            .shared
-            .append(NewEntry::BranchSummary {
-                branch_from_id: context.new_leaf.clone(),
-                summary: summary_text,
-                details: Some(details),
-                from_hook: Some(false),
-                usage,
-            })
-            .await?;
-        let summary_entry = appended.into_iter().next().unwrap_or_default();
-        if let Some(label) = label {
-            let target = summary_entry
+    {
+        let target_id = match summary_entry {
+            Some(entry) => entry
                 .get("id")
                 .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            context
-                .shared
-                .append(NewEntry::Label {
-                    target_id: target,
-                    label: Some(label),
-                })
-                .await?;
-        }
-        return Ok(Some(summary_entry));
-    }
-
-    if let Some(new_leaf) = context.new_leaf.clone() {
-        let branch_result = context
-            .shared
-            .writer
-            .mutate(move |session| session.branch(&new_leaf))
-            .await;
-        match branch_result {
-            Some(Ok(())) => {}
-            Some(Err(error)) => match error {
-                ovo_session::BranchError::EntryNotFound(id) => {
-                    return Err(NavigateTreeError::EntryNotFound(id));
-                }
-                other => return Err(NavigateTreeError::Summary(other.to_string())),
-            },
-            None => return Err(NavigateTreeError::Persist(WriteError::Closed)),
-        }
-    } else {
-        let reset = context
-            .shared
-            .writer
-            .mutate(SessionManager::reset_leaf)
-            .await;
-        if reset.is_none() {
-            return Err(NavigateTreeError::Persist(WriteError::Closed));
-        }
-    }
-    if let Some(label) = label {
+                .ok_or(WriteError::Closed)?
+                .to_owned(),
+            None => context.target_id.clone(),
+        };
         context
             .shared
             .append(NewEntry::Label {
-                target_id: context.target_id.clone(),
-                label: Some(label),
+                target_id,
+                label: Some(label.clone()),
             })
             .await?;
     }
-    Ok(None)
+    Ok(())
 }
 
 async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), NavigateTreeError> {
@@ -473,32 +503,6 @@ async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), Nav
     Ok(())
 }
 
-async fn execute_navigation(
-    context: NavigationContext,
-) -> Result<TreeNavigation, NavigateTreeError> {
-    let summary = summarize_navigation(&context).await?;
-    if matches!(summary, NavigationSummary::Aborted) {
-        return Ok(TreeNavigation {
-            editor_text: None,
-            cancelled: true,
-            aborted: true,
-            summary_entry: None,
-        });
-    }
-    let summary = match summary {
-        NavigationSummary::Summary(summary) => Some(*summary),
-        NavigationSummary::None | NavigationSummary::Aborted => None,
-    };
-    let summary_entry = mutate_navigation(&context, summary).await?;
-    refresh_after_navigation(&context).await?;
-    Ok(TreeNavigation {
-        editor_text: context.editor_text.clone(),
-        cancelled: false,
-        aborted: false,
-        summary_entry,
-    })
-}
-
 /// The tree-navigation occupancy. Dropping it clears the cancellation token and
 /// event sender and resolves the settled waiter so `abort()` wakes — also when
 /// the `navigate_tree` future itself is dropped between its persistence reads.
@@ -513,6 +517,7 @@ impl Drop for NavigationOccupancy {
             let mut state = self.shared.lock();
             state.branch_summary_token = None;
             state.navigation_sender = None;
+            state.settled = None;
         }
         if let Some(settled) = self.settled.take() {
             #[expect(
@@ -521,12 +526,20 @@ impl Drop for NavigationOccupancy {
             )]
             let _ = settled.send(());
         }
-        self.shared.lock().navigation_settled = None;
     }
 }
 
 impl AgentSession {
     /// Navigate to a different node in the session tree.
+    ///
+    /// [`Self::abort`] cancels navigation without changing history until the
+    /// first branch, root reset or summary command is enqueued. After enqueue,
+    /// abort waits for navigation to finish. A requested label targets the new
+    /// summary if one was written, otherwise the selected entry.
+    ///
+    /// If the label write fails, navigation keeps the destination selected and
+    /// refreshes the live messages before reporting the label error. That error
+    /// takes precedence over a refresh error.
     #[must_use]
     pub async fn navigate_tree(
         &self,
@@ -534,23 +547,25 @@ impl AgentSession {
         options: NavigateTreeOptions,
     ) -> NavigationRun {
         let activity = self.activity_lock.read().await;
-        let (run, events, outcome) = NavigationRun::channel();
+        let (mut run, events, outcome) = NavigationRun::channel();
         let (settled_sender, settled) = Settled::new();
         let token = CancellationToken::new();
         {
             let mut state = self.shared.lock();
+            if state.closing {
+                return NavigationRun::finished(Err(NavigateTreeError::Persist(
+                    WriteError::Closed,
+                )));
+            }
             if state.active || state.prompt_preflight > 0 {
                 return NavigationRun::finished(Err(NavigateTreeError::Streaming));
             }
-            if state.manual_compaction_active
-                || state.compaction_token.is_some()
-                || state.branch_summary_token.is_some()
-            {
+            if state.compaction_token.is_some() || state.branch_summary_token.is_some() {
                 return NavigationRun::finished(Err(NavigateTreeError::Busy));
             }
             state.branch_summary_token = Some(token.clone());
             state.navigation_sender = Some(events);
-            state.navigation_settled = Some(settled);
+            state.settled = Some(settled.clone());
         }
         drop(activity);
         let occupancy = NavigationOccupancy {
@@ -568,9 +583,12 @@ impl AgentSession {
                 (old_leaf, entry)
             })
             .await;
-        let Some((old_leaf, target_entry)) = read else {
+        let Some((old_leaf, target_entry)) = read.filter(|_| !self.shared.lock().closing) else {
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
+        if token.is_cancelled() {
+            return NavigationRun::finished(Ok(TreeNavigation::cancelled()));
+        }
         let Some(target_entry) = target_entry else {
             return NavigationRun::finished(Err(NavigateTreeError::EntryNotFound(
                 target_id.to_owned(),
@@ -604,7 +622,7 @@ impl AgentSession {
                 .0
             })
             .await;
-        let Some(entries) = entries else {
+        let Some(entries) = entries.filter(|_| !self.shared.lock().closing) else {
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
 
@@ -621,8 +639,9 @@ impl AgentSession {
             options,
             token,
         };
+        run.guard = Some(super::RunGuard::new(self, settled));
         self.spawner.spawn(Box::pin(async move {
-            let result = execute_navigation(context).await;
+            let result = mutate_navigation(context).await;
             drop(occupancy);
             #[expect(
                 clippy::let_underscore_must_use,
@@ -633,7 +652,7 @@ impl AgentSession {
         run
     }
 
-    /// Cancel an in-flight navigation summary.
+    /// Request cancellation before navigation enqueues its first mutation.
     pub fn abort_branch_summary(&self) {
         if let Some(token) = &self.shared.lock().branch_summary_token {
             token.cancel();
@@ -644,9 +663,7 @@ impl AgentSession {
     #[must_use]
     pub fn is_compacting(&self) -> bool {
         let state = self.shared.lock();
-        state.manual_compaction_active
-            || state.compaction_token.is_some()
-            || state.branch_summary_token.is_some()
+        state.compaction_token.is_some() || state.branch_summary_token.is_some()
     }
 
     /// Append and publish a display name for the current session.
@@ -752,11 +769,7 @@ mod tests {
         }
     }
 
-    /// #9154: no public seam can hold `prompt()` in preflight, so this unit
-    /// test sets the upstream-equivalent counter directly in runtime state.
-    #[tokio::test(flavor = "current_thread")]
-    async fn navigation_is_rejected_while_prompt_is_in_preflight() {
-        let temp = tempfile::tempdir().expect("tempdir");
+    async fn session_for_test(temp: &tempfile::TempDir) -> AgentSession {
         let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
             .expect("faux");
         let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
@@ -778,7 +791,82 @@ mod tests {
             sources,
             temp.path().to_path_buf(),
         );
-        let runtime = AgentSession::new(options, session).await.expect("runtime");
+        AgentSession::new(options, session).await.expect("runtime")
+    }
+
+    #[test]
+    fn close_during_queue_expansion() {
+        for close in [true, false] {
+            queue_expansion(close);
+        }
+    }
+
+    fn queue_expansion(closing: bool) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let session = rt.block_on(session_for_test(&temp));
+        let active = rt
+            .block_on(session.prompt("first".into(), crate::PromptOptions::default()))
+            .expect("start");
+        let mut events = session.subscribe();
+        let mut close = Box::pin(async {
+            if closing {
+                session.close().await;
+            } else {
+                session.abort().await;
+            }
+        });
+        std::thread::scope(|scope| {
+            let loader = session.resource_loader.lock().expect("loader");
+            let queued = scope.spawn(|| {
+                let options = crate::PromptOptions {
+                    streaming_behavior: Some(crate::StreamingBehavior::Steer),
+                    ..crate::PromptOptions::default()
+                };
+                futures::executor::block_on(session.prompt("/skill:queued".into(), options))
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while session.shared.lock().prompt_preflight == 0 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "expansion did not start"
+                );
+                std::thread::yield_now();
+            }
+            assert!(
+                close.as_mut().now_or_never().is_none(),
+                "close skipped active prompt"
+            );
+            drop(loader);
+            assert!(
+                matches!(
+                    (closing, queued.join().expect("prompt")),
+                    (true, Err(crate::PromptError::Persist(WriteError::Closed)))
+                        | (false, Err(crate::PromptError::Cancelled))
+                ),
+                "preflight invalidation during expansion"
+            );
+        });
+        assert_eq!(session.pending_message_count(), 0, "closed queue");
+        assert!(
+            futures::StreamExt::next(&mut events)
+                .now_or_never()
+                .is_none(),
+            "late queue update"
+        );
+        rt.block_on(close);
+        drop(active);
+    }
+
+    /// #9154: no public seam can hold `prompt()` in preflight, so this unit
+    /// test sets the upstream-equivalent counter directly in runtime state.
+    #[tokio::test(flavor = "current_thread")]
+    async fn navigation_is_rejected_while_prompt_is_in_preflight() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let runtime = session_for_test(&temp).await;
         runtime.shared.lock().prompt_preflight = 1;
 
         let mut run = runtime
@@ -798,28 +886,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn navigation_early_returns_release_the_occupancy() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
-            .expect("faux");
-        let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
-        models.set_provider(Arc::clone(&faux.provider));
-        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
-        let store = ovo_session::SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
-        let session = store
-            .create(
-                &temp.path().to_string_lossy(),
-                ovo_session::CreateOptions::default(),
-            )
-            .expect("session");
-        let options = crate::AgentSessionOptions::new(
-            temp.path().to_path_buf(),
-            models,
-            ovo_config::SettingsManager::in_memory(Map::new()),
-            Arc::new(ovo_tools::LocalExecutor::new()),
-            Arc::new(TokioSpawn),
-            sources,
-            temp.path().to_path_buf(),
-        );
-        let runtime = AgentSession::new(options, session).await.expect("runtime");
+        let runtime = session_for_test(&temp).await;
 
         let missing = runtime
             .navigate_tree("missing", NavigateTreeOptions::default())
@@ -828,7 +895,7 @@ mod tests {
         assert!(matches!(error, NavigateTreeError::EntryNotFound(_)));
         assert!(!runtime.is_compacting());
         assert!(runtime.shared.lock().branch_summary_token.is_none());
-        assert!(runtime.shared.lock().navigation_settled.is_none());
+        assert!(runtime.shared.lock().settled.is_none());
 
         runtime
             .shared
@@ -849,7 +916,7 @@ mod tests {
         assert!(navigation.summary_entry.is_none());
         assert!(!runtime.is_compacting());
         assert!(runtime.shared.lock().branch_summary_token.is_none());
-        assert!(runtime.shared.lock().navigation_settled.is_none());
+        assert!(runtime.shared.lock().settled.is_none());
 
         let again = runtime
             .navigate_tree("missing", NavigateTreeOptions::default())
@@ -866,7 +933,7 @@ mod tests {
         }
         drop(dropped);
         assert!(runtime.shared.lock().branch_summary_token.is_none());
-        assert!(runtime.shared.lock().navigation_settled.is_none());
+        assert!(runtime.shared.lock().settled.is_none());
         runtime.close().await;
     }
 

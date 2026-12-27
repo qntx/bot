@@ -412,6 +412,13 @@ pub fn fireworks(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
 /// `githubCopilotProvider` (chat models over all three OpenAI/Anthropic
 /// protocols; classifiers and OAuth sign-in arrive with their own slices).
 ///
+/// The standard credential resolver falls back to `COPILOT_GITHUB_TOKEN`.
+/// All three protocol adapters send Copilot's per-request initiator, intent
+/// and vision headers.
+///
+/// On Anthropic models, Copilot bearer auth is not treated as Claude OAuth,
+/// so Claude identity headers and tool-name conversion stay off.
+///
 /// # Errors
 /// As [`builtin_providers`].
 pub fn github_copilot(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
@@ -499,6 +506,7 @@ pub fn minimax_cn(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
 }
 
 /// `mistralProvider` — native Chat Completions with API-key authentication.
+/// The standard credential resolver falls back to `MISTRAL_API_KEY`.
 ///
 /// # Errors
 /// As [`builtin_providers`].

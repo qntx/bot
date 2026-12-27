@@ -146,7 +146,10 @@ pub struct SimpleStreamOptions {
     /// `reasoning`.
     pub reasoning: Option<ThinkingLevel>,
     /// Ask a capable provider to return a durable handle and continue the
-    /// request asynchronously.
+    /// request asynchronously. No built-in network provider currently
+    /// implements deferred responses; an unsupported fetch surfaces as a
+    /// provider error in the stream or final message, and unsupported cancel
+    /// returns a typed provider error.
     pub deferred: Option<DeferredRequest>,
     /// `thinkingBudgets`.
     pub thinking_budgets: Option<crate::simple_options::ThinkingBudgets>,

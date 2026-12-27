@@ -50,6 +50,29 @@ const MAX_OPEN_BLOCKS: usize = 1024;
 const MAX_SIGNATURE_BYTES: usize = 16 * 1024 * 1024;
 
 /// The bearer-transport `bedrock-converse-stream` chat API.
+///
+/// Bearer resolution uses the explicit [`BedrockOptions::bearer_token`], then
+/// the resolved request API key, then `AWS_BEARER_TOKEN_BEDROCK` from scoped
+/// options before the injected ambient environment. Missing credentials fail
+/// before dispatch. Callers cannot override `authorization`, `host` or
+/// `x-amz-*` headers; redirects are refused and credential-bearing header
+/// values are redacted in errors and diagnostics.
+///
+/// AWS `EventStream` frames are decoded incrementally with checksum validation
+/// and bounded at 16 MiB of payload plus 128 KiB of headers and 16 framing
+/// bytes. Text, tool calls and reasoning can interleave across at most 1024
+/// open blocks; signed and redacted reasoning share a 16 MiB response budget,
+/// counted in UTF-8 and decoded bytes respectively and including closed
+/// blocks. Unknown events are skipped. A union whose only member is unknown
+/// keeps the SDK's `$unknown` representation, a recognized member wins a
+/// mixed union, and multiple unknown members alone yield `{}`. Provider hooks
+/// receive modeled events before folding, with canonical padded base64 for
+/// binary members. Images, tool results and traces reach the hook without
+/// creating assistant blocks. Signatures become available at block stop or
+/// stream settlement. Cancellation interrupts pending hooks and reads,
+/// retains accepted partials and ends as `aborted`; cache-aware usage is
+/// still read after the raw stop reason arrives, and only failures carry
+/// `bedrock_response_failure` diagnostics.
 #[derive(Clone)]
 pub struct BedrockConverseStreamApi {
     http: Arc<HttpClient>,
