@@ -1253,11 +1253,17 @@ fn export_checks_native_source_lookup() {
     for dir in [
         root.join("ordinary/../real"),
         root.join("link/".repeat(64)).join("real"),
+        root.join("missing/../ordinary/../real"),
     ] {
         let mut options = CreateOptions::default();
         options.session_dir = Some(dir);
         let manager = store.create("/project", options).unwrap();
-        let native = fs::metadata(manager.session_file().unwrap()).unwrap_err();
+        let file = manager.session_file().unwrap();
+        let native = if let Ok(rest) = file.strip_prefix(root.join("missing/..")) {
+            fs::metadata(root.join(rest)).unwrap_err()
+        } else {
+            fs::metadata(file).unwrap_err()
+        };
         assert_ne!(native.kind(), std::io::ErrorKind::NotFound);
         let previous = root.join("previous");
         fs::write(&previous, "previous").unwrap();
@@ -1269,6 +1275,7 @@ fn export_checks_native_source_lookup() {
             );
             assert_eq!(fs::read(&previous).unwrap(), b"previous");
             assert!(!root.join("new").try_exists().unwrap());
+            assert!(!root.join("missing").try_exists().unwrap());
         }
     }
 }
@@ -1312,18 +1319,71 @@ fn export_preserves_directory_identity() {
 }
 
 #[cfg(target_os = "macos")]
+fn deep_directory(root: &Path, length: usize) -> std::path::PathBuf {
+    let mut dir = root.to_owned();
+    while length - dir.as_os_str().len() > 250 {
+        dir.push("x".repeat(199));
+    }
+    dir.push("x".repeat(length - dir.as_os_str().len() - 1));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn export_short_names_at_path_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let store = SessionStore::new(&root, ExportSources::new());
+    let dir = deep_directory(&root, 1015);
+    let file = dir.join("a.jsonl");
+    let alternate = dir.join("a.JSONL");
+    let sibling = dir.join("b.jsonl");
+    assert_eq!(file.as_os_str().len(), 1023);
+    fs::File::create_new(&file).unwrap();
+    let aliases = alternate.try_exists().unwrap();
+    fs::File::create_new(&sibling).unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::remove_file(&sibling).unwrap();
+    let mut options = OpenOptions::default();
+    options.cwd = Some("/project".into());
+    let mut manager = store.open(&file, options).unwrap();
+    let result = manager.export_jsonl(&root, &root, Some(&alternate), |_, _| Vec::new());
+    if aliases {
+        assert!(
+            matches!(result, Err(BranchExportError::SourceConflict { .. })),
+            "{result:?}"
+        );
+    } else {
+        assert_eq!(result.unwrap(), alternate);
+    }
+    assert_eq!(
+        manager
+            .export_jsonl(&root, &root, Some(&sibling), |_, _| Vec::new())
+            .unwrap(),
+        sibling
+    );
+    assert_eq!(
+        fs::read_to_string(&sibling).unwrap(),
+        manager.session().to_jsonl().unwrap()
+    );
+    assert!(!file.try_exists().unwrap());
+    manager.append(NewEntry::Message(user("after"))).unwrap();
+    let reopened = store.open(&file, OpenOptions::default()).unwrap();
+    assert_eq!(
+        reopened.session().to_jsonl().unwrap(),
+        manager.session().to_jsonl().unwrap()
+    );
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn export_near_path_limit() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let store = SessionStore::new(&root, ExportSources::new());
     let length = 1020 - "/2026-01-02T03-04-05-678Z_reserved.jsonl".len();
-    let mut dir = root.clone();
-    while length - dir.as_os_str().len() > 250 {
-        dir.push("x".repeat(199));
-    }
-    dir.push("x".repeat(length - dir.as_os_str().len() - 1));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = deep_directory(&root, length);
     let mut options = CreateOptions::default();
     options.session_dir = Some(dir);
     options.id = Some("reserved".into());
@@ -1403,6 +1463,173 @@ fn export_concurrent_sibling_preserves_reservation() {
         assert!(!file.try_exists().unwrap());
         manager.append(NewEntry::Message(user("after"))).unwrap();
         let reopened = store.open(&file, OpenOptions::default()).unwrap();
+        assert_eq!(
+            reopened.session().to_jsonl().unwrap(),
+            manager.session().to_jsonl().unwrap()
+        );
+    }
+}
+
+#[test]
+fn export_during_recursive_sibling_creation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = SessionStore::new(root, ExportSources::new());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(".", root.join("link")).unwrap();
+    for i in 0..4 {
+        let first = root.join(i.to_string());
+        let dir = first.join("d/".repeat(90));
+        let mut options = CreateOptions::default();
+        options.session_dir = Some(dir.clone());
+        let mut manager = store.create(root.to_str().unwrap(), options).unwrap();
+        let file = manager.session_file().unwrap().to_owned();
+        let sibling = dir.join("copy.jsonl");
+        let reserved = if cfg!(unix) && i % 2 == 1 {
+            root.join("link").join(file.strip_prefix(root).unwrap())
+        } else {
+            file.clone()
+        };
+        std::thread::scope(|scope| {
+            let other =
+                scope.spawn(|| manager.export_jsonl(root, root, Some(&sibling), |_, _| Vec::new()));
+            while !first.try_exists().unwrap() && !other.is_finished() {
+                std::thread::yield_now();
+            }
+            let result = manager.export_jsonl(root, root, Some(&reserved), |_, _| Vec::new());
+            assert_eq!(other.join().unwrap().unwrap(), sibling);
+            assert!(
+                matches!(result, Err(BranchExportError::SourceConflict { .. })),
+                "{i}: {result:?}"
+            );
+        });
+        assert!(!file.try_exists().unwrap());
+        manager.append(NewEntry::Message(user("after"))).unwrap();
+        let reopened = store.open(&file, OpenOptions::default()).unwrap();
+        assert_eq!(
+            reopened.session().to_jsonl().unwrap(),
+            manager.session().to_jsonl().unwrap()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn export_parent_switch_preserves_both_histories() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = SessionStore::new(root, ExportSources::new());
+    let source_dir = root.join("source/").join("d/".repeat(90));
+    let mut options = CreateOptions::default();
+    options.session_dir = Some(source_dir.clone());
+    let mut manager = store.create("/project", options).unwrap();
+    let first = manager.append(NewEntry::Message(user("first"))).unwrap();
+    manager
+        .append(NewEntry::Message(user("not selected")))
+        .unwrap();
+    manager.branch(&first).unwrap();
+    let file = manager.session_file().unwrap();
+    let full = fs::read(file).unwrap();
+    let selected = manager
+        .session()
+        .serialize_branch(|_, _| Vec::new())
+        .unwrap();
+    let other = root.join("other");
+    fs::create_dir(&other).unwrap();
+    let previous = other.join(file.file_name().unwrap());
+    let current = root.join("current");
+    let next = root.join("next");
+    let output = current.join(file.file_name().unwrap());
+    for steps in [2, 8, 16, 32] {
+        fs::write(&previous, &full).unwrap();
+        symlink(&other, &current).unwrap();
+        symlink(&source_dir, &next).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                for _ in 0..steps {
+                    fs::canonicalize(&output).unwrap();
+                }
+                fs::rename(&next, &current).unwrap();
+            });
+            manager.export_jsonl(root, root, Some(&output), |_, _| {
+                barrier.wait();
+                Vec::new()
+            })
+        });
+        assert_eq!(
+            store
+                .open(file, OpenOptions::default())
+                .unwrap()
+                .session()
+                .entry_count(),
+            2,
+            "{steps}: {result:?}"
+        );
+        assert_eq!(fs::read(file).unwrap(), full);
+        let expected = if result.is_ok() {
+            selected.as_bytes()
+        } else {
+            &full
+        };
+        assert_eq!(fs::read(&previous).unwrap(), expected);
+        assert_eq!(
+            store
+                .open(&previous, OpenOptions::default())
+                .unwrap()
+                .session()
+                .to_jsonl()
+                .unwrap()
+                .as_bytes(),
+            expected
+        );
+        fs::remove_file(&current).unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn export_through_junction_preserves_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = SessionStore::new(root, ExportSources::new());
+    fs::create_dir(root.join("real")).unwrap();
+    fs::create_dir(root.join("via")).unwrap();
+    assert!(
+        std::process::Command::new("cmd.exe")
+            .current_dir(root)
+            .args(["/d", "/c", "mklink", "/J", r"via\link", "real"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    for flushed in [false, true] {
+        let mut options = CreateOptions::default();
+        let dir = root.join("via/link");
+        options.session_dir = Some(dir.clone());
+        options.id = Some(flushed.to_string());
+        let mut manager = store.create(root.to_str().unwrap(), options).unwrap();
+        if flushed {
+            manager.append(NewEntry::Message(user("before"))).unwrap();
+        }
+        let output = dir.join("copy.jsonl");
+        let published = manager
+            .export_jsonl(root, root, Some(&output), |_, _| Vec::new())
+            .unwrap();
+        assert_eq!(published, output);
+        let real = root.join("real/copy.jsonl");
+        clack_private_fs::require_private_file(&real).unwrap();
+        assert_eq!(
+            fs::read_to_string(real).unwrap(),
+            manager.session().to_jsonl().unwrap()
+        );
+        manager.append(NewEntry::Message(user("after"))).unwrap();
+        let reopened = store
+            .open(manager.session_file().unwrap(), OpenOptions::default())
+            .unwrap();
         assert_eq!(
             reopened.session().to_jsonl().unwrap(),
             manager.session().to_jsonl().unwrap()
