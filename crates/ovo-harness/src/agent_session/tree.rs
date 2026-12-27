@@ -89,7 +89,9 @@ pub enum NavigateTreeError {
 }
 
 /// The event stream and outcome of one `navigate_tree` call.
+/// Dropping the run or its pending outcome requests cancellation before mutation.
 pub struct NavigationRun {
+    guard: Option<super::RunGuard>,
     receiver: SessionEvents,
     outcome: SharedFuture<oneshot::Receiver<Result<TreeNavigation, NavigateTreeError>>>,
 }
@@ -134,6 +136,7 @@ impl NavigationRun {
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         (
             Self {
+                guard: None,
                 receiver,
                 outcome: outcome_receiver.shared(),
             },
@@ -330,9 +333,7 @@ struct NavigationContext {
 
 impl NavigationContext {
     fn admit<T>(&self, enqueue: impl FnOnce() -> T) -> Option<T> {
-        // Abort takes this same lock. Only the enqueue belongs inside it.
-        let _state = self.shared.lock();
-        (!self.token.is_cancelled()).then(enqueue)
+        self.shared.dispatch(&self.token, enqueue)
     }
 }
 
@@ -516,6 +517,7 @@ impl Drop for NavigationOccupancy {
             let mut state = self.shared.lock();
             state.branch_summary_token = None;
             state.navigation_sender = None;
+            state.settled = None;
         }
         if let Some(settled) = self.settled.take() {
             #[expect(
@@ -524,7 +526,6 @@ impl Drop for NavigationOccupancy {
             )]
             let _ = settled.send(());
         }
-        self.shared.lock().navigation_settled = None;
     }
 }
 
@@ -546,23 +547,25 @@ impl AgentSession {
         options: NavigateTreeOptions,
     ) -> NavigationRun {
         let activity = self.activity_lock.read().await;
-        let (run, events, outcome) = NavigationRun::channel();
+        let (mut run, events, outcome) = NavigationRun::channel();
         let (settled_sender, settled) = Settled::new();
         let token = CancellationToken::new();
         {
             let mut state = self.shared.lock();
+            if state.closing {
+                return NavigationRun::finished(Err(NavigateTreeError::Persist(
+                    WriteError::Closed,
+                )));
+            }
             if state.active || state.prompt_preflight > 0 {
                 return NavigationRun::finished(Err(NavigateTreeError::Streaming));
             }
-            if state.manual_compaction_active
-                || state.compaction_token.is_some()
-                || state.branch_summary_token.is_some()
-            {
+            if state.compaction_token.is_some() || state.branch_summary_token.is_some() {
                 return NavigationRun::finished(Err(NavigateTreeError::Busy));
             }
             state.branch_summary_token = Some(token.clone());
             state.navigation_sender = Some(events);
-            state.navigation_settled = Some(settled);
+            state.settled = Some(settled.clone());
         }
         drop(activity);
         let occupancy = NavigationOccupancy {
@@ -580,12 +583,12 @@ impl AgentSession {
                 (old_leaf, entry)
             })
             .await;
+        let Some((old_leaf, target_entry)) = read.filter(|_| !self.shared.lock().closing) else {
+            return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
+        };
         if token.is_cancelled() {
             return NavigationRun::finished(Ok(TreeNavigation::cancelled()));
         }
-        let Some((old_leaf, target_entry)) = read else {
-            return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
-        };
         let Some(target_entry) = target_entry else {
             return NavigationRun::finished(Err(NavigateTreeError::EntryNotFound(
                 target_id.to_owned(),
@@ -619,7 +622,7 @@ impl AgentSession {
                 .0
             })
             .await;
-        let Some(entries) = entries else {
+        let Some(entries) = entries.filter(|_| !self.shared.lock().closing) else {
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
 
@@ -636,6 +639,7 @@ impl AgentSession {
             options,
             token,
         };
+        run.guard = Some(super::RunGuard::new(self, settled));
         self.spawner.spawn(Box::pin(async move {
             let result = mutate_navigation(context).await;
             drop(occupancy);
@@ -659,9 +663,7 @@ impl AgentSession {
     #[must_use]
     pub fn is_compacting(&self) -> bool {
         let state = self.shared.lock();
-        state.manual_compaction_active
-            || state.compaction_token.is_some()
-            || state.branch_summary_token.is_some()
+        state.compaction_token.is_some() || state.branch_summary_token.is_some()
     }
 
     /// Append and publish a display name for the current session.
@@ -767,11 +769,7 @@ mod tests {
         }
     }
 
-    /// #9154: no public seam can hold `prompt()` in preflight, so this unit
-    /// test sets the upstream-equivalent counter directly in runtime state.
-    #[tokio::test(flavor = "current_thread")]
-    async fn navigation_is_rejected_while_prompt_is_in_preflight() {
-        let temp = tempfile::tempdir().expect("tempdir");
+    async fn session_for_test(temp: &tempfile::TempDir) -> AgentSession {
         let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
             .expect("faux");
         let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
@@ -793,7 +791,82 @@ mod tests {
             sources,
             temp.path().to_path_buf(),
         );
-        let runtime = AgentSession::new(options, session).await.expect("runtime");
+        AgentSession::new(options, session).await.expect("runtime")
+    }
+
+    #[test]
+    fn close_during_queue_expansion() {
+        for close in [true, false] {
+            queue_expansion(close);
+        }
+    }
+
+    fn queue_expansion(closing: bool) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let session = rt.block_on(session_for_test(&temp));
+        let active = rt
+            .block_on(session.prompt("first".into(), crate::PromptOptions::default()))
+            .expect("start");
+        let mut events = session.subscribe();
+        let mut close = Box::pin(async {
+            if closing {
+                session.close().await;
+            } else {
+                session.abort().await;
+            }
+        });
+        std::thread::scope(|scope| {
+            let loader = session.resource_loader.lock().expect("loader");
+            let queued = scope.spawn(|| {
+                let options = crate::PromptOptions {
+                    streaming_behavior: Some(crate::StreamingBehavior::Steer),
+                    ..crate::PromptOptions::default()
+                };
+                futures::executor::block_on(session.prompt("/skill:queued".into(), options))
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while session.shared.lock().prompt_preflight == 0 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "expansion did not start"
+                );
+                std::thread::yield_now();
+            }
+            assert!(
+                close.as_mut().now_or_never().is_none(),
+                "close skipped active prompt"
+            );
+            drop(loader);
+            assert!(
+                matches!(
+                    (closing, queued.join().expect("prompt")),
+                    (true, Err(crate::PromptError::Persist(WriteError::Closed)))
+                        | (false, Err(crate::PromptError::Cancelled))
+                ),
+                "preflight invalidation during expansion"
+            );
+        });
+        assert_eq!(session.pending_message_count(), 0, "closed queue");
+        assert!(
+            futures::StreamExt::next(&mut events)
+                .now_or_never()
+                .is_none(),
+            "late queue update"
+        );
+        rt.block_on(close);
+        drop(active);
+    }
+
+    /// #9154: no public seam can hold `prompt()` in preflight, so this unit
+    /// test sets the upstream-equivalent counter directly in runtime state.
+    #[tokio::test(flavor = "current_thread")]
+    async fn navigation_is_rejected_while_prompt_is_in_preflight() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let runtime = session_for_test(&temp).await;
         runtime.shared.lock().prompt_preflight = 1;
 
         let mut run = runtime
@@ -813,28 +886,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn navigation_early_returns_release_the_occupancy() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
-            .expect("faux");
-        let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
-        models.set_provider(Arc::clone(&faux.provider));
-        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
-        let store = ovo_session::SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
-        let session = store
-            .create(
-                &temp.path().to_string_lossy(),
-                ovo_session::CreateOptions::default(),
-            )
-            .expect("session");
-        let options = crate::AgentSessionOptions::new(
-            temp.path().to_path_buf(),
-            models,
-            ovo_config::SettingsManager::in_memory(Map::new()),
-            Arc::new(ovo_tools::LocalExecutor::new()),
-            Arc::new(TokioSpawn),
-            sources,
-            temp.path().to_path_buf(),
-        );
-        let runtime = AgentSession::new(options, session).await.expect("runtime");
+        let runtime = session_for_test(&temp).await;
 
         let missing = runtime
             .navigate_tree("missing", NavigateTreeOptions::default())
@@ -843,7 +895,7 @@ mod tests {
         assert!(matches!(error, NavigateTreeError::EntryNotFound(_)));
         assert!(!runtime.is_compacting());
         assert!(runtime.shared.lock().branch_summary_token.is_none());
-        assert!(runtime.shared.lock().navigation_settled.is_none());
+        assert!(runtime.shared.lock().settled.is_none());
 
         runtime
             .shared
@@ -864,7 +916,7 @@ mod tests {
         assert!(navigation.summary_entry.is_none());
         assert!(!runtime.is_compacting());
         assert!(runtime.shared.lock().branch_summary_token.is_none());
-        assert!(runtime.shared.lock().navigation_settled.is_none());
+        assert!(runtime.shared.lock().settled.is_none());
 
         let again = runtime
             .navigate_tree("missing", NavigateTreeOptions::default())
@@ -881,7 +933,7 @@ mod tests {
         }
         drop(dropped);
         assert!(runtime.shared.lock().branch_summary_token.is_none());
-        assert!(runtime.shared.lock().navigation_settled.is_none());
+        assert!(runtime.shared.lock().settled.is_none());
         runtime.close().await;
     }
 

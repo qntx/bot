@@ -133,7 +133,7 @@ pub(crate) async fn run_program_killable(
 ) -> Result<(i32, String), String> {
     use futures::StreamExt as _;
 
-    let exec_signal = CancellationToken::new();
+    let exec_signal = caller_signal.child_token();
     let request = ExecRequest::new(
         ExecCommand::Program { program, args },
         ExecPolicy {
@@ -145,33 +145,35 @@ pub(crate) async fn run_program_killable(
         },
         exec_signal.clone(),
     );
+    if exec_signal.is_cancelled() {
+        return Err(String::from("Operation aborted"));
+    }
     let mut run = context.executor.exec(request);
     let mut pending = Vec::<u8>::new();
     let mut stderr = Vec::<u8>::new();
     let mut stopped = false;
     let exit = loop {
-        tokio::select! {
-            item = run.next() => {
-                match item {
-                    Some(ExecEvent::Output(bytes)) => {
-                        pending.extend_from_slice(&bytes);
-                        while let Some(index) = pending.iter().position(|byte| *byte == b'\n') {
-                            let mut line = pending.drain(..=index).collect::<Vec<_>>();
-                            if line.last() == Some(&b'\n') { line.pop(); }
-                            on_stdout_line(line);
-                        }
-                        if !stopped && should_stop() {
-                            stopped = true;
-                            exec_signal.cancel();
-                        }
+        match run.next().await {
+            Some(ExecEvent::Output(bytes)) => {
+                pending.extend_from_slice(&bytes);
+                while let Some(index) = pending.iter().position(|byte| *byte == b'\n') {
+                    let mut line = pending.drain(..=index).collect::<Vec<_>>();
+                    if line.last() == Some(&b'\n') {
+                        line.pop();
                     }
-                    Some(ExecEvent::Stderr(bytes)) => stderr.extend_from_slice(&bytes),
-                    Some(ExecEvent::Exit(result)) => break result,
-                    None => break Err(ExecError::Backend(String::from("executor ended without an exit"))),
+                    on_stdout_line(line);
+                }
+                if !stopped && should_stop() {
+                    stopped = true;
+                    exec_signal.cancel();
                 }
             }
-            () = caller_signal.cancelled(), if !caller_signal.is_cancelled() => {
-                exec_signal.cancel();
+            Some(ExecEvent::Stderr(bytes)) => stderr.extend_from_slice(&bytes),
+            Some(ExecEvent::Exit(result)) => break result,
+            None => {
+                break Err(ExecError::Backend(String::from(
+                    "executor ended without an exit",
+                )));
             }
         }
     };
