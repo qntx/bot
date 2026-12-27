@@ -42,7 +42,6 @@ uuid                   = { version = "1.29", default-features = false, features 
 tempfile               = "3.27"
 same-file              = "=1.0.6"
 clack-private-fs       = "=1.0.0"
-windows-sys            = "=0.61.2"
 unicode-normalization  = "=0.1.25"
 indexmap               = "2"
 icu_collator           = { version = "=2.1.1", features = ["compiled_data"] }

@@ -26,6 +26,57 @@ fn read_file(path: &std::path::Path) -> String {
     fs::read_to_string(path).unwrap()
 }
 
+const CRASH_OUTPUT: &str = "OVO_SESSION_CRASH_BEFORE_RENAME";
+
+// In the isolated child, stop after syncing the sibling without running Drop.
+#[expect(
+    clippy::disallowed_methods,
+    clippy::exit,
+    reason = "simulate process death at the commit boundary without running destructors"
+)]
+pub(crate) fn interrupt_export(output: &std::path::Path) {
+    if std::env::var_os(CRASH_OUTPUT).as_deref() == Some(output.as_os_str()) {
+        std::process::exit(77);
+    }
+}
+
+#[test]
+fn export_crash_before_rename_keeps_previous_output() {
+    if let Some(output) = std::env::var_os(CRASH_OUTPUT) {
+        let output = std::path::Path::new(&output);
+        let root = output.parent().unwrap();
+        let (store, _) = store(root);
+        let manager = store.create("/repo", CreateOptions::default()).unwrap();
+        manager
+            .export_jsonl(root, root, Some(output), |_, _| Vec::new())
+            .unwrap();
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let output = root.join("previous.jsonl");
+    fs::write(&output, b"previous").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "storage_tests::export_crash_before_rename_keeps_previous_output",
+        ])
+        .env(CRASH_OUTPUT, &output)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(77));
+    assert_eq!(fs::read(&output).unwrap(), b"previous");
+    let staged = fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| *path != output)
+        .unwrap();
+    let (store, _) = store(root);
+    let expected = store.create("/repo", CreateOptions::default()).unwrap();
+    assert_eq!(read_file(&staged), expected.session().to_jsonl().unwrap());
+}
+
 mod flush {
     use super::*;
 

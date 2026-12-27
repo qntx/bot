@@ -1249,10 +1249,8 @@ fn export_checks_native_source_lookup() {
     let store = SessionStore::new(root, ExportSources::new());
     fs::write(root.join("ordinary"), "file").unwrap();
     fs::create_dir(root.join("real")).unwrap();
-    std::os::unix::fs::symlink(".", root.join("link")).unwrap();
     for dir in [
         root.join("ordinary/../real"),
-        root.join("link/".repeat(64)).join("real"),
         root.join("missing/../ordinary/../real"),
     ] {
         let mut options = CreateOptions::default();
@@ -1318,106 +1316,77 @@ fn export_preserves_directory_identity() {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn deep_directory(root: &Path, length: usize) -> std::path::PathBuf {
-    let mut dir = root.to_owned();
-    while length - dir.as_os_str().len() > 250 {
-        dir.push("x".repeat(199));
+fn concurrent_siblings(root: &Path, first: &SessionManager, second: &SessionManager) {
+    for trial in 0..10 {
+        let parent = root.join(trial.to_string()).join("d/".repeat(30));
+        let barrier = std::sync::Barrier::new(2);
+        let export = |manager: &SessionManager, name: &str| {
+            let path = parent.join(name);
+            let result = manager.export_jsonl(root, root, Some(&path), |parent, stamp| {
+                barrier.wait();
+                vec![trailing_entry(name, parent, stamp)]
+            });
+            assert_eq!(result.unwrap(), path);
+            assert_eq!(records(&fs::read_to_string(path).unwrap())[1]["id"], name);
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| export(first, "a.jsonl"));
+            export(second, "b.jsonl");
+        });
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 2);
     }
-    dir.push("x".repeat(length - dir.as_os_str().len() - 1));
-    fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn export_short_names_at_path_limit() {
+fn export_concurrent_memory_siblings() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let store = SessionStore::new(&root, ExportSources::new());
-    let dir = deep_directory(&root, 1015);
-    let file = dir.join("a.jsonl");
-    let alternate = dir.join("a.JSONL");
-    let sibling = dir.join("b.jsonl");
-    assert_eq!(file.as_os_str().len(), 1023);
-    fs::File::create_new(&file).unwrap();
-    let aliases = alternate.try_exists().unwrap();
-    fs::File::create_new(&sibling).unwrap();
-    fs::remove_file(&file).unwrap();
-    fs::remove_file(&sibling).unwrap();
-    let mut options = OpenOptions::default();
-    options.cwd = Some("/project".into());
-    let mut manager = store.open(&file, options).unwrap();
-    let result = manager.export_jsonl(&root, &root, Some(&alternate), |_, _| Vec::new());
-    if aliases {
-        assert!(
-            matches!(result, Err(BranchExportError::SourceConflict { .. })),
-            "{result:?}"
-        );
-    } else {
-        assert_eq!(result.unwrap(), alternate);
-    }
-    assert_eq!(
-        manager
-            .export_jsonl(&root, &root, Some(&sibling), |_, _| Vec::new())
-            .unwrap(),
-        sibling
-    );
-    assert_eq!(
-        fs::read_to_string(&sibling).unwrap(),
-        manager.session().to_jsonl().unwrap()
-    );
-    assert!(!file.try_exists().unwrap());
-    manager.append(NewEntry::Message(user("after"))).unwrap();
-    let reopened = store.open(&file, OpenOptions::default()).unwrap();
-    assert_eq!(
-        reopened.session().to_jsonl().unwrap(),
-        manager.session().to_jsonl().unwrap()
-    );
+    let session = Session::new(
+        "/project",
+        NewSessionOptions::default(),
+        ExportSources::new(),
+    )
+    .unwrap();
+    let manager = SessionManager::in_memory(session);
+    concurrent_siblings(temp.path(), &manager, &manager);
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn export_near_path_limit() {
+fn export_concurrent_independent_siblings() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let store = SessionStore::new(&root, ExportSources::new());
-    let length = 1020 - "/2026-01-02T03-04-05-678Z_reserved.jsonl".len();
-    let dir = deep_directory(&root, length);
-    let mut options = CreateOptions::default();
-    options.session_dir = Some(dir);
-    options.id = Some("reserved".into());
-    let mut manager = store.create("/project", options).unwrap();
-    let file = manager.session_file().unwrap().to_owned();
-    assert_eq!(file.as_os_str().len(), 1020);
-    let alternate = file.with_extension("JSONL");
-    let sibling = file.with_extension("jsonl-x");
-    fs::File::create_new(&file).unwrap();
-    let aliases = alternate.try_exists().unwrap();
-    fs::File::create_new(&sibling).unwrap();
-    fs::remove_file(&file).unwrap();
-    fs::remove_file(&sibling).unwrap();
-    let result = manager.export_jsonl(&root, &root, Some(&alternate), |_, _| Vec::new());
-    if aliases {
-        assert!(
-            matches!(result, Err(BranchExportError::SourceConflict { .. })),
-            "{result:?}"
-        );
-    } else {
-        assert_eq!(result.unwrap(), alternate);
-    }
-    assert_eq!(
-        manager
-            .export_jsonl(&root, &root, Some(&sibling), |_, _| Vec::new())
-            .unwrap(),
-        sibling
+    let root = temp.path();
+    let store = SessionStore::new(root, ExportSources::new());
+    let create = |id: &str| {
+        let mut options = CreateOptions::default();
+        options.session_dir = Some(root.join("sessions"));
+        options.id = Some(id.to_owned());
+        store.create(root.to_str().unwrap(), options).unwrap()
+    };
+    concurrent_siblings(root, &create("first"), &create("second"));
+}
+
+#[cfg(unix)]
+#[test]
+fn export_refuses_non_regular_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let session = Session::new(
+        "/project",
+        NewSessionOptions::default(),
+        ExportSources::new(),
+    )
+    .unwrap();
+    let manager = SessionManager::in_memory(session);
+    let link = root.join("output");
+    let target = root.join("target");
+    fs::write(&target, b"previous").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let result = manager.export_jsonl(root, root, Some(&link), |_, _| Vec::new());
+    assert!(
+        matches!(result, Err(BranchExportError::Io { .. })),
+        "{result:?}"
     );
-    manager.append(NewEntry::Message(user("after"))).unwrap();
-    let reopened = store.open(&file, OpenOptions::default()).unwrap();
-    assert_eq!(
-        reopened.session().to_jsonl().unwrap(),
-        manager.session().to_jsonl().unwrap()
-    );
+    assert_eq!(fs::read_link(link).unwrap(), target);
+    assert_eq!(fs::read(target).unwrap(), b"previous");
 }
 
 #[test]
@@ -1515,79 +1484,41 @@ fn export_during_recursive_sibling_creation() {
 
 #[cfg(unix)]
 #[test]
-fn export_parent_switch_preserves_both_histories() {
-    use std::os::unix::fs::symlink;
+fn export_write_failure_cleans_up() {
+    use std::process::Command;
 
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    let store = SessionStore::new(root, ExportSources::new());
-    let source_dir = root.join("source/").join("d/".repeat(90));
-    let mut options = CreateOptions::default();
-    options.session_dir = Some(source_dir.clone());
-    let mut manager = store.create("/project", options).unwrap();
-    let first = manager.append(NewEntry::Message(user("first"))).unwrap();
-    manager
-        .append(NewEntry::Message(user("not selected")))
+    if let Some(path) = std::env::var_os("OVO_EXPORT_CHILD_OUTPUT") {
+        let mut session = Session::new(
+            "/project",
+            NewSessionOptions::default(),
+            ExportSources::new(),
+        )
         .unwrap();
-    manager.branch(&first).unwrap();
-    let file = manager.session_file().unwrap();
-    let full = fs::read(file).unwrap();
-    let selected = manager
-        .session()
-        .serialize_branch(|_, _| Vec::new())
-        .unwrap();
-    let other = root.join("other");
-    fs::create_dir(&other).unwrap();
-    let previous = other.join(file.file_name().unwrap());
-    let current = root.join("current");
-    let next = root.join("next");
-    let output = current.join(file.file_name().unwrap());
-    for steps in [2, 8, 16, 32] {
-        fs::write(&previous, &full).unwrap();
-        symlink(&other, &current).unwrap();
-        symlink(&source_dir, &next).unwrap();
-        let barrier = std::sync::Barrier::new(2);
-        let result = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                barrier.wait();
-                for _ in 0..steps {
-                    fs::canonicalize(&output).unwrap();
-                }
-                fs::rename(&next, &current).unwrap();
-            });
-            manager.export_jsonl(root, root, Some(&output), |_, _| {
-                barrier.wait();
-                Vec::new()
-            })
-        });
-        assert_eq!(
-            store
-                .open(file, OpenOptions::default())
-                .unwrap()
-                .session()
-                .entry_count(),
-            2,
-            "{steps}: {result:?}"
+        append_user(&mut session, &"x".repeat(8192));
+        let manager = SessionManager::in_memory(session);
+        let root = std::env::current_dir().unwrap();
+        let result = manager.export_jsonl(&root, &root, Some(Path::new(&path)), |_, _| Vec::new());
+        assert!(
+            matches!(result, Err(BranchExportError::Io { ref source, .. }) if source.kind() == std::io::ErrorKind::FileTooLarge),
+            "{result:?}"
         );
-        assert_eq!(fs::read(file).unwrap(), full);
-        let expected = if result.is_ok() {
-            selected.as_bytes()
-        } else {
-            &full
-        };
-        assert_eq!(fs::read(&previous).unwrap(), expected);
-        assert_eq!(
-            store
-                .open(&previous, OpenOptions::default())
-                .unwrap()
-                .session()
-                .to_jsonl()
-                .unwrap()
-                .as_bytes(),
-            expected
-        );
-        fs::remove_file(&current).unwrap();
+        return;
     }
+
+    // Limit just the child and turn SIGXFSZ into a normal write error.
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("previous.jsonl");
+    fs::write(&output, b"previous").unwrap();
+    let child = Command::new("/bin/sh")
+        .args(["-c", r#"trap '' XFSZ; ulimit -f 1 && exec "$@""#, "sh"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "export::export_write_failure_cleans_up"])
+        .env("OVO_EXPORT_CHILD_OUTPUT", &output)
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "{child:?}");
+    assert_eq!(fs::read(&output).unwrap(), b"previous");
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
 }
 
 #[cfg(windows)]

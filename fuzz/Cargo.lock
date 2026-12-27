@@ -1371,7 +1371,6 @@ name = "ovo-session"
 version = "0.10.0"
 dependencies = [
  "clack-private-fs",
- "libc",
  "ovo-agent",
  "ovo-ai",
  "rustix",
@@ -1381,7 +1380,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
