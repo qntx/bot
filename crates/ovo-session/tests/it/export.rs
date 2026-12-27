@@ -912,8 +912,22 @@ fn export_drive_relative_paths() {
     assert_eq!(fs::read_to_string(absolute).unwrap(), expected);
 }
 
-fn can_coexist(source: &Path, output: &Path) -> bool {
+#[cfg(unix)]
+fn install_links(root: &Path, links: &[(&str, &str)]) {
+    if !links.is_empty() {
+        fs::create_dir(root.join("real")).unwrap();
+    }
+    for (name, target) in links {
+        let link = root.join(name);
+        fs::create_dir(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn can_coexist(source: &Path, output: &Path, links: &[(&str, &str)]) -> bool {
     let oracle = tempfile::tempdir().unwrap();
+    install_links(oracle.path(), links);
     let source = oracle.path().join(source);
     let output = oracle.path().join(output);
     fs::create_dir_all(source.parent().unwrap()).unwrap();
@@ -937,12 +951,24 @@ fn can_coexist(source: &Path, output: &Path) -> bool {
 #[cfg(unix)]
 #[test]
 fn export_preserves_source_location() {
-    for dir in [
-        "Sessions",
-        "Sessions/nested",
-        "Sessions/nested/deeper",
-        "via/../Sessions",
-        "via/link",
+    for (dir, links) in [
+        ("Sessions", &[][..]),
+        ("Sessions/nested", &[]),
+        ("Sessions/nested/deeper", &[]),
+        ("via/../Sessions", &[]),
+        ("via/link", &[("via/link", "../real")]),
+        (
+            "via/link",
+            &[("via/link", "../hop/next"), ("hop/next", "../real")],
+        ),
+        (
+            "via/link",
+            &[
+                ("via/link", "../hop/next/.."),
+                ("hop/next", "../step/last"),
+                ("step/last", "../real"),
+            ],
+        ),
     ] {
         let dir = Path::new(dir);
         let resolved = dir.strip_prefix("via/..").unwrap_or(dir);
@@ -956,6 +982,11 @@ fn export_preserves_source_location() {
             resolved.to_owned(),
             "via".into(),
             "via/branch.jsonl".into(),
+            "hop".into(),
+            "hop/branch.jsonl".into(),
+            "step".into(),
+            "real".into(),
+            source.file_name().unwrap().into(),
             "sessions".into(),
             resolved.join("sibling.jsonl"),
             source.with_extension("jsonl-more").join("export.jsonl"),
@@ -963,16 +994,11 @@ fn export_preserves_source_location() {
         ];
         let stored = dir.join(source.file_name().unwrap());
         for output in outputs {
-            let distinct = can_coexist(&stored, &output);
+            let distinct = can_coexist(&stored, &output, links);
             for flushed in [false, true] {
                 let temp = tempfile::tempdir().unwrap();
                 let root = temp.path();
-                let linked = dir == Path::new("via/link");
-                if linked {
-                    fs::create_dir(root.join("via")).unwrap();
-                    fs::create_dir(root.join("real")).unwrap();
-                    std::os::unix::fs::symlink(root.join("real"), root.join(dir)).unwrap();
-                }
+                install_links(root, links);
                 let store = SessionStore::new(root.join("agent"), ExportSources::new());
                 let mut options = CreateOptions::default();
                 options.session_dir = Some(root.join(dir));
@@ -992,13 +1018,17 @@ fn export_preserves_source_location() {
                 } else {
                     assert!(
                         matches!(result, Err(BranchExportError::SourceConflict { .. })),
-                        "{output:?}, flushed={flushed}: {result:?}"
+                        "{dir:?}, {links:?}, {output:?}, flushed={flushed}: {result:?}"
                     );
                     if flushed {
                         assert_eq!(fs::read_to_string(&file).unwrap(), before);
-                    } else if linked {
-                        assert_eq!(fs::read_dir(root).unwrap().count(), 2);
-                        assert_eq!(fs::read_dir(root.join("via")).unwrap().count(), 1);
+                    } else if !links.is_empty() {
+                        assert_eq!(fs::read_dir(root).unwrap().count(), links.len() + 1);
+                        for (name, target) in links {
+                            let link = root.join(name);
+                            assert_eq!(fs::read_dir(link.parent().unwrap()).unwrap().count(), 1);
+                            assert_eq!(fs::read_link(link).unwrap(), Path::new(target));
+                        }
                         assert!(fs::read_dir(root.join("real")).unwrap().next().is_none());
                     } else {
                         assert!(fs::read_dir(root).unwrap().next().is_none());
@@ -1012,6 +1042,26 @@ fn export_preserves_source_location() {
                 assert_eq!(history.lines().count(), before.lines().count() + 1);
             }
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn export_rejects_unresolvable_source_links() {
+    for target in ["../missing", "../via/link"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        install_links(root, &[("via/link", "../hop/next"), ("hop/next", target)]);
+        let store = SessionStore::new(root, ExportSources::new());
+        let mut options = CreateOptions::default();
+        options.session_dir = Some(root.join("via/link"));
+        let manager = store.create("/project", options).unwrap();
+        let output = root.join("new/branch.jsonl");
+        assert!(matches!(
+            manager.export_jsonl(root, root, Some(&output), |_, _| Vec::new()),
+            Err(BranchExportError::Io { .. })
+        ));
+        assert!(!root.join("new").try_exists().unwrap());
     }
 }
 

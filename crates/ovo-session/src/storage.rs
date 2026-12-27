@@ -865,7 +865,9 @@ enum SourceRole {
 }
 
 impl ExportLocation {
-    fn push(&mut self, component: Component<'_>) -> std::io::Result<()> {
+    // Leave links unresolved so the source walk can visit their targets
+    // from the containing directory, not just see the final location.
+    fn push(&mut self, component: Component<'_>) -> std::io::Result<Option<PathBuf>> {
         match component {
             Component::Prefix(_) | Component::RootDir => self.existing.push(component.as_os_str()),
             Component::CurDir => {}
@@ -877,6 +879,7 @@ impl ExportLocation {
             Component::Normal(name) if self.missing.as_os_str().is_empty() => {
                 let next = self.existing.join(name);
                 match fs::symlink_metadata(&next) {
+                    Ok(metadata) if metadata.is_symlink() => return Ok(Some(next)),
                     Ok(_) => self.existing = fs::canonicalize(next)?,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         self.missing.push(name);
@@ -886,7 +889,7 @@ impl ExportLocation {
             }
             Component::Normal(name) => self.missing.push(name),
         }
-        Ok(())
+        Ok(None)
     }
 
     fn conflicts_with(&self, source: &Self, role: SourceRole) -> std::io::Result<bool> {
@@ -923,26 +926,37 @@ impl ExportLocation {
 fn source_conflict(output: &Path, source: &Path) -> std::io::Result<bool> {
     let mut destination = ExportLocation::default();
     for component in output.components() {
-        if let Err(error) = destination.push(component) {
+        match destination.push(component) {
+            Ok(Some(link)) => destination.existing = fs::canonicalize(link)?,
+            Ok(None) => {}
             // An existing source file may itself be the blocking parent.
-            if error.kind() == std::io::ErrorKind::NotADirectory
-                && fs::metadata(&destination.existing)?.is_file()
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotADirectory
+                    && fs::metadata(&destination.existing)?.is_file() =>
             {
                 break;
             }
-            return Err(error);
+            Err(error) => return Err(error),
         }
     }
 
     let mut reserved = ExportLocation::default();
-    for component in std::path::absolute(source)?.components() {
+    let mut remaining = std::path::absolute(source)?;
+    let mut components = remaining.components();
+    while let Some(component) = components.next() {
         // A subsequent append must traverse even a directory left via '..'.
         if component == Component::ParentDir
             && destination.conflicts_with(&reserved, SourceRole::Directory)?
         {
             return Ok(true);
         }
-        reserved.push(component)?;
+        if let Some(link) = reserved.push(component)? {
+            // Let the OS reject cycles and dangling targets before treating
+            // any missing component as a not-yet-created source directory.
+            fs::metadata(&link)?;
+            remaining = fs::read_link(link)?.join(components.as_path());
+            components = remaining.components();
+        }
         // A later symlink or `..` can leave this required directory behind.
         if destination.missing.as_os_str().is_empty()
             && reserved.existing.starts_with(&destination.existing)
