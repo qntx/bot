@@ -1317,6 +1317,14 @@
       "audit": { "round": 1, "status": "proven", "issues": [] }
     },
     {
+      "id": "RPC-BACKPRESSURE",
+      "upstream": ["packages/coding-agent/src/modes/rpc/rpc-mode.ts"],
+      "vectors": [],
+      "rust": ["crates/ovo-rpc/tests/backpressure.rs"],
+      "classes": [],
+      "audit": { "round": 1, "status": "proven", "issues": [] }
+    },
+    {
       "id": "RPC-STATE",
       "upstream": [
         "packages/coding-agent/src/modes/rpc/rpc-mode.ts",
