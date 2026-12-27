@@ -6,8 +6,6 @@ use tokio::sync::mpsc;
 
 #[cfg(feature = "http")]
 use crate::auth::redact::CredentialRedactor;
-#[cfg(feature = "http")]
-use crate::http::headers::ProviderHeaders;
 use crate::stream::event::{AssistantMessageEvent, DoneReason, ErrorReason};
 use crate::types::content::{
     AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
@@ -115,13 +113,15 @@ pub(crate) enum Item {
 /// mask echoes in error messages, response metadata, raw stop reasons and
 /// diagnostics, including provider-supplied keys. Each request uses its
 /// final `authorization`, `api-key`, `x-api-key`, `x-goog-api-key` and
-/// `cf-aig-authorization` values. This covers bearer tokens, form encoding
-/// and JSON string escaping. Generated content and raw hooks are unchanged.
+/// `cf-aig-authorization` values. This covers trimmed values, bearer tokens,
+/// form encoding and JSON string escaping. For pi-messages it includes both
+/// the prepared value and the UTF-8 interpretation of the transmitted bytes.
+/// Generated content and raw hooks are unchanged.
 ///
-/// A field or key becomes `<redacted>` if decoding escapes reveals a
-/// remaining match, if the string still changes after eight levels, or if
-/// JSON or Rust `Debug` escaping would reproduce a credential. Fixed
-/// diagnostic envelope keys keep their protocol names.
+/// A field or key becomes `<redacted>` if different credentials overlap,
+/// decoding escapes reveals a remaining match, the string still changes
+/// after eight levels, or JSON or Rust `Debug` escaping would reproduce a
+/// credential. Fixed diagnostic envelope keys keep their protocol names.
 #[derive(Debug)]
 pub struct AssistantStreamSender {
     sender: mpsc::Sender<Item>,
@@ -164,12 +164,8 @@ impl AssistantStreamSender {
     }
 
     #[cfg(feature = "http")]
-    pub(crate) fn set_request_headers(&mut self, headers: &ProviderHeaders) {
-        self.redactor = CredentialRedactor::from_headers(
-            headers
-                .iter()
-                .filter_map(|(key, value)| value.as_str().map(|text| (key.as_str(), text))),
-        );
+    pub(crate) fn set_request_headers(&mut self, headers: impl Into<CredentialRedactor>) {
+        self.redactor = headers.into();
     }
 
     #[cfg(feature = "http")]
@@ -727,9 +723,9 @@ impl CredentialRedactor {
                     .iter_mut()
                     .filter_map(serde_json::Value::as_object_mut)
                     .flat_map(serde_json::Map::values_mut)
-                    .for_each(|field| self.redact_diagnostic_value(field));
+                    .for_each(|field| self.redact_json(field));
             } else {
-                self.redact_diagnostic_value(value);
+                self.redact_json(value);
             }
         }
     }

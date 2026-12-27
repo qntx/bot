@@ -224,7 +224,7 @@ fn catch_message(error: &SdkError, redactor: &crate::auth::redact::CredentialRed
         .raw_metadata()
         .map(|mut raw| {
             if error.status.is_some() {
-                redactor.redact_text(&mut raw);
+                redactor.redact_field(&mut raw);
             }
             raw
         })

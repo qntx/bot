@@ -43,8 +43,7 @@ const MAX_FRAME_BYTES: usize =
     MAX_FRAME_PAYLOAD_BYTES + MAX_FRAME_HEADERS_BYTES + FRAME_OVERHEAD_BYTES;
 const PRELUDE_BYTES: usize = 12;
 const REDACTED_THINKING_PLACEHOLDER: &str = "[Reasoning redacted]";
-const DATA_RETENTION_DOCS: &str =
-    "https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html";
+const RETENTION_HINT: &str = " See https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html for supported data retention modes.";
 const MAX_DIAGNOSTIC_VALUE_CHARS: usize = 200;
 const MAX_OPEN_BLOCKS: usize = 1024;
 const MAX_SIGNATURE_BYTES: usize = 16 * 1024 * 1024;
@@ -1813,32 +1812,18 @@ fn failure_diagnostic(
     }))
 }
 
-fn format_bedrock_error(
-    core: &str,
-    prefix: Option<&str>,
-    status: Option<u16>,
-    body: Option<&str>,
-) -> String {
-    let mut fields = Map::new();
-    if let Some(status) = status {
-        fields.insert("status".into(), Value::from(status));
-    }
-    if let Some(body) = body {
-        fields.insert("body".into(), Value::from(body));
-    }
-    let normalized = normalize_provider_error(core, Some(&Value::Object(fields)));
-    let normalized_core = format_provider_error(&normalized, None);
-    let hint = if normalized_core
-        .to_lowercase()
-        .contains("data retention mode")
-    {
-        format!(" See {DATA_RETENTION_DOCS} for supported data retention modes.")
+fn retention_hint(original: &str) -> &'static str {
+    if original.to_lowercase().contains("data retention mode") {
+        RETENTION_HINT
     } else {
-        String::new()
-    };
+        ""
+    }
+}
+
+fn format_bedrock_error(core: &str, prefix: Option<&str>, hint: &str) -> String {
     prefix.map_or_else(
-        || format!("{normalized_core}{hint}"),
-        |prefix| format!("{prefix}: {normalized_core}{hint}"),
+        || format!("{core}{hint}"),
+        |prefix| format!("{prefix}: {core}{hint}"),
     )
 }
 
@@ -1867,7 +1852,8 @@ fn stream_exception_error(
 ) -> BedrockStreamError {
     let (code, message) = match exception {
         StreamException::Modeled { code, message } => {
-            let message = format_bedrock_error(&message, exception_prefix(&code), None, None);
+            let message =
+                format_bedrock_error(&message, exception_prefix(&code), retention_hint(&message));
             (code, message)
         }
         StreamException::Unknown {
@@ -1939,15 +1925,19 @@ fn http_error(
     }
     let displayed = raw_code.as_deref().map(sanitize_error_code);
     let prefix = known.or(displayed);
-    let raw_body = if parsed_json {
-        None
+    let message = if parsed_json {
+        format_bedrock_error(&core, prefix, retention_hint(&core))
     } else {
+        let render = |text: &str| {
+            let fields = serde_json::json!({"status":status,"body":text});
+            format_provider_error(&normalize_provider_error(&core, Some(&fields)), None)
+        };
+        let hint = retention_hint(&render(body));
         match display_body(redactor, &Value::String(body.to_owned())) {
-            Ok(text) => Some(text),
+            Ok(text) => format_bedrock_error(&render(&text), prefix, hint),
             Err(error) => return BedrockStreamError::plain(error.to_string()),
         }
     };
-    let message = format_bedrock_error(&core, prefix, Some(status), raw_body.as_deref());
     let diagnostic = failure_diagnostic(
         Some(status),
         displayed.filter(|_| exception),

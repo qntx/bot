@@ -29,7 +29,7 @@ pub(crate) fn display_body(
         rendered
     } else {
         let mut masked = body.clone();
-        redactor.redact_json(&mut masked);
+        redactor.prepare_display(&mut masked);
         crate::json::to_string(&masked)?
     };
     // JSON or Debug escaping can restore a credential even in plain text.

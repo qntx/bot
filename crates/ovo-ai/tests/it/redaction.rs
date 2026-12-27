@@ -1131,51 +1131,283 @@ mod echoes {
         }
     }
 
-    async fn decoded_transport_body(marker: &str) {
+    async fn transport_denial(
+        headers: &[(&str, &str)],
+        sent: &[(&str, &str)],
+        raw: &str,
+        absent: &str,
+    ) -> String {
         use ovo_ai::http::client::{RequestPolicy, SendError};
 
-        let client = HttpClient::new(HttpClientConfig::default());
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_raw(raw, "text/plain"))
+            .mount(&server)
+            .await;
+        let error = HttpClient::new(HttpClientConfig::default())
+            .post_json(
+                &server.uri(),
+                &bytes::Bytes::new(),
+                headers,
+                &RequestPolicy::default(),
+                &tokio_util::sync::CancellationToken::new(),
+                &|| 0.5,
+            )
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("missing HTTP denial"));
+        let requests = captured(&server).await;
+        assert_eq!(requests.len(), 1, "one transport denial");
+        let debug = format!("{error:?}");
+        for (name, value) in sent {
+            let values = requests[0]
+                .headers
+                .get_all(*name)
+                .iter()
+                .map(reqwest::header::HeaderValue::as_bytes)
+                .collect::<Vec<_>>();
+            assert_eq!(values, [value.as_bytes()], "effective {name}");
+            assert!(!debug.contains(value), "transport Debug exposed {name}");
+        }
+        assert!(!debug.contains(absent), "transport Debug exposed a prefix");
+        let SendError::Provider(http) = error else {
+            panic!("expected status error")
+        };
+        assert_eq!(http.status, Some(400), "transport status");
+        assert_eq!(http.body.as_deref(), Some(raw), "SDK body");
+        http.message
+    }
+
+    #[tokio::test]
+    async fn transport_masks_only_the_last_header_value() {
+        let headers = [("api-key", "oldValue"), ("Api-Key", "newValue")];
+        for (body, expected) in [
+            ("oldValue denied", "400: oldValue denied"),
+            ("oldValue newValue", "400: oldValue <redacted>"),
+        ] {
+            assert_eq!(
+                transport_denial(&headers, &[("api-key", "newValue")], body, "newValue").await,
+                expected,
+                "superseded credential"
+            );
+        }
+    }
+
+    async fn pi_bytes(key: &str, bytes: &[u8], echo: &str, marker: &str) {
+        let server = MockServer::start().await;
+        let (model, context) =
+            local_fixture(&server, &vector("vectors/ai/pi-messages-stream.json"));
+        let api = PiMessagesApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let mut opts = StreamOptions::default();
+        opts.api_key = Some(key.to_owned().into());
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_bytes(echo.as_bytes()))
+            .mount(&server)
+            .await;
+        let result = observe(
+            api.stream(&model, normalize_context(&context), opts),
+            marker,
+            StopReason::Error,
+        )
+        .await;
+        let requests = captured(&server).await;
+        assert_eq!(requests.len(), 1, "pi denial");
+        assert_eq!(
+            requests[0].headers["authorization"].as_bytes(),
+            [b"Bearer ".as_slice(), bytes].concat(),
+            "pi ByteString on wire"
+        );
+        assert_eq!(
+            result.error_message.as_deref(),
+            Some("400 Bad Request: <redacted>"),
+            "pi byte echo"
+        );
+        assert_eq!(
+            json!(result)["diagnostics"][0]["details"]["body"],
+            "<redacted>",
+            "pi byte diagnostic"
+        );
+    }
+
+    #[tokio::test]
+    async fn pi_masks_captured_bytes_and_original_spelling() {
+        let wire = "wireMarkerétail";
+        let key: String = wire.bytes().map(char::from).collect();
+        for echo in [wire, key.as_str()] {
+            pi_bytes(&key, wire.as_bytes(), echo, "wireMarker").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn pi_masks_js_trimmed_bearer() {
+        pi_bytes(
+            "trimmedMarker\u{a0}",
+            b"trimmedMarker\xa0",
+            "trimmedMarker",
+            "trimmedMarker",
+        )
+        .await;
+    }
+
+    #[cfg(feature = "bedrock")]
+    #[tokio::test]
+    async fn bedrock_retention_hint_uses_original_rendering() {
+        use ovo_ai::api::bedrock_converse_stream::BedrockConverseStreamApi;
+
+        let api = BedrockConverseStreamApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let fixture = vector("vectors/ai/bedrock-stream.json");
+        let phrase = "example data retention mode";
+        let hint = " See https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html for supported data retention modes.";
+        for end in [phrase.len(), 4000, 4001] {
+            let pad = "a".repeat(end - phrase.len());
+            let raw = format!("{pad}{phrase} unavailable");
+            for key in ["unrelatedKey", phrase] {
+                let server = MockServer::start().await;
+                let (model, context) = local_fixture(&server, &fixture);
+                let mut opts = StreamOptions::default();
+                opts.api_key = Some("unrelatedBearer".into());
+                opts.headers = json!({"x-goog-api-key":key}).as_object().cloned();
+                Mock::given(method("POST"))
+                    .respond_with(ResponseTemplate::new(403).set_body_string(&raw))
+                    .mount(&server)
+                    .await;
+                let result = observe(
+                    api.stream(&model, normalize_context(&context), opts),
+                    key,
+                    StopReason::Error,
+                )
+                .await;
+                let requests = captured(&server).await;
+                assert_eq!(requests.len(), 1, "Bedrock denial");
+                assert_eq!(
+                    requests[0].headers["x-goog-api-key"], key,
+                    "Bedrock effective key"
+                );
+                let text = result
+                    .error_message
+                    .unwrap_or_else(|| panic!("missing Bedrock error"));
+                assert_eq!(
+                    text.matches(hint).count(),
+                    usize::from(end <= 4000),
+                    "original phrase ends at {end}, key={key}"
+                );
+                if key == phrase {
+                    assert!(
+                        text.starts_with(&format!("403: {pad}<redacted> unavailable")),
+                        "masked Bedrock body"
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) async fn overlaps(head: &str, tail: &str) {
+        for (escape, decoded, edge) in [
+            (r"\n", "\n", ""),
+            ("-", "-", ""),
+            ("é", "é", ""),
+            (r"\t", "\t", "\u{a0}"),
+        ] {
+            let token = format!("{head}{escape}{tail}{edge}");
+            let echo = format!("{head}{decoded}{tail}");
+            let headers = [("Api-Key", token.as_str()), ("X-Api-Key", tail)];
+            let units = echo.encode_utf16().count();
+            for offset in 0..=units + 2 {
+                let body =
+                    |limit: usize| format!("{}{echo} denied", "a".repeat(limit + 1 - offset));
+                let message = transport_denial(&headers, &headers, &body(4000), &head[..5]).await;
+                assert_eq!(
+                    message, "400: <redacted>",
+                    "overlap at offset {offset}, spelling {escape:?}"
+                );
+                let pi = pi_overlap_denial(&token, tail, &body(8192), &head[..5]).await;
+                assert_eq!(
+                    pi["body"], "<redacted>",
+                    "pi overlap at offset {offset}, spelling {escape:?}"
+                );
+            }
+            let clean = format!("{head}{decoded}unrelated");
+            assert_eq!(
+                transport_denial(&headers, &headers, &clean, tail).await,
+                format!("400: {clean}"),
+                "clean near match"
+            );
+        }
+        let token = format!(r"{head}\n{tail}");
+        let raw = format!(
+            r#"{{"error":{{"message":"before {token} after","{token}":"{token}","safe":1}}}}"#
+        );
+        let details = pi_overlap_denial(&token, tail, &raw, &head[..5]).await;
+        assert_eq!(
+            details["error"],
+            json!({"message":"<redacted>","<redacted>":"<redacted>","safe":1}),
+            "overlapping key and values"
+        );
+    }
+
+    #[tokio::test]
+    async fn decoded_overlaps_precede_compaction() {
+        let token = r"exampleProbePrefix\nsharedTail";
+        let headers = [("Api-Key", token), ("X-Api-Key", "sharedTail")];
+        let raw = format!(r#"{{ "message": "before {token} after", "safe": 1 }}"#);
+        let result = transport_denial(&headers, &headers, &raw, "exampleProbePrefix").await;
+        assert_eq!(
+            result, r#"400: {"message":"<redacted>","safe":1}"#,
+            "whole decoded field"
+        );
+    }
+
+    async fn pi_overlap_denial(token: &str, tail: &str, raw: &str, absent: &str) -> Value {
+        let server = MockServer::start().await;
+        let (model, context) =
+            local_fixture(&server, &vector("vectors/ai/pi-messages-stream.json"));
+        let api = PiMessagesApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let mut opts = StreamOptions::default();
+        opts.api_key = Some(token.bytes().map(char::from).collect::<String>().into());
+        opts.headers = json!({"X-Api-Key":tail}).as_object().cloned();
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_raw(raw, "application/json"))
+            .mount(&server)
+            .await;
+        let result = observe(
+            api.stream(&model, normalize_context(&context), opts),
+            absent,
+            StopReason::Error,
+        )
+        .await;
+        let requests = captured(&server).await;
+        assert_eq!(requests.len(), 1, "one pi overlap denial");
+        assert_eq!(
+            requests[0].headers["authorization"].as_bytes(),
+            format!("Bearer {token}").as_bytes(),
+            "pi long key"
+        );
+        assert_eq!(requests[0].headers["x-api-key"], tail, "pi short key");
+        json!(result)["diagnostics"][0]["details"].take()
+    }
+
+    async fn decoded_transport_body(marker: &str) {
         let token = format!(r"{marker}\nTail");
         let raw = format!("{marker}\nTail");
         for (key, absent, expected) in [
             ("unrelatedKey", "unrelatedKey", raw.as_str()),
             (token.as_str(), marker, "<redacted>"),
         ] {
-            let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .respond_with(ResponseTemplate::new(400).set_body_raw(raw.as_str(), "text/plain"))
-                .mount(&server)
-                .await;
-            let error = client
-                .post_json(
-                    &server.uri(),
-                    &bytes::Bytes::new(),
-                    &[("Api-Key", key)],
-                    &RequestPolicy::default(),
-                    &tokio_util::sync::CancellationToken::new(),
-                    &|| 0.5,
-                )
-                .await
-                .err()
-                .unwrap_or_else(|| panic!("missing HTTP denial"));
-            let requests = captured(&server).await;
-            assert_eq!(requests.len(), 1, "one transport denial");
-            assert_eq!(requests[0].headers["api-key"], key, "transport key on wire");
-            let debug = format!("{error:?}");
-            assert!(
-                !debug.contains(key) && !debug.contains(absent),
-                "transport Debug: {debug}"
-            );
-            let SendError::Provider(http) = error else {
-                panic!("expected status error")
-            };
-            assert_eq!(http.status, Some(400), "transport status");
+            let headers = [("Api-Key", key)];
             assert_eq!(
-                http.message,
+                transport_denial(&headers, &headers, &raw, absent).await,
                 format!("400: {expected}"),
                 "public transport message"
             );
-            assert_eq!(http.body.as_ref(), Some(&raw), "SDK body");
         }
     }
 
@@ -1558,6 +1790,15 @@ proptest::proptest! {
         max_shrink_iters: 0,
         ..proptest::test_runner::Config::default()
     })]
+    #[test]
+    fn overlapping_credentials_are_withheld(head in "[A-Z]{18}", tail in "[a-z]{10}") {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap_or_else(|error| panic!("test runtime: {error}"))
+            .block_on(echoes::overlaps(&head, &tail));
+    }
+
     #[test]
     fn provider_credential_echoes_are_redacted(marker in "echo[A-Z0-9]{10}") {
         tokio::runtime::Builder::new_current_thread()

@@ -349,7 +349,7 @@ mod stream {
                 .transpose()?;
             let fields = serde_json::json!({"status":self.status,"body":body});
             let mut message = self.message.clone();
-            redactor.redact_text(&mut message);
+            redactor.redact_field(&mut message);
             Ok(normalize_provider_error(&message, Some(&fields)))
         }
 

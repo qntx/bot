@@ -39,25 +39,16 @@ pub(crate) fn form_encode(input: &str) -> String {
     out
 }
 
-/// Replace exact, form-encoded and JSON-string-encoded occurrences of
-/// secret values in text that came from a server or transport. Longest
-/// values first so overlapping credentials cannot partially survive.
+/// GCP supplies credential values directly rather than as request headers.
 #[cfg(feature = "http")]
-pub(crate) fn redact_secret_values<I, S>(mut text: String, secrets: I) -> String
+pub(crate) fn redact_secret_values<I, S>(text: impl AsRef<str>, secrets: I) -> String
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let mut values = Vec::new();
-    for secret in secrets {
-        let original = secret.as_ref();
-        values.extend([
-            original.to_owned(),
-            crate::text::js_trim(original).to_owned(),
-        ]);
-    }
-    CredentialRedactor::new(values).redact_text(&mut text);
-    text
+    CredentialRedactor::new(secrets.into_iter().enumerate())
+        .checked_text(text.as_ref())
+        .unwrap_or_else(|| "<redacted>".into())
 }
 
 /// Only the credential spellings of the current outgoing request survive.
@@ -65,7 +56,18 @@ where
 #[derive(Debug)]
 pub(crate) struct CredentialRedactor {
     // A request with no credentials still enforces the escape-depth limit.
-    forms: Option<Vec<SecretString>>,
+    forms: Option<Vec<(SecretString, usize)>>,
+}
+
+#[cfg(feature = "http")]
+impl From<&crate::http::headers::ProviderHeaders> for CredentialRedactor {
+    fn from(headers: &crate::http::headers::ProviderHeaders) -> Self {
+        Self::from_headers(
+            headers
+                .iter()
+                .filter_map(|(name, value)| value.as_str().map(|text| (name.as_str(), text))),
+        )
+    }
 }
 
 #[cfg(feature = "http")]
@@ -78,11 +80,13 @@ impl CredentialRedactor {
         self.forms.is_some()
     }
 
-    fn forms(&self) -> &[SecretString] {
+    fn forms(&self) -> &[(SecretString, usize)] {
         self.forms.as_deref().unwrap_or_default()
     }
 
-    pub(crate) fn from_headers<'a>(headers: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+    pub(crate) fn from_headers<'a, S: AsRef<str>>(
+        headers: impl IntoIterator<Item = (&'a str, S)>,
+    ) -> Self {
         const NAMES: [&str; 5] = [
             "authorization",
             "api-key",
@@ -92,88 +96,165 @@ impl CredentialRedactor {
         ];
         let mut values = Vec::new();
         for (name, value) in headers {
-            if NAMES.iter().any(|key| name.eq_ignore_ascii_case(key)) {
-                push_header_value_variants(value, &mut values);
+            let Some(id) = NAMES.iter().position(|key| name.eq_ignore_ascii_case(key)) else {
+                continue;
+            };
+            let raw = value.as_ref();
+            let trimmed = crate::http::headers::trim_http_whitespace(raw);
+            values.extend([(id, raw.to_owned()), (id, trimmed.to_owned())]);
+            if let Some((scheme, token)) = trimmed.split_once(' ')
+                && scheme.eq_ignore_ascii_case("Bearer")
+            {
+                values.push((id, token.to_owned()));
+                values.push((
+                    id,
+                    crate::http::headers::trim_http_whitespace(token).to_owned(),
+                ));
             }
         }
         Self::new(values)
     }
 
-    fn new(values: Vec<String>) -> Self {
+    fn new<S: AsRef<str>>(values: impl IntoIterator<Item = (usize, S)>) -> Self {
         let mut forms = Vec::new();
-        for value in values.into_iter().filter(|value| !value.is_empty()) {
-            forms.push(form_encode(&value));
-            if let Ok(json) = crate::json::to_string(&value)
+        let mut add = |id, text: &str| {
+            if text.is_empty() {
+                return;
+            }
+            forms.push((text.to_owned(), id));
+            forms.push((form_encode(text), id));
+            if let Ok(json) = crate::json::to_string(text)
                 && let Some(escaped) = quoted_payload(&json)
             {
-                forms.push(escaped.to_owned());
+                forms.push((escaped.to_owned(), id));
             }
-            forms.push(value);
+        };
+        for (id, value) in values {
+            let raw = value.as_ref();
+            add(id, raw);
+            let trimmed = crate::text::js_trim(raw);
+            if trimmed != raw {
+                add(id, trimmed);
+            }
         }
-        forms.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-        forms.dedup();
+        forms.sort_unstable_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.cmp(b)));
+        forms.dedup_by(|a, b| a.0 == b.0);
         Self {
-            forms: Some(forms.into_iter().map(SecretString::from).collect()),
+            forms: Some(
+                forms
+                    .into_iter()
+                    .map(|(s, id)| (SecretString::from(s), id))
+                    .collect(),
+            ),
         }
     }
 
-    /// Withhold the whole string for noncanonical escapes, even in prose
-    /// or JSON the parser rejects. Never decode more than eight levels.
-    pub(crate) fn redact_text(&self, text: &mut String) {
-        for form in self.forms() {
-            *text = text.replace(form.expose_secret(), "<redacted>");
-        }
-        if !text.contains('\\') {
-            return;
-        }
-        let mut probe = text.clone();
-        for _ in 0..8 {
-            let unescaped = unescape_json_level(&probe);
-            if unescaped == probe {
-                return;
+    /// Merge matches on the intact input. A bearer and its own token can
+    /// nest; intersecting credentials cannot safely be edited in place.
+    fn literals(&self, text: &str) -> Option<String> {
+        let mut scans: Vec<_> = self
+            .forms()
+            .iter()
+            .map(|(form, id)| {
+                text.match_indices(form.expose_secret())
+                    .map(move |(start, s)| (start, start + s.len(), id))
+                    .peekable()
+            })
+            .collect();
+        let mut result = String::new();
+        let mut cursor = 0;
+        let mut owner = None;
+        while let Some((_, scan)) = scans
+            .iter_mut()
+            .filter_map(|scan| Some((scan.peek()?.0, scan)))
+            .min_by_key(|&(start, _)| start)
+        {
+            let (start, end, id) = scan.next()?;
+            if start < cursor && (owner != Some(id) || end > cursor) {
+                return None;
             }
-            probe = unescaped;
-            if self.contains_form(&probe) {
-                *text = String::from("<redacted>");
-                return;
+            if start < cursor {
+                continue;
             }
+            result.push_str(&text[cursor..start]);
+            result.push_str("<redacted>");
+            cursor = end;
+            owner = Some(id);
         }
-        if unescape_json_level(&probe) != probe {
-            *text = String::from("<redacted>");
-        }
+        result.push_str(&text[cursor..]);
+        Some(result)
     }
 
     fn contains_form(&self, text: &str) -> bool {
         self.forms()
             .iter()
-            .any(|form| text.contains(form.expose_secret()))
+            .any(|(form, _)| text.contains(form.expose_secret()))
     }
 
-    /// A decoded control character can recreate a credential only when
-    /// printed. Withhold its field without treating the control as an alias.
+    // Masking before and after rendering must agree. Otherwise a match
+    // exists only in the rendering, or one credential obscures another.
+    fn agrees(&self, original: &str, masked: &str) -> bool {
+        !self.contains_form(masked)
+            && (!self.contains_form(original) || self.literals(original).as_deref() == Some(masked))
+    }
+
+    /// Commit only after checking the intact field and its proposed display.
     pub(crate) fn redact_field(&self, text: &mut String) {
-        self.redact_text(text);
+        *text = self
+            .checked_field(text)
+            .unwrap_or_else(|| "<redacted>".into());
+    }
+
+    fn checked_field(&self, text: &str) -> Option<String> {
+        let masked = self.checked_text(text)?;
         if self.forms().is_empty() {
-            return;
+            return Some(masked);
         }
-        let matches = |quoted: &str| {
-            quoted_payload(quoted).is_some_and(|payload| self.contains_form(payload))
+        let check = |before: &str, after: &str| {
+            self.agrees(quoted_payload(before)?, quoted_payload(after)?)
+                .then_some(())
         };
-        match crate::json::to_string(text) {
-            Ok(json) if matches(&json) || matches(&format!("{text:?}")) => {
-                *text = String::from("<redacted>");
-            }
-            Ok(_) => {}
-            Err(error) => *text = error.to_string(),
+        check(
+            &crate::json::to_string(text).ok()?,
+            &crate::json::to_string(&masked).ok()?,
+        )?;
+        check(&format!("{text:?}"), &format!("{masked:?}"))?;
+        Some(masked)
+    }
+
+    fn checked_text(&self, text: &str) -> Option<String> {
+        let masked = self.literals(text)?;
+        if !text.contains('\\') {
+            return Some(masked);
         }
+        let mut original = std::borrow::Cow::Borrowed(text);
+        let mut probe = std::borrow::Cow::Borrowed(masked.as_str());
+        for _ in 0..8 {
+            let next = unescape_json_level(&original);
+            if next == original {
+                return Some(masked);
+            }
+            original = next.into();
+            probe = unescape_json_level(&probe).into();
+            if !self.agrees(&original, &probe) {
+                return None;
+            }
+        }
+        (unescape_json_level(&original) == original).then_some(masked)
     }
 
     pub(crate) fn redact_json(&self, value: &mut Value) {
-        self.redact_strings(value, Self::redact_text);
+        self.redact_strings(value, Self::redact_field);
     }
 
-    pub(crate) fn redact_diagnostic_value(&self, value: &mut Value) {
-        self.redact_strings(value, Self::redact_field);
+    /// A field that needs no edit stays intact until the JSON display is
+    /// rendered. A literal in that display can still be replaced in place.
+    pub(crate) fn prepare_display(&self, value: &mut Value) {
+        self.redact_strings(value, |redactor, text| {
+            if text.contains('\\') || redactor.contains_form(text) {
+                redactor.redact_field(text);
+            }
+        });
     }
 
     fn redact_strings(&self, value: &mut Value, redact: fn(&Self, &mut String)) {
@@ -285,24 +366,6 @@ fn hex4(chars: &[char], start: usize) -> Option<u32> {
     Some(value)
 }
 
-/// Push the raw and transport-normalized forms of a credential header
-/// value. Fetch's `Headers` normalization strips edge HTTP whitespace, so a
-/// server can echo either the source credential or the parsed token.
-#[cfg(feature = "http")]
-fn push_header_value_variants(value: &str, secrets: &mut Vec<String>) {
-    for candidate in [value, crate::http::headers::trim_http_whitespace(value)] {
-        secrets.push(candidate.to_owned());
-        if let Some(prefix) = candidate.get(.."Bearer ".len())
-            && prefix.eq_ignore_ascii_case("Bearer ")
-            && candidate.len() > "Bearer ".len()
-        {
-            let token = &candidate["Bearer ".len()..];
-            secrets.push(token.to_owned());
-            secrets.push(crate::http::headers::trim_http_whitespace(token).to_owned());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "http")]
@@ -317,10 +380,7 @@ mod tests {
             form_encode(secret),
             json_string_wrap(secret)
         );
-        assert_eq!(
-            redact_secret_values("unchanged".to_owned(), [" \t\n"]),
-            "unchanged"
-        );
+        assert_eq!(redact_secret_values("unchanged", [" \t\n"]), "unchanged");
         for credential in [secret.to_owned(), format!(" \t{secret}\r\n")] {
             assert_eq!(
                 redact_secret_values(text.clone(), [credential]),

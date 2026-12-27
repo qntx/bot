@@ -138,7 +138,6 @@ impl PiMessagesApi {
             () = signal.cancelled() => return Err(LocalFailure::new("This operation was aborted")),
             result = self.prepare(model, context, options) => result.map_err(LocalFailure::new)?,
         };
-        sender.set_request_headers(&request.headers);
         self.exchange(&request, model, options, signal, sender)
             .await
             .map_err(|failure| local_failure(failure, model, &request.url, sender.redactor()))
@@ -171,12 +170,22 @@ impl PiMessagesApi {
         sender: &mut AssistantStreamSender,
     ) -> Result<ServerTerminal, RawFailure> {
         let timeout = options.base.timeout_ms.unwrap_or(60_000);
+        let headers = byte_string_headers(&request.headers);
+        // A server can echo either the prepared value or the actual bytes
+        // decoded by the same UTF-8 response reader as the error body.
+        let prepared = request.headers.iter().filter_map(|(name, value)| {
+            Some((name.as_str(), std::borrow::Cow::Borrowed(value.as_str()?)))
+        });
+        let wire = headers
+            .iter()
+            .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes)));
+        sender.set_request_headers(CredentialRedactor::from_headers(prepared.chain(wire)));
         let mut response = self
             .http
             .send_single(
                 &request.url,
                 &request.body.clone().into(),
-                &byte_string_headers(&request.headers),
+                &headers,
                 Duration::from_millis(timeout),
                 signal,
             )
@@ -381,7 +390,7 @@ fn local_failure(
     } = http;
     let error = structured_error(&body);
     // Withholding an escaped reason phrase must preserve the status and suffix.
-    redactor.redact_text(&mut status_text);
+    redactor.redact_field(&mut status_text);
     redactor.redact_field(&mut body);
     let error_message = error
         .as_ref()
