@@ -13,7 +13,7 @@ use crate::api::stream_support::{
     on_provider_stream_event, send,
 };
 use crate::auth::redact::{CredentialRedactor, Record};
-use crate::http::client::{SendError, read_error_body, response_status_text};
+use crate::http::client::{SendError, custom_status_text, read_error_body};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -154,7 +154,7 @@ impl PiMessagesApi {
     ) -> Result<ServerTerminal, LocalFailure> {
         let timeout = options.base.timeout_ms.unwrap_or(60_000);
         let headers = byte_string_headers(&request.headers);
-        sender.set_request_headers(CredentialRedactor::from_byte_strings(&headers));
+        sender.set_request_headers(&request.headers);
         let mut response = self
             .http
             .send_single(
@@ -169,7 +169,7 @@ impl PiMessagesApi {
         notify_response(&options.base, &response, model).await;
         let status = response.status();
         if !status.is_success() {
-            let reason = response_status_text(&response);
+            let reason = custom_status_text(&response);
             let body = read_error_body(&mut response, signal)
                 .await
                 .map_err(transport_error)?;
@@ -281,7 +281,7 @@ async fn finish_stream(
         Ok(ServerTerminal::Error {
             reason,
             error_message,
-        }) => sender.error(reason, error_message).await,
+        }) => sender.publish_error(reason, error_message).await,
         Err(failure) => {
             let reason = if aborted {
                 ErrorReason::Aborted
@@ -315,27 +315,32 @@ fn truncate_diagnostic_string(value: &str) -> String {
 
 fn http_failure(
     status: reqwest::StatusCode,
-    mut status_text: String,
+    phrase: Option<String>,
     mut body: String,
     model: &Model,
     url: &str,
     redactor: &CredentialRedactor,
 ) -> LocalFailure {
-    let mut parsed = crate::json::from_str::<Value>(&body).ok();
-    let withheld = redactor.redact_field(&mut body)
-        || redactor.redact_field(&mut status_text)
-        || parsed.as_mut().is_some_and(|v| redactor.check_json(v));
+    let withheld =
+        redactor.failure(std::iter::once(body.as_str()).chain(phrase.as_deref())) == Record::Echo;
+    let mut status_text = phrase
+        .filter(|_| !withheld)
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or_default().to_owned());
+    crate::auth::redact::limit_depth(&mut status_text);
     let error = if withheld {
         body = "<redacted>".into();
-        status
-            .canonical_reason()
-            .unwrap_or_default()
-            .clone_into(&mut status_text);
         None
     } else {
-        parsed
+        let mut error = crate::json::from_str::<Value>(&body)
+            .ok()
             .and_then(|mut v| v.as_object_mut()?.shift_remove("error"))
-            .filter(Value::is_object)
+            .filter(Value::is_object);
+        if let Some(value) = &mut error {
+            crate::auth::redact::limit_json(value);
+        } else {
+            crate::auth::redact::limit_depth(&mut body);
+        }
+        error
     };
     let field = |name: &str| error.as_ref()?.get(name)?.as_str();
     let code = field("code").map(str::to_owned);

@@ -8,12 +8,10 @@ use serde_json::Value;
 use crate::auth::redact::CredentialRedactor;
 use crate::text::{js_len, owned_slice};
 
-/// Inspect the original text before any parsing or display cut. The bounded
-/// escape walk also checks decoded spellings in malformed JSON.
+/// Decide on the intact body, before the UTF-16 display limit.
 #[cfg(feature = "http")]
-pub(crate) fn display_body(redactor: &CredentialRedactor, mut body: String) -> String {
-    redactor.redact_field(&mut body);
-    body
+pub(crate) fn display_body(redactor: &CredentialRedactor, body: String) -> String {
+    redactor.record(&body).text(body)
 }
 
 /// Normalized error body limit in UTF-16 units, excluding the truncation notice.

@@ -243,14 +243,13 @@ fn hex_digit(nibble: u8) -> char {
 /// session `affinity` headers, the request headers), then the body content
 /// type. Later sources win
 /// case-insensitively and `null` removes a header.
-#[must_use]
 pub(crate) fn request_headers(
     model: &Model,
     messages: &[Message],
     options: &StreamOptions,
     api_key: &str,
     affinity: &Map<String, Value>,
-) -> Map<String, Value> {
+) -> Result<Map<String, Value>, String> {
     let mut sdk = Map::new();
     sdk.insert("Accept".into(), Value::from("application/json"));
     sdk.insert(
@@ -274,7 +273,7 @@ pub(crate) fn request_headers(
         .then(|| crate::api::github_copilot::dynamic_headers(messages));
     let mut body = Map::new();
     body.insert("Content-Type".into(), Value::from("application/json"));
-    crate::http::headers::provider_headers_to_record(&[
+    let headers = crate::http::headers::provider_headers_to_record(&[
         Some(&sdk),
         Some(&identity),
         model.headers.as_ref(),
@@ -283,7 +282,8 @@ pub(crate) fn request_headers(
         options.headers.as_ref(),
         Some(&body),
     ])
-    .unwrap_or_default()
+    .unwrap_or_default();
+    Ok(crate::auth::redact::checked_headers(headers)?)
 }
 
 #[cfg(feature = "http")]
@@ -343,15 +343,16 @@ mod stream {
             &mut self,
             redactor: &CredentialRedactor,
         ) -> NormalizedProviderError {
-            if redactor.exposed(self.raw)
-                || self.error.as_mut().is_some_and(|v| redactor.check_json(v))
-            {
+            if redactor.record(self.raw) == crate::auth::redact::Record::Echo {
                 self.error = None;
                 let fields = serde_json::json!({"status":self.status,"body":"<redacted>"});
                 let message = self.status.map_or("<redacted>", |_| "");
                 return normalize_provider_error(message, Some(&fields));
             }
-            redactor.redact_field(&mut self.message);
+            if let Some(error) = &mut self.error {
+                crate::auth::redact::limit_json(error);
+            }
+            crate::auth::redact::limit_depth(&mut self.message);
             let fields = serde_json::json!({"status":self.status,"error":self.error});
             normalize_provider_error(&self.message, Some(&fields))
         }

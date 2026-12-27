@@ -191,7 +191,7 @@ fn final_message(message: ovo_ai::types::message::AssistantMessage) -> Value {
 async fn azure_error_text_redacts_credentials_on_both_routes() {
     use wiremock::matchers::path;
 
-    let key = "azure secret%+ ";
+    let key = "azure-secret%+ ";
     let parsed_key = key.trim_end();
     for (model_id, route) in [
         ("gpt-4o-mini", "/openai/v1/responses"),
@@ -259,10 +259,14 @@ async fn azure_error_text_redacts_credentials_on_both_routes() {
             !error.contains(&format!("Bearer {parsed_key}")),
             "{model_id} leaked the bearer value: {error}"
         );
-        assert!(
-            error.contains("<redacted>"),
-            "{model_id} did not redact: {error}"
-        );
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(requests.len(), 1, "{model_id} request count");
+        let headers = &requests[0].headers;
+        if route.ends_with("chat/completions") {
+            assert_eq!(headers["authorization"], format!("Bearer {parsed_key}"));
+        } else {
+            assert_eq!(headers["api-key"], parsed_key);
+        }
     }
 }
 

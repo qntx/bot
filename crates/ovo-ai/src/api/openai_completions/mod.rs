@@ -157,7 +157,7 @@ pub fn build_request(
             base,
             &api_key,
             &session_affinity(session_id, &compat),
-        ),
+        )?,
         body: crate::json::to_vec(&Value::Object(params.clone()))
             .map_err(|error| error.to_string())?,
         params,

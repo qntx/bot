@@ -14,7 +14,7 @@ use crate::api::stream_support::{
     on_provider_stream_event, send,
 };
 use crate::cost::calculate_cost;
-use crate::http::client::{SendError, read_error_body, response_status_text};
+use crate::http::client::{SendError, custom_status_text, read_error_body};
 use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, display_body, truncate_error_text};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -127,12 +127,11 @@ impl MistralConversationsApi {
                 .map_err(|error| error.to_string())?;
             let body = display_body(sender.redactor(), body);
             let detail = match js_trim(&body) {
-                "" => match response_status_text(&response) {
-                    phrase if phrase.is_empty() => {
-                        format!("Request failed with status {}", status.as_u16())
-                    }
-                    phrase => display_body(sender.redactor(), phrase),
-                },
+                "" => custom_status_text(&response)
+                    .map(|text| display_body(sender.redactor(), text))
+                    .or_else(|| status.canonical_reason().map(str::to_owned))
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| format!("Request failed with status {}", status.as_u16())),
                 text => truncate_error_text(text, MAX_PROVIDER_ERROR_BODY_CHARS),
             };
             return Err(format!("Mistral API error ({}): {detail}", status.as_u16()));

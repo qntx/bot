@@ -340,7 +340,7 @@ pub fn build_request(
         base,
         &api_key,
         &session_affinity(session_id, compat.session_affinity_format),
-    );
+    )?;
     let params = build_params(
         model,
         &transcript,

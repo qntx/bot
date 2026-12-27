@@ -526,6 +526,7 @@ mod stream {
             };
             let (url_base, headers) =
                 request_metadata(model, &scoped, adc.as_ref(), &transformed.model_path);
+            let headers = crate::auth::redact::checked_headers(headers)?;
             let url = crate::api::google_shared::stream_generate_content_url(
                 &url_base,
                 &transformed.model_path,

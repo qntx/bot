@@ -127,7 +127,7 @@ impl HttpError {
     pub(crate) fn withheld(&self, redactor: &CredentialRedactor) -> bool {
         self.body
             .as_deref()
-            .is_some_and(|raw| redactor.exposed(raw))
+            .is_some_and(|raw| redactor.record(raw) == crate::auth::redact::Record::Echo)
     }
 }
 
@@ -150,20 +150,11 @@ impl std::fmt::Display for HttpError {
 impl std::error::Error for HttpError {}
 
 /// Fetch exposes a noncanonical HTTP/1 reason phrase as one character per byte.
-pub(crate) fn response_status_text(response: &reqwest::Response) -> String {
+pub(crate) fn custom_status_text(response: &reqwest::Response) -> Option<String> {
     response
         .extensions()
         .get::<hyper::ext::ReasonPhrase>()
-        .map_or_else(
-            || {
-                response
-                    .status()
-                    .canonical_reason()
-                    .unwrap_or_default()
-                    .to_owned()
-            },
-            |phrase| phrase.as_bytes().iter().copied().map(char::from).collect(),
-        )
+        .map(|phrase| phrase.as_bytes().iter().copied().map(char::from).collect())
 }
 
 /// The error `post_json` surfaces.
@@ -189,6 +180,9 @@ pub enum SendError {
     /// A reqwest failure that is neither a timeout nor a connect failure.
     #[error("HTTP request failed")]
     Request(#[source] reqwest::Error),
+    /// A credential violates the HTTP chat token grammar.
+    #[error("{}", crate::auth::redact::InvalidCredential)]
+    InvalidCredential,
     /// A caller header name is not a valid header name.
     #[error("invalid request header name {name:?}")]
     InvalidHeaderName {
@@ -508,19 +502,25 @@ async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendErr
 /// The same case-insensitive last writes govern every attempt and its error.
 fn request_headers(headers: &[(&str, impl AsRef<[u8]>)]) -> Result<HeaderMap, SendError> {
     let mut map = HeaderMap::new();
-    for (name, value) in headers {
+    for (name, value) in headers.iter().rev() {
         let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|source| {
             SendError::InvalidHeaderName {
                 name: (*name).to_owned(),
                 source,
             }
         })?;
-        let header_value = HeaderValue::from_bytes(value.as_ref()).map_err(|source| {
-            SendError::InvalidHeaderValue {
+        if map.contains_key(&header_name) {
+            continue;
+        }
+        let value = value.as_ref();
+        let credential = crate::auth::redact::checked_value(name, value)
+            .map_err(|_| SendError::InvalidCredential)?;
+        let bytes = credential.as_deref().map_or(value, str::as_bytes);
+        let header_value =
+            HeaderValue::from_bytes(bytes).map_err(|source| SendError::InvalidHeaderValue {
                 name: (*name).to_owned(),
                 source,
-            }
-        })?;
+            })?;
         map.insert(header_name, header_value);
     }
     if !map.contains_key(CONTENT_TYPE) {
@@ -599,7 +599,7 @@ async fn finish_error(
     let redactor = CredentialRedactor::from_headers(
         headers
             .iter()
-            .map(|(name, value)| (name.as_str(), value.as_bytes())),
+            .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?))),
     );
     let text = display_body(&redactor, body.clone());
     let fields = serde_json::json!({"status":status,"body":text});

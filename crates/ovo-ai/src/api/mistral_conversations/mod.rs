@@ -294,23 +294,29 @@ fn build_mistral_headers(
         provider: model.provider.as_str().to_owned(),
         base_url: model.base_url.clone(),
     };
-    let mut headers = FetchHeaders::default();
+    let mut defaults = Map::new();
     for (name, value) in get_identity_headers(
         &target,
         options.base.identity.as_ref(),
         OVO_PRODUCT,
         OVO_VERSION,
     ) {
-        headers.set(&name, &value)?;
+        defaults.insert(name, value.into());
     }
-    headers.set("accept", "text/event-stream")?;
-    headers.set("authorization", &format!("Bearer {api_key}"))?;
-    headers.set("content-type", "application/json")?;
+    defaults.insert("accept".into(), "text/event-stream".into());
+    defaults.insert("authorization".into(), format!("Bearer {api_key}").into());
+    defaults.insert("content-type".into(), "application/json".into());
+    let merged = crate::http::headers::provider_headers_to_record(&[
+        Some(&defaults),
+        model.headers.as_ref(),
+        options.base.headers.as_ref(),
+    ])
+    .unwrap_or_default();
+    let mut headers = FetchHeaders::default();
+    headers.apply(Some(&crate::auth::redact::checked_headers(merged)?))?;
 
     let explicit_affinity = has_header(model.headers.as_ref(), "x-affinity")
         || has_header(options.base.headers.as_ref(), "x-affinity");
-    headers.apply(model.headers.as_ref())?;
-    headers.apply(options.base.headers.as_ref())?;
     if options.base.cache_retention != Some(crate::options::CacheRetention::None)
         && let Some(session_id) = options
             .base

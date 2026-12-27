@@ -160,7 +160,7 @@ pub fn build_request(
     } else {
         model.base_url.trim_end_matches('/').to_owned()
     };
-    let headers = request_headers(model, &options.base);
+    let headers = crate::auth::redact::checked_headers(request_headers(model, &options.base))?;
     Ok(GoogleRequest {
         url_base,
         headers,

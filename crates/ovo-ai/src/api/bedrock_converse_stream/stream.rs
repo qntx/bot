@@ -54,8 +54,8 @@ const MAX_SIGNATURE_BYTES: usize = 16 * 1024 * 1024;
 /// the resolved request API key, then `AWS_BEARER_TOKEN_BEDROCK` from scoped
 /// options before the injected ambient environment. Missing credentials fail
 /// before dispatch. Callers cannot override `authorization`, `host` or
-/// `x-amz-*` headers; redirects are refused and credential-bearing header
-/// values are redacted in errors and diagnostics.
+/// `x-amz-*` headers. Redirects are refused. Errors and diagnostics follow
+/// the [HTTP disclosure rules](AssistantStreamSender).
 ///
 /// AWS `EventStream` frames are decoded incrementally with checksum validation
 /// and bounded at 16 MiB of payload plus 128 KiB of headers and 16 framing
@@ -131,7 +131,9 @@ impl BedrockConverseStreamApi {
         let bearer = resolve_bearer(options, self.env.as_ref()).ok_or_else(|| {
             BedrockStreamError::plain("No Bedrock bearer token for provider: amazon-bedrock")
         })?;
-        let headers = request_headers(&bearer, &options.base, model);
+        let headers =
+            crate::auth::redact::checked_headers(request_headers(&bearer, &options.base, model))
+                .map_err(|error| BedrockStreamError::plain(error.to_string()))?;
         sender.set_request_headers(&headers);
         let payload = wait(
             signal,
@@ -185,15 +187,17 @@ impl BedrockConverseStreamApi {
         if signal.is_cancelled() {
             return Err(Exit::Aborted);
         }
-        match result.and_then(|()| state.settle().map_err(Exit::from)) {
-            Err(Exit::Failed(mut error)) => {
-                if error.diagnostic.is_none() {
-                    error.diagnostic = failure_diagnostic(None, None, request_id.as_deref());
-                }
-                Err(Exit::Failed(error))
+        let mut outcome = result.and_then(|()| state.settle().map_err(Exit::from));
+        if let Err(Exit::Failed(error)) = &mut outcome
+            && error.diagnostic.is_none()
+            && let Some(id) = request_id.as_deref()
+        {
+            if sender.redactor().record(id) == Record::Echo {
+                return Err(withheld_error("<redacted>".into()).into());
             }
-            outcome => outcome,
+            error.diagnostic = failure_diagnostic(None, None, Some(id));
         }
+        outcome
     }
 }
 
@@ -301,15 +305,17 @@ async fn read_response_stream(
         let chunk = chunk.map_err(|error| BedrockStreamError::plain(error.to_string()))?;
         frames.push(&chunk);
         while let Some(frame) = frames.next_item()? {
-            let event = match decode_message(&frame)? {
+            let disclosure = || frame_failure(&frame, call.response_request_id, sender.redactor());
+            let event = match decode_message(&frame).map_err(|error| match disclosure() {
+                Record::Echo => withheld_error("<redacted>".into()),
+                Record::Clean => error,
+            })? {
                 FrameItem::Skip => continue,
                 FrameItem::Exception(exception) => {
-                    let raw = String::from_utf8_lossy(frame.payload());
                     return Err(stream_exception_error(
                         exception,
                         call.response_request_id,
-                        &raw,
-                        sender.redactor(),
+                        disclosure(),
                     )
                     .into());
                 }
@@ -323,11 +329,30 @@ async fn read_response_stream(
                     .map_err(|error| malformed_wire(error.to_string()))?;
                 wait(call.signal, hook(&value, state.model)).await?;
             }
-            state.fold_event(event, frame.payload(), sender).await?;
+            state
+                .fold_event(event, call.response_request_id, sender)
+                .await?;
         }
     }
     frames.finish()?;
     Ok(())
+}
+
+/// Decode failures can quote any field, even before an exception exists.
+fn frame_failure(
+    frame: &Message,
+    request_id: Option<&str>,
+    redactor: &CredentialRedactor,
+) -> Record {
+    let headers = frame
+        .headers()
+        .iter()
+        .filter_map(|header| Some(header.value().as_string().ok()?.as_str()));
+    redactor.failure(
+        headers
+            .chain(std::str::from_utf8(frame.payload()).ok())
+            .chain(request_id),
+    )
 }
 
 /// Resolve the bearer at the start of every attempt: explicit Bedrock token,
@@ -1349,13 +1374,8 @@ struct FoldState<'a> {
     model: &'a Model,
     started: bool,
     open: IndexMap<usize, OpenBlock>,
-    stop: Option<StopState>,
+    stop: Option<Result<DoneReason, BedrockStreamError>>,
     signature_bytes: usize,
-}
-
-enum StopState {
-    Done(DoneReason),
-    Error(String),
 }
 
 struct OpenBlock {
@@ -1430,7 +1450,7 @@ impl<'a> FoldState<'a> {
     async fn fold_event(
         &mut self,
         event: BedrockEvent,
-        payload: &[u8],
+        request_id: Option<&str>,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
         match event {
@@ -1456,8 +1476,7 @@ impl<'a> FoldState<'a> {
                 ..
             } => self.content_block_stop(content_block_index, sender).await,
             BedrockEvent::MessageStop { stop_reason, .. } => {
-                let record = sender.redactor().record(&String::from_utf8_lossy(payload));
-                self.message_stop(&stop_reason, record, sender).await
+                self.message_stop(&stop_reason, request_id, sender).await
             }
             BedrockEvent::Metadata { usage, .. } => self.metadata(usage, sender).await,
         }
@@ -1684,18 +1703,28 @@ impl<'a> FoldState<'a> {
     async fn message_stop(
         &mut self,
         reason: &str,
-        record: Record,
+        request_id: Option<&str>,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
         self.require_started("messageStop")?;
+        let done = match reason {
+            "end_turn" | "stop_sequence" => Some(DoneReason::Stop),
+            "max_tokens" | "model_context_window_exceeded" => Some(DoneReason::Length),
+            "tool_use" => Some(DoneReason::ToolUse),
+            _ => None,
+        };
+        let id = request_id.filter(|_| done.is_none());
+        let record = sender.redactor().failure(std::iter::once(reason).chain(id));
         send(sender, Metadata::RawStopReason(record.text(reason)))
             .await
             .map_err(BedrockStreamError::plain)?;
-        self.stop = Some(match reason {
-            "end_turn" | "stop_sequence" => StopState::Done(DoneReason::Stop),
-            "max_tokens" | "model_context_window_exceeded" => StopState::Done(DoneReason::Length),
-            "tool_use" => StopState::Done(DoneReason::ToolUse),
-            _ => StopState::Error(record.text(format!("Provider stopped with: {reason}"))),
+        self.stop = Some(match done {
+            Some(mapped) => Ok(mapped),
+            None if record == Record::Echo => Err(withheld_error("<redacted>".into())),
+            None => Err(BedrockStreamError {
+                message: record.text(format!("Provider stopped with: {reason}")),
+                diagnostic: failure_diagnostic(None, None, id),
+            }),
         });
         Ok(())
     }
@@ -1765,13 +1794,11 @@ impl<'a> FoldState<'a> {
     }
 
     fn settle(self) -> Result<DoneReason, BedrockStreamError> {
-        match self.stop {
-            None => Err(BedrockStreamError::plain(
+        self.stop.unwrap_or_else(|| {
+            Err(BedrockStreamError::plain(
                 "Bedrock stream ended without a stop reason",
-            )),
-            Some(StopState::Error(message)) => Err(BedrockStreamError::plain(message)),
-            Some(StopState::Done(reason)) => Ok(reason),
-        }
+            ))
+        })
     }
 }
 
@@ -1859,8 +1886,7 @@ fn exception_prefix(code: &str) -> Option<&'static str> {
 fn stream_exception_error(
     exception: StreamException,
     response_request_id: Option<&str>,
-    raw: &str,
-    redactor: &CredentialRedactor,
+    record: Record,
 ) -> BedrockStreamError {
     let (code, message, prefix, hint) = match exception {
         StreamException::Modeled { code, message } => {
@@ -1880,11 +1906,7 @@ fn stream_exception_error(
         }
         StreamException::Error { code, message } => (code, message, None, ""),
     };
-    if [raw, &code, &message]
-        .into_iter()
-        .chain(response_request_id)
-        .any(|s| redactor.exposed(s))
-    {
+    if record == Record::Echo {
         return withheld_error(format_bedrock_error("<redacted>", prefix, hint));
     }
     let message = format_bedrock_error(&message, prefix, hint);
@@ -1947,12 +1969,6 @@ fn http_error(
         .map(str::to_owned)
         .or(body_code)
         .or_else(|| parsed_json.then(|| "Unknown".to_owned()));
-    let record = redactor.record(body);
-    let withheld = record == Record::Echo
-        || response_request_id
-            .into_iter()
-            .chain(response_error_type)
-            .any(|s| redactor.exposed(s));
     let code = raw_code.as_deref().map(sanitize_error_code);
     let known = code.and_then(exception_prefix);
     let rendered = if parsed_json {
@@ -1962,14 +1978,19 @@ fn http_error(
         format_provider_error(&normalize_provider_error(&core, Some(&fields)), None)
     };
     let hint = retention_hint(&rendered);
-    if withheld {
+    let record = redactor.failure(
+        std::iter::once(body)
+            .chain(response_request_id)
+            .chain(response_error_type),
+    );
+    if record == Record::Echo {
         return withheld_error(format_bedrock_error(
             &format!("{status}: <redacted>"),
             known,
             hint,
         ));
     }
-    let display = if !parsed_json && record == Record::Deep {
+    let display = if !parsed_json && crate::auth::redact::exceeds_depth(body) {
         format!("{status}: <redacted>")
     } else {
         rendered

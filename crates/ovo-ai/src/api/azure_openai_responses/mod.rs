@@ -617,6 +617,8 @@ async fn build_request_with_target(
         .map(ExposeSecret::expose_secret)
         .filter(|key| !key.is_empty())
         .ok_or_else(|| format!("No API key for provider: {}", model.provider))?;
+    let headers =
+        crate::auth::redact::checked_headers(azure_request_headers(model, base, api_key))?;
     let config = target.config.clone()?;
     let deployment_name = target.deployment_name.clone();
     let compat = AzureResponsesCompat::of(model);
@@ -647,7 +649,7 @@ async fn build_request_with_target(
     .await?;
     Ok(AzureRequest {
         url: responses_endpoint_url(&config.base_url, &config.api_version)?,
-        headers: azure_request_headers(model, base, api_key),
+        headers,
         body,
         grammar_tool_input_properties,
     })

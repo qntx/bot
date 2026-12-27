@@ -150,9 +150,7 @@ async fn run(
         &request.grammar_tool_input_properties,
         options.service_tier,
     );
-    process(&mut state, response, signal, sender, base)
-        .await
-        .map_err(with_usage_limit_hint)?;
+    process(&mut state, response, signal, sender, base).await?;
     if signal.is_cancelled() {
         return Err(String::from("Request was aborted"));
     }
@@ -167,7 +165,6 @@ async fn run(
         StopReason::ToolUse => Ok(DoneReason::ToolUse),
         StopReason::Stop | StopReason::Deferred => Ok(DoneReason::Stop),
     }
-    .map_err(with_usage_limit_hint)
 }
 
 // Even with unrelated credentials, withholding deep escapes can move a
@@ -176,11 +173,6 @@ fn status_usage_limit_hint(error: &SdkError<'_>, model: &Model) -> &'static str 
     let fields = serde_json::json!({"status": error.status, "error": error.error});
     let original = normalize_provider_error(&error.message, Some(&fields));
     usage_limit_hint(&format_error(&original, model))
-}
-
-fn with_usage_limit_hint(mut message: String) -> String {
-    message.push_str(usage_limit_hint(&message));
-    message
 }
 
 /// The hint pi appends when Sign in with `ChatGPT` hits a usage limit

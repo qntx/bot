@@ -288,7 +288,10 @@ async fn mistral_header_errors_do_not_echo_secret_values() {
         .await
         .err()
         .unwrap_or_else(|| panic!("invalid authorization header prepared successfully"));
-    assert_eq!(error, "Headers.set: invalid header value.");
+    assert_eq!(
+        error,
+        "invalid request header value: credentials require visible ASCII without double quotes or backslashes"
+    );
     assert!(!error.contains("sk-secret"), "secret in error: {error}");
 }
 

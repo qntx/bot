@@ -83,12 +83,10 @@ impl std::fmt::Debug for PiMessagesRequest {
 /// rejected during preparation — so non-ASCII values are not UTF-8 on the
 /// wire. HTTP errors prefer the provider's original `error.message` and
 /// `error.code`.
-/// Server-controlled failure text and diagnostics are redacted for
-/// credential-bearing request-header values before they become terminal output.
-/// Nested JSON spellings that decode to a credential, and text still changing
-/// after eight JSON-unescape levels even without credential headers, are
-/// withheld as `<redacted>`. Incomplete error bodies are transport failures and
-/// request-preparation `Debug` output redacts credential values too. Error
+/// A credential echo withholds the provider text and its diagnostic details
+/// under the [HTTP disclosure rules](crate::stream::AssistantStreamSender).
+/// Incomplete error bodies are transport failures. Request-preparation
+/// `Debug` output redacts credential values too. Error
 /// response bodies are capped at 64 KiB; overflow reports
 /// `response body exceeded 65536 bytes`. The SSE stream validates content
 /// indexes and uses final tool calls rather than argument fragments. The first
@@ -143,6 +141,7 @@ impl PiMessagesApi {
                 )
             })?;
         let url = messages_url(&model.base_url, options.debug)?;
+        let headers = build_headers(model, &options.base, api_key)?;
         let params = build_payload(model, context, options, self.env.as_ref())?;
         let initial_body = crate::json::to_vec(&params).map_err(|error| error.to_string())?;
         let body = crate::api::stream_support::on_payload_body(
@@ -154,7 +153,6 @@ impl PiMessagesApi {
             None,
         )
         .await?;
-        let headers = build_headers(model, &options.base, api_key)?;
         Ok(PiMessagesRequest { url, headers, body })
     }
 }
@@ -282,6 +280,7 @@ fn build_headers(
     let merged =
         provider_headers_to_record(&[Some(&identity), Some(&defaults), base.headers.as_ref()])
             .unwrap_or_default();
+    let merged = crate::auth::redact::checked_headers(merged)?;
     let mut normalized = Vec::with_capacity(merged.len());
     for (name, value) in crate::api::stream_support::header_pairs(&merged) {
         if let Some(error) = byte_string_error(name).or_else(|| byte_string_error(value)) {

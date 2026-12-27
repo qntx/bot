@@ -49,17 +49,7 @@ pub(crate) async fn process(
         let sse = next.map_err(|error| error.to_string())?;
         let model = state.model;
         let record = sender.redactor().record(&sse.data);
-        let failure = |message: String| {
-            if record != Record::Echo {
-                return message;
-            }
-            let hint = if model.api.as_str() == "openai-responses" {
-                super::stream::usage_limit_hint(&message)
-            } else {
-                ""
-            };
-            format!("<redacted>{hint}")
-        };
+        let failure = |message| stream_failure(model, record, message);
         let event = match read_record(&sse).map_err(|error| failure(error.message))? {
             SdkRecord::Done => break,
             SdkRecord::Skip => continue,
@@ -78,11 +68,27 @@ pub(crate) async fn process(
     if state.stop_reason == StopReason::ToolUse
         && let Some((name, id)) = state.unfinished.first()
     {
-        return Err(format!(
-            "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
+        let record = sender.redactor().failure([name.as_str(), id]);
+        return Err(stream_failure(
+            state.model,
+            record,
+            format!(
+                "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
+            ),
         ));
     }
     Ok(())
+}
+
+fn stream_failure(model: &Model, record: Record, message: String) -> String {
+    let hint = if model.api.as_str() == "openai-responses" {
+        super::stream::usage_limit_hint(&message)
+    } else {
+        ""
+    };
+    let mut display = record.text(message);
+    display.push_str(hint);
+    display
 }
 
 /// pi's `catch` for an SDK error: `formatProviderError` with the provider's
@@ -582,7 +588,7 @@ impl<'a> ResponsesState<'a> {
         } else {
             stop_reason
         };
-        self.error_message = error_message.map(|text| record.text(text));
+        self.error_message = error_message.map(|text| stream_failure(self.model, record, text));
         Ok(())
     }
 

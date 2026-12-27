@@ -134,7 +134,7 @@ pub(super) async fn finish(
             } else {
                 ErrorReason::Error
             };
-            sender.error(reason, message).await
+            sender.publish_error(reason, message).await
         }
     };
     // A closed stream means the consumer dropped it; nothing is left to notify.

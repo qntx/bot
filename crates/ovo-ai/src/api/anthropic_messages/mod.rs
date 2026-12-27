@@ -600,6 +600,7 @@ fn assemble_request(
         _ => base.session_id.as_deref(),
     };
     let headers = request_headers(model, base, messages, &betas, session_id, compat);
+    let headers = crate::auth::redact::checked_headers(headers)?;
     Ok(AnthropicRequest {
         url,
         headers,

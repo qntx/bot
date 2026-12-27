@@ -222,7 +222,17 @@ async fn run(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        if let Some(event) = gate.admit(&sse)? {
+        if let Some(event) = gate.admit(&sse).map_err(|message| {
+            sender
+                .redactor()
+                .failure(
+                    sse.raw
+                        .iter()
+                        .map(String::as_str)
+                        .chain([sse.data.as_str()]),
+                )
+                .text(message)
+        })? {
             if let Some(hook) = &base.on_provider_stream_event {
                 hook(&event, model).await;
             }

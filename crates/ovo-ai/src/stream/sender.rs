@@ -12,8 +12,6 @@ use crate::types::content::{
 };
 use crate::types::deferred::DeferredHandle;
 use crate::types::diagnostic::AssistantMessageDiagnostic;
-#[cfg(feature = "http")]
-use crate::types::diagnostic::DiagnosticCode;
 use crate::types::message::AssistantMessage;
 use crate::types::usage::Usage;
 
@@ -113,9 +111,9 @@ pub(crate) enum Item {
 /// check error messages, response metadata, raw stop reasons and diagnostics,
 /// including provider-supplied keys, for echoes. Each request uses its
 /// final `authorization`, `api-key`, `x-api-key`, `x-goog-api-key` and
-/// `cf-aig-authorization` values. This covers trimmed values, bearer tokens,
-/// form encoding and JSON string escaping, including pi's transmitted bytes.
-/// A match in raw or decoded text, JSON or Rust `Debug` withholds the entire
+/// `cf-aig-authorization` values. Trimmed tokens must be visible ASCII,
+/// excluding quotes (`"`) and backslashes. Tokens shorter than eight bytes
+/// are placeholders. A literal or form-encoded credential echo withholds the entire
 /// provider text as `<redacted>` and drops the affected diagnostic details.
 /// Strings still changing after eight escape levels are withheld even with
 /// no credentials. Generated content and raw hooks are unchanged.
@@ -123,7 +121,7 @@ pub(crate) enum Item {
 pub struct AssistantStreamSender {
     sender: mpsc::Sender<Item>,
     #[cfg(feature = "http")]
-    redactor: CredentialRedactor,
+    redactor: Option<CredentialRedactor>,
     started: bool,
     terminated: bool,
     next_index: usize,
@@ -149,7 +147,7 @@ impl AssistantStreamSender {
         Self {
             sender,
             #[cfg(feature = "http")]
-            redactor: CredentialRedactor::unconfigured(),
+            redactor: None,
             started: false,
             terminated: false,
             next_index: 0,
@@ -161,13 +159,17 @@ impl AssistantStreamSender {
     }
 
     #[cfg(feature = "http")]
-    pub(crate) fn set_request_headers(&mut self, headers: impl Into<CredentialRedactor>) {
-        self.redactor = headers.into();
+    pub(crate) fn set_request_headers(&mut self, headers: &crate::http::headers::ProviderHeaders) {
+        self.redactor =
+            Some(CredentialRedactor::from_headers(headers.iter().filter_map(
+                |(name, value)| Some((name.as_str(), value.as_str()?)),
+            )));
     }
 
     #[cfg(feature = "http")]
-    pub(crate) const fn redactor(&self) -> &CredentialRedactor {
-        &self.redactor
+    pub(crate) fn redactor(&self) -> &CredentialRedactor {
+        static EMPTY: CredentialRedactor = CredentialRedactor::EMPTY;
+        self.redactor.as_ref().unwrap_or(&EMPTY)
     }
 
     /// Non-async send for pre-filled channels (`AssistantStream::failed`):
@@ -197,12 +199,6 @@ impl AssistantStreamSender {
             self.terminated = true;
             return Ok(());
         }
-        #[cfg(feature = "http")]
-        let item = if self.redactor.is_configured() {
-            self.redactor.redact_item(item)
-        } else {
-            item
-        };
         self.sender.send(item).await.map_err(|_| StreamClosed)
     }
 
@@ -545,7 +541,7 @@ impl AssistantStreamSender {
         error_message: String,
     ) -> Result<(), StreamClosed> {
         self.send_item(Item::Replace(Box::new(message))).await?;
-        self.error(reason, error_message).await
+        self.publish_error(reason, error_message).await
     }
 
     /// Mutate a non-event field of the message (usage, response id, …).
@@ -632,6 +628,21 @@ impl AssistantStreamSender {
     /// # Errors
     /// Returns `Err(StreamClosed)` when the consumer is gone.
     pub async fn error(
+        self,
+        reason: ErrorReason,
+        error_message: String,
+    ) -> Result<(), StreamClosed> {
+        #[cfg(feature = "http")]
+        let error_message = match &self.redactor {
+            Some(redactor) => redactor.record(&error_message).text(error_message),
+            None => error_message,
+        };
+        self.publish_error(reason, error_message).await
+    }
+
+    /// Adapter failures have already classified provider text. Do not search
+    /// the status, provider label or guidance added afterwards.
+    pub(crate) async fn publish_error(
         mut self,
         reason: ErrorReason,
         error_message: String,
@@ -655,77 +666,5 @@ impl AssistantStreamSender {
 
     fn close(&mut self, index: usize) {
         self.open.retain(|(i, _)| *i != index);
-    }
-}
-
-#[cfg(feature = "http")]
-impl CredentialRedactor {
-    fn redact_item(&self, mut item: Item) -> Item {
-        match &mut item {
-            Item::Event(AssistantMessageEvent::Error {
-                error_message: text,
-                ..
-            })
-            | Item::Meta(
-                Metadata::RawStopReason(text)
-                | Metadata::ResponseId(text)
-                | Metadata::ResponseModel(text)
-                | Metadata::ProviderThinkingLevel(text),
-            ) => {
-                self.redact_field(text);
-            }
-            Item::Meta(Metadata::Diagnostic(diagnostic)) => self.redact_diagnostic(diagnostic),
-            Item::Replace(message) => {
-                for text in [
-                    &mut message.error_message,
-                    &mut message.raw_stop_reason,
-                    &mut message.response_id,
-                    &mut message.response_model,
-                    &mut message.provider_thinking_level,
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    self.redact_field(text);
-                }
-                for diagnostic in message.diagnostics.iter_mut().flatten() {
-                    self.redact_diagnostic(diagnostic);
-                }
-            }
-            _ => {}
-        }
-        item
-    }
-
-    fn redact_diagnostic(&self, diagnostic: &mut AssistantMessageDiagnostic) {
-        let withheld = diagnostic
-            .details
-            .iter_mut()
-            .flat_map(serde_json::Map::values_mut)
-            .any(|v| self.check_json(v))
-            || diagnostic.error.as_mut().is_some_and(|error| {
-                let code = match &mut error.code {
-                    Some(DiagnosticCode::Text(text)) => Some(text),
-                    _ => None,
-                };
-                [
-                    Some(&mut error.message),
-                    error.name.as_mut(),
-                    error.stack.as_mut(),
-                    code,
-                ]
-                .into_iter()
-                .flatten()
-                .any(|s| self.redact_field(s))
-            });
-        if withheld {
-            diagnostic.details = None;
-            if let Some(error) = &mut diagnostic.error {
-                error.message = "<redacted>".into();
-                error.stack = None;
-                error.name = None;
-                error.code = None;
-            }
-        }
     }
 }
