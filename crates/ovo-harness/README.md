@@ -22,8 +22,10 @@ even when the stream is full.
 Dropping a subscription only stops that reader. Dropping a live run or its
 pending `outcome()` cancels that operation. A completed handle cannot cancel
 a later run. `abort()` waits for settlement. A prompt aborted during
-authentication returns `PromptError::Cancelled` without events. After
-activation, an aborted prompt ends with one `AgentSettled { aborted: true }`.
+authentication returns `PromptError::Cancelled` without events. If `prompt()`
+returns `PromptOutcome::Started`, an aborted run ends with one
+`AgentSettled { aborted: true }`. Dropping the pending `prompt()` future
+before it returns lets admitted writes finish without emitting `AgentSettled`.
 
 A manual compact cancels prior work and waits for its slot. Cancellation
 before writer dispatch leaves the checkpoint or navigation uncommitted.

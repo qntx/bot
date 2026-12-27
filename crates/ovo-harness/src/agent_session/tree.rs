@@ -333,9 +333,7 @@ struct NavigationContext {
 
 impl NavigationContext {
     fn admit<T>(&self, enqueue: impl FnOnce() -> T) -> Option<T> {
-        // Abort takes this same lock. Only the enqueue belongs inside it.
-        let _state = self.shared.lock();
-        (!self.token.is_cancelled()).then(enqueue)
+        self.shared.dispatch(&self.token, enqueue)
     }
 }
 
