@@ -2,10 +2,9 @@
 //!
 //! The store boundary owns secrets: `Credential` keys serialize to
 //! auth.json plaintext only through the file store; `Debug` redacts
-//! via `secrecy`. Library code never reads `std::env` directly —
-//! env access goes through the injected [`env::Env`] (only
-//! [`env::ProcessEnv`] touches the process environment, and the host
-//! constructs it).
+//! via `secrecy`. The host supplies [`env::Env`] for variable lookups
+//! and separate [`file_exists`] and [`file_read`] capabilities for
+//! credential paths.
 
 pub mod config_value;
 pub mod env;

@@ -15,9 +15,7 @@
 //!   resolves to the final message through `result()`.
 //! - [`types`] holds the wire shapes: [`types::context::Context`],
 //!   [`types::tool::Tool`] and the [`types::message`] transcript types.
-//! - [`auth`] resolves credentials; [`auth::ProcessEnv`] is the ambient
-//!   environment the host injects and the only place the process environment
-//!   is read.
+//! - [`auth`] resolves credentials using the host's injected [`auth::Env`].
 //! - [`options::SimpleStreamOptions`] carries simple request controls,
 //!   including deferred dispatch; [`models::Models::stream_deferred`],
 //!   [`models::Models::fetch_deferred`] and
