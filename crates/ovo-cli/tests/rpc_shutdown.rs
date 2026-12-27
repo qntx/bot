@@ -466,6 +466,26 @@ mod tests {
         serde_json::from_str(&lines.next_line().await.expect("read").expect("reply")).expect("JSON")
     }
 
+    async fn eof_arm(lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>) {
+        let mut cancelled = false;
+        while let Some(line) = lines.next_line().await.expect("read") {
+            let record: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+            assert_ne!(
+                record.get("type").and_then(serde_json::Value::as_str),
+                Some("bash_execution_update")
+            );
+            if record.get("command").and_then(serde_json::Value::as_str) == Some("bash") {
+                assert_eq!(
+                    record,
+                    serde_json::json!({"type":"response","command":"bash","id":"live","success":true,
+                    "data":{"output":"ready","cancelled":true,"truncated":false}})
+                );
+                cancelled = true;
+            }
+        }
+        assert!(cancelled, "EOF did not settle the live shell");
+    }
+
     async fn abort_bash_arm(
         input: &mut tokio::process::ChildStdin,
         lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
@@ -546,7 +566,10 @@ mod tests {
                     .expect("write to closed output");
             }
             Trigger::Signal(name) => signal(pid, name).await,
-            Trigger::Eof => drop(input),
+            Trigger::Eof => {
+                drop(input);
+                eof_arm(&mut lines).await;
+            }
         }
         assert_eq!(child.wait().await.expect("exit").code(), Some(code));
 
