@@ -75,7 +75,25 @@ impl std::fmt::Debug for PiMessagesRequest {
     }
 }
 
-/// Radius/pi-messages request preparation and streaming.
+/// Radius/pi-messages request preparation and streaming. Register it on a
+/// custom provider through [`crate::provider::ApiDispatch::Single`].
+///
+/// The adapter sends one POST; request headers are serialized as fetch
+/// `ByteString`s — one byte per UTF-16 code unit, with units above 255
+/// rejected during preparation — so non-ASCII values are not UTF-8 on the
+/// wire. HTTP errors prefer the provider's original `error.message` and
+/// `error.code`.
+/// Server-controlled failure text and diagnostics are redacted for
+/// credential-bearing request-header values before they become terminal output.
+/// Nested JSON spellings that decode to a credential, and text still changing
+/// after eight JSON-unescape levels even without credential headers, are
+/// withheld as `<redacted>`. Incomplete error bodies are transport failures and
+/// request-preparation `Debug` output redacts credential values too. Error
+/// response bodies are capped at 64 KiB; overflow reports
+/// `response body exceeded 65536 bytes`. The SSE stream validates content
+/// indexes and uses final tool calls rather than argument fragments. The first
+/// terminal record must fit within 16 MiB of response body bytes, including
+/// framing and heartbeats.
 #[derive(Clone)]
 pub struct PiMessagesApi {
     http: Arc<HttpClient>,

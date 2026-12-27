@@ -1,12 +1,9 @@
 //! `Env`: injected environment access (`AuthContext.env` in upstream
-//! terms). Library code never touches `std::env`; the host constructs
-//! [`ProcessEnv`] explicitly or injects a [`MapEnv`] snapshot.
+//! terms). The host can inject [`ProcessEnv`] or a [`MapEnv`] snapshot.
 
 use std::collections::HashMap;
 
-/// Environment access for auth resolution. Synchronous because the
-/// ambient env is a process snapshot; async file checks stay with
-/// the store/credential types that need them.
+/// Synchronous variable lookups for auth resolution.
 pub trait Env: Send + Sync + std::fmt::Debug {
     /// `env(name)` — `Some` when the variable is set (upstream checks
     /// truthiness — an empty string does not resolve).
@@ -58,9 +55,7 @@ impl Env for MapEnv {
     }
 }
 
-/// `ProcessEnv`: reads the real process environment. The only place
-/// `std::env` is touched inside the library — the host constructs
-/// this explicitly.
+/// `ProcessEnv` reads the process environment on each lookup.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProcessEnv;
 
@@ -76,7 +71,7 @@ pub fn env_get(env: &dyn Env, name: &str) -> Option<String> {
 }
 
 /// `getProviderEnvValue` — the option env first, then the injected
-/// ambient env. Library code never reads the process environment itself.
+/// ambient env.
 #[must_use]
 pub fn env_value(
     name: &str,
@@ -94,7 +89,7 @@ pub fn env_value(
 }
 
 /// `overlayEnvAuthContext`: provider-injected env wins over the
-/// ambient `Env` — without reading the process environment.
+/// ambient `Env`.
 #[derive(Debug)]
 pub struct OverlayEnv<'a> {
     overlay: &'a serde_json::Map<String, serde_json::Value>,
