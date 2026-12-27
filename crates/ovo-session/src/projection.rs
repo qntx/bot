@@ -130,42 +130,28 @@ fn index_of<'a>(entries: &[&'a Entry]) -> HashMap<&'a str, &'a Entry> {
 
 /// Walk from `start` to the root and reverse, following non-empty string
 /// parents through the last-wins index. The walk stops at the first repeated
-/// entry — a deviation from upstream, which loops forever on cycles. Every
-/// returned entry carries the string id through which the index reached it.
+/// entry — a deviation from upstream, which loops forever on cycles.
 #[must_use]
-pub(crate) fn walk_indexed_path<'a>(
-    entries: &[&'a Entry],
-    start: Option<&str>,
-) -> Vec<(&'a str, &'a Entry)> {
+pub(crate) fn walk_path<'a>(entries: &[&'a Entry], start: Option<&str>) -> Vec<&'a Entry> {
     let index = index_of(entries);
-    let mut path = Vec::new();
+    let mut path: Vec<&Entry> = Vec::new();
     // Entries can repeat by value; the walk compares ids, not pointers.
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut current =
-        start.and_then(|start| index.get_key_value(start).map(|(id, entry)| (*id, *entry)));
-    while let Some((id, entry)) = current {
-        if !seen.insert(id) {
-            break;
+    let mut current = start.and_then(|id| index.get(id).copied());
+    while let Some(entry) = current {
+        if let Some(id) = entry.id() {
+            if !seen.insert(id) {
+                break;
+            }
         }
-        path.push((id, entry));
+        path.push(entry);
         current = match entry.parent_id() {
-            Some(parent) if !parent.is_empty() => index
-                .get_key_value(parent)
-                .map(|(next_id, next_entry)| (*next_id, *next_entry)),
+            Some(parent) if !parent.is_empty() => index.get(parent).copied(),
             _ => None,
         };
     }
     path.reverse();
     path
-}
-
-/// Walk from `start` to the root and reverse, without the indexed ids.
-#[must_use]
-pub(crate) fn walk_path<'a>(entries: &[&'a Entry], start: Option<&str>) -> Vec<&'a Entry> {
-    walk_indexed_path(entries, start)
-        .into_iter()
-        .map(|(_, entry)| entry)
-        .collect()
 }
 
 fn path_for<'a>(entries: &[&'a Entry], leaf: LeafSelector<'_>) -> Vec<&'a Entry> {

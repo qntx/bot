@@ -29,6 +29,7 @@
     reason = "clone assignment keeps error-path ownership simple"
 )]
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -852,6 +853,45 @@ fn is_same_file(_left: &Path, _right: &Path) -> std::io::Result<bool> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
+// Probe the actual directory's name semantics without occupying either
+// reserved name. On Unix the extra path component can exceed PATH_MAX even
+// when both original names fit, so look them up relative to the probe handle.
+#[cfg(unix)]
+fn names_alias(parent: &Path, left: &OsStr, right: &OsStr) -> std::io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+
+    use rustix::fs::{AtFlags, Mode, OFlags, openat, statat, unlinkat};
+    use rustix::io::Errno;
+
+    let probe = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)?;
+    let dir = fs::File::open(probe.path())?;
+    openat(
+        &dir,
+        left,
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let result = statat(&dir, right, AtFlags::SYMLINK_NOFOLLOW);
+    unlinkat(&dir, left, AtFlags::empty())?;
+    probe.close()?;
+    match result {
+        Ok(_) => Ok(true),
+        Err(Errno::NOENT) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(unix))]
+fn names_alias(parent: &Path, left: &OsStr, right: &OsStr) -> std::io::Result<bool> {
+    let probe = tempfile::tempdir_in(parent)?;
+    fs::File::create_new(probe.path().join(left))?;
+    let equal = probe.path().join(right).try_exists()?;
+    probe.close()?;
+    Ok(equal)
+}
+
 #[derive(Default)]
 struct ExportLocation {
     existing: PathBuf,
@@ -893,37 +933,44 @@ impl ExportLocation {
     }
 
     fn conflicts_with(&self, source: &Self, role: SourceRole) -> std::io::Result<bool> {
-        if self.existing != source.existing && !is_same_file(&self.existing, &source.existing)? {
-            return Ok(matches!(role, SourceRole::File)
-                && source.missing.as_os_str().is_empty()
-                && self.existing.starts_with(&source.existing));
+        if matches!(role, SourceRole::Directory)
+            && self.missing.iter().count() > source.missing.iter().count()
+        {
+            return Ok(false);
         }
-
-        // Ask the same filesystem about case and Unicode aliases without
-        // occupying either reserved name or creating destination parents.
+        if self.existing != source.existing && !is_same_file(&self.existing, &source.existing)? {
+            return Ok(false);
+        }
         for (left, right) in self.missing.iter().zip(&source.missing) {
-            if left != right {
-                let mut builder = tempfile::Builder::new();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    builder.permissions(fs::Permissions::from_mode(0o700));
-                }
-                let probe = builder.tempdir_in(&self.existing)?;
-                fs::File::create_new(probe.path().join(left))?;
-                let equal = probe.path().join(right).try_exists()?;
-                probe.close()?;
-                if !equal {
-                    return Ok(false);
-                }
+            if left != right && !names_alias(&self.existing, left, right)? {
+                return Ok(false);
             }
         }
-        Ok(matches!(role, SourceRole::File)
-            || self.missing.iter().count() <= source.missing.iter().count())
+        Ok(true)
+    }
+
+    fn conflicts_with_source(&self, source: &Path) -> std::io::Result<bool> {
+        let mut reserved = Self::default();
+        let mut remaining = std::path::absolute(source)?;
+        let mut components = remaining.components();
+        while let Some(component) = components.next() {
+            if let Some(link) = reserved.push(component)? {
+                // A missing link target isn't an uncreated session directory.
+                fs::metadata(&link)?;
+                remaining = fs::read_link(link)?.join(components.as_path());
+                components = remaining.components();
+            } else if matches!(component, Component::Normal(_))
+                && !components.as_path().as_os_str().is_empty()
+                && self.conflicts_with(&reserved, SourceRole::Directory)?
+            {
+                return Ok(true);
+            }
+        }
+        self.conflicts_with(&reserved, SourceRole::File)
     }
 }
 
-fn source_conflict(output: &Path, source: &Path) -> std::io::Result<bool> {
+fn export_destination(output: &Path) -> std::io::Result<ExportLocation> {
     let mut destination = ExportLocation::default();
     for component in output.components() {
         match destination.push(component) {
@@ -940,31 +987,30 @@ fn source_conflict(output: &Path, source: &Path) -> std::io::Result<bool> {
         }
     }
 
-    let mut reserved = ExportLocation::default();
-    let mut remaining = std::path::absolute(source)?;
-    let mut components = remaining.components();
-    while let Some(component) = components.next() {
-        // A subsequent append must traverse even a directory left via '..'.
-        if component == Component::ParentDir
-            && destination.conflicts_with(&reserved, SourceRole::Directory)?
-        {
+    Ok(destination)
+}
+
+fn source_conflict(output: &Path, source: &Path) -> std::io::Result<bool> {
+    // Only the native lookup enforces the whole path's link budget and
+    // traversal through a non-directory followed by `..`.
+    source.try_exists()?;
+    for _ in 0..2 {
+        let destination = export_destination(output)?;
+        if destination.conflicts_with_source(source)? {
             return Ok(true);
         }
-        if let Some(link) = reserved.push(component)? {
-            // Let the OS reject cycles and dangling targets before treating
-            // any missing component as a not-yet-created source directory.
-            fs::metadata(&link)?;
-            remaining = fs::read_link(link)?.join(components.as_path());
-            components = remaining.components();
-        }
-        // A later symlink or `..` can leave this required directory behind.
-        if destination.missing.as_os_str().is_empty()
-            && reserved.existing.starts_with(&destination.existing)
+        // A sibling may have created the first missing directory between
+        // walks. Never accept a comparison made from inconsistent anchors.
+        if let Some(first) = destination.missing.iter().next()
+            && destination.existing.join(first).try_exists()?
         {
-            return Ok(true);
+            continue;
         }
+        return Ok(false);
     }
-    destination.conflicts_with(&reserved, SourceRole::File)
+    Err(std::io::Error::other(
+        "export directory changed during preflight",
+    ))
 }
 
 fn check_export_destination(output: &Path, source: Option<&Path>) -> Result<(), BranchExportError> {
@@ -999,8 +1045,11 @@ fn check_export_destination(output: &Path, source: Option<&Path>) -> Result<(), 
 
 fn publish_export(path: &Path, parent: &Path, bytes: &[u8]) -> Result<(), BranchExportError> {
     fs::create_dir_all(parent).map_err(|error| export_io(path, error))?;
-    let mut temporary =
-        tempfile::NamedTempFile::new_in(parent).map_err(|error| export_io(path, error))?;
+    #[cfg(windows)]
+    let temporary = tempfile::Builder::new().make_in(parent, clack_private_fs::create_new_file);
+    #[cfg(not(windows))]
+    let temporary = tempfile::NamedTempFile::new_in(parent);
+    let mut temporary = temporary.map_err(|error| export_io(path, error))?;
     temporary
         .write_all(bytes)
         .map_err(|error| export_io(path, error))?;
@@ -1083,9 +1132,11 @@ impl SessionManager {
     /// with appropriate access controls.
     ///
     /// Relative paths resolve against `cwd` and a leading `~` expands to
-    /// `home`. Windows drive-relative paths require the same drive as `cwd`
-    /// (ignoring letter case) or return [`BranchExportError::Io`] before
-    /// destination I/O. Absolute paths can name any drive.
+    /// `home`. On Windows the supplied base must be absolute. Drive-relative
+    /// names require the same drive as `cwd` (ignoring letter case) or return
+    /// [`BranchExportError::Io`] before destination I/O. Absolute paths can
+    /// name any drive. Ordinary Windows names use Win32 normalization; an
+    /// explicitly verbatim path keeps its literal spelling.
     /// With no `output`, the file is `session-<timestamp>.jsonl` in
     /// `cwd`, using the ISO UTC export timestamp with `:` and `.` replaced by
     /// `-`. After checking the destination, the exporter creates missing
@@ -1099,8 +1150,9 @@ impl SessionManager {
     /// This protection starts at session creation, even before the first flush.
     ///
     /// Existing destinations must be readable files. Lookup, read and
-    /// publication failures return [`BranchExportError::Io`]. Any error
-    /// leaves the previous destination unchanged.
+    /// publication failures return [`BranchExportError::Io`], including when
+    /// Windows cannot establish an owner-only ACL on the temporary file.
+    /// Any error leaves the previous destination unchanged.
     pub fn export_jsonl(
         &self,
         cwd: &Path,

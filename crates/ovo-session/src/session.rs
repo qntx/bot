@@ -35,7 +35,7 @@ use crate::lines::is_header;
 use crate::paths;
 use crate::projection::{
     ContextMessage, LeafSelector, SessionContext, SessionProjection, build_context_entries,
-    build_session_projection, walk_indexed_path,
+    build_session_projection,
 };
 use crate::sources::Sources;
 use crate::tree::SessionTree;
@@ -307,8 +307,8 @@ pub enum BranchExportError {
         /// The source session file.
         source_file: PathBuf,
     },
-    /// Serializing an output record failed.
-    #[error("failed to serialize branch export")]
+    /// An output record could not be encoded or read back as JSON.
+    #[error("failed to round-trip a branch export record")]
     Json(#[source] JsonError),
     /// Reading or writing the export destination failed.
     #[error("failed to export session branch to {}", path.display())]
@@ -1274,12 +1274,14 @@ impl Session {
     ///
     /// `trailing` receives the leaf ID (or `None` for an empty branch) and
     /// the header timestamp. Its export-only entries must continue the chain
-    /// in order, with valid entry shapes, timestamps and nonempty IDs unique
-    /// across the entire export.
+    /// in order, with valid entry shapes, string timestamps (not parsed as
+    /// dates) and nonempty IDs unique across the entire export. A leaf with
+    /// an empty ID cannot be continued because the reader treats an empty
+    /// parent ID as the end of the chain.
     ///
     /// # Errors
     /// Returns [`BranchExportError::InvalidEntry`] for an invalid continuation
-    /// or [`BranchExportError::Json`] if a record cannot be serialized.
+    /// or [`BranchExportError::Json`] if a record cannot be encoded or read back.
     pub fn serialize_branch(
         &self,
         trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
@@ -1302,21 +1304,19 @@ impl Session {
 
         let mut parent_id: Option<&str> = None;
         let mut exported_ids = HashSet::new();
-        let entries: Vec<&Entry> = self.entries().collect();
-        for (id, entry) in walk_indexed_path(&entries, self.leaf.as_deref()) {
+        for entry in self.branch_path(None) {
             let mut copy = entry.as_map().clone();
             copy.insert(
                 "parentId".to_owned(),
                 parent_id.map_or(Value::Null, |parent| Value::String(parent.to_owned())),
             );
             push_jsonl_record(&mut out, &copy).map_err(BranchExportError::Json)?;
-            exported_ids.insert(id.to_owned());
-            parent_id = Some(id);
+            parent_id = entry.id();
+            exported_ids.extend(parent_id);
         }
 
         let trailing_entries = trailing(parent_id, &timestamp);
-        let mut expected_parent = parent_id.map(str::to_owned);
-        for (index, entry) in trailing_entries.into_iter().enumerate() {
+        for (index, entry) in trailing_entries.iter().enumerate() {
             let invalid = |reason| BranchExportError::InvalidEntry { index, reason };
             if entry.entry_type() == Some("session") {
                 return Err(invalid(InvalidTrailingEntry::SessionHeader));
@@ -1327,10 +1327,11 @@ impl Session {
             if entry.timestamp().is_none() {
                 return Err(invalid(InvalidTrailingEntry::MissingTimestamp));
             }
-            let parent_matches = match (entry.as_map().get("parentId"), expected_parent.as_deref())
-            {
+            let parent_matches = match (entry.as_map().get("parentId"), parent_id) {
                 (Some(Value::Null), None) => true,
-                (Some(Value::String(actual)), Some(expected)) => actual == expected,
+                (Some(Value::String(actual)), Some(expected)) => {
+                    !expected.is_empty() && actual == expected
+                }
                 _ => false,
             };
             if !parent_matches {
@@ -1339,13 +1340,18 @@ impl Session {
             if let Err(error) = entry.kind() {
                 return Err(invalid(InvalidTrailingEntry::Malformed(error)));
             }
-            if !exported_ids.insert(id.to_owned()) {
+            if !exported_ids.insert(id) {
                 return Err(invalid(InvalidTrailingEntry::DuplicateId(id.to_owned())));
             }
-            expected_parent = Some(id.to_owned());
+            parent_id = Some(id);
             push_jsonl_record(&mut out, entry.as_map()).map_err(BranchExportError::Json)?;
         }
 
+        // The loader skips parse failures. Check its depth limit on complete
+        // encoded records, including the entry wrapping caller-supplied data.
+        for line in out.lines() {
+            json::from_str::<Value>(line).map_err(BranchExportError::Json)?;
+        }
         Ok(BranchSerialization {
             jsonl: out,
             timestamp,

@@ -139,16 +139,15 @@ fn trailing_entry(id: &str, parent: Option<&str>, timestamp: &str) -> Entry {
     Entry::from_map(map)
 }
 
-#[cfg(unix)]
 #[test]
 fn branch_export_round_trips() {
     use ovo_session::InvalidTrailingEntry;
 
-    use crate::support::vector_cases;
-
+    let temp = tempfile::tempdir().expect("tempdir");
+    let project = temp.path().to_str().unwrap();
     let sources = ExportSources::new();
     let mut session = Session::new(
-        "/project",
+        project,
         NewSessionOptions::default().with_id("export-session"),
         sources,
     )
@@ -171,7 +170,7 @@ fn branch_export_round_trips() {
     assert_eq!(exported_records[0]["version"], 3);
     assert_eq!(exported_records[0]["id"], "export-session");
     assert_eq!(exported_records[0]["timestamp"], "2026-01-02T03:04:05.678Z");
-    assert_eq!(exported_records[0]["cwd"], "/project");
+    assert_eq!(exported_records[0]["cwd"], project);
     assert!(exported_records[0].get("parentSession").is_none());
     assert_eq!(exported_records[1]["id"], root);
     assert_eq!(exported_records[1]["parentId"], Value::Null);
@@ -314,7 +313,7 @@ fn branch_export_round_trips() {
     );
 
     let empty = Session::new(
-        "/project",
+        project,
         NewSessionOptions::default().with_id("empty-export"),
         ExportSources::new(),
     )
@@ -330,7 +329,6 @@ fn branch_export_round_trips() {
     assert_eq!(empty_records[0]["id"], "empty-export");
     assert_eq!(empty_records[1]["parentId"], Value::Null);
 
-    let temp = tempfile::tempdir().expect("tempdir");
     let cwd = temp.path().join("cwd");
     let home = temp.path().join("home");
     fs::create_dir_all(&cwd).expect("cwd");
@@ -341,7 +339,7 @@ fn branch_export_round_trips() {
     create.session_dir = Some(session_dir.clone());
     create.id = Some("file-export".to_owned());
     let mut persisted = store
-        .create("/project", create)
+        .create(project, create)
         .expect("create persisted session");
     let persisted_root = persisted
         .append(NewEntry::Message(user("root")))
@@ -372,6 +370,7 @@ fn branch_export_round_trips() {
         .expect("export persisted branch");
     assert_eq!(exported_path, cwd.join("exports").join("branch.jsonl"));
     assert!(exported_path.is_absolute());
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
@@ -578,153 +577,155 @@ fn branch_export_round_trips() {
         direct_alias,
         BranchExportError::SourceConflict { .. }
     ));
-    let symlink_alias = temp.path().join("source-alias.jsonl");
-    std::os::unix::fs::symlink(&source_file, &symlink_alias).expect("source symlink");
-    let symlink_conflict = persisted
-        .export_jsonl(&cwd, &home, Some(&symlink_alias), |_parent, _timestamp| {
-            Vec::new()
-        })
-        .expect_err("symlink source alias is rejected");
-    assert!(matches!(
-        symlink_conflict,
-        BranchExportError::SourceConflict { .. }
-    ));
-    assert_eq!(
-        fs::read(&source_file).expect("source after aliases"),
-        source_before
-    );
-
-    let actual_dir = temp.path().join("actual");
-    let nested_dir = actual_dir.join("nested");
-    fs::create_dir_all(&nested_dir).expect("nested actual dir");
-    let parent_link = temp.path().join("parent-link");
-    std::os::unix::fs::symlink(&nested_dir, &parent_link).expect("parent symlink");
-    let mut linked_options = CreateOptions::default();
-    linked_options.session_dir = Some(parent_link.join(".."));
-    linked_options.id = Some("linked-source".to_owned());
-    let mut linked = store
-        .create("/project", linked_options)
-        .expect("create linked-dir session");
-    linked
-        .append(NewEntry::Message(user("linked root")))
-        .expect("append linked root");
-    let linked_source = linked
-        .session_file()
-        .expect("linked source file")
-        .to_path_buf();
-    let linked_before = fs::read(&linked_source).expect("linked source bytes");
-    let canonical_alias =
-        actual_dir.join(linked_source.file_name().expect("linked source file name"));
-    let lexical_alias = linked
-        .export_jsonl(
-            &cwd,
-            &home,
-            Some(&canonical_alias),
-            |_parent, _timestamp| Vec::new(),
-        )
-        .expect_err("lexically ambiguous source alias is rejected");
-    assert!(matches!(
-        lexical_alias,
-        BranchExportError::SourceConflict { .. }
-    ));
-    assert_eq!(
-        fs::read(&linked_source).expect("linked source after rejected export"),
-        linked_before
-    );
-    linked
-        .append(NewEntry::Message(user("after rejected alias")))
-        .expect("append still writes the linked source");
-
-    let unflushed_dir = temp.path().join("unflushed-real");
-    fs::create_dir_all(&unflushed_dir).expect("unflushed session dir");
-    let unflushed_link = temp.path().join("unflushed-link");
-    std::os::unix::fs::symlink(&unflushed_dir, &unflushed_link).expect("unflushed dir symlink");
-    let mut unflushed_options = CreateOptions::default();
-    unflushed_options.session_dir = Some(unflushed_dir.clone());
-    unflushed_options.id = Some("unflushed-source".to_owned());
-    let mut unflushed = store
-        .create("/project", unflushed_options)
-        .expect("create unflushed session");
-    let unflushed_source = unflushed
-        .session_file()
-        .expect("unflushed source path")
-        .to_path_buf();
-    assert!(!unflushed_source.exists());
-    let unflushed_output = unflushed_link.join(
-        unflushed_source
-            .file_name()
-            .expect("unflushed source file name"),
-    );
-    let unflushed_alias = unflushed
-        .export_jsonl(
-            &cwd,
-            &home,
-            Some(&unflushed_output),
-            |_parent, _timestamp| Vec::new(),
-        )
-        .expect_err("missing source alias through its directory is rejected");
-    assert!(matches!(
-        unflushed_alias,
-        BranchExportError::SourceConflict { .. }
-    ));
-    assert!(!unflushed_source.exists());
-    unflushed
-        .append(NewEntry::Message(user("first after rejected export")))
-        .expect("first append still writes the reserved source");
-    assert!(unflushed_source.is_file());
-
+    #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let unreadable_output = temp.path().join("unreadable.jsonl");
-        fs::write(
-            &unreadable_output,
-            b"previous
-",
-        )
-        .expect("unreadable output");
-        fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o000))
-            .expect("make output unreadable");
-        if fs::File::open(&unreadable_output).is_err() {
-            let failed = persisted.export_jsonl(
+        let symlink_alias = temp.path().join("source-alias.jsonl");
+        std::os::unix::fs::symlink(&source_file, &symlink_alias).expect("source symlink");
+        let symlink_conflict = persisted
+            .export_jsonl(&cwd, &home, Some(&symlink_alias), |_parent, _timestamp| {
+                Vec::new()
+            })
+            .expect_err("symlink source alias is rejected");
+        assert!(matches!(
+            symlink_conflict,
+            BranchExportError::SourceConflict { .. }
+        ));
+        assert_eq!(
+            fs::read(&source_file).expect("source after aliases"),
+            source_before
+        );
+
+        let actual_dir = temp.path().join("actual");
+        let nested_dir = actual_dir.join("nested");
+        fs::create_dir_all(&nested_dir).expect("nested actual dir");
+        let parent_link = temp.path().join("parent-link");
+        std::os::unix::fs::symlink(&nested_dir, &parent_link).expect("parent symlink");
+        let mut linked_options = CreateOptions::default();
+        linked_options.session_dir = Some(parent_link.join(".."));
+        linked_options.id = Some("linked-source".to_owned());
+        let mut linked = store
+            .create("/project", linked_options)
+            .expect("create linked-dir session");
+        linked
+            .append(NewEntry::Message(user("linked root")))
+            .expect("append linked root");
+        let linked_source = linked
+            .session_file()
+            .expect("linked source file")
+            .to_path_buf();
+        let linked_before = fs::read(&linked_source).expect("linked source bytes");
+        let canonical_alias =
+            actual_dir.join(linked_source.file_name().expect("linked source file name"));
+        let lexical_alias = linked
+            .export_jsonl(
                 &cwd,
                 &home,
-                Some(&unreadable_output),
+                Some(&canonical_alias),
                 |_parent, _timestamp| Vec::new(),
-            );
-            fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o600))
-                .expect("restore unreadable output");
-            assert!(matches!(failed, Err(BranchExportError::Io { .. })));
-            assert_eq!(
-                fs::read(&unreadable_output).expect("unreadable output bytes"),
+            )
+            .expect_err("lexically ambiguous source alias is rejected");
+        assert!(matches!(
+            lexical_alias,
+            BranchExportError::SourceConflict { .. }
+        ));
+        assert_eq!(
+            fs::read(&linked_source).expect("linked source after rejected export"),
+            linked_before
+        );
+        linked
+            .append(NewEntry::Message(user("after rejected alias")))
+            .expect("append still writes the linked source");
+
+        let unflushed_dir = temp.path().join("unflushed-real");
+        fs::create_dir_all(&unflushed_dir).expect("unflushed session dir");
+        let unflushed_link = temp.path().join("unflushed-link");
+        std::os::unix::fs::symlink(&unflushed_dir, &unflushed_link).expect("unflushed dir symlink");
+        let mut unflushed_options = CreateOptions::default();
+        unflushed_options.session_dir = Some(unflushed_dir.clone());
+        unflushed_options.id = Some("unflushed-source".to_owned());
+        let mut unflushed = store
+            .create("/project", unflushed_options)
+            .expect("create unflushed session");
+        let unflushed_source = unflushed
+            .session_file()
+            .expect("unflushed source path")
+            .to_path_buf();
+        assert!(!unflushed_source.exists());
+        let unflushed_output = unflushed_link.join(
+            unflushed_source
+                .file_name()
+                .expect("unflushed source file name"),
+        );
+        let unflushed_alias = unflushed
+            .export_jsonl(
+                &cwd,
+                &home,
+                Some(&unflushed_output),
+                |_parent, _timestamp| Vec::new(),
+            )
+            .expect_err("missing source alias through its directory is rejected");
+        assert!(matches!(
+            unflushed_alias,
+            BranchExportError::SourceConflict { .. }
+        ));
+        assert!(!unflushed_source.exists());
+        unflushed
+            .append(NewEntry::Message(user("first after rejected export")))
+            .expect("first append still writes the reserved source");
+        assert!(unflushed_source.is_file());
+
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let unreadable_output = temp.path().join("unreadable.jsonl");
+            fs::write(
+                &unreadable_output,
                 b"previous
+",
+            )
+            .expect("unreadable output");
+            fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o000))
+                .expect("make output unreadable");
+            if fs::File::open(&unreadable_output).is_err() {
+                let failed = persisted.export_jsonl(
+                    &cwd,
+                    &home,
+                    Some(&unreadable_output),
+                    |_parent, _timestamp| Vec::new(),
+                );
+                fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o600))
+                    .expect("restore unreadable output");
+                assert!(matches!(failed, Err(BranchExportError::Io { .. })));
+                assert_eq!(
+                    fs::read(&unreadable_output).expect("unreadable output bytes"),
+                    b"previous
 "
-            );
-        } else {
-            fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o600))
-                .expect("restore unreadable output");
+                );
+            } else {
+                fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o600))
+                    .expect("restore unreadable output");
+            }
         }
     }
-
     let root_error = persisted
-        .export_jsonl(&cwd, &home, Some(Path::new("/")), |_parent, _timestamp| {
-            Vec::new()
-        })
+        .export_jsonl(&cwd, &home, cwd.ancestors().last(), |_, _| Vec::new())
         .expect_err("filesystem root is rejected as a destination");
     assert!(matches!(root_error, BranchExportError::Io { .. }));
 
-    let dangling_output = temp.path().join("dangling-output.jsonl");
-    std::os::unix::fs::symlink(temp.path().join("missing-target"), &dangling_output)
-        .expect("dangling output symlink");
-    let dangling_error = persisted
-        .export_jsonl(
-            &cwd,
-            &home,
-            Some(&dangling_output),
-            |_parent, _timestamp| Vec::new(),
-        )
-        .expect_err("dangling output symlink is rejected");
-    assert!(matches!(dangling_error, BranchExportError::Io { .. }));
-
+    #[cfg(unix)]
+    {
+        let dangling_output = temp.path().join("dangling-output.jsonl");
+        std::os::unix::fs::symlink(temp.path().join("missing-target"), &dangling_output)
+            .expect("dangling output symlink");
+        let dangling_error = persisted
+            .export_jsonl(
+                &cwd,
+                &home,
+                Some(&dangling_output),
+                |_parent, _timestamp| Vec::new(),
+            )
+            .expect_err("dangling output symlink is rejected");
+        assert!(matches!(dangling_error, BranchExportError::Io { .. }));
+    }
     let directory_output = temp.path().join("destination-directory");
     fs::create_dir_all(&directory_output).expect("destination directory");
     let directory_error = persisted
@@ -741,12 +742,15 @@ fn branch_export_round_trips() {
     let blocked_parent = temp.path().join("not-a-directory");
     fs::write(&blocked_parent, "file").expect("blocking parent file");
     let blocked_output = blocked_parent.join("out.jsonl");
-    let blocked_link = temp.path().join("blocked-link");
-    std::os::unix::fs::symlink(&blocked_output, &blocked_link).unwrap();
-    assert!(matches!(
-        persisted.export_jsonl(&cwd, &home, Some(&blocked_link), |_, _| Vec::new()),
-        Err(BranchExportError::Io { .. })
-    ));
+    #[cfg(unix)]
+    {
+        let blocked_link = temp.path().join("blocked-link");
+        std::os::unix::fs::symlink(&blocked_output, &blocked_link).unwrap();
+        assert!(matches!(
+            persisted.export_jsonl(&cwd, &home, Some(&blocked_link), |_, _| Vec::new()),
+            Err(BranchExportError::Io { .. })
+        ));
+    }
     let io_error = persisted
         .export_jsonl(&cwd, &home, Some(&blocked_output), |_parent, _timestamp| {
             Vec::new()
@@ -754,6 +758,7 @@ fn branch_export_round_trips() {
         .expect_err("unwritable destination parent is rejected");
     assert!(matches!(io_error, BranchExportError::Io { .. }));
 
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let protected_dir = temp.path().join("protected");
@@ -792,6 +797,7 @@ fn branch_export_round_trips() {
         }
     }
 
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let rename_only_dir = temp.path().join("rename-only");
@@ -822,9 +828,99 @@ fn branch_export_round_trips() {
         );
     }
 
-    for case in vector_cases("vectors/session/export.json") {
+    #[cfg(unix)]
+    for case in crate::support::vector_cases("vectors/session/export.json") {
         assert_upstream_vector(&case);
     }
+}
+
+fn nested_entry(depth: usize, parent: Option<&str>) -> Entry {
+    let mut entry = trailing_entry("nested", parent, "2026-01-02T03:04:05.678Z").into_map();
+    let data = (0..depth).fold(Value::Null, |value, _| Value::Array(vec![value]));
+    entry.insert("data".into(), data);
+    Entry::from_map(entry)
+}
+
+#[test]
+fn export_requires_readable_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = SessionStore::new(root, ExportSources::new());
+    let output = root.join("depth.jsonl");
+    for depth in [126, 127] {
+        for in_source in [false, true] {
+            let mut entries = Vec::new();
+            if in_source {
+                entries.push(Value::Object(nested_entry(depth, None).into_map()));
+            }
+            let session = Session::from_records(
+                root.to_str().unwrap(),
+                NewSessionOptions::default(),
+                entries,
+                ExportSources::new(),
+            )
+            .unwrap();
+            let manager = SessionManager::in_memory(session);
+            fs::write(&output, "previous").unwrap();
+            let result = manager.export_jsonl(root, root, Some(&output), |parent, stamp| {
+                if in_source {
+                    vec![trailing_entry("tail", parent, stamp)]
+                } else {
+                    vec![nested_entry(depth, parent)]
+                }
+            });
+            if depth == 127 {
+                assert!(
+                    matches!(result, Err(BranchExportError::Json(_))),
+                    "source={in_source}: {result:?}"
+                );
+                assert_eq!(fs::read(&output).unwrap(), b"previous");
+            } else {
+                let reopened = store
+                    .open(&result.unwrap(), OpenOptions::default())
+                    .unwrap();
+                let path = reopened.session().branch_path(None);
+                assert_eq!(path.len(), if in_source { 2 } else { 1 });
+                assert_eq!(path[0].id(), Some("nested"));
+            }
+        }
+    }
+}
+
+#[test]
+fn export_cannot_continue_an_empty_leaf_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = SessionStore::new(root, ExportSources::new());
+    let entry = trailing_entry("", None, "2026-01-02T03:04:05.678Z");
+    let session = Session::from_records(
+        root.to_str().unwrap(),
+        NewSessionOptions::default(),
+        vec![Value::Object(entry.into_map())],
+        ExportSources::new(),
+    )
+    .unwrap();
+    let manager = SessionManager::in_memory(session);
+    let output = manager
+        .export_jsonl(root, root, None, |_, _| Vec::new())
+        .unwrap();
+    let before = fs::read(&output).unwrap();
+    let result = manager.export_jsonl(root, root, Some(&output), |parent, stamp| {
+        assert_eq!(parent, Some(""));
+        vec![trailing_entry("tail", parent, stamp)]
+    });
+    assert!(matches!(
+        result,
+        Err(BranchExportError::InvalidEntry {
+            index: 0,
+            reason: ovo_session::InvalidTrailingEntry::WrongParent
+        })
+    ));
+    assert_eq!(fs::read(&output).unwrap(), before);
+    let reopened = store.open(&output, OpenOptions::default()).unwrap();
+    let path = reopened.session().branch_path(None);
+    assert_eq!(path.len(), 1);
+    assert_eq!(path[0].id(), Some(""));
 }
 
 #[test]
@@ -853,6 +949,41 @@ fn export_preserves_hard_links() {
     for path in [file, alias] {
         let reopened = store.open(&path, OpenOptions::default()).unwrap();
         assert_eq!(reopened.session().to_jsonl().unwrap(), expected);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn export_does_not_inherit_directory_read_grants() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let dir = root.join("shared");
+    fs::create_dir(&dir).unwrap();
+    let status = std::process::Command::new("icacls.exe")
+        .arg(&dir)
+        .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let control = dir.join("control");
+    fs::File::create_new(&control).unwrap();
+    assert!(clack_private_fs::require_private_file(&control).is_err());
+    let session = Session::new(
+        root.to_str().unwrap(),
+        NewSessionOptions::default(),
+        ExportSources::new(),
+    )
+    .unwrap();
+    let manager = SessionManager::in_memory(session);
+    let output = dir.join("export.jsonl");
+    for id in ["create", "replace"] {
+        manager
+            .export_jsonl(root, root, Some(&output), |parent, stamp| {
+                vec![trailing_entry(id, parent, stamp)]
+            })
+            .unwrap();
+        clack_private_fs::require_private_file(&output).unwrap();
+        assert_eq!(records(&fs::read_to_string(&output).unwrap())[1]["id"], id);
     }
 }
 
@@ -901,6 +1032,35 @@ fn export_drive_relative_paths() {
         manager.export_jsonl(other, &cwd, Some(output), |_, _| Vec::new()),
         Err(BranchExportError::Io { .. })
     ));
+    let verbatim = cwd.canonicalize().unwrap().join("literal.jsonl.");
+    let literal = manager
+        .export_jsonl(&cwd, &cwd, Some(&verbatim), |_, _| Vec::new())
+        .unwrap();
+    assert_eq!(literal, verbatim);
+    assert_eq!(fs::read_to_string(&literal).unwrap(), expected);
+    assert!(!cwd.join("literal.jsonl").try_exists().unwrap());
+
+    let letter = char::from(drive);
+    let drive_relative = format!("{letter}:base");
+    let nested = format!("{letter}:{}", output.display());
+    let embedded = format!(r"child\{}", output.display());
+    let invalid_base = cwd.join(&embedded);
+    for (base, request) in [
+        (Path::new(&drive_relative), output),
+        (Path::new(r"\supplied"), output),
+        (Path::new("supplied"), output),
+        (cwd.as_path(), Path::new(&nested)),
+        (cwd.as_path(), Path::new(&embedded)),
+        (invalid_base.as_path(), output),
+    ] {
+        let result = manager.export_jsonl(base, &cwd, Some(request), |_, _| Vec::new());
+        assert!(
+            matches!(result, Err(BranchExportError::Io { .. })),
+            "{base:?}, {request:?}: {result:?}"
+        );
+        assert!(!process.join(&relative).try_exists().unwrap());
+        assert!(!cwd.join("child").try_exists().unwrap());
+    }
     let absolute = process.join(relative);
     assert!(!absolute.try_exists().unwrap());
     assert_eq!(
@@ -924,14 +1084,21 @@ fn install_links(root: &Path, links: &[(&str, &str)]) {
     }
 }
 
-#[cfg(unix)]
 fn can_coexist(source: &Path, output: &Path, links: &[(&str, &str)]) -> bool {
     let oracle = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
     install_links(oracle.path(), links);
+    #[cfg(not(unix))]
+    assert!(links.is_empty());
     let source = oracle.path().join(source);
     let output = oracle.path().join(output);
     fs::create_dir_all(source.parent().unwrap()).unwrap();
     fs::File::create_new(source).unwrap();
+    // Creating a file over an existing directory can report AccessDenied
+    // on Windows. The directory's existence already proves the conflict.
+    if output.is_dir() {
+        return false;
+    }
     match fs::create_dir_all(output.parent().unwrap()).and_then(|()| fs::File::create_new(output)) {
         Ok(_) => true,
         Err(error)
@@ -948,19 +1115,23 @@ fn can_coexist(source: &Path, output: &Path, links: &[(&str, &str)]) -> bool {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn export_preserves_source_location() {
+    let ordinary: &[(&str, &str)] = &[];
     for (dir, links) in [
-        ("Sessions", &[][..]),
+        ("Sessions", ordinary),
         ("Sessions/nested", &[]),
         ("Sessions/nested/deeper", &[]),
+        #[cfg(unix)]
         ("via/../Sessions", &[]),
+        #[cfg(unix)]
         ("via/link", &[("via/link", "../real")]),
+        #[cfg(unix)]
         (
             "via/link",
             &[("via/link", "../hop/next"), ("hop/next", "../real")],
         ),
+        #[cfg(unix)]
         (
             "via/link",
             &[
@@ -977,6 +1148,10 @@ fn export_preserves_source_location() {
         let outputs = [
             source.clone(),
             alternate.clone(),
+            #[cfg(windows)]
+            source.with_extension("jsonl."),
+            #[cfg(windows)]
+            source.with_extension("jsonl "),
             alternate.join("export.jsonl"),
             source.join("export.jsonl"),
             resolved.to_owned(),
@@ -998,12 +1173,13 @@ fn export_preserves_source_location() {
             for flushed in [false, true] {
                 let temp = tempfile::tempdir().unwrap();
                 let root = temp.path();
+                #[cfg(unix)]
                 install_links(root, links);
                 let store = SessionStore::new(root.join("agent"), ExportSources::new());
                 let mut options = CreateOptions::default();
                 options.session_dir = Some(root.join(dir));
                 options.id = Some("reserved".to_owned());
-                let mut manager = store.create("/project", options).unwrap();
+                let mut manager = store.create(root.to_str().unwrap(), options).unwrap();
                 let file = root.join(&stored);
                 assert_eq!(manager.session_file(), Some(file.as_path()));
                 if flushed {
@@ -1062,6 +1238,175 @@ fn export_rejects_unresolvable_source_links() {
             Err(BranchExportError::Io { .. })
         ));
         assert!(!root.join("new").try_exists().unwrap());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn export_checks_native_source_lookup() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = SessionStore::new(root, ExportSources::new());
+    fs::write(root.join("ordinary"), "file").unwrap();
+    fs::create_dir(root.join("real")).unwrap();
+    std::os::unix::fs::symlink(".", root.join("link")).unwrap();
+    for dir in [
+        root.join("ordinary/../real"),
+        root.join("link/".repeat(64)).join("real"),
+    ] {
+        let mut options = CreateOptions::default();
+        options.session_dir = Some(dir);
+        let manager = store.create("/project", options).unwrap();
+        let native = fs::metadata(manager.session_file().unwrap()).unwrap_err();
+        assert_ne!(native.kind(), std::io::ErrorKind::NotFound);
+        let previous = root.join("previous");
+        fs::write(&previous, "previous").unwrap();
+        for output in [&previous, &root.join("new/export.jsonl")] {
+            let result = manager.export_jsonl(root, root, Some(output), |_, _| Vec::new());
+            assert!(
+                matches!(result, Err(BranchExportError::Io { ref source, .. }) if source.kind() == native.kind()),
+                "{result:?}"
+            );
+            assert_eq!(fs::read(&previous).unwrap(), b"previous");
+            assert!(!root.join("new").try_exists().unwrap());
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn export_preserves_directory_identity() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = temp.path();
+    let alternate = Path::new("/System/Volumes/Data").join(root.strip_prefix("/").unwrap());
+    let store = SessionStore::new(root, ExportSources::new());
+    for flushed in [false, true] {
+        let dir = root.join(flushed.to_string());
+        fs::create_dir(&dir).unwrap();
+        let output = alternate.join(flushed.to_string());
+        let left = fs::metadata(&dir).unwrap();
+        let right = fs::metadata(&output).unwrap();
+        assert_eq!((left.dev(), left.ino()), (right.dev(), right.ino()));
+        let mut options = CreateOptions::default();
+        options.session_dir = Some(dir);
+        let mut manager = store.create("/project", options).unwrap();
+        if flushed {
+            manager.append(NewEntry::Message(user("before"))).unwrap();
+        }
+        let result = manager.export_jsonl(root, root, Some(&output), |_, _| Vec::new());
+        assert!(
+            matches!(result, Err(BranchExportError::SourceConflict { .. })),
+            "{result:?}"
+        );
+        manager.append(NewEntry::Message(user("after"))).unwrap();
+        let reopened = store
+            .open(manager.session_file().unwrap(), OpenOptions::default())
+            .unwrap();
+        assert_eq!(
+            reopened.session().to_jsonl().unwrap(),
+            manager.session().to_jsonl().unwrap()
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn export_near_path_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let store = SessionStore::new(&root, ExportSources::new());
+    let length = 1020 - "/2026-01-02T03-04-05-678Z_reserved.jsonl".len();
+    let mut dir = root.clone();
+    while length - dir.as_os_str().len() > 250 {
+        dir.push("x".repeat(199));
+    }
+    dir.push("x".repeat(length - dir.as_os_str().len() - 1));
+    fs::create_dir_all(&dir).unwrap();
+    let mut options = CreateOptions::default();
+    options.session_dir = Some(dir);
+    options.id = Some("reserved".into());
+    let mut manager = store.create("/project", options).unwrap();
+    let file = manager.session_file().unwrap().to_owned();
+    assert_eq!(file.as_os_str().len(), 1020);
+    let alternate = file.with_extension("JSONL");
+    let sibling = file.with_extension("jsonl-x");
+    fs::File::create_new(&file).unwrap();
+    let aliases = alternate.try_exists().unwrap();
+    fs::File::create_new(&sibling).unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::remove_file(&sibling).unwrap();
+    let result = manager.export_jsonl(&root, &root, Some(&alternate), |_, _| Vec::new());
+    if aliases {
+        assert!(
+            matches!(result, Err(BranchExportError::SourceConflict { .. })),
+            "{result:?}"
+        );
+    } else {
+        assert_eq!(result.unwrap(), alternate);
+    }
+    assert_eq!(
+        manager
+            .export_jsonl(&root, &root, Some(&sibling), |_, _| Vec::new())
+            .unwrap(),
+        sibling
+    );
+    manager.append(NewEntry::Message(user("after"))).unwrap();
+    let reopened = store.open(&file, OpenOptions::default()).unwrap();
+    assert_eq!(
+        reopened.session().to_jsonl().unwrap(),
+        manager.session().to_jsonl().unwrap()
+    );
+}
+
+#[test]
+fn export_concurrent_sibling_preserves_reservation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = SessionStore::new(root, ExportSources::new());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(".", root.join("link")).unwrap();
+    for i in 0..128 {
+        let dir = root.join(i.to_string());
+        let mut options = CreateOptions::default();
+        options.session_dir = Some(if cfg!(unix) {
+            root.join("link").join(i.to_string())
+        } else {
+            dir.clone()
+        });
+        let mut manager = store.create(root.to_str().unwrap(), options).unwrap();
+        let file = manager.session_file().unwrap().to_owned();
+        let sibling = dir.join("copy.jsonl");
+        #[cfg(unix)]
+        let reserved = root
+            .join("link/".repeat(i % 16))
+            .join(file.strip_prefix(root).unwrap());
+        #[cfg(not(unix))]
+        let reserved = file.clone();
+        let barrier = std::sync::Barrier::new(2);
+        let export = |path: &Path| {
+            manager.export_jsonl(root, root, Some(path), |_, _| {
+                barrier.wait();
+                Vec::new()
+            })
+        };
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| export(&sibling));
+            let result = export(&reserved);
+            assert_eq!(other.join().unwrap().unwrap(), sibling);
+            assert!(
+                matches!(result, Err(BranchExportError::SourceConflict { .. })),
+                "{i}: {result:?}"
+            );
+        });
+        assert!(!file.try_exists().unwrap());
+        manager.append(NewEntry::Message(user("after"))).unwrap();
+        let reopened = store.open(&file, OpenOptions::default()).unwrap();
+        assert_eq!(
+            reopened.session().to_jsonl().unwrap(),
+            manager.session().to_jsonl().unwrap()
+        );
     }
 }
 

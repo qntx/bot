@@ -83,41 +83,78 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
-/// Resolve `input` against `base`, expanding a leading `~` component with
-/// `home`, then lexically removing `.` and resolving `..` as Node `resolve`.
+#[cfg(windows)]
+fn check_windows_components(path: &Path) -> std::io::Result<()> {
+    for part in path.components() {
+        // A drive prefix inside a normal component would reset the base
+        // when the preflight pushes that component on its own.
+        if let Component::Normal(name) = part
+            && name.as_encoded_bytes().contains(&b':')
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "embedded drive or stream in export path",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve `input` against `base` or `home` using the same spelling for
+/// the preflight and publication. Verbatim Windows paths stay literal.
 pub(crate) fn resolve_host_path(
     input: &Path,
     base: &Path,
     home: &Path,
 ) -> std::io::Result<PathBuf> {
-    if input.is_absolute() {
-        return Ok(lexical(input));
-    }
+    #[cfg(windows)]
+    check_windows_components(input)?;
     let (base, input) = input
         .strip_prefix("~")
         .map_or((base, input), |rest| (home, rest));
-    let base = std::path::absolute(base)?;
+    #[cfg(not(windows))]
+    {
+        if input.is_absolute() {
+            return Ok(lexical(input));
+        }
+        Ok(lexical(&std::path::absolute(base)?.join(input)))
+    }
     #[cfg(windows)]
     {
+        use std::io::{Error, ErrorKind};
         use std::path::Prefix;
 
-        // Joining a prefixed path would discard the caller's directory.
+        if input.is_absolute() {
+            return std::path::absolute(input);
+        }
+        check_windows_components(base)?;
+        if !base.is_absolute() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "export requires an absolute base directory",
+            ));
+        }
         let mut parts = input.components();
-        if let Some(Component::Prefix(prefix)) = parts.next() {
+        let relative = if let Some(Component::Prefix(prefix)) = parts.next() {
             if let Prefix::Disk(drive) = prefix.kind()
                 && let Some(Component::Prefix(root)) = base.components().next()
                 && let Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) = root.kind()
                 && drive.eq_ignore_ascii_case(&letter)
             {
-                return Ok(lexical(&base.join(parts.as_path())));
+                parts.as_path()
+            } else {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "drive-relative export requires a working directory on the same drive",
+                ));
             }
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "drive-relative export requires a working directory on the same drive",
-            ));
-        }
+        } else {
+            input
+        };
+        // GetFullPathNameW normalizes ordinary trailing dots and spaces, but
+        // std leaves explicitly verbatim paths in their literal namespace.
+        std::path::absolute(base.join(relative))
     }
-    Ok(lexical(&base.join(input)))
 }
 
 /// `pathsEqual`: compare normalised paths; on Windows both sides are

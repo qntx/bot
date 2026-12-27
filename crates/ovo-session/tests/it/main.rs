@@ -61,4 +61,5 @@ mod export;
 mod interop;
 mod manager_vectors;
 mod properties;
+#[cfg(unix)]
 mod support;
