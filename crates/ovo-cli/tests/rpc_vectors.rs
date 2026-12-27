@@ -411,7 +411,7 @@ mod tests {
         let session = Arc::clone(runtime.session());
         let (mut client, input) = tokio::io::duplex(128);
         let (tx, mut rx) = mpsc::channel(1);
-        let errors = std::cell::RefCell::new(Vec::new());
+        let mut errors = Vec::new();
         let server = run_rpc_mode(
             std::future::ready(Startup::Session(runtime)),
             executor,
@@ -419,7 +419,7 @@ mod tests {
             input.chain(FailedRead),
             Box::new(Output(tx)),
             futures::stream::pending(),
-            |error| errors.borrow_mut().push(error.to_owned()),
+            |error| errors.push(error.to_owned()),
         );
         let exercise = async move {
             request(&mut client, json!({"type":"steer","message":"unsubmitted"})).await;
@@ -429,7 +429,6 @@ mod tests {
             assert!(rx.recv().await.is_none());
         };
         assert_eq!(tokio::join!(server, exercise).0, 1);
-        let errors = errors.into_inner();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].starts_with("stdin read failed: "));
         assert!(session.read_session(|_| ()).await.is_err());

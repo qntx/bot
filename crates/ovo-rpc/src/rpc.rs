@@ -114,7 +114,7 @@ impl Dispatcher {
         input: &mut (impl AsyncRead + Unpin),
         writer: &mut StdoutWriter,
         shutdown: &mut watch::Receiver<Option<ShutdownSignal>>,
-        report: &impl Fn(&str),
+        report: &mut impl FnMut(&str),
     ) -> Result<bool, RpcError> {
         let (output, requests) = mpsc::channel(1);
         let (stop, closing) = watch::channel(());
@@ -154,13 +154,13 @@ async fn event(writer: &mut StdoutWriter, event: &SessionEvent) -> Result<(), Rp
 }
 
 async fn forward(
-    events: SessionEvents,
+    stream: SessionEvents,
     mut requests: mpsc::Receiver<Output>,
     stop: watch::Sender<()>,
     writer: &mut StdoutWriter,
-    report: &impl Fn(&str),
+    report: &mut impl FnMut(&str),
 ) -> Result<(), RpcError> {
-    let mut subscription = Some((events, stop));
+    let mut subscription = Some((stream, stop));
     loop {
         let request = if let Some((events, _)) = &mut subscription {
             tokio::select! {
@@ -243,7 +243,7 @@ pub async fn run_rpc_mode(
     mut input: impl AsyncRead + Unpin,
     output: Box<dyn Write + Send>,
     signals: impl Stream<Item = ShutdownSignal> + Unpin,
-    report: impl Fn(&str),
+    mut report: impl FnMut(&str),
 ) -> u8 {
     let mut signals = signals.fuse().inspect(|_| executor.kill_all());
     let (stop, mut shutdown) = watch::channel(None);
@@ -278,7 +278,7 @@ pub async fn run_rpc_mode(
                     pending: JoinSet::new(),
                 };
                 let stopped = live
-                    .drive(&mut input, &mut writer, &mut shutdown, &report)
+                    .drive(&mut input, &mut writer, &mut shutdown, &mut report)
                     .await;
                 live.pending.shutdown().await;
                 live.runtime.dispose().await;

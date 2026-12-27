@@ -79,7 +79,7 @@ enum RpcCommand {
 impl RpcCommand {
     fn parse(name: &str, fields: &mut HashMap<String, Field>) -> Result<Self, CommandError> {
         let invalid = || CommandError::Invalid(name.to_owned());
-        let mode = |field| {
+        let queue_mode = |field| {
             let Some(Field::Text(mode)) = field else {
                 return Err(invalid());
             };
@@ -104,8 +104,8 @@ impl RpcCommand {
             "follow_up" => Self::FollowUp(Input::parse(fields).ok_or_else(invalid)?),
             "clear_queue" => Self::ClearQueue,
             "abort" => Self::Abort,
-            "set_steering_mode" => Self::SetSteeringMode(mode(fields.remove("mode"))?),
-            "set_follow_up_mode" => Self::SetFollowUpMode(mode(fields.remove("mode"))?),
+            "set_steering_mode" => Self::SetSteeringMode(queue_mode(fields.remove("mode"))?),
+            "set_follow_up_mode" => Self::SetFollowUpMode(queue_mode(fields.remove("mode"))?),
             "bash" => {
                 let Some(Field::Text(command)) = fields.remove("command") else {
                     return Err(invalid());
