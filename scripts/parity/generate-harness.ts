@@ -5304,6 +5304,33 @@ writeVectors("vectors/harness/rpc.json", [
     { "agent/prompts/hello.md": "Hello $1" },
     [reply([text("Hello!")]), reply([], { stopReason: "error", errorMessage: "offline" })],
   ),
+  await runRpcScenario(
+    "queue-and-bash",
+    [
+      command("set_steering_mode", { mode: "all" }),
+      query("get_state"),
+      command("set_follow_up_mode", { mode: "all" }),
+      query("get_state"),
+      command("set_steering_mode", { mode: "one-at-a-time" }),
+      query("get_state"),
+      command("bash", { command: "printf excluded", excludeFromContext: true }, "shell"),
+      command("bash", { command: "printf included", excludeFromContext: false }, ""),
+      {
+        send: [JSON.stringify({ type: "bash", command: "printf anonymous" })],
+        waitFor: { kind: "responseSuccess" },
+      },
+      query("get_messages"),
+      command("prompt", {
+        message: "Check context.",
+        images: [{ type: "image", mimeType: "image/png", data: PNG_1X1 }],
+      }),
+      settled,
+      query("abort_bash"),
+      quiet,
+    ],
+    {},
+    [reply([text("Checked.")])],
+  ),
   await runRpcScenario("memory", [...queries, quiet]),
   await runRpcScenario(
     "persistent",

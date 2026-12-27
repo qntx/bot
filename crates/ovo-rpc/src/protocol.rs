@@ -10,7 +10,7 @@ use ovo_ai::types::content::ImageContent;
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_harness::resources::expand::ExpansionError;
 use ovo_harness::resources::slash::{SlashCommandInfo, assemble_rpc_commands};
-use ovo_harness::{AgentSession, ForkMessage, SessionStats, WriteError};
+use ovo_harness::{AgentSession, BashExecutionOptions, ForkMessage, SessionStats, WriteError};
 use ovo_harness::{PromptError, PromptOptions, PromptOutcome, StreamingBehavior};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,7 @@ enum RpcEnvelope {
 enum Field {
     Text(String),
     Images(Vec<Attachment>),
+    Flag(bool),
     Other(IgnoredAny),
 }
 
@@ -68,12 +69,25 @@ enum RpcCommand {
     FollowUp(Input),
     ClearQueue,
     Abort,
+    SetSteeringMode(QueueMode),
+    SetFollowUpMode(QueueMode),
+    Bash(String, Option<bool>),
+    AbortBash,
     Query(Query),
 }
 
 impl RpcCommand {
-    fn parse(name: &str, fields: &mut HashMap<String, Field>) -> Result<Self, QueryError> {
-        let invalid = || QueryError::Invalid(name.to_owned());
+    fn parse(name: &str, fields: &mut HashMap<String, Field>) -> Result<Self, CommandError> {
+        let invalid = || CommandError::Invalid(name.to_owned());
+        let mode = |field| {
+            let Some(Field::Text(mode)) = field else {
+                return Err(invalid());
+            };
+            QueueMode::deserialize(serde::de::value::StringDeserializer::<
+                serde::de::value::Error,
+            >::new(mode))
+            .map_err(|_| invalid())
+        };
         Ok(match name {
             "prompt" => {
                 let behavior = match fields.remove("streamingBehavior") {
@@ -90,6 +104,20 @@ impl RpcCommand {
             "follow_up" => Self::FollowUp(Input::parse(fields).ok_or_else(invalid)?),
             "clear_queue" => Self::ClearQueue,
             "abort" => Self::Abort,
+            "set_steering_mode" => Self::SetSteeringMode(mode(fields.remove("mode"))?),
+            "set_follow_up_mode" => Self::SetFollowUpMode(mode(fields.remove("mode"))?),
+            "bash" => {
+                let Some(Field::Text(command)) = fields.remove("command") else {
+                    return Err(invalid());
+                };
+                let exclude = match fields.remove("excludeFromContext") {
+                    None => None,
+                    Some(Field::Flag(exclude)) => Some(exclude),
+                    Some(_) => return Err(invalid()),
+                };
+                Self::Bash(command, exclude)
+            }
+            "abort_bash" => Self::AbortBash,
             _ => Self::Query(Query::parse(name, fields.remove("since"))?),
         })
     }
@@ -119,7 +147,7 @@ struct Disposition<T> {
     disposition: T,
 }
 
-fn disposition(value: impl Serialize) -> Result<EncodedData, QueryError> {
+fn disposition(value: impl Serialize) -> Result<EncodedData, CommandError> {
     Ok(EncodedData(json::to_string(&Disposition {
         disposition: value,
     })?))
@@ -145,7 +173,7 @@ enum Query {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum QueryError {
+enum CommandError {
     #[error("Unknown command: {0}")]
     Unknown(String),
     #[error("Invalid command: {0}")]
@@ -162,10 +190,12 @@ enum QueryError {
     Prompt(PromptError),
     #[error("Authentication check failed")]
     Auth,
+    #[error("Shell execution failed")]
+    Shell,
 }
 
 impl Query {
-    fn parse(name: &str, since: Option<Field>) -> Result<Self, QueryError> {
+    fn parse(name: &str, since: Option<Field>) -> Result<Self, CommandError> {
         Ok(match name {
             "get_state" => Self::State,
             "get_messages" => Self::Messages,
@@ -176,16 +206,16 @@ impl Query {
             "get_entries" => Self::Entries {
                 since: match since {
                     Some(Field::Text(id)) => Some(id),
-                    Some(_) => return Err(QueryError::Invalid(name.to_owned())),
+                    Some(_) => return Err(CommandError::Invalid(name.to_owned())),
                     None => None,
                 },
             },
             "get_tree" => Self::Tree,
-            _ => return Err(QueryError::Unknown(name.to_owned())),
+            _ => return Err(CommandError::Unknown(name.to_owned())),
         })
     }
 
-    async fn read(self, session: &AgentSession) -> Result<EncodedData, QueryError> {
+    async fn read(self, session: &AgentSession) -> Result<EncodedData, CommandError> {
         let data = match self {
             Self::State => RpcData::State(Box::new(RpcSessionState::read(session).await?)),
             Self::Messages => RpcData::Messages {
@@ -216,7 +246,7 @@ impl Query {
 async fn read_entries(
     session: &AgentSession,
     since: Option<String>,
-) -> Result<RpcData, QueryError> {
+) -> Result<RpcData, CommandError> {
     session
         .read_session(move |manager| {
             let current = manager.session();
@@ -224,7 +254,7 @@ async fn read_entries(
             if let Some(id) = since
                 && !entries.any(|entry| entry.id() == Some(&id))
             {
-                return Err(QueryError::Missing(id));
+                return Err(CommandError::Missing(id));
             }
             Ok(RpcData::Entries {
                 entries: entries.map(|entry| entry.as_map().clone()).collect(),
@@ -241,7 +271,7 @@ struct RpcTreeNode<'a> {
     label_timestamp: Option<&'a str>,
 }
 
-async fn read_tree(session: &AgentSession) -> Result<EncodedData, QueryError> {
+async fn read_tree(session: &AgentSession) -> Result<EncodedData, CommandError> {
     session
         .read_session(|manager| {
             let current = manager.session();
@@ -269,7 +299,7 @@ fn encode_tree<'a>(
     out: &mut String,
     roots: &'a [usize],
     node_at: impl Fn(usize) -> Option<RpcTreeNode<'a>>,
-) -> Result<(), QueryError> {
+) -> Result<(), CommandError> {
     out.push('[');
     let mut stack = vec![roots.iter().enumerate()];
     while let Some(siblings) = stack.last_mut() {
@@ -284,7 +314,7 @@ fn encode_tree<'a>(
         if position != 0 {
             out.push(',');
         }
-        let node = node_at(index).ok_or(QueryError::InvalidTree)?;
+        let node = node_at(index).ok_or(CommandError::InvalidTree)?;
         out.push_str(r#"{"entry":"#);
         out.push_str(&json::to_string(node.entry)?);
         if let Some(label) = node.label {
@@ -349,6 +379,7 @@ impl RpcSessionState {
 #[serde(untagged, rename_all_fields = "camelCase")]
 #[non_exhaustive]
 enum RpcData {
+    Bash(#[serde(with = "BashResult")] ovo_tools::UserBashResult),
     State(Box<RpcSessionState>),
     Messages {
         messages: Vec<AgentMessage>,
@@ -367,6 +398,20 @@ enum RpcData {
         entries: Vec<Map<String, Value>>,
         leaf_id: Option<String>,
     },
+}
+
+#[derive(Serialize)]
+#[serde(remote = "ovo_tools::UserBashResult", rename_all = "camelCase")]
+struct BashResult {
+    output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i32>,
+    cancelled: bool,
+    truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    full_output_path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    full_output_error: Option<String>,
 }
 
 struct EncodedData(String);
@@ -402,13 +447,41 @@ impl Replies {
         }
     }
 
+    async fn bash(
+        &self,
+        session: &AgentSession,
+        id: Option<&str>,
+        command: String,
+        exclude: Option<bool>,
+    ) -> Result<Option<EncodedData>, CommandError> {
+        let mut options = BashExecutionOptions::default();
+        options.id = id.map(str::to_owned);
+        options.exclude_from_context = exclude;
+        let mut closing = self.closing.clone();
+        let mut run = std::pin::pin!(session.execute_bash(command, options));
+        // A task first polled after EOF must never launch a new process.
+        if closing.has_changed().is_err() {
+            return Ok(None);
+        }
+        let result = tokio::select! {
+            biased;
+            result = &mut run => result,
+            _ = closing.changed() => {
+                session.abort_bash();
+                run.await
+            }
+        }
+        .map_err(|_| CommandError::Shell)?;
+        Ok(Some(EncodedData(json::to_string(&RpcData::Bash(result))?)))
+    }
+
     async fn prompt(
         &self,
         session: &AgentSession,
         id: Option<&str>,
         input: Input,
         behavior: Option<StreamingBehavior>,
-    ) -> Result<Option<EncodedData>, QueryError> {
+    ) -> Result<Option<EncodedData>, CommandError> {
         let record = RpcResponse {
             command: "prompt",
             id,
@@ -444,8 +517,8 @@ impl Replies {
             }
             Err(error) if accepted.try_recv().is_err() => {
                 return Err(match error {
-                    PromptError::AuthProbe(_) => QueryError::Auth,
-                    error => QueryError::Prompt(error),
+                    PromptError::AuthProbe(_) => CommandError::Auth,
+                    error => CommandError::Prompt(error),
                 });
             }
             Err(error) => Err(error),
@@ -532,6 +605,23 @@ async fn execute(
                 steering: queues.steering,
                 follow_up: queues.follow_up,
             })?)))
+        }
+        Ok(RpcCommand::SetSteeringMode(mode)) => {
+            session.set_steering_mode(mode);
+            Ok(None)
+        }
+        Ok(RpcCommand::SetFollowUpMode(mode)) => {
+            session.set_follow_up_mode(mode);
+            Ok(None)
+        }
+        Ok(RpcCommand::Bash(text, exclude)) => match replies.bash(session, id, text, exclude).await
+        {
+            Ok(None) => return Ok(None),
+            result => result,
+        },
+        Ok(RpcCommand::AbortBash) => {
+            session.abort_bash();
+            Ok(None)
         }
         Ok(RpcCommand::Abort) => {
             session.abort().await;

@@ -25,6 +25,7 @@ mod tests {
 
     const TIMEOUT: Duration = Duration::from_secs(30);
 
+    /// parity: RPC-COMMANDS
     /// parity: RPC-SHUTDOWN
     #[tokio::test]
     async fn shutdown_matches_pi() {
@@ -56,6 +57,7 @@ mod tests {
                 .expect("shutdown hung");
         }
         for (trigger, code) in [
+            (Trigger::AbortBash, 0),
             (Trigger::Eof, 0),
             (Trigger::Signal("-TERM"), 143),
             (Trigger::Signal("-HUP"), 129),
@@ -68,6 +70,7 @@ mod tests {
     }
 
     enum Trigger {
+        AbortBash,
         Eof,
         Signal(&'static str),
         BrokenPipe,
@@ -457,6 +460,12 @@ mod tests {
         check_group(pid.into()).await;
     }
 
+    async fn reply(
+        lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    ) -> serde_json::Value {
+        serde_json::from_str(&lines.next_line().await.expect("read").expect("reply")).expect("JSON")
+    }
+
     async fn subprocess(trigger: Trigger, code: i32) {
         let dir = tempfile::tempdir().expect("temp");
         std::fs::write(dir.path().join("script.json"), SCRIPT).expect("script");
@@ -474,7 +483,50 @@ mod tests {
             response.get("command").and_then(serde_json::Value::as_str),
             Some("get_state")
         );
+        let _pause = hold_fifo(&dir.path().join("pause")).await;
+        let shell = serde_json::json!({
+            "type":"bash","id":"live",
+            "command":"(read line <pause) & echo $$ $! > running; printf ready; wait"
+        });
+        input
+            .write_all(format!("{shell}\n").as_bytes())
+            .await
+            .expect("shell");
+        assert_eq!(
+            reply(&mut lines).await,
+            serde_json::json!({"type":"bash_execution_update","id":"live","delta":"ready"})
+        );
+        let group = ready_group(&dir.path().join("running"), &mut child).await;
         match trigger {
+            Trigger::AbortBash => {
+                input
+                    .write_all(b"{\"type\":\"abort\"}\n")
+                    .await
+                    .expect("abort");
+                assert_eq!(
+                    reply(&mut lines).await,
+                    serde_json::json!({"type":"response","command":"abort","success":true})
+                );
+                assert!(!group_members(group).await.is_empty());
+                input
+                    .write_all(b"{\"type\":\"abort_bash\"}\n")
+                    .await
+                    .expect("abort shell");
+                let mut replies = [reply(&mut lines).await, reply(&mut lines).await];
+                replies.sort_by_key(|r| r.get("id").is_some());
+                let [cancel, result] = replies;
+                assert_eq!(
+                    cancel,
+                    serde_json::json!({"type":"response","command":"abort_bash","success":true})
+                );
+                assert_eq!(
+                    result,
+                    serde_json::json!({"type":"response","command":"bash","id":"live","success":true,
+                    "data":{"output":"ready","cancelled":true,"truncated":false}})
+                );
+                await_group_exit(group).await;
+                drop(input);
+            }
             Trigger::BrokenPipe => {
                 drop(lines);
                 input
@@ -488,6 +540,7 @@ mod tests {
         assert_eq!(child.wait().await.expect("exit").code(), Some(code));
 
         check_group(pid.into()).await;
+        await_group_exit(group).await;
     }
 
     struct Output {

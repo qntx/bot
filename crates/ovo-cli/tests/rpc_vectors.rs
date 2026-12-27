@@ -298,6 +298,24 @@ mod tests {
         assert_eq!(faux.state.lock().expect("state").call_count, 1);
     }
 
+    /// parity: RPC-COMMANDS
+    #[test]
+    fn queue_and_bash_match_pi() {
+        let mut input = case("memory")["input"].take();
+        input["steps"] = json!([
+            {"send":[r#"{"type":"bash","id":"bad","command":"private\u0000argument"}"#],"waitFor":{"kind":"response","id":"bad"}},
+            {"send":[], "waitFor":{"kind":"quiet"}}
+        ]);
+        assert_eq!(
+            super::rpc::run_case(&input),
+            json!({
+                "stdout":[{"type":"response","id":"bad","command":"bash","success":false,"error":"Shell execution failed"}],
+                "stderr":"", "files":{}, "exitCode":0
+            })
+        );
+        super::rpc::replay(&case("queue-and-bash"));
+    }
+
     /// parity: RPC-STATE
     #[test]
     fn state_matches_pi() {
@@ -331,6 +349,23 @@ mod tests {
                 }),
             );
         }
+        for payload in [
+            json!({"type":"set_steering_mode","mode":"invalid"}),
+            json!({"type":"set_follow_up_mode","mode":null}),
+            json!({"type":"bash","command":"private","excludeFromContext":"no"}),
+            json!({"type":"bash","command":false}),
+            json!({"type":"prompt","message":"private","streamingBehavior":"invalid"}),
+            json!({"type":"follow_up","message":"private","images":null}),
+            json!({"type":"steer","images":[]}),
+        ] {
+            let name = payload["type"].as_str().expect("command");
+            check(
+                &payload.to_string(),
+                json!({
+                    "type":"response","command":name,"success":false,"error":format!("Invalid command: {name}")
+                }),
+            );
+        }
         for since in [Value::Null, json!(5)] {
             let line = json!({"type":"get_entries", "id":"", "since":since});
             check(
@@ -353,6 +388,51 @@ mod tests {
             super::rpc::run_case(&input),
             json!({"stdout":expected,"exitCode":0,"stderr":"","files":{}})
         );
+    }
+
+    struct FailedRead;
+
+    impl tokio::io::AsyncRead for FailedRead {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn read_failure_disposes_the_session() {
+        use tokio::io::AsyncReadExt as _;
+
+        let dir = tempfile::tempdir().expect("temp");
+        let (runtime, executor) = in_memory(dir.path()).await;
+        let session = Arc::clone(runtime.session());
+        let (mut client, input) = tokio::io::duplex(128);
+        let (tx, mut rx) = mpsc::channel(1);
+        let errors = std::cell::RefCell::new(Vec::new());
+        let server = run_rpc_mode(
+            std::future::ready(Startup::Session(runtime)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input.chain(FailedRead),
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |error| errors.borrow_mut().push(error.to_owned()),
+        );
+        let exercise = async move {
+            request(&mut client, json!({"type":"steer","message":"unsubmitted"})).await;
+            assert_eq!(record(&mut rx).await["type"], "queue_update");
+            assert_eq!(record(&mut rx).await["data"]["disposition"], "queued");
+            drop(client);
+            assert!(rx.recv().await.is_none());
+        };
+        assert_eq!(tokio::join!(server, exercise).0, 1);
+        let errors = errors.into_inner();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].starts_with("stdin read failed: "));
+        assert!(session.read_session(|_| ()).await.is_err());
     }
 
     async fn in_memory(
