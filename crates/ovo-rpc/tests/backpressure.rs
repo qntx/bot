@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests {
     #![expect(clippy::indexing_slicing, reason = "assert the exact RPC fields")]
+    #![expect(clippy::panic, reason = "unexpected server diagnostics fail the test")]
     use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,35 +25,35 @@ mod tests {
 
     struct Counted(Arc<AtomicUsize>);
 
+    async fn produce(mut sender: ovo_ai::stream::AssistantStreamSender, count: Arc<AtomicUsize>) {
+        sender.start().await.expect("start");
+        let index = sender.text_start().await.expect("text");
+        let mut text = String::new();
+        for n in 0..DELTAS {
+            let delta = n.to_string();
+            sender.text_delta(index, &delta).await.expect("delta");
+            count.fetch_add(1, Ordering::SeqCst);
+            text.push_str(&delta);
+        }
+        sender
+            .text_end(
+                index,
+                TextContent {
+                    text,
+                    text_signature: None,
+                },
+            )
+            .await
+            .expect("end");
+        sender.done(DoneReason::Stop).await.expect("done");
+    }
+
     impl ChatApi for Counted {
         fn stream(&self, _: &Model, _: TranscriptContext, _: StreamOptions) -> AssistantStream {
             let count = Arc::clone(&self.0);
-            AssistantStream::spawn(
-                faux_assistant_message(vec![]),
-                1,
-                move |mut sender| async move {
-                    sender.start().await.expect("start");
-                    let index = sender.text_start().await.expect("text");
-                    let mut text = String::new();
-                    for n in 0..DELTAS {
-                        let delta = n.to_string();
-                        sender.text_delta(index, &delta).await.expect("delta");
-                        count.fetch_add(1, Ordering::SeqCst);
-                        text.push_str(&delta);
-                    }
-                    sender
-                        .text_end(
-                            index,
-                            TextContent {
-                                text,
-                                text_signature: None,
-                            },
-                        )
-                        .await
-                        .expect("end");
-                    sender.done(DoneReason::Stop).await.expect("done");
-                },
-            )
+            AssistantStream::spawn(faux_assistant_message(vec![]), 1, move |sender| {
+                produce(sender, count)
+            })
             .expect("producer")
         }
     }
@@ -93,7 +94,78 @@ mod tests {
         }
     }
 
-    async fn exchange(counter: Arc<AtomicUsize>, mut parked: watch::Receiver<usize>) {
+    async fn client(
+        mut commands: DuplexStream,
+        reader: DuplexStream,
+        mut parked: watch::Receiver<usize>,
+    ) {
+        commands
+            .write_all(b"{\"type\":\"prompt\",\"message\":\"go\"}\n")
+            .await
+            .expect("prompt");
+        let mut lines = BufReader::new(reader).lines();
+        let first: Value =
+            serde_json::from_str(&lines.next_line().await.expect("read").expect("reply"))
+                .expect("response");
+        assert_eq!(first["data"]["disposition"], "started");
+        // The single-thread runtime parks when every runnable task has yielded.
+        // Eight non-delta events precede the first delta on the session route.
+        let stalled = *parked.wait_for(|n| *n > 0).await.expect("idle");
+        // Session route, lazy model dispatch, counted stream and in-flight deliveries.
+        assert!(
+            (256 - 8..=256 + 16 + 1 + 3).contains(&stalled),
+            "producer reached {stalled} without a reader"
+        );
+        let mut deltas = 0;
+        let mut events = Vec::new();
+        loop {
+            let line = lines.next_line().await.expect("read").expect("event");
+            let record: Value = serde_json::from_str(&line).expect("record");
+            let kind = record["type"].as_str().expect("type");
+            let update = if kind == "message_update" {
+                record["assistantMessageEvent"]["type"]
+                    .as_str()
+                    .expect("update")
+            } else {
+                ""
+            };
+            match (kind, update) {
+                ("message_update", "text_delta") => {
+                    assert_eq!(events.last().map(String::as_str), Some("text_start"));
+                    assert_eq!(record["assistantMessageEvent"]["delta"], deltas.to_string());
+                    deltas += 1;
+                }
+                ("message_update", other) => events.push(other.to_owned()),
+                _ => events.push(kind.to_owned()),
+            }
+            if kind == "agent_settled" {
+                break;
+            }
+        }
+        assert_eq!(deltas, DELTAS);
+        assert_eq!(
+            events,
+            [
+                "agent_start",
+                "turn_start",
+                "message_start",
+                "message_end",
+                "message_start",
+                "message_end",
+                "message_start",
+                "text_start",
+                "text_end",
+                "message_end",
+                "turn_end",
+                "agent_end",
+                "agent_settled"
+            ]
+        );
+        drop(commands);
+        assert!(lines.next_line().await.expect("EOF").is_none());
+    }
+
+    async fn exchange(counter: Arc<AtomicUsize>, parked: watch::Receiver<usize>) {
         let dir = tempfile::tempdir().expect("directory");
         let mut options = ovo_host::HostOptions::new(
             dir.path().to_owned(),
@@ -107,7 +179,7 @@ mod tests {
         let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
             .await
             .expect("host");
-        let (mut commands, input) = tokio::io::duplex(64);
+        let (commands, input) = tokio::io::duplex(64);
         let (reader, output) = tokio::io::duplex(32);
         let server = run_rpc_mode(
             std::future::ready(Startup::Session(runtime)),
@@ -118,69 +190,7 @@ mod tests {
             futures::stream::pending(),
             |e| panic!("{e}"),
         );
-        let client = async move {
-            commands
-                .write_all(b"{\"type\":\"prompt\",\"message\":\"go\"}\n")
-                .await
-                .expect("prompt");
-            let mut lines = BufReader::new(reader).lines();
-            let first: Value =
-                serde_json::from_str(&lines.next_line().await.expect("read").expect("reply"))
-                    .expect("response");
-            assert_eq!(first["data"]["disposition"], "started");
-            // The single-thread runtime parks when every runnable task has yielded.
-            // Eight non-delta events precede the first delta on the session route.
-            let stalled = *parked.wait_for(|n| *n > 0).await.expect("idle");
-            // Session route, lazy model dispatch, counted stream and in-flight deliveries.
-            assert!(
-                (256 - 8..=256 + 16 + 1 + 3).contains(&stalled),
-                "producer reached {stalled} without a reader"
-            );
-            let mut deltas = 0;
-            let mut events = Vec::new();
-            loop {
-                let line = lines.next_line().await.expect("read").expect("event");
-                let record: Value = serde_json::from_str(&line).expect("record");
-                let kind = record["type"].as_str().expect("type");
-                if kind == "message_update" {
-                    let update = &record["assistantMessageEvent"];
-                    if update["type"] == "text_delta" {
-                        assert_eq!(events.last().map(String::as_str), Some("text_start"));
-                        assert_eq!(update["delta"], deltas.to_string());
-                        deltas += 1;
-                        continue;
-                    }
-                    events.push(update["type"].as_str().expect("update").to_owned());
-                } else {
-                    events.push(kind.to_owned());
-                }
-                if kind == "agent_settled" {
-                    break;
-                }
-            }
-            assert_eq!(deltas, DELTAS);
-            assert_eq!(
-                events,
-                [
-                    "agent_start",
-                    "turn_start",
-                    "message_start",
-                    "message_end",
-                    "message_start",
-                    "message_end",
-                    "message_start",
-                    "text_start",
-                    "text_end",
-                    "message_end",
-                    "turn_end",
-                    "agent_end",
-                    "agent_settled"
-                ]
-            );
-            drop(commands);
-            assert!(lines.next_line().await.expect("EOF").is_none());
-        };
-        assert_eq!(tokio::join!(server, client).0, 0);
+        assert_eq!(tokio::join!(server, client(commands, reader, parked)).0, 0);
     }
 
     /// parity: RPC-BACKPRESSURE

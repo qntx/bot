@@ -11,6 +11,7 @@ mod tests {
         clippy::indexing_slicing,
         reason = "wire assertions require these JSON fields"
     )]
+    #![expect(clippy::panic, reason = "unexpected server diagnostics fail the test")]
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -91,37 +92,58 @@ mod tests {
             ("prompt", Some("followUp"), "d"),
             ("clear_queue", None, ""),
         ] {
-            let mut line = json!({"id":message, "type":name, "message":message});
-            if let Some(mode) = behavior {
-                line["streamingBehavior"] = json!(mode);
-            }
-            request(input, line).await;
-            let data = if name == "clear_queue" {
-                json!({"steering":std::mem::take(&mut steering),"followUp":std::mem::take(&mut follow)})
-            } else {
-                if name == "steer" || behavior == Some("steer") {
-                    steering.push(message);
-                } else {
-                    follow.push(message);
-                }
-                json!({"disposition":"queued"})
-            };
-            assert_eq!(
-                record(rx).await,
-                json!({"type":"queue_update","steering":steering,"followUp":follow})
-            );
-            assert_eq!(
-                record(rx).await,
-                json!({"type":"response","success":true,"command":name,"id":message,"data":data})
-            );
-            request(input, json!({"type":"get_state"})).await;
-            let state = record(rx).await;
-            assert_eq!(
-                state["data"]["pendingMessageCount"],
-                steering.len() + follow.len()
-            );
-            assert_eq!(state["data"]["isStreaming"], true);
+            queue_step(
+                input,
+                rx,
+                &mut steering,
+                &mut follow,
+                name,
+                behavior,
+                message,
+            )
+            .await;
         }
+    }
+
+    async fn queue_step<'a>(
+        input: &mut tokio::io::DuplexStream,
+        rx: &mut mpsc::Receiver<Vec<u8>>,
+        steering: &mut Vec<&'a str>,
+        follow: &mut Vec<&'a str>,
+        name: &str,
+        behavior: Option<&str>,
+        message: &'a str,
+    ) {
+        let mut line = json!({"id":message, "type":name, "message":message});
+        if let Some(mode) = behavior {
+            line["streamingBehavior"] = json!(mode);
+        }
+        request(input, line).await;
+        let data = if name == "clear_queue" {
+            json!({"steering":std::mem::take(steering),"followUp":std::mem::take(follow)})
+        } else {
+            if name == "steer" || behavior == Some("steer") {
+                steering.push(message);
+            } else {
+                follow.push(message);
+            }
+            json!({"disposition":"queued"})
+        };
+        assert_eq!(
+            record(rx).await,
+            json!({"type":"queue_update","steering":steering,"followUp":follow})
+        );
+        assert_eq!(
+            record(rx).await,
+            json!({"type":"response","success":true,"command":name,"id":message,"data":data})
+        );
+        request(input, json!({"type":"get_state"})).await;
+        let state = record(rx).await;
+        assert_eq!(
+            state["data"]["pendingMessageCount"],
+            steering.len() + follow.len()
+        );
+        assert_eq!(state["data"]["isStreaming"], true);
     }
 
     async fn assert_started(
@@ -192,6 +214,33 @@ mod tests {
         assert_eq!(record(rx).await["type"], "compaction_end");
     }
 
+    fn probe_once_then_fail(
+        count: &std::sync::atomic::AtomicUsize,
+    ) -> Result<Option<String>, String> {
+        if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            Ok(Some("faux".into()))
+        } else {
+            Err("marker ovo-probe-secret".into())
+        }
+    }
+
+    async fn probe(
+        probes: Arc<tokio::sync::Barrier>,
+        wait: bool,
+    ) -> Result<Option<String>, String> {
+        if wait {
+            probes.wait().await;
+        }
+        Ok(Some("faux".into()))
+    }
+
+    async fn refuse_after_cancel(
+        signal: tokio_util::sync::CancellationToken,
+    ) -> Result<ovo_ai::types::message::AssistantMessage, String> {
+        signal.cancelled().await;
+        Err("cancelled".into())
+    }
+
     #[tokio::test]
     async fn concurrent_preflight_admits_one_prompt() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -219,25 +268,18 @@ mod tests {
         auth.api_key.as_mut().expect("api").check = Some(Arc::new(move |_| {
             let probes = Arc::clone(&probes);
             let wait = hold.load(Ordering::SeqCst);
-            Box::pin(async move {
-                if wait {
-                    probes.wait().await;
-                }
-                Ok(Some("faux".into()))
-            })
+            Box::pin(probe(probes, wait))
         }));
         let faux = faux_provider_with_auth(FauxOptions::default(), auth).expect("faux");
         let entered = Arc::new(Notify::new());
         let notify = Arc::clone(&entered);
+        let await_cancel = move |stream: &ovo_ai::options::SimpleStreamOptions| {
+            let signal = stream.base.signal.clone().expect("signal");
+            notify.notify_one();
+            refuse_after_cancel(signal)
+        };
         faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
-            move |_, options, _, _| {
-                let signal = options.base.signal.clone().expect("signal");
-                notify.notify_one();
-                Box::pin(async move {
-                    signal.cancelled().await;
-                    Err("cancelled".into())
-                })
-            },
+            move |_, stream, _, _| Box::pin(await_cancel(stream)),
         ))]);
         let provider = Arc::clone(&faux.provider);
         options.providers.push(Arc::new(move |models| {
@@ -250,9 +292,9 @@ mod tests {
             .expect("host");
         let session = Arc::clone(runtime.session());
         armed.store(true, Ordering::SeqCst);
-        let (mut client, input) = tokio::io::duplex(256);
-        let (tx, mut rx) = mpsc::channel(8);
-        let server = run_rpc_mode(
+        let (client, input) = tokio::io::duplex(256);
+        let (tx, rx) = mpsc::channel(8);
+        let server = Box::pin(run_rpc_mode(
             std::future::ready(Startup::Session(runtime)),
             executor,
             tokio::runtime::Handle::current(),
@@ -260,35 +302,8 @@ mod tests {
             Box::new(Output(tx)),
             futures::stream::pending(),
             |e| panic!("{e}"),
-        );
-        let exercise = async move {
-            for id in ["one", "two"] {
-                request(&mut client, json!({"type":"prompt","message":id,"id":id})).await;
-            }
-            gate.wait().await;
-            armed.store(false, Ordering::SeqCst);
-            assert_started(&mut client, &mut rx, &session, &entered).await;
-            queue_while_streaming(&mut client, &mut rx).await;
-            request(&mut client, json!({"type":"abort"})).await;
-            let mut settled = 0;
-            loop {
-                let line = record(&mut rx).await;
-                if line["type"] == "response" {
-                    assert_eq!(line["command"], "abort");
-                    assert_eq!(line["success"], true);
-                    break;
-                }
-                if line["type"] == "agent_settled" {
-                    assert_eq!(line["aborted"], true);
-                    settled += 1;
-                }
-            }
-            assert_eq!(settled, 1);
-            assert!(!session.is_streaming());
-            reject_during_compaction(&mut client, &mut rx, &session).await;
-            drop(client);
-            assert!(rx.recv().await.is_none());
-        };
+        ));
+        let exercise = Box::pin(exercise(client, rx, session, gate, armed, entered));
         let (code, ()) = tokio::time::timeout(Duration::from_secs(15), async {
             tokio::join!(server, exercise)
         })
@@ -296,6 +311,44 @@ mod tests {
         .expect("preflight or settlement blocked");
         assert_eq!(code, 0);
         assert_eq!(faux.state.lock().expect("state").call_count, 1);
+    }
+
+    async fn exercise(
+        mut client: tokio::io::DuplexStream,
+        mut rx: mpsc::Receiver<Vec<u8>>,
+        session: Arc<ovo_harness::AgentSession>,
+        gate: Arc<tokio::sync::Barrier>,
+        armed: Arc<std::sync::atomic::AtomicBool>,
+        entered: Arc<tokio::sync::Notify>,
+    ) {
+        use std::sync::atomic::Ordering;
+
+        for id in ["one", "two"] {
+            request(&mut client, json!({"type":"prompt","message":id,"id":id})).await;
+        }
+        gate.wait().await;
+        armed.store(false, Ordering::SeqCst);
+        assert_started(&mut client, &mut rx, &session, &entered).await;
+        queue_while_streaming(&mut client, &mut rx).await;
+        request(&mut client, json!({"type":"abort"})).await;
+        let mut settled = 0;
+        loop {
+            let line = record(&mut rx).await;
+            if line["type"] == "response" {
+                assert_eq!(line["command"], "abort");
+                assert_eq!(line["success"], true);
+                break;
+            }
+            if line["type"] == "agent_settled" {
+                assert_eq!(line["aborted"], true);
+                settled += 1;
+            }
+        }
+        assert_eq!(settled, 1);
+        assert!(!session.is_streaming());
+        reject_during_compaction(&mut client, &mut rx, &session).await;
+        drop(client);
+        assert!(rx.recv().await.is_none());
     }
 
     /// parity: RPC-COMMANDS
@@ -432,6 +485,66 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert!(errors[0].starts_with("stdin read failed: "));
         assert!(session.read_session(|_| ()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn auth_probe_failure_echoes_no_probe_text() {
+        use ovo_testkit::faux::{FauxOptions, faux_provider, faux_provider_with_auth};
+
+        let dir = tempfile::tempdir().expect("temp");
+        let mut options = ovo_host::HostOptions::new(
+            dir.path().to_owned(),
+            ovo_config::AgentDir::new(dir.path().join("agent")),
+            Arc::new(ovo_session::SystemSources),
+        );
+        options.session.mode = ovo_host::SessionMode::InMemory;
+        options.model.pattern = Some("faux/faux-1".into());
+        let mut auth = faux_provider(FauxOptions::default())
+            .expect("provider")
+            .provider
+            .auth()
+            .clone();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        auth.api_key.as_mut().expect("api").check = Some(Arc::new(move |_| {
+            Box::pin(std::future::ready(probe_once_then_fail(&count)))
+        }));
+        let faux = faux_provider_with_auth(FauxOptions::default(), auth).expect("faux");
+        let provider = Arc::clone(&faux.provider);
+        options.providers.push(Arc::new(move |models| {
+            models.set_provider(Arc::clone(&provider));
+            Ok(())
+        }));
+        let executor = Arc::new(LocalExecutor::new());
+        let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
+            .await
+            .expect("host");
+        let (mut client, input) = tokio::io::duplex(256);
+        let (tx, mut rx) = mpsc::channel(8);
+        let server = run_rpc_mode(
+            std::future::ready(Startup::Session(runtime)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input,
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |e| panic!("{e}"),
+        );
+        let exercise = async move {
+            request(
+                &mut client,
+                json!({"type":"prompt","id":"p","message":"hi"}),
+            )
+            .await;
+            let reply = record(&mut rx).await;
+            assert_eq!(
+                reply,
+                json!({"type":"response","id":"p","command":"prompt","success":false,"error":"Authentication check failed"})
+            );
+            assert!(!reply.to_string().contains("ovo-probe-secret"));
+            drop(client);
+            assert!(rx.recv().await.is_none());
+        };
+        assert_eq!(tokio::join!(server, exercise).0, 0);
     }
 
     async fn in_memory(
