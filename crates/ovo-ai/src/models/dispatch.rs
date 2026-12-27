@@ -312,14 +312,10 @@ impl Models {
         )
     }
 
-    /// `fetchDeferred` — `streamDeferred().result()`.
+    /// `fetchDeferred` — return the stream's terminal message.
     ///
-    /// The provider is selected when the returned future is first polled,
-    /// not when it is created: replacing the provider in the registry before
-    /// then means the replacement handles the fetch. Fetch support is
-    /// checked before authentication resolves, the same provider resolves
-    /// credentials and receives the dispatch, and `Models` never polls
-    /// automatically.
+    /// The first poll calls [`Self::stream_deferred`], which selects the
+    /// provider registered at that point.
     pub async fn fetch_deferred(
         self: &Arc<Self>,
         model: &Model,
