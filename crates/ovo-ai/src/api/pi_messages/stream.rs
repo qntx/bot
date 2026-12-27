@@ -382,7 +382,7 @@ fn local_failure(
     let error = structured_error(&body);
     // Withholding an escaped reason phrase must preserve the status and suffix.
     redactor.redact_text(&mut status_text);
-    redactor.redact_text(&mut body);
+    redactor.redact_field(&mut body);
     let error_message = error
         .as_ref()
         .and_then(|error| error.get("message"))

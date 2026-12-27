@@ -32,8 +32,8 @@ pub(crate) fn display_body(
         redactor.redact_json(&mut masked);
         crate::json::to_string(&masked)?
     };
-    // Serialization can restore a credential containing a literal JSON escape.
-    redactor.redact_text(&mut text);
+    // JSON or Debug escaping can restore a credential even in plain text.
+    redactor.redact_field(&mut text);
     Ok(text)
 }
 

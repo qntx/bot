@@ -64,13 +64,22 @@ where
 #[cfg(feature = "http")]
 #[derive(Debug)]
 pub(crate) struct CredentialRedactor {
-    forms: Vec<SecretString>,
+    // A request with no credentials still enforces the escape-depth limit.
+    forms: Option<Vec<SecretString>>,
 }
 
 #[cfg(feature = "http")]
 impl CredentialRedactor {
-    pub(crate) const fn empty() -> Self {
-        Self { forms: Vec::new() }
+    pub(crate) const fn unconfigured() -> Self {
+        Self { forms: None }
+    }
+
+    pub(crate) const fn is_configured(&self) -> bool {
+        self.forms.is_some()
+    }
+
+    fn forms(&self) -> &[SecretString] {
+        self.forms.as_deref().unwrap_or_default()
     }
 
     pub(crate) fn from_headers<'a>(headers: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
@@ -104,14 +113,14 @@ impl CredentialRedactor {
         forms.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         forms.dedup();
         Self {
-            forms: forms.into_iter().map(SecretString::from).collect(),
+            forms: Some(forms.into_iter().map(SecretString::from).collect()),
         }
     }
 
     /// Withhold the whole string for noncanonical escapes, even in prose
     /// or JSON the parser rejects. Never decode more than eight levels.
     pub(crate) fn redact_text(&self, text: &mut String) {
-        for form in &self.forms {
+        for form in self.forms() {
             *text = text.replace(form.expose_secret(), "<redacted>");
         }
         if !text.contains('\\') {
@@ -135,7 +144,7 @@ impl CredentialRedactor {
     }
 
     fn contains_form(&self, text: &str) -> bool {
-        self.forms
+        self.forms()
             .iter()
             .any(|form| text.contains(form.expose_secret()))
     }
@@ -144,7 +153,7 @@ impl CredentialRedactor {
     /// printed. Withhold its field without treating the control as an alias.
     pub(crate) fn redact_field(&self, text: &mut String) {
         self.redact_text(text);
-        if self.forms.is_empty() {
+        if self.forms().is_empty() {
             return;
         }
         let matches = |quoted: &str| {

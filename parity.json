@@ -763,7 +763,8 @@
       "rust": [
         "crates/ovo-ai/tests/it/mistral.rs",
         "crates/ovo-ai/tests/it/mistral_stream.rs",
-        "crates/ovo-ai/tests/it/providers.rs"
+        "crates/ovo-ai/tests/it/providers.rs",
+        "crates/ovo-ai/tests/it/redaction.rs"
       ],
       "classes": [
         "sdk-headers",

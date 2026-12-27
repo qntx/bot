@@ -152,7 +152,7 @@ impl AssistantStreamSender {
         Self {
             sender,
             #[cfg(feature = "http")]
-            redactor: CredentialRedactor::empty(),
+            redactor: CredentialRedactor::unconfigured(),
             started: false,
             terminated: false,
             next_index: 0,
@@ -205,7 +205,11 @@ impl AssistantStreamSender {
             return Ok(());
         }
         #[cfg(feature = "http")]
-        let item = self.redactor.redact_item(item);
+        let item = if self.redactor.is_configured() {
+            self.redactor.redact_item(item)
+        } else {
+            item
+        };
         self.sender.send(item).await.map_err(|_| StreamClosed)
     }
 

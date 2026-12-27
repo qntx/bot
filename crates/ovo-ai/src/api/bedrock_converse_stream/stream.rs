@@ -1935,7 +1935,7 @@ fn http_error(
     // AWS separators can occur inside an echoed token. Split only after
     // masking for display, retaining the original exception classification.
     if let Some(raw) = &mut raw_code {
-        redactor.redact_text(raw);
+        redactor.redact_field(raw);
     }
     let displayed = raw_code.as_deref().map(sanitize_error_code);
     let prefix = known.or(displayed);

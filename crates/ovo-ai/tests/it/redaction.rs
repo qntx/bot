@@ -220,6 +220,71 @@ fn google_adapters_redact_http_env_values_in_debug_output() {
 }
 
 #[cfg(feature = "http")]
+#[tokio::test]
+async fn redaction_preserves_offline_response_ids() {
+    use std::sync::Arc;
+
+    use futures::StreamExt;
+    use ovo_ai::models::{CreateModelsOptions, create_models};
+    use ovo_ai::options::{DeferredRequest, SimpleStreamOptions};
+    use ovo_ai::stream::AssistantMessageEvent;
+    use ovo_ai::types::content::StopReason;
+    use ovo_ai::types::context::Context;
+    use ovo_testkit::faux::{
+        FauxDeferredOptions, FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider,
+        faux_text,
+    };
+
+    let faux = faux_provider(FauxOptions {
+        deferred: Some(FauxDeferredOptions::default()),
+        ..FauxOptions::default()
+    })
+    .unwrap_or_else(|error| panic!("faux provider: {error}"));
+    let models = create_models(CreateModelsOptions::default());
+    models.set_provider(Arc::clone(&faux.provider));
+    let id = format!("{}u0041", "\\".repeat(256));
+    let mut message = faux_assistant_message(vec![faux_text("ready")]);
+    message.response_id = Some(id.clone());
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(message.clone())),
+        FauxResponseStep::Message(Box::new(message)),
+    ]);
+    let model = faux.get_model();
+    let context = Context::default();
+    let mut submit = SimpleStreamOptions::default();
+    submit.deferred = Some(DeferredRequest::Enabled(true));
+    let pending = models
+        .stream_simple(model, &context, Some(submit))
+        .result()
+        .await;
+    assert_eq!(pending.stop_reason, StopReason::Deferred, "faux submission");
+    let handle = pending.deferred.unwrap_or_else(|| panic!("missing handle"));
+    for (path, mut stream) in [
+        ("deferred", models.stream_deferred(model, &handle, None)),
+        ("ordinary", models.stream_simple(model, &context, None)),
+    ] {
+        assert_eq!(
+            stream.next().await,
+            Some(AssistantMessageEvent::Start),
+            "{path} start"
+        );
+        loop {
+            assert_eq!(
+                stream.partial().response_id.as_ref(),
+                Some(&id),
+                "{path} partial"
+            );
+            if stream.next().await.is_none() {
+                break;
+            }
+        }
+        let result = stream.result().await;
+        assert_eq!(result.stop_reason, StopReason::Stop, "{path} result");
+        assert_eq!(result.response_id.as_ref(), Some(&id), "{path} result");
+    }
+}
+
+#[cfg(feature = "http")]
 mod echoes {
     use std::sync::Arc;
 
@@ -1029,6 +1094,146 @@ mod echoes {
         result
     }
 
+    #[cfg(feature = "bedrock")]
+    async fn decoded_bedrock_code(marker: &str) {
+        use ovo_ai::api::bedrock_converse_stream::BedrockConverseStreamApi;
+
+        let api = BedrockConverseStreamApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let fixture = vector("vectors/ai/bedrock-stream.json");
+        let code = format!("{marker}Exception");
+        let token = format!(r"{code}:\nTail");
+        let raw = format!(r#"{{"message":"denied","code":"{token}"}}"#);
+        for (bearer, absent, expected) in [
+            ("unrelatedBearer", "unrelatedBearer", code.as_str()),
+            (token.as_str(), marker, "<redacted>"),
+        ] {
+            let response =
+                ResponseTemplate::new(403).set_body_raw(raw.as_str(), "application/json");
+            let result = bearer_failure(&api, &fixture, response, bearer, absent).await;
+            assert_eq!(
+                result.error_message,
+                Some(format!("{expected}: denied")),
+                "Bedrock code before the colon"
+            );
+            let diagnostic = &json!(result)["diagnostics"][0];
+            assert_eq!(
+                diagnostic["type"], "bedrock_response_failure",
+                "Bedrock denial"
+            );
+            assert_eq!(
+                diagnostic["details"],
+                json!({"status":403,"errorCode":expected}),
+                "original exception classification and displayed code"
+            );
+        }
+    }
+
+    async fn decoded_transport_body(marker: &str) {
+        use ovo_ai::http::client::{RequestPolicy, SendError};
+
+        let client = HttpClient::new(HttpClientConfig::default());
+        let token = format!(r"{marker}\nTail");
+        let raw = format!("{marker}\nTail");
+        for (key, absent, expected) in [
+            ("unrelatedKey", "unrelatedKey", raw.as_str()),
+            (token.as_str(), marker, "<redacted>"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(400).set_body_raw(raw.as_str(), "text/plain"))
+                .mount(&server)
+                .await;
+            let error = client
+                .post_json(
+                    &server.uri(),
+                    &bytes::Bytes::new(),
+                    &[("Api-Key", key)],
+                    &RequestPolicy::default(),
+                    &tokio_util::sync::CancellationToken::new(),
+                    &|| 0.5,
+                )
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("missing HTTP denial"));
+            let requests = captured(&server).await;
+            assert_eq!(requests.len(), 1, "one transport denial");
+            assert_eq!(requests[0].headers["api-key"], key, "transport key on wire");
+            let debug = format!("{error:?}");
+            assert!(
+                !debug.contains(key) && !debug.contains(absent),
+                "transport Debug: {debug}"
+            );
+            let SendError::Provider(http) = error else {
+                panic!("expected status error")
+            };
+            assert_eq!(http.status, Some(400), "transport status");
+            assert_eq!(
+                http.message,
+                format!("400: {expected}"),
+                "public transport message"
+            );
+            assert_eq!(http.body.as_ref(), Some(&raw), "SDK body");
+        }
+    }
+
+    /// parity: AI-API-MISTRAL
+    async fn decoded_cuts(marker: &str) {
+        use ovo_ai::api::mistral_conversations::MistralConversationsApi;
+
+        let client = Arc::new(HttpClient::new(HttpClientConfig::default()));
+        let mistral = MistralConversationsApi::new(Arc::clone(&client));
+        let pi = PiMessagesApi::new(client, Arc::new(MapEnv::new([])));
+        let mistral_fixture = vector("vectors/ai/mistral-stream.json");
+        let pi_fixture = vector("vectors/ai/pi-messages-stream.json");
+        let token = format!(r"{marker}\nTail");
+        // Place the decoded newline immediately beyond each UTF-16 cut.
+        let short = format!("{}{marker}", "a".repeat(4000 - marker.len()));
+        let long = format!("{}{marker}", "a".repeat(8192 - marker.len()));
+        let denial = |prefix: &str| {
+            ResponseTemplate::new(400).set_body_raw(format!("{prefix}\nTail"), "text/plain")
+        };
+        let other = "unrelatedBearer";
+        for (bearer, absent, detail, body, suffix) in [
+            (
+                other,
+                other,
+                format!("{short}... [truncated 5 chars]"),
+                format!("{long}…"),
+                format!("{long}\nTail"),
+            ),
+            (
+                token.as_str(),
+                marker,
+                "<redacted>".into(),
+                "<redacted>".into(),
+                "<redacted>".into(),
+            ),
+        ] {
+            let mistral_error =
+                bearer_failure(&mistral, &mistral_fixture, denial(&short), bearer, absent).await;
+            assert_eq!(
+                mistral_error.error_message,
+                Some(format!("Mistral API error (400): {detail}")),
+                "Mistral display before the 4,000-unit cut"
+            );
+            let pi_error = bearer_failure(&pi, &pi_fixture, denial(&long), bearer, absent).await;
+            assert_eq!(
+                pi_error.error_message,
+                Some(format!("400 Bad Request: {suffix}")),
+                "pi untruncated error message"
+            );
+            let details = &json!(pi_error)["diagnostics"][0]["details"];
+            assert_eq!(details["status"], 400, "pi denial status");
+            assert_eq!(
+                details["body"], body,
+                "pi display before the 8,192-unit cut"
+            );
+        }
+    }
+
     async fn decoded_echoes(marker: &str) {
         use ovo_ai::api::openai_responses::OpenAiResponsesApi;
 
@@ -1328,6 +1533,10 @@ mod echoes {
     }
 
     pub(super) async fn matrix(marker: &str) {
+        decoded_transport_body(marker).await;
+        #[cfg(feature = "bedrock")]
+        decoded_bedrock_code(marker).await;
+        decoded_cuts(marker).await;
         decoded_echoes(marker).await;
         pi_echo(marker).await;
         pi_credentials(marker).await;
