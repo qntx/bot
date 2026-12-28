@@ -589,6 +589,22 @@ mod tests {
     }
 
     #[test]
+    fn radix_overflow_still_checks_trailing_digits() {
+        for (prefix, digit, zeros) in [("0x", '1', 256), ("0o", '2', 341), ("0b", '1', 1024)] {
+            let overflow = format!("{prefix}000{digit}{}", "0".repeat(zeros));
+            assert_eq!(
+                js_number_from_str(&overflow),
+                f64::INFINITY,
+                "{prefix} overflow"
+            );
+            assert!(
+                js_number_from_str(&format!("{overflow}g")).is_nan(),
+                "{prefix} suffix"
+            );
+        }
+    }
+
+    #[test]
     fn js_number_from_str_matches_number_conversion() {
         assert_eq!(js_number_from_str("+1"), 1.0);
         assert_eq!(js_number_from_str(" 1e+2 "), 100.0);

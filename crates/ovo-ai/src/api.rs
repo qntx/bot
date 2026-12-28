@@ -14,6 +14,8 @@ pub mod constrained_sampling;
 pub mod github_copilot;
 /// `google-generative-ai` — the Gemini Developer API adapter.
 pub mod google_generative_ai;
+#[cfg(feature = "http")]
+pub mod google_interactions;
 pub mod google_shared;
 /// `google-vertex` — the Vertex AI adapter.
 pub mod google_vertex;
