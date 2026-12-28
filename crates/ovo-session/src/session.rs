@@ -276,12 +276,13 @@ pub enum InvalidTrailingEntry {
     #[error("timestamp must be a string")]
     MissingTimestamp,
     /// The id already occurs in the exported branch or trailing entries.
-    #[error("duplicate id {0}")]
-    DuplicateId(String),
+    #[error("duplicate id")]
+    DuplicateId,
     /// The entry does not continue the exported branch.
     #[error("parentId must continue the exported branch")]
     WrongParent,
-    /// A known entry type does not have its required shape.
+    /// The entry is missing its type or has a malformed field. The underlying
+    /// JSON diagnostic is omitted because it can quote private content.
     #[error("entry does not match its type: {0}")]
     Malformed(#[source] EntryError),
 }
@@ -1280,8 +1281,9 @@ impl Session {
     /// parent ID as the end of the chain.
     ///
     /// # Errors
-    /// Returns [`BranchExportError::InvalidEntry`] for an invalid continuation
-    /// or [`BranchExportError::Json`] if a record cannot be encoded or read back.
+    /// Returns [`BranchExportError::InvalidEntry`] with the zero-based tail
+    /// index and reason, without quoting entry values, or [`BranchExportError::Json`]
+    /// if a record cannot be encoded or read back.
     pub fn serialize_branch(
         &self,
         trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
@@ -1337,11 +1339,14 @@ impl Session {
             if !parent_matches {
                 return Err(invalid(InvalidTrailingEntry::WrongParent));
             }
-            if let Err(error) = entry.kind() {
+            if let Err(mut error) = entry.kind() {
+                if let EntryError::MalformedField { source, .. } = &mut error {
+                    *source = None;
+                }
                 return Err(invalid(InvalidTrailingEntry::Malformed(error)));
             }
             if !exported_ids.insert(id) {
-                return Err(invalid(InvalidTrailingEntry::DuplicateId(id.to_owned())));
+                return Err(invalid(InvalidTrailingEntry::DuplicateId));
             }
             parent_id = Some(id);
             push_jsonl_record(&mut out, entry.as_map()).map_err(BranchExportError::Json)?;

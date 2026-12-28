@@ -139,6 +139,20 @@ fn trailing_entry(id: &str, parent: Option<&str>, timestamp: &str) -> Entry {
     Entry::from_map(map)
 }
 
+fn assert_private_error(mut error: &dyn std::error::Error, marker: &str) {
+    loop {
+        assert!(
+            !format!("{error:?}").contains(marker),
+            "Debug exposed input"
+        );
+        assert!(!error.to_string().contains(marker), "Display exposed input");
+        let Some(source) = error.source() else {
+            break;
+        };
+        error = source;
+    }
+}
+
 #[test]
 fn branch_export_round_trips() {
     use ovo_session::InvalidTrailingEntry;
@@ -221,11 +235,12 @@ fn branch_export_round_trips() {
             vec![trailing_entry(&root_id, parent, timestamp)]
         })
         .expect_err("duplicate trailing id is rejected");
+    assert_private_error(&duplicate, &root);
     assert!(matches!(
         duplicate,
         BranchExportError::InvalidEntry {
-            reason: InvalidTrailingEntry::DuplicateId(_),
-            ..
+            index: 0,
+            reason: InvalidTrailingEntry::DuplicateId,
         }
     ));
     assert_eq!(
@@ -305,6 +320,31 @@ fn branch_export_round_trips() {
             reason: InvalidTrailingEntry::Malformed(_),
         }
     ));
+    const PROMPT: &str = "synthetic-export-prompt-73c1";
+    let check_field = |error: BranchExportError, expected: (usize, &str, &str)| {
+        assert_private_error(&error, PROMPT);
+        let BranchExportError::InvalidEntry {
+            index,
+            reason:
+                InvalidTrailingEntry::Malformed(ovo_session::EntryError::MalformedField {
+                    entry_type,
+                    field,
+                    source: None,
+                }),
+        } = error
+        else {
+            panic!("expected a malformed field without a nested diagnostic");
+        };
+        assert_eq!((index, entry_type.as_str(), field), expected);
+    };
+    let malformed = invalid_shape(|map| {
+        map.insert("type".into(), "compaction".into());
+        map.insert("summary".into(), "summary".into());
+        map.insert("firstKeptEntryId".into(), map["parentId"].clone());
+        map.insert("tokensBefore".into(), 42.into());
+        map.insert("systemMessage".into(), PROMPT.into());
+    });
+    check_field(malformed, (0, "compaction", "systemMessage"));
     assert_eq!(
         session
             .to_jsonl()
@@ -531,7 +571,7 @@ fn branch_export_round_trips() {
         invalid_second("tail-1", "tail-1"),
         BranchExportError::InvalidEntry {
             index: 1,
-            reason: InvalidTrailingEntry::DuplicateId(_),
+            reason: InvalidTrailingEntry::DuplicateId,
         }
     ));
     let malformed_output = persisted
@@ -548,6 +588,20 @@ fn branch_export_round_trips() {
             reason: InvalidTrailingEntry::Malformed(_),
         }
     ));
+    let malformed_usage = persisted
+        .export_jsonl(&cwd, &home, Some(&invalid_output), |parent, timestamp| {
+            let mut map = trailing_entry("bad-usage", Some("tail-1"), timestamp).into_map();
+            map.insert("type".into(), "branch_summary".into());
+            map.insert("fromId".into(), "tail-1".into());
+            map.insert("summary".into(), "summary".into());
+            map.insert("usage".into(), PROMPT.into());
+            vec![
+                trailing_entry("tail-1", parent, timestamp),
+                Entry::from_map(map),
+            ]
+        })
+        .expect_err("malformed usage is rejected before publication");
+    check_field(malformed_usage, (1, "branch_summary", "usage"));
     let missing_timestamp_output = persisted
         .export_jsonl(&cwd, &home, Some(&invalid_output), |parent, timestamp| {
             let mut map = trailing_entry("bad-output-time", parent, timestamp).into_map();
