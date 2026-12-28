@@ -23,21 +23,12 @@ fn valid_env_name(name: &str) -> bool {
 }
 
 /// `TemplatePart`: literal text or an `$NAME`/`${NAME}` env reference.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TemplatePart {
     /// Literal text (`$$`/`$!` already unescaped).
     Literal(String),
     /// `$NAME`/`${NAME}` environment reference.
     Env(String),
-}
-
-impl std::fmt::Debug for TemplatePart {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Literal(_) => "Literal(..)",
-            Self::Env(_) => "Env(..)",
-        })
-    }
 }
 
 /// `parseConfigValueTemplate`: `$` handling —
@@ -209,16 +200,10 @@ pub trait CommandRunner: Send + Sync {
 
 /// `CommandCache`: process-lifetime result memo.
 ///
-/// *Owned by the store* — never a global. Both commands and results are private.
-#[derive(Default)]
+/// *Owned by the store* — never a global.
+#[derive(Debug, Default)]
 pub struct CommandCache {
     inner: Mutex<HashMap<String, Option<String>>>,
-}
-
-impl std::fmt::Debug for CommandCache {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CommandCache").finish_non_exhaustive()
-    }
 }
 
 impl CommandCache {

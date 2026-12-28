@@ -18,11 +18,16 @@ pub struct ModelAuth {
 }
 
 impl std::fmt::Debug for ModelAuth {
+    /// `apiKey`/header values are secrets — print names only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModelAuth")
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
-            .field("header_count", &self.headers.as_ref().map(Map::len))
-            .finish_non_exhaustive()
+            .field(
+                "headers",
+                &self.headers.as_ref().map(|h| h.keys().collect::<Vec<_>>()),
+            )
+            .field("base_url", &self.base_url)
+            .finish()
     }
 }
 
@@ -51,7 +56,7 @@ impl std::fmt::Debug for ApiKeyCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApiKeyCredential")
             .field("key", &self.key.as_ref().map(|_| "<redacted>"))
-            .field("env_count", &self.env.as_ref().map(Map::len))
+            .field("env", &self.env)
             .finish()
     }
 }
@@ -247,7 +252,7 @@ pub struct CredentialInfo {
 }
 
 /// `AuthResult`: resolved request auth.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct AuthResult {
     /// The resolved request auth.
     pub auth: ModelAuth,
@@ -256,14 +261,6 @@ pub struct AuthResult {
     /// Human-readable label: `"ANTHROPIC_API_KEY"`, `"OAuth"`,
     /// `"stored credential"`.
     pub source: Option<String>,
-}
-
-impl std::fmt::Debug for AuthResult {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AuthResult")
-            .field("auth", &self.auth)
-            .finish_non_exhaustive()
-    }
 }
 
 /// `AuthError`: auth-path failures wrap storage/resolution errors in

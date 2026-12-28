@@ -19,9 +19,10 @@ pub struct MapEnv {
 }
 
 impl std::fmt::Debug for MapEnv {
+    /// Values are secrets — print variable names only.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MapEnv")
-            .field("variable_count", &self.values.len())
+            .field("values", &self.values.keys().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -89,17 +90,10 @@ pub fn env_value(
 
 /// `overlayEnvAuthContext`: provider-injected env wins over the
 /// ambient `Env`.
+#[derive(Debug)]
 pub struct OverlayEnv<'a> {
     overlay: &'a serde_json::Map<String, serde_json::Value>,
     base: &'a dyn Env,
-}
-
-impl std::fmt::Debug for OverlayEnv<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OverlayEnv")
-            .field("variable_count", &self.overlay.len())
-            .finish_non_exhaustive()
-    }
 }
 
 impl<'a> OverlayEnv<'a> {

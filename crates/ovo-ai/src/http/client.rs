@@ -35,11 +35,16 @@ pub struct HttpClientConfig {
 }
 
 impl std::fmt::Debug for HttpClientConfig {
+    /// Env values can be API keys or credentialed proxy URLs; print only the
+    /// variable names, mirroring `MapEnv`'s redaction.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HttpClientConfig")
-            .field("env_count", &self.env.as_ref().map(Map::len))
-            .field("idle_timeout", &self.idle_timeout)
-            .finish()
+        let mut debug = f.debug_struct("HttpClientConfig");
+        if let Some(env) = &self.env {
+            debug.field("env", &env.keys().collect::<Vec<_>>());
+        } else {
+            debug.field("env", &self.env);
+        }
+        debug.field("idle_timeout", &self.idle_timeout).finish()
     }
 }
 

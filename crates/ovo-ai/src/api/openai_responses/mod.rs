@@ -273,7 +273,7 @@ impl OpenAiResponsesCompat {
 }
 
 /// One request to the Responses endpoint, ready to send.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenAiResponsesRequest {
     /// `{baseUrl}/responses`, as the SDK's `buildURL` normalizes it.
     pub url: String,
@@ -288,8 +288,6 @@ pub struct OpenAiResponsesRequest {
     /// stream maps custom tool-call input onto it.
     pub grammar_tool_input_properties: BTreeMap<String, String>,
 }
-
-request_debug!(OpenAiResponsesRequest);
 
 /// `getConfigurationUpdateEffort`: the effort sent in `configuration_update`
 /// items (and recorded as the reply's `providerThinkingLevel`), or `None`

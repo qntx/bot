@@ -125,7 +125,15 @@ pub struct GoogleRequest {
     pub params: Map<String, Value>,
 }
 
-request_debug!(GoogleRequest);
+impl std::fmt::Debug for GoogleRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleRequest")
+            .field("url_base", &self.url_base)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("params", &self.params.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
 
 /// `buildParams` + `createClient` for the Gemini Developer API.
 ///

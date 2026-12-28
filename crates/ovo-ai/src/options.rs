@@ -282,7 +282,10 @@ impl std::fmt::Debug for StreamOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StreamOptions")
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
-            .field("header_count", &self.headers.as_ref().map(Map::len))
+            .field(
+                "headers",
+                &self.headers.as_ref().map(|h| h.keys().collect::<Vec<_>>()),
+            )
             .field(
                 "session_id",
                 &self.session_id.as_ref().map(|_| "<redacted>"),
@@ -295,7 +298,10 @@ impl std::fmt::Debug for RequestOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RequestOptions")
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
-            .field("header_count", &self.headers.as_ref().map(Map::len))
+            .field(
+                "headers",
+                &self.headers.as_ref().map(|h| h.keys().collect::<Vec<_>>()),
+            )
             .field(
                 "session_id",
                 &self.session_id.as_ref().map(|_| "<redacted>"),

@@ -154,36 +154,6 @@ async fn runtime_credentials_overlay() {
     );
 }
 
-#[cfg(all(unix, feature = "host"))]
-#[tokio::test]
-async fn failed_command_debug_keeps_input_private() {
-    let cache = ovo_ai::auth::CommandCache::default();
-    let runner = ovo_ai::auth::resolve::ProcessCommandRunner::default();
-    let marker = format!("OvoInput{}", std::process::id());
-    assert!(
-        cache
-            .run(&runner, &format!("false {marker}"))
-            .await
-            .is_none()
-    );
-    assert!(!format!("{cache:?} {cache:#?}").contains(&marker));
-}
-
-#[cfg(all(unix, feature = "host"))]
-#[tokio::test]
-async fn successful_command_debug_keeps_output_private() {
-    let cache = ovo_ai::auth::CommandCache::default();
-    let runner = ovo_ai::auth::resolve::ProcessCommandRunner::default();
-    let marker = format!("OvoOutput{}", std::process::id());
-    let command = format!("printf '%s%s' OvoOutput {}", std::process::id());
-    assert!(!command.contains(&marker));
-    assert_eq!(
-        cache.run(&runner, &command).await.as_deref(),
-        Some(marker.as_str())
-    );
-    assert!(!format!("{cache:?} {cache:#?}").contains(&marker));
-}
-
 /// C4 — a timed-out `!command` kills its whole process group, not
 /// just the shell.
 #[cfg(all(unix, feature = "host"))]

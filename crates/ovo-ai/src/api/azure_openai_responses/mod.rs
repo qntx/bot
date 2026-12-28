@@ -138,7 +138,21 @@ pub struct AzureRequest {
     pub grammar_tool_input_properties: BTreeMap<String, String>,
 }
 
-request_debug!(AzureRequest);
+impl std::fmt::Debug for AzureRequest {
+    /// `api-key` and caller authorization headers are credentials; the debug
+    /// representation keeps only their names.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AzureRequest")
+            .field("url", &redact_url_for_diagnostics(&self.url))
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("body", &format_args!("{} bytes", self.body.len()))
+            .field(
+                "grammar_tool_input_properties",
+                &self.grammar_tool_input_properties,
+            )
+            .finish()
+    }
+}
 
 /// The endpoint and deployment captured as one request snapshot. Keeping
 /// the resolution result in-band preserves upstream's stream errors while

@@ -374,7 +374,7 @@ fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 /// One request to the Messages endpoint, ready to send.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnthropicRequest {
     /// `{baseUrl}/v1/messages?beta=true` (the SDK's beta messages path).
     pub url: String,
@@ -397,8 +397,6 @@ pub struct AnthropicRequest {
     /// Effort of the final effort marker, recorded on the reply.
     pub provider_thinking_level: Option<String>,
 }
-
-request_debug!(AnthropicRequest);
 
 /// Compat + oauth resolved before building.
 fn request_prelude(model: &Model, base: &StreamOptions) -> (AnthropicMessagesCompat, bool) {

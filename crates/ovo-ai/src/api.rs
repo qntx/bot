@@ -2,20 +2,6 @@
 //! implementation. Each adapter implements `ChatApi` (and image/classifier
 //! traits where upstream does) so `create_provider` can dispatch by api.
 
-// Prepared requests carry credentials even in header names. Keep Debug independent
-// of the raw headers, URL and payload across adapters.
-macro_rules! request_debug {
-    ($request:ident) => {
-        impl std::fmt::Debug for $request {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.debug_struct(stringify!($request))
-                    .field("header_count", &self.headers.len())
-                    .finish_non_exhaustive()
-            }
-        }
-    };
-}
-
 /// `anthropic-messages` — the Anthropic Messages API adapter.
 pub mod anthropic_messages;
 /// `azure-openai-responses` — the Azure OpenAI Responses API adapter.

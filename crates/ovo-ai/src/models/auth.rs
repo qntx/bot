@@ -72,8 +72,8 @@ impl std::fmt::Debug for RequestParts {
         f.debug_struct("RequestParts")
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field(
-                "header_count",
-                &self.headers.as_ref().map(ProviderHeaders::len),
+                "headers",
+                &self.headers.as_ref().map(|h| h.keys().collect::<Vec<_>>()),
             )
             .finish_non_exhaustive()
     }

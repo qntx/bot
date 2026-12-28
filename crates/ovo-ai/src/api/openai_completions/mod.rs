@@ -99,7 +99,7 @@ impl OpenAiCompletionsOptions {
 }
 
 /// One request to the Chat Completions endpoint, ready to send.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenAiCompletionsRequest {
     /// `{baseUrl}/chat/completions`, as the SDK's `buildURL` normalizes it.
     pub url: String,
@@ -114,8 +114,6 @@ pub struct OpenAiCompletionsRequest {
     /// stream maps `custom` tool-call input onto it.
     pub grammar_tool_input_properties: BTreeMap<String, String>,
 }
-
-request_debug!(OpenAiCompletionsRequest);
 
 /// `buildParams` and `createClient`: the request body in upstream key order
 /// and the request headers.

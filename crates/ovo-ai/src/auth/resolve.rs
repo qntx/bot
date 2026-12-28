@@ -292,7 +292,7 @@ pub fn resolve_api_key_env(
 }
 
 /// `AuthResolutionOverrides`: `resolveProviderAuth`'s `overrides`.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct AuthResolutionOverrides {
     /// Explicit request-level key — wins over stored/ambient.
     pub api_key: Option<secrecy::SecretString>,
@@ -300,14 +300,6 @@ pub struct AuthResolutionOverrides {
     pub env: Option<serde_json::Map<String, serde_json::Value>>,
     /// `overrides.signal` — aborted resolutions stop waiting.
     pub signal: Option<tokio_util::sync::CancellationToken>,
-}
-
-impl std::fmt::Debug for AuthResolutionOverrides {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AuthResolutionOverrides")
-            .field("api_key", &self.api_key)
-            .finish_non_exhaustive()
-    }
 }
 
 /// `ApiKeyAuth.resolve` hook.
