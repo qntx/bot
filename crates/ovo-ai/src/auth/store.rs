@@ -10,10 +10,12 @@ use tokio::sync::{Mutex, Notify};
 use crate::auth::types::{AuthError, Credential, CredentialInfo};
 use crate::provider::BoxFuture;
 
-/// `ModifyFn`: the `modify` callback — sees the current credential,
-/// returns the next (`None` leaves it unchanged). A rejection
-/// propagates out of `modify` without writing, so a failed OAuth
-/// rotation or a cancelled caller never replaces the stored entry.
+/// `ModifyFn`: the `modify` callback.
+///
+/// Sees the current credential, returns the next (`None` leaves it
+/// unchanged). A rejection propagates out of `modify` without writing,
+/// so a failed OAuth rotation or a cancelled caller never replaces
+/// the stored entry.
 pub type ModifyFn<'a> = Box<
     dyn FnOnce(Option<Credential>) -> BoxFuture<'static, Result<Option<Credential>, AuthError>>
         + Send

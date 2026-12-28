@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use secrecy::ExposeSecret;
 use tokio_util::sync::CancellationToken;
 
 use super::dispatch::model_base_url;
@@ -83,11 +82,8 @@ fn overrides_for(options: Option<&RequestOptions>) -> AuthResolutionOverrides {
         api_key: options.and_then(|o| o.api_key.clone()),
         env: options.and_then(|o| o.env.clone()),
         signal: options.and_then(|o| o.signal.clone()),
+        min_oauth_validity_ms: None,
     }
-}
-
-fn oauth_is_fresh(expires: f64, now_ms: f64) -> bool {
-    expires.is_finite() && expires > now_ms + 300_000.0
 }
 
 impl Models {
@@ -159,14 +155,39 @@ impl Models {
         })
     }
     /// `resolveProviderAuth` — explicit `apiKey` → stored credential →
-    /// ambient `auth.apiKey.resolve`. Stored OAuth resolves via
-    /// `auth.oauth.to_auth` (refresh is M5 — an expired stored token
-    /// surfaces `ModelsErrorCode::Oauth`).
+    /// ambient `auth.apiKey.resolve`. Stored OAuth resolves through
+    /// [`crate::auth::resolve::resolve_stored_oauth`]: a token inside
+    /// the refresh window rotates under the store lock before `to_auth`
+    /// derives request auth. The whole resolution races the caller's
+    /// signal like upstream's `raceWithAbortSignal`.
+    pub(super) async fn resolve_provider_auth(
+        &self,
+        provider: &dyn Provider,
+        overrides: &AuthResolutionOverrides,
+        signal: &CancellationToken,
+    ) -> Result<Option<AuthResult>, crate::auth::types::AuthError> {
+        if signal.is_cancelled() {
+            return Err(crate::auth::types::AuthError::models(
+                ModelsErrorCode::Auth,
+                "This operation was aborted",
+            ));
+        }
+        let inner = self.resolve_provider_auth_inner(provider, overrides, signal);
+        tokio::select! {
+            biased;
+            () = signal.cancelled() => Err(crate::auth::types::AuthError::models(
+                ModelsErrorCode::Auth,
+                "This operation was aborted",
+            )),
+            result = inner => result,
+        }
+    }
+
     #[expect(
         clippy::option_if_let_else,
         reason = "the overlay env is assigned to a local inside the branch — `map_or_else` cannot borrow it"
     )]
-    pub(super) async fn resolve_provider_auth(
+    async fn resolve_provider_auth_inner(
         &self,
         provider: &dyn Provider,
         overrides: &AuthResolutionOverrides,
@@ -231,24 +252,16 @@ impl Models {
                 let Some(oauth) = &auth.oauth else {
                     return Ok(None);
                 };
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|_| {
-                        ModelsError::new(ModelsErrorCode::Oauth, "System clock precedes Unix epoch")
-                    })?;
-                if credential.access.expose_secret().is_empty()
-                    || !oauth_is_fresh(credential.expires, (now.as_secs_f64() * 1000.0).floor())
-                {
-                    return Err(crate::auth::types::AuthError::models(
-                        ModelsErrorCode::Oauth,
-                        format!("OAuth refresh failed for {}", provider.id()),
-                    ));
-                }
-                Ok(Some(AuthResult {
-                    auth: (oauth.to_auth)(&credential).await,
-                    env: None,
-                    source: Some("OAuth".into()),
-                }))
+                crate::auth::resolve::resolve_stored_oauth(
+                    Arc::clone(&self.registry.credentials),
+                    provider.id(),
+                    oauth,
+                    &credential,
+                    signal,
+                    overrides.min_oauth_validity_ms,
+                    &self.registry.clock,
+                )
+                .await
             }
             None => match &auth.api_key {
                 Some(a) => (a.resolve)(crate::auth::resolve::ApiKeyResolveInput {
@@ -554,15 +567,3 @@ impl Models {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::oauth_is_fresh;
-
-    #[test]
-    fn codex_refresh_boundary() {
-        let now = 1_800_000_000_000.0;
-        assert!(!oauth_is_fresh(now + 299_999.0, now));
-        assert!(!oauth_is_fresh(now + 300_000.0, now));
-        assert!(oauth_is_fresh(now + 300_001.0, now));
-    }
-}

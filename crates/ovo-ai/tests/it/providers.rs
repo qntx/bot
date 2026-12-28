@@ -416,6 +416,7 @@ async fn request_key_beats_stored_through_models() {
                 api_key: Some(secrecy::SecretString::from(String::from("request"))),
                 env: None,
                 signal: None,
+                min_oauth_validity_ms: None,
             },
         )
         .await
@@ -829,9 +830,12 @@ async fn codex_uses_current_oauth() {
             Some(codex_credential(String::from("expired"), 0.0)),
             "OAuth refresh failed for openai-codex",
         ),
+        // Upstream checks only expiry: an empty but unexpired access
+        // token resolves, and the API layer rejects the empty bearer
+        // before any request leaves.
         (
             Some(codex_credential(String::new(), FUTURE)),
-            "OAuth refresh failed for openai-codex",
+            "No API key for provider: openai-codex",
         ),
     ] {
         if let Some(credential) = credential {
