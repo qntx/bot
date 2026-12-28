@@ -183,9 +183,11 @@ fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage)
 /// final `authorization`, `api-key`, `x-api-key`, `x-goog-api-key` and
 /// `cf-aig-authorization` values, other [credential headers](crate::auth::is_credential_header)
 /// and selected proxy credentials. This covers trimmed values, bearer and Basic
-/// tokens, form encoding and JSON string escaping. For pi-messages it includes both
-/// the prepared value and the UTF-8 interpretation of the transmitted bytes.
-/// Generated content and raw hooks are unchanged.
+/// tokens, form encoding and JSON string escaping. For pi-messages and Codex
+/// it includes both the prepared value and the UTF-8 interpretation of the
+/// transmitted bytes. Codex treats all final request headers as confidential
+/// and omits replay signatures containing echoes. Generated content and raw
+/// hooks are unchanged.
 ///
 /// A field or key becomes `<redacted>` if different credentials overlap,
 /// decoding escapes reveals a remaining match, the string still changes

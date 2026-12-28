@@ -44,6 +44,28 @@ pub fn is_truthy(value: &serde_json::Value) -> bool {
     }
 }
 
+/// Render a JSON value like `String(value)` with the built-in object methods.
+#[cfg(feature = "http")]
+pub(crate) fn js_string(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Object(_) => String::from("[object Object]"),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                if item.is_null() {
+                    String::new()
+                } else {
+                    js_string(item)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        other => to_string(other).unwrap_or_default(),
+    }
+}
+
 /// The entries of `map` in JavaScript property order (`Object.entries`,
 /// `Object.values`): canonical array-index keys ascending, then the other
 /// keys in insertion order.

@@ -146,7 +146,7 @@ impl BedrockConverseStreamApi {
                 &bytes::Bytes::from(payload.body),
                 &header_pairs(&headers),
                 sender.redactor_mut(),
-                request_policy(&options.base).timeout,
+                Some(request_policy(&options.base).timeout),
                 signal,
             )
             .await

@@ -625,9 +625,14 @@ mod echoes {
         "Cf-Aig-Authorization",
     ];
 
-    fn options(marker: &str) -> StreamOptions {
+    fn options(marker: &str, api: &str) -> StreamOptions {
         let mut options = StreamOptions::default();
-        options.api_key = Some(format!("{marker}default").into());
+        let key = if api == "openai-codex-responses" {
+            crate::codex::token(&format!("{marker}account"))
+        } else {
+            format!("{marker}default")
+        };
+        options.api_key = Some(key.into());
         options.max_retries = Some(0);
         options.headers = Some(
             HEADERS
@@ -648,10 +653,19 @@ mod echoes {
             let value = request.headers[*name]
                 .to_str()
                 .unwrap_or_else(|error| panic!("invalid {name}: {error}"));
-            let expected = if api == "bedrock-converse-stream" && i == 0 {
-                format!("Bearer {marker}default")
-            } else {
-                format!("bEaReR {marker}{i}%+ \"\\end")
+            let expected = match (api, i) {
+                ("bedrock-converse-stream", 0) => format!("Bearer {marker}default"),
+                ("openai-codex-responses", 0) => {
+                    let account = format!("{marker}account");
+                    assert_eq!(
+                        request.headers["chatgpt-account-id"], account,
+                        "routing account"
+                    );
+                    let token = crate::codex::token(&account);
+                    forms.push(account);
+                    format!("Bearer {token}")
+                }
+                _ => format!("bEaReR {marker}{i}%+ \"\\end"),
             };
             assert_eq!(value, expected, "effective {name} on {api}");
             let (_, token) = value
@@ -682,7 +696,7 @@ mod echoes {
                 .respond_with(response)
                 .mount(self.server)
                 .await;
-            let stream = (self.stream)(options(marker));
+            let stream = (self.stream)(options(marker, self.api));
             let mut result = observe(stream, marker, StopReason::Error).await;
             let requests = captured(self.server).await;
             assert_eq!(
@@ -716,6 +730,10 @@ mod echoes {
             "openai-completions" | "mistral-conversations" => format!(
                 "data: {}\n\n",
                 json!({"id":text,"choices":[{"finish_reason":text,"delta":{"content":"sk-synthetic-content"}}]})
+            ),
+            "openai-codex-responses" => format!(
+                "data: {}\n\n",
+                json!({"type":"response.incomplete","response":{"id":text,"status":"incomplete","incomplete_details":{"reason":text}}})
             ),
             "openai-responses" | "azure-openai-responses" => format!(
                 "data: {}\n\n",
@@ -786,7 +804,10 @@ mod echoes {
         let forms = route.control(marker, http("permission denied")).await;
         route_limits(&route, marker, &forms).await;
         let error = |text: &str| {
-            let body = json!({"error":{"code":400,"message":text}});
+            let mut body = json!({"error":{"code":400,"message":text}});
+            if api == "openai-codex-responses" {
+                body["type"] = json!("error");
+            }
             let prefix = if api == "anthropic-messages" {
                 "event: error\n"
             } else {
@@ -802,7 +823,12 @@ mod echoes {
                 ResponseTemplate::new(200).set_body_raw(stop(api, &form), "text/event-stream");
             let (stopped, _) = route.invoke(marker, stream).await;
             assert_eq!(
-                stopped["rawStopReason"], "<redacted>",
+                stopped["rawStopReason"],
+                if api == "openai-codex-responses" {
+                    "incomplete.<redacted>"
+                } else {
+                    "<redacted>"
+                },
                 "unknown stop for {api}"
             );
             assert!(
@@ -829,6 +855,7 @@ mod echoes {
         }
     }
 
+    /// parity: AI-API-CODEX
     async fn routes(marker: &str) {
         let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
         let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(MapEnv::new([]));

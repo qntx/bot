@@ -2,18 +2,17 @@
 
 use std::time::Duration;
 
-use futures::{Stream, StreamExt, TryStreamExt};
+use futures::TryStreamExt;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Number, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{PiMessagesApi, PiMessagesOptions, PiMessagesRequest};
 use crate::api::stream_support::{
-    STREAM_CAPACITY, closed, header_pairs, initial_message, notify_response,
-    on_provider_stream_event, send,
+    STREAM_CAPACITY, bounded_sse, byte_string_headers, closed, initial_message, notify_response,
+    on_provider_stream_event, response_status_text, send,
 };
 use crate::http::client::SendError;
-use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
@@ -25,46 +24,6 @@ use crate::types::content::{StopReason, TextContent, ThinkingContent, ToolCall};
 use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticCode, DiagnosticErrorInfo};
 use crate::types::model::Model;
 use crate::types::usage::Usage;
-
-/// Count the entire response body, including heartbeats discarded by the decoder.
-const MAX_PI_MESSAGES_STREAM_BYTES: usize = 16 * 1024 * 1024;
-
-#[derive(Debug)]
-enum BodyError {
-    Read(reqwest::Error),
-    TooLarge,
-}
-
-fn response_events(
-    response: reqwest::Response,
-) -> impl Stream<Item = Result<SseEvent, RawFailure>> {
-    let mut remaining = MAX_PI_MESSAGES_STREAM_BYTES;
-    let chunks = response.bytes_stream().flat_map(move |chunk| {
-        // A terminal in the allowed prefix wins. Queue overflow after it
-        // as an error, because EOF would flush a truncated record.
-        let mut overflow = None;
-        let accepted = chunk.map_err(BodyError::Read).map(|mut bytes| {
-            if bytes.len() > remaining {
-                bytes.truncate(remaining);
-                overflow = Some(Err(BodyError::TooLarge));
-            }
-            remaining -= bytes.len();
-            bytes
-        });
-        futures::stream::iter(std::iter::once(accepted).chain(overflow))
-    });
-    SseEventStream::new(chunks, EndOfStream::Flush).map_err(|error| {
-        RawFailure::Local(match error {
-            SseStreamError::Source(BodyError::TooLarge) => format!(
-                "pi-messages response exceeded the {MAX_PI_MESSAGES_STREAM_BYTES} byte limit"
-            ),
-            SseStreamError::Source(BodyError::Read(error)) => {
-                SseStreamError::Source(error).to_string()
-            }
-            SseStreamError::Limit(error) => error.to_string(),
-        })
-    })
-}
 
 impl ChatApi for PiMessagesApi {
     fn stream(
@@ -187,7 +146,7 @@ impl PiMessagesApi {
                 &request.body.clone().into(),
                 &headers,
                 sender.redactor_mut(),
-                Duration::from_millis(timeout),
+                Some(Duration::from_millis(timeout)),
                 signal,
             )
             .await
@@ -214,7 +173,7 @@ impl PiMessagesApi {
             )));
         }
 
-        let mut events = response_events(response);
+        let mut events = bounded_sse(response, "pi-messages").map_err(RawFailure::Local);
         let mut converter = EventConverter::default();
         while let Some(sse_event) = events.try_next().await? {
             let data = match js_trim(&sse_event.data) {
@@ -238,21 +197,6 @@ impl PiMessagesApi {
             model.provider.as_str()
         )))
     }
-}
-
-/// Fetch sends one byte per UTF-16 code unit. Preparation has already
-/// rejected units above 255, so the low byte is the complete value.
-fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Vec<u8>)> {
-    header_pairs(headers)
-        .into_iter()
-        .map(|(name, value)| {
-            let bytes = value
-                .encode_utf16()
-                .map(|unit| unit.to_le_bytes()[0])
-                .collect();
-            (name, bytes)
-        })
-        .collect()
 }
 
 fn transport_error(error: SendError) -> String {
@@ -338,24 +282,6 @@ async fn finish_stream(
         }
     };
     sent.ok();
-}
-
-/// Preserve the response reason phrase as fetch's `ByteString` `statusText`:
-/// one Unicode character per byte for a noncanonical HTTP/1 phrase.
-fn response_status_text(response: &reqwest::Response) -> String {
-    response
-        .extensions()
-        .get::<hyper::ext::ReasonPhrase>()
-        .map(|phrase| {
-            phrase
-                .as_bytes()
-                .iter()
-                .copied()
-                .map(char::from)
-                .collect::<String>()
-        })
-        .or_else(|| response.status().canonical_reason().map(str::to_owned))
-        .unwrap_or_default()
 }
 
 fn truncate_diagnostic_string(value: &str) -> String {

@@ -14,7 +14,7 @@ use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_testkit::support::vector_cases;
 use serde_json::{Value, json};
 
-fn token(account: &Value) -> String {
+pub(super) fn token<T: serde::Serialize + ?Sized>(account: &T) -> String {
     let payload = json!({"https://api.openai.com/auth":{"chatgpt_account_id":account}});
     format!(
         "header.{}.signature",

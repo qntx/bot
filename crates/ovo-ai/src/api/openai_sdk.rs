@@ -368,7 +368,7 @@ mod stream {
                 .and_then(|error| error.get("metadata"))
                 .and_then(|metadata| metadata.get("raw"))
                 .filter(|raw| is_truthy(raw))
-                .map(js_string)
+                .map(crate::json::js_string)
         }
     }
 
@@ -459,26 +459,6 @@ mod stream {
             (Some(status), true) => format!("{status} status code (no body)"),
             (None, false) => msg,
             (None, true) => String::from("(no status code or body)"),
-        }
-    }
-
-    /// JavaScript `String(value)` for a JSON value.
-    fn js_string(value: &Value) -> String {
-        match value {
-            Value::String(text) => text.clone(),
-            Value::Object(_) => String::from("[object Object]"),
-            Value::Array(items) => items
-                .iter()
-                .map(|item| {
-                    if item.is_null() {
-                        String::new()
-                    } else {
-                        js_string(item)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(","),
-            other => crate::json::to_string(other).unwrap_or_default(),
         }
     }
 }
