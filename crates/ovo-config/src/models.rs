@@ -1,5 +1,6 @@
 //! Blocking models.json loading and provider catalog composition.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use ovo_ai::text::js_number_to_string;
@@ -20,12 +21,44 @@ pub struct ModelsLoad {
     pub error: Option<ModelsConfigError>,
 }
 
-/// An immutable credential-blind models.json snapshot.
-#[derive(Clone, Debug, Default)]
+/// An immutable models.json snapshot. `Debug` shows counts, never raw entries.
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct ModelsConfig {
     providers: Map<String, Value>,
 }
+
+impl fmt::Debug for ModelsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelsConfig")
+            .field("provider_count", &self.providers.len())
+            .finish()
+    }
+}
+
+// Every borrowed view retains a raw JSON object, including unrecognized fields.
+macro_rules! debug_views {
+    ($($view:ident),+ $(,)?) => {
+        $(impl fmt::Debug for $view<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($view))
+                    .field("field_count", &self.raw.len())
+                    .finish()
+            }
+        })+
+    };
+}
+
+debug_views!(
+    ProviderConfig,
+    ModelDefinitionConfig,
+    ModelOverrideConfig,
+    CostConfig,
+    InputLimitsConfig,
+    ImageInputLimitsConfig,
+    ThinkingLevelMapConfig,
+    SamplingParamsByLevelConfig,
+);
 
 /// A models.json load failure.
 #[derive(Debug, thiserror::Error)]
@@ -182,7 +215,7 @@ fn get_object<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Map<Stri
 }
 
 /// Typed borrowed view of a provider entry.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct ProviderConfig<'a> {
     raw: &'a Map<String, Value>,
@@ -262,7 +295,7 @@ impl<'a> ProviderConfig<'a> {
 }
 
 /// Typed borrowed view of shared model override fields.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct ModelOverrideConfig<'a> {
     raw: &'a Map<String, Value>,
@@ -349,7 +382,7 @@ impl<'a> ModelOverrideConfig<'a> {
 }
 
 /// Typed borrowed view of a custom model definition.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct ModelDefinitionConfig<'a> {
     raw: &'a Map<String, Value>,
@@ -451,7 +484,7 @@ impl<'a> ModelDefinitionConfig<'a> {
 }
 
 /// Typed borrowed cost fields.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct CostConfig<'a> {
     raw: &'a Map<String, Value>,
@@ -509,7 +542,7 @@ pub struct PromptCacheConfig {
 }
 
 /// Typed borrowed input-limit fields.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct InputLimitsConfig<'a> {
     raw: &'a Map<String, Value>,
@@ -529,7 +562,7 @@ impl<'a> InputLimitsConfig<'a> {
 }
 
 /// Typed borrowed image input-limit fields.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct ImageInputLimitsConfig<'a> {
     raw: &'a Map<String, Value>,
@@ -569,7 +602,7 @@ pub enum ThinkingLevelValueConfig<'a> {
 }
 
 /// Typed borrowed thinking-level map.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct ThinkingLevelMapConfig<'a> {
     raw: &'a Map<String, Value>,
@@ -599,7 +632,7 @@ impl<'a> ThinkingLevelMapConfig<'a> {
 }
 
 /// Typed borrowed sampling parameters grouped by thinking level.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct SamplingParamsByLevelConfig<'a> {
     raw: &'a Map<String, Value>,
@@ -697,7 +730,13 @@ pub fn strip_json_comments(input: &str) -> String {
 }
 
 fn format_validation_path(error: &ValidationError) -> String {
+    // A header name is as private as its value, including on schema failure.
     let mut path = error.path.clone();
+    if let Some((headers, _)) = path.rsplit_once('/')
+        && headers.ends_with("/headers")
+    {
+        path.truncate(headers.len());
+    }
     if error.keyword == "required"
         && let Some(first) = error
             .params
@@ -1155,7 +1194,7 @@ fn model_from_json(
     Ok(Value::Object(model))
 }
 
-fn compose_internal_error(provider_id: &str, error: impl std::fmt::Display) -> ComposeError {
+fn compose_internal_error(provider_id: &str, error: impl fmt::Display) -> ComposeError {
     ComposeError::new(provider_id, format!("failed to compose models: {error}"))
 }
 
@@ -1342,6 +1381,44 @@ mod tests {
             load.error.unwrap_or_else(|| panic!())
         );
         load.config
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn models_debug_keeps_configuration_private(seed in proptest::prelude::any::<u64>()) {
+            let marker = format!("OvoPrivate{seed}");
+            let document = json!({"providers":{"test":{
+                "apiKey":format!("!printf {marker}"),
+                "headers":{"Authorization":format!("Bearer {marker}")},
+                "models":[{"id":"custom", "headers":{"X-Model":marker}}],
+                "modelOverrides":{"base":{"headers":{"X-Override":marker}}}
+            }}});
+            let load = ModelsConfig::parse(&document.to_string(), Path::new("models.json"));
+            assert!(load.error.is_none());
+            let provider = load.config.provider("test").expect("provider");
+            let views: [(&str, &dyn fmt::Debug); 5] = [
+                ("load", &load),
+                ("config", &load.config),
+                ("provider", &provider),
+                ("model", &provider.models()[0]),
+                ("override", &provider.model_overrides()[0].1),
+            ];
+            let leaks: Vec<_> = views.into_iter()
+                .filter(|(_, view)| format!("{view:?} {view:#?}").contains(&marker))
+                .map(|(name, _)| name)
+                .collect();
+            proptest::prop_assert!(leaks.is_empty(), "exposed by {:?}", leaks);
+        }
+    }
+
+    #[test]
+    fn invalid_header_diagnostic_keeps_name_private() {
+        let marker = format!("OvoHeader{}", std::process::id());
+        let document = json!({"providers":{"test":{"headers":{(&marker):false}}}});
+        let load = ModelsConfig::parse(&document.to_string(), Path::new("models.json"));
+        let error = load.error.as_ref().expect("invalid header");
+        assert!(!format!("{load:?} {error}").contains(&marker));
+        assert!(error.to_string().contains("headers: must be string"));
     }
 
     #[test]

@@ -355,7 +355,7 @@ impl AuthStore {
 }
 
 /// Where an API key came from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KeySource {
     /// Runtime override.
@@ -366,6 +366,17 @@ pub enum KeySource {
     ModelsJson,
     /// A process environment variable.
     Environment(String),
+}
+
+impl std::fmt::Debug for KeySource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Runtime => "Runtime",
+            Self::Stored => "Stored",
+            Self::ModelsJson => "ModelsJson",
+            Self::Environment(_) => "Environment(..)",
+        })
+    }
 }
 
 /// API-key resolution input.
@@ -440,7 +451,7 @@ impl std::fmt::Debug for KeyResolutionInput<'_> {
                 "models_json_key",
                 &self.models_json_key.map(|_| "<redacted>"),
             )
-            .field("env_vars", &self.env_vars)
+            .field("env_var_count", &self.env_vars.len())
             .field("now_ms", &self.now_ms)
             .finish()
     }
@@ -552,7 +563,7 @@ impl std::fmt::Debug for KeyResolution {
             Self::Unresolved { source, missing } => f
                 .debug_struct("Unresolved")
                 .field("source", source)
-                .field("missing", missing)
+                .field("missing_count", &missing.len())
                 .finish(),
             Self::Missing => f.write_str("Missing"),
         }
@@ -764,7 +775,11 @@ mod tests {
         let store = AuthStore::new(&path);
         let api = store.read("api").unwrap().unwrap();
         let oauth_credential = store.read("oauth").unwrap().unwrap();
-        let input = KeyResolutionInput::new("provider").stored(Some(&api));
+        let marker = format!("OvoVariable{}", std::process::id());
+        let variables = [marker.as_str()];
+        let input = KeyResolutionInput::new("provider")
+            .stored(Some(&api))
+            .env_vars(&variables);
         let resolutions = [
             KeyResolution::Resolved {
                 key: SecretString::from("resolved-secret"),
@@ -781,7 +796,11 @@ mod tests {
             },
             KeyResolution::Unresolved {
                 source: KeySource::ModelsJson,
-                missing: vec![String::from("MISSING")],
+                missing: vec![marker.clone()],
+            },
+            KeyResolution::Resolved {
+                key: SecretString::from("resolved-secret"),
+                source: KeySource::Environment(marker.clone()),
             },
             KeyResolution::Missing,
         ];
@@ -815,6 +834,7 @@ mod tests {
             use std::fmt::Write as _;
             write!(formatted, " {error:?} {error}").unwrap();
         }
+        assert!(!formatted.contains(&marker));
         for secret in [
             "api-secret",
             "access-secret",

@@ -179,15 +179,7 @@ impl MistralRequest {
     pub const METHOD: &'static str = "POST";
 }
 
-impl std::fmt::Debug for MistralRequest {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("MistralRequest")
-            .field("headers", &self.headers.keys().collect::<Vec<_>>())
-            .field("body_len", &self.body.len())
-            .finish_non_exhaustive()
-    }
-}
+request_debug!(MistralRequest);
 
 /// Native Mistral chat streaming and request preparation.
 #[derive(Clone)]

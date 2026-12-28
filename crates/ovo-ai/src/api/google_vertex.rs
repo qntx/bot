@@ -320,15 +320,7 @@ pub struct VertexRequest {
     pub body: Vec<u8>,
 }
 
-impl std::fmt::Debug for VertexRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("VertexRequest")
-            .field("url", &self.url)
-            .field("headers", &self.headers.keys().collect::<Vec<_>>())
-            .field("body", &format_args!("{} bytes", self.body.len()))
-            .finish()
-    }
-}
+request_debug!(VertexRequest);
 
 /// The auth-dependent request metadata: URL base and headers. This is
 /// separate from payload construction because the SDK lazily acquires an

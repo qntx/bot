@@ -277,7 +277,6 @@ pub(crate) fn register(
         cache: Arc::new(ovo_ai::auth::config_value::CommandCache::default()),
     });
     let composed_auth = ovo_harness::providers::compose_api_key_auth(
-        "faux",
         None,
         raw_key.as_deref(),
         Vec::new(),

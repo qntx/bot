@@ -9,10 +9,18 @@ use serde_json::{Map, Value};
 
 /// `Record<string, string>` as upstream sees it (`Headers` already
 /// folds case; lookup is case-insensitive).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct HeaderRecord {
     /// `(display-name, value)` keyed by lowercase name.
     entries: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for HeaderRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeaderRecord")
+            .field("header_count", &self.entries.len())
+            .finish()
+    }
 }
 
 impl HeaderRecord {

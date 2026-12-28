@@ -1,5 +1,5 @@
 //! Secret-bearing values never appear in `Debug` output — `api_key`
-//! fields, `AuthResult`, env snapshots and headers print names only.
+//! fields, env snapshots and headers can contain private names as well as values.
 
 use ovo_ai::auth::env::MapEnv;
 use ovo_ai::auth::gcp::{CachedToken, GcpCredentials, TokenCache};
@@ -71,6 +71,57 @@ fn secrets_are_redacted_in_debug_output() {
             debug.contains("<redacted>") || debug.contains("[REDACTED]"),
             "{label} shows no redaction marker: {debug}"
         );
+    }
+}
+
+#[test]
+fn credential_debug_keeps_lookup_names_and_values_private() {
+    use ovo_ai::auth::{ApiKeyCredential, OverlayEnv, parse_config_value_template};
+
+    let marker = format!("OvoPrivate{}", std::process::id());
+    let fields = serde_json::Map::from_iter([(marker.clone(), json!(marker))]);
+    let template = parse_config_value_template(&format!("{marker} ${marker}"));
+    let env = MapEnv::new([(marker.clone(), marker.clone())]);
+    let overlay = OverlayEnv::new(&fields, &env);
+    let credential = ApiKeyCredential {
+        key: None,
+        env: Some(fields.clone()),
+    };
+    let auth = AuthResult {
+        auth: ModelAuth {
+            headers: Some(fields.clone()),
+            ..ModelAuth::default()
+        },
+        env: credential.env.clone(),
+        source: Some(marker.clone()),
+    };
+    let mut stream = StreamOptions::default();
+    stream.headers = Some(fields.clone());
+    let mut request = RequestOptions::default();
+    request.headers = stream.headers.clone();
+    let parts = ovo_ai::models::RequestParts {
+        headers: request.headers.clone(),
+        ..ovo_ai::models::RequestParts::default()
+    };
+    let record = ovo_ai::http::headers::HeaderRecord::from_record(&fields);
+    let overrides = ovo_ai::auth::AuthResolutionOverrides {
+        env: Some(fields.clone()),
+        ..ovo_ai::auth::AuthResolutionOverrides::default()
+    };
+    let views: [&dyn std::fmt::Debug; 10] = [
+        &template,
+        &env,
+        &overlay,
+        &credential,
+        &auth,
+        &stream,
+        &request,
+        &parts,
+        &record,
+        &overrides,
+    ];
+    for view in views {
+        assert!(!format!("{view:?} {view:#?}").contains(&marker));
     }
 }
 
@@ -149,7 +200,9 @@ fn token_cache_does_not_reuse_a_token_inside_the_refresh_margin() {
 fn google_wire_requests_redact_auth_headers_in_debug_output() {
     let api_key = "google-debug-key";
     let bearer = "google-debug-token";
+    let marker = format!("OvoHeader{}", std::process::id());
     let headers = json!({
+        (&marker): "value",
         "x-goog-api-key": api_key,
         "authorization": format!("Bearer {bearer}"),
         "content-type": "application/json"
@@ -172,12 +225,73 @@ fn google_wire_requests_redact_auth_headers_in_debug_output() {
         ("GoogleRequest", format!("{google:?}")),
         ("VertexRequest", format!("{vertex:?}")),
     ] {
+        assert!(!debug.contains(&marker), "{label} leaked the header name");
         assert!(!debug.contains(api_key), "{label} leaked the key: {debug}");
         assert!(
             !debug.contains(bearer),
             "{label} leaked the bearer token: {debug}"
         );
     }
+}
+
+#[test]
+fn messages_debug_keeps_configured_headers_private() {
+    let marker = format!("OvoValue{}", std::process::id());
+    let headers = serde_json::Map::from_iter([("Authorization".into(), json!(marker))]);
+    let anthropic = ovo_ai::api::anthropic_messages::AnthropicRequest {
+        url: String::new(),
+        headers: headers.clone(),
+        body: vec![],
+        params: serde_json::Map::new(),
+        thread: None,
+        has_preferred_strict_tools: false,
+        provider_thinking_level: None,
+    };
+    let completions = ovo_ai::api::openai_completions::OpenAiCompletionsRequest {
+        url: String::new(),
+        headers: headers.clone(),
+        body: vec![],
+        params: serde_json::Map::new(),
+        grammar_tool_input_properties: std::collections::BTreeMap::new(),
+    };
+    let responses = ovo_ai::api::openai_responses::OpenAiResponsesRequest {
+        url: String::new(),
+        headers,
+        body: vec![],
+        params: serde_json::Map::new(),
+        grammar_tool_input_properties: std::collections::BTreeMap::new(),
+    };
+    for debug in [
+        format!("{anthropic:?}"),
+        format!("{completions:?}"),
+        format!("{responses:?}"),
+    ] {
+        assert!(!debug.contains(&marker));
+    }
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn wire_debug_keeps_configured_header_names_private() {
+    let marker = format!("OvoHeader{}", std::process::id());
+    let headers = serde_json::Map::from_iter([(marker.clone(), json!("value"))]);
+    let azure = ovo_ai::api::azure_openai_responses::AzureRequest {
+        url: String::new(),
+        headers: headers.clone(),
+        body: vec![],
+        grammar_tool_input_properties: std::collections::BTreeMap::new(),
+    };
+    let mistral = ovo_ai::api::mistral_conversations::MistralRequest {
+        url: String::new(),
+        headers: headers.clone(),
+        body: vec![],
+    };
+    let pi = ovo_ai::api::pi_messages::PiMessagesRequest {
+        url: String::new(),
+        headers,
+        body: vec![],
+    };
+    assert!(!format!("{azure:?} {mistral:?} {pi:?}").contains(&marker));
 }
 
 /// The adapters derive `Debug` through the shared HTTP client. Its proxy
@@ -195,6 +309,8 @@ fn google_adapters_redact_http_env_values_in_debug_output() {
     let gemini_key = "debug-gemini-env-secret";
     let vertex_key = "debug-vertex-env-secret";
     let mut env = serde_json::Map::new();
+    let marker = format!("OvoVariable{}", std::process::id());
+    env.insert(marker.clone(), json!("value"));
     env.insert(String::from("GEMINI_API_KEY"), json!(gemini_key));
     env.insert(String::from("GOOGLE_CLOUD_API_KEY"), json!(vertex_key));
     let mut config = HttpClientConfig::default();
@@ -208,6 +324,7 @@ fn google_adapters_redact_http_env_values_in_debug_output() {
         ("gemini", format!("{gemini:?}")),
         ("vertex", format!("{vertex:?}")),
     ] {
+        assert!(!debug.contains(&marker), "{label} leaked the variable name");
         assert!(
             !debug.contains(gemini_key),
             "{label} leaked Gemini key: {debug}"

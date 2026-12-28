@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use ovo_ai::auth::ApiKeyAuth;
+use ovo_ai::provider::ProviderAuth;
 use ovo_harness::{AgentSession, AgentSessionRuntime};
 use ovo_host::{HostOptions, SessionMode};
 use ovo_rpc::rpc::{Startup, run_rpc_mode};
@@ -37,11 +39,19 @@ impl Host {
         options.model.api_key = key.map(Into::into);
         let hold = Arc::new(AtomicBool::new(false));
         let probes = Arc::new(Semaphore::new(0));
-        let mut auth = faux_provider(FauxOptions::default())
-            .expect("faux")
-            .provider
-            .auth()
-            .clone();
+        let mut auth = if root.join(account).join("models.json").is_file() {
+            // Use the configured key instead of faux's always-authenticated resolver.
+            ProviderAuth {
+                api_key: Some(ApiKeyAuth::env_api_key("API key", &[])),
+                oauth: None,
+            }
+        } else {
+            faux_provider(FauxOptions::default())
+                .expect("faux")
+                .provider
+                .auth()
+                .clone()
+        };
         let held = Arc::clone(&hold);
         let entered = Arc::clone(&probes);
         auth.api_key.as_mut().expect("key").check = Some(Arc::new(move |_| {
@@ -599,9 +609,7 @@ async fn failed_api_key_command_stays_private_after_start() {
     check_provider_command(
         &marker,
         json!({"apiKey":format!("!false {marker}")}),
-        SettingsCase::RequestFailure(
-            "Failed to resolve API key for provider \"faux\" from shell command",
-        ),
+        SettingsCase::RequestFailure("Failed to resolve API key from shell command"),
     )
     .await;
 }
@@ -612,15 +620,48 @@ async fn failed_header_command_stays_private_after_start() {
     check_provider_command(
         &marker,
         json!({"apiKey":"!printf ok", "headers":{"X-Test":format!("!false {marker}")}}),
-        SettingsCase::RequestFailure(
-            "Failed to resolve provider \"faux\" header \"X-Test\" from shell command",
-        ),
+        SettingsCase::RequestFailure("Failed to resolve header from shell command"),
     )
     .await;
     check_provider_command(
         &marker,
-        json!({"apiKey":"!printf ok", "headers":{"X-Test":format!("!printf {marker}")}}),
+        json!({"apiKey":format!("!printf %s {marker}"), "headers":{"X-Test":format!("!printf {marker}")}}),
         SettingsCase::Valid,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn missing_header_variable_stays_private_after_start() {
+    check_header_reference("").await;
+}
+
+#[tokio::test]
+async fn missing_header_variables_stay_private_after_start() {
+    let other = format!("OvoOtherRef{}", std::process::id());
+    assert!(std::env::var_os(&other).is_none());
+    check_header_reference(&format!(" ${{{other}}}")).await;
+}
+
+async fn check_header_reference(suffix: &str) {
+    let marker = format!("OvoHeaderRef{}", std::process::id());
+    assert!(std::env::var_os(&marker).is_none());
+    check_provider_command(
+        &marker,
+        json!({"apiKey":format!("!printf {marker}"),
+               "headers":{"Authorization":format!("Bearer ${marker}{suffix}")}}),
+        SettingsCase::RequestFailure("Failed to resolve header from environment variable"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_header_name_stays_private_after_start() {
+    let marker = format!("OvoHeaderName{}", std::process::id());
+    check_provider_command(
+        &marker,
+        json!({"apiKey":format!("!printf {marker}"), "headers":{(&marker):"!false"}}),
+        SettingsCase::RequestFailure("Failed to resolve header from shell command"),
     )
     .await;
 }
