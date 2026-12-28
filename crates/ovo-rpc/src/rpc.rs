@@ -74,44 +74,57 @@ type Handler = BoxFuture<'static, Result<Option<Control>, ovo_ai::json::JsonErro
 struct Dispatcher {
     session: Arc<AgentSession>,
     pending: FuturesUnordered<Handler>,
+    queries: FuturesUnordered<BoxFuture<'static, Result<(), ovo_ai::json::JsonError>>>,
     reserved: HashSet<Control>,
 }
 
 impl Dispatcher {
     // A handler owns either ordinary capacity or its kind's reservation
     // until settlement. Repeated aborts cannot occupy the other kind's slot.
-    fn admit(&mut self, line: &str, replies: &Replies) -> Result<Option<String>, RpcError> {
+    async fn admit(
+        &mut self,
+        line: Result<String, std::str::Utf8Error>,
+        replies: &Replies,
+    ) -> Result<Option<String>, RpcError> {
         let request = match Request::decode(line)? {
             Decoded::Ignore => return Ok(None),
             Decoded::Reject(record) => return Ok(Some(record)),
             Decoded::Run(request) => request,
         };
-        let reserve = if self.pending.len() - self.reserved.len() < MAX_IN_FLIGHT {
+        // Only queries can safely wait for stdout capacity: no running
+        // command needs us to read a later cancellation in that case.
+        let query = request.is_query();
+        if query && self.queries.len() == MAX_IN_FLIGHT && self.pending.is_empty() {
+            self.queries.next().await.transpose()?;
+        }
+        let reserve = if self.pending.len() + self.queries.len() - self.reserved.len()
+            < MAX_IN_FLIGHT
+        {
             None
         } else if let Some(kind) = request.control().filter(|kind| self.reserved.insert(*kind)) {
             Some(kind)
         } else {
             return Ok(Some(request.busy()?));
         };
-        self.pending.push(
-            request
-                .dispatch(Arc::clone(&self.session), replies.clone())
-                .map_ok(move |()| reserve)
-                .boxed(),
-        );
+        let work = request.dispatch(Arc::clone(&self.session), replies.clone());
+        if query {
+            self.queries.push(work.boxed());
+        } else {
+            self.pending.push(work.map_ok(move |()| reserve).boxed());
+        }
         Ok(None)
     }
 
     // Finish decoding this bounded read, including its controls, but
-    // never wait for reply space or read another batch on overload.
-    fn admit_batch(
+    // never read another batch on overload.
+    async fn admit_batch(
         &mut self,
-        batch: impl IntoIterator<Item = String>,
+        batch: impl IntoIterator<Item = Result<String, std::str::Utf8Error>>,
         replies: &Replies,
     ) -> Result<Vec<Output>, RpcError> {
         let mut overflow = Vec::new();
         for line in batch {
-            let Some(record) = self.admit(&line, replies)? else {
+            let Some(record) = self.admit(line, replies).await? else {
                 continue;
             };
             match replies.output.try_send(Output::Reply(record)) {
@@ -138,11 +151,14 @@ impl Dispatcher {
                     if let Some(kind) = result? { self.reserved.remove(&kind); }
                     continue;
                 }
+                Some(result) = self.queries.next() => { result?; continue; }
             };
             if count == 0 {
-                return self.admit_batch(lines.finish(), replies);
+                return self.admit_batch(lines.finish(), replies).await;
             }
-            let overflow = self.admit_batch(lines.push(bytes.split_at(count).0), replies)?;
+            let overflow = self
+                .admit_batch(lines.push(bytes.split_at(count).0), replies)
+                .await?;
             if !overflow.is_empty() {
                 return Ok(overflow);
             }
@@ -206,6 +222,9 @@ impl Dispatcher {
         while let Some(result) = self.pending.next().await {
             result?;
         }
+        while let Some(result) = self.queries.next().await {
+            result?;
+        }
         Ok(())
     }
 }
@@ -238,7 +257,7 @@ impl Forwarder {
             if self.backlog > 0 {
                 let event = self.events.next().await.ok_or(RpcError::Closed)?;
                 self.backlog -= 1;
-                submit_event(writer, &event)?;
+                self.submit_event(writer, &event, report)?;
             } else if let Some(reply) = self.reply.take() {
                 self.submit(reply, writer, report)?;
             } else {
@@ -250,12 +269,24 @@ impl Forwarder {
                         if self.reply.is_none() && self.backlog == 0 { return Ok(()); }
                     }
                     Some(event) = self.events.next() => {
-                        if matches!(event, SessionEvent::AgentSettled { .. }) { report_history_failure(&self.session, report); }
-                        submit_event(writer, &event)?;
+                        self.submit_event(writer, &event, report)?;
                     }
                 }
             }
         }
+    }
+
+    fn submit_event(
+        &self,
+        writer: &mut StdoutWriter,
+        event: &SessionEvent,
+        report: &mut impl FnMut(&str),
+    ) -> Result<(), RpcError> {
+        if matches!(event, SessionEvent::AgentSettled { .. }) {
+            report_history_failure(&self.session, report);
+        }
+        writer.submit_drained(JsonlEncoder::encode(&crate::to_json_event(event)?)?)?;
+        Ok(())
     }
 
     fn submit(
@@ -279,6 +310,9 @@ impl Forwarder {
 }
 
 fn report_history_failure(session: &AgentSession, report: &mut impl FnMut(&str)) {
+    if let Some(error) = session.take_prompt_recording_failure() {
+        report(&format!("Prompt failed after startup: {error}"));
+    }
     match session.take_bash_recording_failures() {
         0 => {}
         1 => report("Shell completed but session persistence failed"),
@@ -286,11 +320,6 @@ fn report_history_failure(session: &AgentSession, report: &mut impl FnMut(&str))
             "{count} shells completed but session persistence failed"
         )),
     }
-}
-
-fn submit_event(writer: &mut StdoutWriter, event: &SessionEvent) -> Result<(), RpcError> {
-    writer.submit_drained(JsonlEncoder::encode(&crate::to_json_event(event)?)?)?;
-    Ok(())
 }
 
 /// A prepared host result. Only a session transfers disposal to the RPC loop.
@@ -379,6 +408,7 @@ pub async fn run_rpc_mode(
                 let mut live = Dispatcher {
                     session: Arc::clone(runtime.session()),
                     pending: FuturesUnordered::new(),
+                    queries: FuturesUnordered::new(),
                     reserved: HashSet::new(),
                 };
                 let stopped = live

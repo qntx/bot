@@ -284,11 +284,15 @@ async fn run_action(
             json!({ "aborted": true })
         }
         "setSteeringMode" => {
-            runtime.set_steering_mode(vector_queue_mode(operation_object.get("mode")));
+            runtime
+                .set_steering_mode(vector_queue_mode(operation_object.get("mode")))
+                .expect("save steering mode");
             json!({ "steeringMode": queue_mode_wire(runtime.steering_mode()) })
         }
         "setFollowUpMode" => {
-            runtime.set_follow_up_mode(vector_queue_mode(operation_object.get("mode")));
+            runtime
+                .set_follow_up_mode(vector_queue_mode(operation_object.get("mode")))
+                .expect("save follow-up mode");
             json!({ "followUpMode": queue_mode_wire(runtime.follow_up_mode()) })
         }
         "reload" => {

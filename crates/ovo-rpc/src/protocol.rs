@@ -198,6 +198,8 @@ enum CommandError {
     Cancelled,
     #[error("Settings worker failed")]
     SettingsWorker,
+    #[error("Failed to save queue mode")]
+    SaveMode,
     #[error("Shell execution failed")]
     Shell,
 }
@@ -550,6 +552,8 @@ impl Replies {
             Ok(PromptDisposition::Started) => {}
             Ok(queued) => return Ok(Some(disposition(queued)?)),
             Err(error) if transferred.try_recv().is_err() => return Err(CommandError::from(error)),
+            // Settlement owns history diagnostics even if EOF drops this future.
+            Err(PromptError::Persist(_)) => {}
             Err(error) => {
                 let message = format!("Prompt failed after startup: {}", CommandError::from(error));
                 drop(self.output.send(Output::Diagnostic(message)).await);
@@ -572,13 +576,20 @@ pub(crate) struct Request {
 }
 
 impl Request {
-    pub(crate) fn decode(line: &str) -> Result<Decoded, json::JsonError> {
+    pub(crate) fn decode(
+        line: Result<String, std::str::Utf8Error>,
+    ) -> Result<Decoded, json::JsonError> {
+        let Ok(line) = line else {
+            return RpcResponse::parse_error("Invalid UTF-8")
+                .encode()
+                .map(Decoded::Reject);
+        };
         let invalid = || {
             RpcResponse::parse_error("Invalid command envelope")
                 .encode()
                 .map(Decoded::Reject)
         };
-        let mut fields = match json::from_str(line) {
+        let mut fields = match json::from_str(&line) {
             Ok(RpcEnvelope::Object(fields)) => fields,
             Ok(RpcEnvelope::Invalid(_)) => return invalid(),
             Err(error) => {
@@ -608,6 +619,10 @@ impl Request {
             .encode()
             .map(Decoded::Reject),
         }
+    }
+
+    pub(crate) const fn is_query(&self) -> bool {
+        matches!(self.command, RpcCommand::Query(_))
     }
 
     pub(crate) const fn control(&self) -> Option<Control> {
@@ -691,14 +706,15 @@ impl Request {
     }
 }
 
-async fn save_mode(
+async fn save_mode<E: Send + 'static>(
     session: Arc<AgentSession>,
-    set: fn(&AgentSession, QueueMode),
+    set: fn(&AgentSession, QueueMode) -> Result<(), E>,
     mode: QueueMode,
 ) -> Result<Option<EncodedData>, CommandError> {
     tokio::task::spawn_blocking(move || set(&session, mode))
         .await
-        .map_err(|_| CommandError::SettingsWorker)?;
+        .map_err(|_| CommandError::SettingsWorker)?
+        .map_err(|_| CommandError::SaveMode)?;
     Ok(None)
 }
 

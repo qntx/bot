@@ -37,6 +37,7 @@ impl Credentials {
         for (name, value) in headers {
             if crate::auth::is_credential_header(name.as_str()) {
                 push_header_value_variants(
+                    name.as_str(),
                     &String::from_utf8_lossy(value.as_bytes()),
                     &mut secrets,
                 );

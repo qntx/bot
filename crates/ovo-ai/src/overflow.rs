@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use regex::bytes::Regex;
 
 use crate::types::content::StopReason;
-use crate::types::message::AssistantMessage;
+use crate::types::message::{AssistantMessage, OverflowMatch};
 
 /// Verbatim upstream `OVERFLOW_PATTERNS` fragments (`/.../i`).
 const OVERFLOW_PATTERNS: &[&str] = &[
@@ -68,21 +68,38 @@ fn matches(pattern: &LazyLock<Option<Regex>>, text: &str) -> bool {
         .is_some_and(|regex| regex.is_match(text.as_bytes()))
 }
 
+pub(crate) fn overflow_match(error: &str) -> OverflowMatch {
+    if matches(&NON_OVERFLOW, error) {
+        OverflowMatch::Never
+    } else if matches(&OVERFLOW, error) {
+        OverflowMatch::Always
+    } else if matches(&CEREBRAS, error) {
+        OverflowMatch::Cerebras
+    } else {
+        OverflowMatch::Never
+    }
+}
+
 /// `isContextOverflow`: whether an assistant message reports a context
 /// overflow — pattern-matched error, silent usage overflow (`contextWindow`
 /// given), or a length stop with zero output at a filled window.
 #[must_use]
 pub fn is_context_overflow(message: &AssistantMessage, context_window: Option<u64>) -> bool {
-    if message.stop_reason == StopReason::Error
-        && let Some(error) = &message.error_message
-        && !matches(&NON_OVERFLOW, error)
-    {
-        if matches(&OVERFLOW, error) {
-            return true;
-        }
-        if message.provider.as_str() == "cerebras" && matches(&CEREBRAS, error) {
-            return true;
-        }
+    if message.stop_reason == StopReason::Error {
+        let matched = message.error_classification.map_or_else(
+            || {
+                message
+                    .error_message
+                    .as_deref()
+                    .map_or(OverflowMatch::Never, overflow_match)
+            },
+            |class| class.overflow,
+        );
+        return match matched {
+            OverflowMatch::Always => true,
+            OverflowMatch::Cerebras => message.provider.as_str() == "cerebras",
+            OverflowMatch::Never => false,
+        };
     }
     let Some(context_window) = context_window else {
         return false;

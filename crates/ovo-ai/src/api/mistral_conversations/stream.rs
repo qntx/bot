@@ -125,8 +125,14 @@ impl MistralConversationsApi {
             let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
                 .await
                 .map_err(|error| error.to_string())?;
-            let detail = error_detail(&response, &body, &request.headers);
-            return Err(format!("Mistral API error ({}): {detail}", status.as_u16()));
+            let prefix = format!("Mistral API error ({}): ", status.as_u16());
+            let body = js_trim(&body);
+            if !body.is_empty() {
+                let detail = truncate_error_text(body, MAX_PROVIDER_ERROR_BODY_CHARS);
+                sender.classify_terminal(&format!("{prefix}{detail}"));
+            }
+            let detail = error_detail(&response, body, &request.headers);
+            return Err(format!("{prefix}{detail}"));
         }
         if matches!(status.as_u16(), 204 | 205) {
             return Err(String::from("Mistral response has no body"));
@@ -146,9 +152,7 @@ impl MistralConversationsApi {
                 return Err(invalid_event());
             }
             on_provider_stream_event(&options.base, &chunk, model).await;
-            state
-                .apply(&mut chunk, model, sender, &request.headers)
-                .await?;
+            state.apply(&mut chunk, model, sender).await?;
         }
         state.finish(sender).await
     }
@@ -156,7 +160,6 @@ impl MistralConversationsApi {
 
 fn error_detail(response: &reqwest::Response, body: &str, headers: &Map<String, Value>) -> String {
     let status = response.status();
-    let body = redact_api_key_and_bearer_header_values(js_trim(body), headers);
     if body.is_empty() {
         // Hyper stores only noncanonical HTTP/1 reason phrases. Fetch
         // exposes statusText as a ByteString, one character per byte.
@@ -173,10 +176,11 @@ fn error_detail(response: &reqwest::Response, body: &str, headers: &Map<String, 
             });
         match phrase.as_deref().or_else(|| status.canonical_reason()) {
             None | Some("") => format!("Request failed with status {}", status.as_u16()),
-            Some(text) => redact_api_key_and_bearer_header_values(text, headers),
+            Some(text) => text.to_owned(),
         }
     } else {
-        truncate_error_text(&body, MAX_PROVIDER_ERROR_BODY_CHARS)
+        let clean = redact_api_key_and_bearer_header_values(body, headers);
+        truncate_error_text(&clean, MAX_PROVIDER_ERROR_BODY_CHARS)
     }
 }
 
@@ -234,7 +238,6 @@ impl State {
         chunk: &mut Value,
         model: &Model,
         sender: &mut AssistantStreamSender,
-        headers: &Map<String, Value>,
     ) -> Result<(), String> {
         if !self.response_id_seen
             && let Some(id) = chunk
@@ -261,9 +264,8 @@ impl State {
                 "length" | "model_length" => (reason, Ok(DoneReason::Length)),
                 "tool_calls" => (reason, Ok(DoneReason::ToolUse)),
                 other => {
-                    let raw = redact_api_key_and_bearer_header_values(other, headers);
-                    let message = format!("Provider stopped with: {raw}");
-                    (raw, Err(message))
+                    let message = format!("Provider stopped with: {other}");
+                    (reason, Err(message))
                 }
             };
             send(sender, Metadata::RawStopReason(raw)).await?;

@@ -2004,18 +2004,6 @@ pub(crate) mod stream {
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
     ) -> Result<DoneReason, String> {
-        let headers = request.headers;
-        let outcome = send_and_fold_inner(http, request, input, signal, sender).await;
-        outcome.map_err(|error| redact_auth_header_values(&error, headers))
-    }
-
-    async fn send_and_fold_inner(
-        http: &Arc<HttpClient>,
-        request: PreparedRequest<'_>,
-        input: FoldInput<'_>,
-        signal: &CancellationToken,
-        sender: &mut AssistantStreamSender,
-    ) -> Result<DoneReason, String> {
         let PreparedRequest { url, headers, body } = request;
         let FoldInput {
             model,
@@ -2106,17 +2094,6 @@ pub(crate) mod stream {
             return Err(String::from("Request was aborted"));
         }
         state.finish(sender).await
-    }
-
-    /// Redact the credential-bearing Google auth headers from provider-controlled
-    /// error text. Both the full `Authorization` field value and its bearer token
-    /// are secrets; `x-goog-api-key` is the Gemini key header.
-    fn redact_auth_header_values(error: &str, headers: &serde_json::Map<String, Value>) -> String {
-        crate::auth::redact::redact_key_and_bearer_header_values(
-            error,
-            headers,
-            &["x-goog-api-key"],
-        )
     }
 
     /// Incremental segmentation of Google's SSE records. `scan_offset`

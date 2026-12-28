@@ -581,8 +581,9 @@ pub(crate) async fn read_capped_body(
     cap: usize,
     token: &CancellationToken,
 ) -> Result<String, SendError> {
+    let exact = response.content_length() == Some(cap as u64);
     let mut out: Vec<u8> = Vec::new();
-    loop {
+    while out.len() < cap {
         let next = tokio::select! {
             biased;
             () = token.cancelled() => return Err(SendError::Aborted),
@@ -594,6 +595,11 @@ pub(crate) async fn read_capped_body(
             Ok(Some(_)) | Err(_) => return Ok(String::from("<truncated>")),
             Ok(None) => break,
         }
+    }
+    // Do not poll for EOF at the limit: an unknown-length or longer
+    // response can stall there indefinitely, even inside a credential.
+    if out.len() == cap && !exact {
+        return Ok(String::from("<truncated>"));
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
 }

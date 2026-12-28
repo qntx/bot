@@ -490,6 +490,49 @@ fn provider_error_redacts_before_both_truncation_limits() {
 }
 
 #[tokio::test]
+async fn error_body_never_waits_for_a_byte_beyond_the_cap() {
+    use ovo_ai::http::client::MAX_ERROR_BODY_BYTES as CAP;
+    for length in [Some(CAP + 1), None, Some(CAP)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let body = "x".repeat(CAP);
+        let server = async {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            socket.read_exact(&mut [0; 4]).await.expect("request");
+            let header = length.map_or_default(|n| format!("Content-Length: {n}\r\n"));
+            socket
+                .write_all(format!("HTTP/1.1 400 Bad Request\r\n{header}\r\n{body}").as_bytes())
+                .await
+                .expect("write");
+            socket
+        };
+        let mut config = HttpClientConfig::default();
+        config.idle_timeout = None;
+        let client = HttpClient::new(config);
+        // The server socket stays open until the client completes.
+        let (_socket, result) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(server, post_keyed(&client, &url))
+        })
+        .await
+        .expect("read beyond the error body budget");
+        let Err(SendError::Provider(error)) = result else {
+            panic!("provider failure")
+        };
+        assert_eq!(error.status, Some(400));
+        assert_eq!(
+            error.body.as_deref(),
+            Some(if length == Some(CAP) {
+                body.as_str()
+            } else {
+                "<truncated>"
+            })
+        );
+    }
+}
+
+#[tokio::test]
 async fn error_body_is_capped() {
     let server = MockServer::start().await;
     let big = "x".repeat(10 * 1024 * 1024);

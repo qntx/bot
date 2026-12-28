@@ -265,6 +265,7 @@ pub(crate) struct MutableState {
     retry_cancel: Option<Arc<tokio::sync::Notify>>,
     settled: Option<Settled>,
     persist_error: Option<crate::writer::WriteError>,
+    prompt_recording_failure: Option<crate::writer::WriteError>,
     overflow_recovery_attempted: bool,
     run_last_assistant: Option<AssistantMessage>,
     compaction_token: Option<CancellationToken>,
@@ -726,7 +727,7 @@ impl Listener {
                 let mut state = self.shared.lock();
                 (
                     state.retry_attempt,
-                    state.run_token.is_cancelled(),
+                    state.run_token.is_cancelled() || state.persist_error.is_some(),
                     std::mem::take(&mut state.normalized_messages),
                 )
             };
@@ -1597,16 +1598,17 @@ fn effective_settings(source: &ovo_config::SettingsManager) -> ovo_config::Setti
 }
 
 impl AgentSession {
-    fn edit_settings(&self, edit: impl FnOnce(&mut ovo_config::SettingsManager)) {
+    fn edit_settings<T>(&self, edit: impl FnOnce(&mut ovo_config::SettingsManager) -> T) -> T {
         let mut writer = self
             .settings_writer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        edit(&mut writer);
+        let result = edit(&mut writer);
         let updated = effective_settings(&writer);
         let previous = std::mem::replace(&mut *self.shared.settings(), updated);
         drop(writer);
         drop(previous);
+        result
     }
 
     /// Construct a runtime over a session manager.
@@ -2212,21 +2214,32 @@ impl AgentSession {
     }
 
     /// `setSteeringMode` (agent-session.ts L2942-L2946): apply to the agent
-    /// and save to settings. Upstream's setter is fire-and-forget `void`,
-    /// so a write failure is dropped here as there.
-    pub fn set_steering_mode(&self, mode: QueueMode) {
+    /// and save to settings.
+    ///
+    /// # Errors
+    /// Returns the save failure if the live edit could not be persisted.
+    pub fn set_steering_mode(
+        &self,
+        mode: QueueMode,
+    ) -> Result<(), ovo_config::settings::SettingsWriteError> {
         self.edit_settings(|settings| {
             self.agent.set_steering_mode(mode);
-            drop(settings.set_steering_mode(settings_queue_mode(mode)));
-        });
+            settings.set_steering_mode(settings_queue_mode(mode))
+        })
     }
 
     /// `setFollowUpMode` (agent-session.ts L2952-L2956).
-    pub fn set_follow_up_mode(&self, mode: QueueMode) {
+    ///
+    /// # Errors
+    /// Returns the save failure if the live edit could not be persisted.
+    pub fn set_follow_up_mode(
+        &self,
+        mode: QueueMode,
+    ) -> Result<(), ovo_config::settings::SettingsWriteError> {
         self.edit_settings(|settings| {
             self.agent.set_follow_up_mode(mode);
-            drop(settings.set_follow_up_mode(settings_queue_mode(mode)));
-        });
+            settings.set_follow_up_mode(settings_queue_mode(mode))
+        })
     }
 
     /// Execute one user shell command (`executeBash`, agent-session.ts
@@ -2358,11 +2371,24 @@ impl AgentSession {
         !self.shared.lock().bash_tokens.is_empty()
     }
 
+    /// Consume a settled prompt's history failure without clearing the
+    /// writer failure that prevents a later prompt from starting.
+    #[must_use]
+    pub fn take_prompt_recording_failure(&self) -> Option<crate::writer::WriteError> {
+        self.shared.lock().prompt_recording_failure.take()
+    }
+
     /// Take the number of unreported shell history append failures, including
     /// deferred results. Execution itself is complete and must not be retried.
     #[must_use]
     pub fn take_bash_recording_failures(&self) -> u64 {
-        std::mem::take(&mut self.shared.lock().bash_recording_failures)
+        let mut state = self.shared.lock();
+        // A deferred batch belongs to the settling run. Let settlement
+        // account for all its failures before publishing the count.
+        if state.active {
+            return 0;
+        }
+        std::mem::take(&mut state.bash_recording_failures)
     }
 
     /// Whether deferred bash records wait for the next flush

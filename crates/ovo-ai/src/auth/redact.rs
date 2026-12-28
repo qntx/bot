@@ -262,7 +262,14 @@ fn hex4(chars: &[char], start: usize) -> Option<u32> {
 /// value. Fetch's `Headers` normalization strips edge HTTP whitespace, so a
 /// server can echo either the source credential or the parsed token.
 #[cfg(feature = "http")]
-fn push_header_value_variants(value: &str, secrets: &mut Vec<String>) {
+fn push_header_value_variants(name: &str, value: &str, secrets: &mut Vec<String>) {
+    if name.eq_ignore_ascii_case("cookie") {
+        secrets.extend(value.split(';').filter_map(|pair| {
+            let (_, token) = pair.split_once('=')?;
+            let token = token.trim().trim_matches('"');
+            (!token.is_empty()).then(|| token.to_owned())
+        }));
+    }
     for candidate in [value, crate::http::headers::trim_http_whitespace(value)] {
         secrets.push(candidate.to_owned());
         if let Some((scheme, token)) = candidate.split_once(' ')
@@ -304,7 +311,7 @@ pub(crate) fn key_and_bearer_header_secrets(
             .any(|key_name| name.eq_ignore_ascii_case(key_name))
             || name.eq_ignore_ascii_case("authorization")
         {
-            push_header_value_variants(value, &mut secrets);
+            push_header_value_variants(name, value, &mut secrets);
         }
     }
     secrets

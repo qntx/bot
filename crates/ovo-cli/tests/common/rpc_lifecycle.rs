@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
+#[path = "rpc_repairs.rs"]
+mod repairs;
+
 const FAUX_MODEL: &str = "faux/faux-1";
 
 struct Host {
@@ -720,20 +723,28 @@ async fn openai_invalid_request_header_value_stays_private() {
 
 // run_case starts the real CLI with an empty environment, so proxy variables
 // cannot override httpProxy or bypass the loopback target via NO_PROXY.
-fn proxy_prompt(proxy: &str, (provider, api): (&str, &str)) -> Value {
-    let models = json!({"providers":{(provider):{
+fn proxy_prompt(proxy: &str, route: (&str, &str)) -> Value {
+    proxy_case(proxy, route, &json!({}), &json!({"enabled":false}))
+}
+
+fn proxy_case(proxy: &str, (provider, api): (&str, &str), extra: &Value, retry: &Value) -> Value {
+    let mut models = json!({"providers":{(provider):{
         "baseUrl":"http://127.0.0.1:0",
         "apiKey":format!("!printf OvoProbe{}", std::process::id()),
         "headers":{"X-Auth-Token":format!("!printf OvoToken{}", std::process::id()),
                    "X-Api-Key-Token":format!("!printf {}", numeric_marker()), "X-Trace":"ordinary"},
         "models":[{"id":"probe","api":api}]
     }}});
+    models["providers"][provider]["headers"]
+        .as_object_mut()
+        .expect("headers")
+        .extend(extra.as_object().expect("overrides").clone());
     super::rpc::run_case(&json!({
         "argv":["--mode","rpc","--model",format!("{provider}/probe")],
         "script":{}, "t0":1_767_323_045_678_i64,
         "files":{
             "agent/models.json":models.to_string(),
-            "agent/settings.json":json!({"httpProxy":proxy,"retry":{"enabled":false}}).to_string()
+            "agent/settings.json":json!({"httpProxy":proxy,"retry":retry}).to_string()
         },
         "steps":[
             {"send":[r#"{"type":"prompt","id":"one","message":"start"}"#],"waitFor":{"kind":"event","type":"agent_settled"}},

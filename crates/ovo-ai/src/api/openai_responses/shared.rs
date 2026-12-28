@@ -46,11 +46,12 @@ pub(crate) async fn process(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        let event = match read_record(&sse).map_err(|error| catch_message(&error, state.model))? {
-            SdkRecord::Done => break,
-            SdkRecord::Skip => continue,
-            SdkRecord::Data(event) => event,
-        };
+        let event =
+            match read_record(&sse).map_err(|error| catch_message(&error, state.model, sender))? {
+                SdkRecord::Done => break,
+                SdkRecord::Skip => continue,
+                SdkRecord::Data(event) => event,
+            };
         crate::api::stream_support::on_provider_stream_event(base, &event, state.model).await;
         state.apply(&event, sender).await?;
     }
@@ -73,7 +74,11 @@ pub(crate) async fn process(
 
 /// pi's `catch` for an SDK error: `formatProviderError` with the provider's
 /// `API error` prefix.
-pub(crate) fn catch_message(error: &SdkError, model: &Model) -> String {
+pub(crate) fn catch_message(
+    error: &SdkError,
+    model: &Model,
+    sender: &mut AssistantStreamSender,
+) -> String {
     let provider = model.provider.as_str();
     let name = if provider == "openai" {
         "OpenAI"
@@ -82,7 +87,10 @@ pub(crate) fn catch_message(error: &SdkError, model: &Model) -> String {
     } else {
         provider
     };
-    format_provider_error(&error.normalized(), Some(&format!("{name} API error")))
+    let prefix = format!("{name} API error");
+    error.render(sender, |normalized| {
+        format_provider_error(normalized, Some(&prefix))
+    })
 }
 
 /// The stream state of a tool call, kept off the content block.

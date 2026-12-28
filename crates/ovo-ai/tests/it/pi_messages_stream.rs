@@ -427,6 +427,39 @@ async fn pi_messages_redacts_before_diagnostics_and_truncation() {
 }
 
 #[tokio::test]
+async fn sanitized_failures_keep_live_recovery_decisions_only() {
+    for (text, key, retry, overflow) in [
+        ("billing: overloaded", "billing", false, false),
+        ("overloaded", "overloaded", true, false),
+        ("prompt is too long", "prompt is too long", false, true),
+        ("rate limit: prompt is too long", "rate limit", true, false),
+    ] {
+        let response = ResponseTemplate::new(400).set_body_json(json!({"error":{"message":text}}));
+        let server = serve(response).await;
+        let (api, model, context, mut options) = fixture(server.uri());
+        options.api_key = Some(secrecy::SecretString::from(key.to_owned()));
+        let message = api
+            .stream(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        assert_eq!(ovo_ai::retry::is_retryable_assistant_error(&message), retry);
+        assert_eq!(
+            ovo_ai::overflow::is_context_overflow(&message, None),
+            overflow
+        );
+        let wire = json!(message);
+        assert!(!wire.to_string().contains(key));
+        assert!(wire.get("errorClassification").is_none());
+        assert!(
+            serde_json::from_value::<AssistantMessage>(wire)
+                .expect("message")
+                .error_classification
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
 async fn pi_error_selection_precedes_redaction() {
     for key in ["error", "message", "code"] {
         let response = ResponseTemplate::new(401).set_body_string(

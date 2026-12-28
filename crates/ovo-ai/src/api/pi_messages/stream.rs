@@ -138,7 +138,7 @@ impl PiMessagesApi {
         let redactor = CredentialRedactor::new(&request.headers);
         self.exchange(&request, model, options, signal, sender, &redactor)
             .await
-            .map_err(|failure| local_failure(failure, model, &request.url, &redactor))
+            .map_err(|failure| local_failure(failure, model, &request.url, &redactor, sender))
     }
 
     /// The post-prepare exchange: every failure after preparation originates
@@ -424,9 +424,11 @@ fn local_failure(
     model: &Model,
     url: &str,
     redactor: &CredentialRedactor,
+    sender: &mut AssistantStreamSender,
 ) -> LocalFailure {
     let http = match failure {
         RawFailure::Local(message) => {
+            sender.classify_terminal(&message);
             return LocalFailure::new(redactor.redact_text(&message));
         }
         RawFailure::Http(http) => http,
@@ -437,12 +439,12 @@ fn local_failure(
         body,
         truncated,
     } = http;
-    let status_text = redactor.redact_text(&reason);
-    let (body, error) = if truncated {
-        (String::from(ERROR_BODY_TOO_LARGE), None)
+    let body = if truncated {
+        String::from(ERROR_BODY_TOO_LARGE)
     } else {
-        (redactor.redact_text(&body), structured_error(&body))
+        body
     };
+    let error = structured_error(&body);
     let error_message = error
         .as_ref()
         .and_then(|error| error.get("message"))
@@ -450,14 +452,21 @@ fn local_failure(
     let code = error
         .as_ref()
         .and_then(|error| error.get("code"))
-        .and_then(Value::as_str)
-        .map(|code| redactor.redact_text(code));
-    let suffix = error_message.unwrap_or(&body);
-    let code_suffix = code
-        .as_deref()
-        .filter(|code| !code.is_empty())
-        .map_or_else(String::new, |code| format!(" ({code})"));
-    let message = redactor.redact_text(&format!("{status} {status_text}: {suffix}{code_suffix}"));
+        .and_then(Value::as_str);
+    let render = |phrase: &str, fallback: &str, error_code: Option<&str>| {
+        let suffix = error_message.unwrap_or(fallback);
+        let code_suffix = error_code
+            .filter(|value| !value.is_empty())
+            .map_or_else(String::new, |value| format!(" ({value})"));
+        format!("{status} {phrase}: {suffix}{code_suffix}")
+    };
+    sender.classify_terminal(&render(&reason, &body, code));
+    // An escaped credential can force withholding a whole field. Keep the
+    // status and other independent fields visible in that case.
+    let status_text = redactor.redact_text(&reason);
+    let body = redactor.redact_text(&body);
+    let code = code.map(|code| redactor.redact_text(code));
+    let message = redactor.redact_text(&render(&status_text, &body, code.as_deref()));
 
     let mut details = Map::new();
     details.insert(String::from("version"), Value::from(1));
@@ -1427,5 +1436,8 @@ async fn terminal_metadata(
         )
         .await?;
     }
-    Ok(error_message.map(|message| redactor.redact_text(&message)))
+    Ok(error_message.map(|message| {
+        sender.classify_terminal(&message);
+        redactor.redact_text(&message)
+    }))
 }

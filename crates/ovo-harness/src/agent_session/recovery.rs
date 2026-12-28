@@ -337,6 +337,14 @@ fn advance(
         BashProjection::Ready(messages) => agent.replace_messages(std::mem::take(messages)),
         BashProjection::Unchanged => {}
     }
+    if let Some(error) = state.persist_error.clone() {
+        // The outcome receiver can disappear at EOF. Keep one notification
+        // for the session owner, unless the failed shell batch covers it.
+        if state.bash_recording_failures == 0 {
+            state.prompt_recording_failure = Some(error.clone());
+        }
+        *decision = Err(PromptError::Persist(error));
+    }
     state.active = false;
     state.settled = None;
     state.push(&SessionEvent::AgentSettled { aborted }, std::iter::empty());
@@ -411,6 +419,9 @@ async fn post_run_step(
     context_window: u64,
 ) -> Result<PostRun, SessionSettingsError> {
     handle.await;
+    if shared.lock().persist_error.is_some() {
+        return Ok(PostRun::Stop);
+    }
     let aborted = shared.lock().run_token.is_cancelled();
     if aborted {
         let cancelled_attempt = {

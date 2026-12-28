@@ -164,6 +164,7 @@ impl BedrockConverseStreamApi {
                 .await
                 .map_err(|error| transport_exit(error, &headers))?;
             return Err(http_error(
+                sender,
                 response.status().as_u16(),
                 &error_body,
                 request_id.as_deref(),
@@ -194,7 +195,6 @@ impl BedrockConverseStreamApi {
                     error.diagnostic =
                         failure_diagnostic(None, None, request_id.as_deref(), &headers);
                 }
-                error.message = redact_request_text(&error.message, &headers);
                 Err(Exit::Failed(error))
             }
             outcome => outcome,
@@ -1707,7 +1707,7 @@ impl<'a> FoldState<'a> {
             "end_turn" | "stop_sequence" => StopState::Done(DoneReason::Stop),
             "max_tokens" | "model_context_window_exceeded" => StopState::Done(DoneReason::Length),
             "tool_use" => StopState::Done(DoneReason::ToolUse),
-            _ => StopState::Error(format!("Provider stopped with: {published_reason}")),
+            _ => StopState::Error(format!("Provider stopped with: {reason}")),
         });
         Ok(())
     }
@@ -1922,6 +1922,7 @@ fn stream_exception_error(
 }
 
 fn http_error(
+    sender: &mut AssistantStreamSender,
     status: u16,
     body: &str,
     response_request_id: Option<&str>,
@@ -1962,6 +1963,12 @@ fn http_error(
     let raw_body = if parsed_json {
         None
     } else {
+        sender.classify_terminal(&format_bedrock_error(
+            &core,
+            prefix,
+            Some(status),
+            Some(body),
+        ));
         Some(redact_request_text(body, request_headers))
     };
     let message = format_bedrock_error(&core, prefix, Some(status), raw_body.as_deref());
@@ -1972,7 +1979,7 @@ fn http_error(
         request_headers,
     );
     BedrockStreamError {
-        message: redact_request_text(&message, request_headers),
+        message,
         diagnostic,
     }
 }
