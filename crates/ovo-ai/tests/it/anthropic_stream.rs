@@ -304,6 +304,61 @@ async fn strict_fallback_and_stream_failure_hide_the_effective_key() {
     }
 }
 
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_fetch_bytes() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let marker = format!("synthetic-byte-{}", addr.port());
+    let key = format!("{marker}é");
+    let vectors = vector("vectors/ai/anthropic-stream.json");
+    let mut model: Model = serde_json::from_value(vectors["model"].clone()).unwrap();
+    let context: Context = serde_json::from_value(vectors["context"].clone()).unwrap();
+    model.base_url = format!("http://{addr}");
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    let mut options = ovo_ai::api::anthropic_messages::AnthropicOptions::default();
+    options.base.api_key = Some("synthetic-base".into());
+    options.base.headers = Some(serde_json::Map::from_iter([(
+        "X-Api-Key".into(),
+        Value::from(key.clone()),
+    )]));
+    options.base.max_retries = Some(0);
+    let calls = super::provider_retry::capture_callbacks(&mut options.base);
+    let server = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            assert!(socket.read_buf(&mut request).await.unwrap() > 0);
+        }
+        assert!(
+            request.windows(key.len()).any(|w| w == key.as_bytes()),
+            "missing effective key"
+        );
+        let mut reply =
+            b"HTTP/1.1 429 Limited\r\nX-Detail: caf\xe9\r\nX-Detail: tea\r\nX-Echo: ".to_vec();
+        reply.extend_from_slice(format!("{key}\r\nX-Echo: {marker}").as_bytes());
+        reply.extend_from_slice(b"\xe9\r\nContent-Length: 4\r\n\r\nbusy");
+        socket.write_all(&reply).await.unwrap();
+        socket
+    };
+    let stream = api.stream_with(&model, normalize_context(&context), options);
+    let markers = [marker.as_str()];
+    let (_socket, result) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(
+            server,
+            super::provider_retry::private_result(stream, &markers, &calls)
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.error_message.as_deref(), Some("429 busy"));
+    let calls = calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["headers"]["x-detail"], "café, tea");
+    assert_eq!(calls[0]["headers"]["x-echo"], "<redacted>, <redacted>");
+}
+
 /// parity: AI-API-ANTHROPIC
 #[tokio::test]
 async fn anthropic_stream_replays_upstream_events() {

@@ -130,7 +130,22 @@ pub(crate) enum ResponsePolicy<'a> {
 }
 
 impl ResponsePolicy<'_> {
-    fn bind_proxy(&mut self, proxy: Option<&url::Url>) {
+    fn bind_credentials(&mut self, headers: &HeaderMap, proxy: Option<&url::Url>) {
+        if let Self::Stream {
+            errors: ErrorHeaders::Fetch,
+            redactor,
+            ..
+        } = self
+        {
+            // An echoed UTF-8 request field has a second spelling when Fetch
+            // presents each response byte as a separate character.
+            redactor.extend_headers(
+                headers
+                    .iter()
+                    .filter(|(_, value)| !value.as_bytes().is_ascii())
+                    .map(|(name, value)| (name.as_str(), crate::http::headers::byte_string(value))),
+            );
+        }
         match self {
             Self::Default {
                 redactor: Some(redactor),
@@ -139,6 +154,19 @@ impl ResponsePolicy<'_> {
             | Self::Stream { redactor, .. } => redactor.add_proxy(proxy),
             Self::Default { redactor: None, .. } => {}
         }
+    }
+
+    /// A status-only SDK constructs a retryable error only after `response.json()`
+    /// succeeds. Fetch exposes all Content-Type values, not just the first one.
+    fn parses_json(&self, response: &reqwest::Response) -> bool {
+        matches!(
+            self,
+            Self::Stream {
+                errors: ErrorHeaders::StatusOnly,
+                ..
+            }
+        ) && crate::http::headers::fetch_value(response.headers(), "content-type")
+            .is_some_and(|mime| mime.contains("application/json"))
     }
 
     /// Observe the original response, never reusing a display projection for retry.
@@ -171,7 +199,11 @@ impl ResponsePolicy<'_> {
                 errors: ErrorHeaders::StatusOnly,
                 ..
             } => HeaderRecord::default(),
-            _ => header_record(response.headers()),
+            Self::Stream {
+                errors: ErrorHeaders::Fetch,
+                ..
+            } => HeaderRecord::fetch_retry_hints(response.headers()),
+            Self::Default { .. } => header_record(response.headers()),
         };
         if let Self::Default {
             observer: Some(observer),
@@ -204,19 +236,24 @@ pub struct HttpError {
     /// The credential-redacted response content type.
     pub content_type: Option<String>,
     /// Protocol selection must not depend on the redacted display text.
-    protocol_body: Option<secrecy::SecretString>,
-    pub(crate) json_content: bool,
+    pub(crate) protocol_body: Box<ProtocolBody>,
     /// Set when this response failed because its requested retry delay
     /// exceeded the cap; adapters render the plain upstream failover error.
     pub retry_delay_cap: Option<RetryDelayCap>,
 }
 
+pub(crate) enum ProtocolBody {
+    Text(secrecy::SecretString),
+    Json(Result<secrecy::SecretString, crate::json::JsonError>),
+}
+
 impl HttpError {
     /// Bounded wire data for adapter classification only, never for display.
     pub(crate) fn protocol_body(&self) -> Option<&str> {
-        self.protocol_body
-            .as_ref()
-            .map(secrecy::ExposeSecret::expose_secret)
+        match self.protocol_body.as_ref() {
+            ProtocolBody::Text(text) => Some(secrecy::ExposeSecret::expose_secret(text)),
+            ProtocolBody::Json(_) => None,
+        }
     }
 }
 
@@ -443,7 +480,7 @@ impl HttpClient {
         });
         let route = self.client_for(url, disable_redirects)?;
         let headers = request_headers(pairs)?;
-        responses.bind_proxy(route.proxy.as_ref());
+        responses.bind_credentials(&headers, route.proxy.as_ref());
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
@@ -477,26 +514,23 @@ impl HttpClient {
                 policy,
                 rand,
             );
-            match outcome {
-                Outcome::Error { retry_delay_cap } => {
-                    let error = self
-                        .finish_error(
-                            sent?,
-                            &headers,
-                            route.proxy.as_ref(),
-                            token,
-                            retry_delay_cap,
-                            &responses,
-                        )
-                        .await?;
-                    return Err(SendError::Provider(error));
+            let delay_ms = match (sent, outcome) {
+                (Err(error), Outcome::Error { .. }) => return Err(error),
+                (Err(_), Outcome::Wait(delay_ms)) => delay_ms,
+                (Ok(response), outcome) => {
+                    self.response_delay(
+                        response,
+                        &headers,
+                        route.proxy.as_ref(),
+                        token,
+                        outcome,
+                        &responses,
+                    )
+                    .await?
                 }
-                Outcome::Wait(delay_ms) => {
-                    drop(sent);
-                    retries_remaining = retries_remaining.saturating_sub(1);
-                    backoff(delay_ms, token).await?;
-                }
-            }
+            };
+            retries_remaining = retries_remaining.saturating_sub(1);
+            backoff(delay_ms, token).await?;
             attempt += 1;
         }
     }
@@ -737,21 +771,35 @@ impl HttpClient {
             .diagnostic(response))
     }
 
+    /// A retryable status is provisional until the SDK has accepted the body.
     /// Only an actual final HTTP response needs a credential snapshot for display.
-    async fn finish_error(
+    async fn response_delay(
         &self,
         mut response: reqwest::Response,
         headers: &HeaderMap,
         proxy: Option<&url::Url>,
         token: &CancellationToken,
-        retry_delay_cap: Option<RetryDelayCap>,
+        outcome: Outcome,
         responses: &ResponsePolicy<'_>,
-    ) -> Result<HttpError, SendError> {
+    ) -> Result<f64, SendError> {
+        let parse_json = responses.parses_json(&response);
+        if let Outcome::Wait(delay_ms) = outcome
+            && !parse_json
+        {
+            return Ok(delay_ms);
+        }
         let status = response.status().as_u16();
+        let mut parsed = None;
         let wire = match responses {
             ResponsePolicy::Default { .. } => self.read_error_body(&mut response, token).await?,
             ResponsePolicy::Stream { .. } => {
                 match whole_error_body(&mut response, token, EofProbe::Diagnostic).await {
+                    Ok(ErrorBody::Complete(body)) if parse_json => {
+                        parsed = Some(crate::json::from_str::<Value>(
+                            body.strip_prefix('\u{feff}').unwrap_or(&body),
+                        ));
+                        body
+                    }
                     Ok(body) => body.diagnostic(&mut response),
                     // Preserve the SDK status and retry classification, but never
                     // publish any prefix from a disconnected transport.
@@ -762,6 +810,12 @@ impl HttpClient {
                     Err(error) => return Err(error),
                 }
             }
+        };
+        // Local notices for withheld bodies are not JSON parse failures.
+        let retry_delay_cap = match outcome {
+            Outcome::Wait(delay_ms) if !matches!(parsed, Some(Err(_))) => return Ok(delay_ms),
+            Outcome::Wait(_) => None,
+            Outcome::Error { retry_delay_cap } => retry_delay_cap,
         };
         let mut content_type = response
             .headers()
@@ -774,24 +828,30 @@ impl HttpClient {
                 .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
         );
         redactor.add_proxy(proxy);
-        let json_content = content_type
-            .as_ref()
-            .is_some_and(|mime| mime.contains("application/json"));
+        let protocol_body = parsed.map_or_else(
+            || ProtocolBody::Text(wire.clone().into()),
+            |parsed| {
+                ProtocolBody::Json(
+                    parsed
+                        .and_then(|value| crate::json::to_string(&value))
+                        .map(Into::into),
+                )
+            },
+        );
         if let Some(mime) = &mut content_type {
             redactor.redact_field(mime);
         }
-        let body = display_body(&redactor, &Value::String(wire.clone()))
-            .unwrap_or_else(|error| error.to_string());
+        let body =
+            display_body(&redactor, &Value::String(wire)).unwrap_or_else(|error| error.to_string());
         let fields = serde_json::json!({"status":status,"body":body});
         let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
-        Ok(HttpError {
+        Err(SendError::Provider(HttpError {
             message,
             status: Some(status),
             body: Some(body),
-            protocol_body: Some(wire.into()),
-            json_content,
+            protocol_body: Box::new(protocol_body),
             content_type,
             retry_delay_cap,
-        })
+        }))
     }
 }

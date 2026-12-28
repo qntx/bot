@@ -124,11 +124,17 @@ fn expected_responses(case: &Value) -> Vec<Value> {
         .clone();
     // pi reports SDK status errors only. The transport also exposes
     // successes and the HTTP status behind a malformed JSON response.
-    if case["sse"].is_string() || case["responses"][1]["sse"].is_string() {
-        expected
-            .push(serde_json::json!({"status":200,"headers":{"content-type":"text/event-stream"}}));
-    } else if case["name"] == "http-500-no-json" {
-        expected.push(serde_json::json!({"status":500,"headers":{}}));
+    let attempts = serde_json::from_value::<usize>(case["requestCount"].clone())
+        .unwrap_or_else(|e| panic!("request count: {e}"));
+    let scripts = case["responses"]
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(case), Vec::as_slice);
+    for response in scripts.iter().take(attempts).skip(expected.len()) {
+        expected.push(if response["sse"].is_string() {
+            serde_json::json!({"status":200,"headers":{"content-type":"text/event-stream"}})
+        } else {
+            serde_json::json!({"status":response["status"],"headers":{}})
+        });
     }
     expected
 }

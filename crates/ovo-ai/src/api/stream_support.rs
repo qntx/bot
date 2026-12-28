@@ -235,22 +235,14 @@ pub(super) async fn post_json<'a>(
     .await
 }
 
-/// Fetch joins duplicates in arrival order, except for Set-Cookie whose
-/// separate entries overwrite one another in pi's object projection.
 fn fetch_error_headers(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
-    let mut projected = Map::new();
-    for (name, value) in headers {
-        let text = String::from_utf8_lossy(value.as_bytes());
-        if name != reqwest::header::SET_COOKIE
-            && let Some(Value::String(previous)) = projected.get_mut(name.as_str())
-        {
-            previous.push_str(", ");
-            previous.push_str(&text);
-        } else {
-            projected.insert(name.as_str().to_owned(), Value::from(text.into_owned()));
-        }
-    }
-    projected
+    headers
+        .keys()
+        .filter_map(|name| {
+            let value = crate::http::headers::fetch_value(headers, name.as_str())?;
+            Some((name.as_str().to_owned(), Value::String(value)))
+        })
+        .collect()
 }
 
 /// Only the callback copy is masked; the original event drives the fold.

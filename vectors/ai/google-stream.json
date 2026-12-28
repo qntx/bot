@@ -2003,6 +2003,150 @@
       }
     },
     {
+      "name": "http-429-malformed-json-then-success",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "retry-after": "61"
+          },
+          "body": "Internal error"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"recovered\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Unexpected token 'I', \"Internal error\" is not valid JSON"
+      }
+    },
+    {
+      "name": "http-429-valid-json-then-success",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "retry-after": "61"
+          },
+          "body": "{\"error\":{\"message\":\"busy\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"recovered\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "recovered"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
       "name": "http-429-no-retries",
       "status": 429,
       "headers": {

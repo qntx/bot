@@ -2248,13 +2248,15 @@ pub(crate) mod stream {
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
     fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
-        let body = error.protocol_body().unwrap_or_default();
-        if error.json_content {
-            return match crate::json::from_str::<Value>(body) {
-                Ok(parsed) => crate::json::to_string(&parsed).unwrap_or_default(),
-                Err(parse_error) => parse_error.to_string(),
-            };
-        }
+        use secrecy::ExposeSecret as _;
+
+        use crate::http::client::ProtocolBody;
+
+        let body = match error.protocol_body.as_ref() {
+            ProtocolBody::Json(Ok(message)) => return message.expose_secret().to_owned(),
+            ProtocolBody::Json(Err(error)) => return error.to_string(),
+            ProtocolBody::Text(text) => text.expose_secret(),
+        };
         let mut synthetic = serde_json::Map::new();
         let mut inner = serde_json::Map::new();
         inner.insert("message".into(), Value::from(body));

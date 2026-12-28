@@ -320,6 +320,25 @@ const CASES: Case[] = [
     responses: [limited({ "retry-after": String(seconds), "x-detail": ["first", "second"] })],
     maxRetries: 1,
   })),
+  ...["", 0, false, null].map((message) => ({
+    name: `http-429-falsy-message-${message === "" ? "empty" : String(message)}`,
+    status: 429,
+    headers: { "retry-after": "61" },
+    body: JSON.stringify({ message }),
+    maxRetries: 1,
+  })),
+  ...[
+    { name: "retry-after", values: ["61", "0"] },
+    { name: "retry-after-ms", values: ["+6.1e4ms", "0"] },
+    { name: "x-should-retry", values: ["true", "false"] },
+  ].map(({ name, values }) => ({
+    name: `http-429-repeated-${name}`,
+    responses: [
+      { status: 429, headers: { [name]: values }, body: JSON.stringify({ message: "busy" }) },
+      { sse: [start(), messageDelta("end_turn"), stop].join("") },
+    ],
+    maxRetries: 1,
+  })),
   {
     name: "http-429-repeated-headers",
     ...limited({ "x-detail": ["a", "b"], "set-cookie": ["first=1", "last=2"] }),
