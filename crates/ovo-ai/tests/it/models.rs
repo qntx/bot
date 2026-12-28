@@ -4580,8 +4580,13 @@ mod oauth_rotation_support {
         Rotate,
         /// Fail immediately with the given secret-bearing message.
         Fail(&'static str),
-        /// Wait for the gate, then rotate.
-        Gated(Arc<tokio::sync::Notify>),
+        /// Announce the entry, wait for the release, then rotate.
+        /// `notify_one` stores a permit, so neither direction can be
+        /// missed no matter which side arrives first.
+        Gated {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        },
         /// Never answer unless the exchange signal cancels it.
         UntilCancelled,
         /// Rotate, but the new token expires almost immediately.
@@ -4630,8 +4635,9 @@ mod oauth_rotation_support {
                         Exchange::Fail(message) => {
                             Err(ModelsError::new(ModelsErrorCode::Oauth, message))
                         }
-                        Exchange::Gated(gate) => {
-                            gate.notified().await;
+                        Exchange::Gated { entered, release } => {
+                            entered.notify_one();
+                            release.notified().await;
                             Ok(rotated_credential(false))
                         }
                         Exchange::UntilCancelled => {
@@ -4831,8 +4837,12 @@ async fn oauth_rotation_concurrent_rotate_once() {
     use oauth_rotation_rig::{Rig, resolved_access};
     use oauth_rotation_support::{Exchange, NOW};
 
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let rig = Rig::new(vec![Exchange::Gated(Arc::clone(&gate))]);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let rig = Rig::new(vec![Exchange::Gated {
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    }]);
     rig.seed(NOW).await;
     let first = {
         let models = Arc::clone(&rig.models);
@@ -4856,9 +4866,10 @@ async fn oauth_rotation_concurrent_rotate_once() {
                 .await
         })
     };
-    // Let both resolutions reach the exchange, then release it.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    gate.notify_waiters();
+    // The entry announcement proves the one shared exchange is in
+    // flight; both resolutions are inside it or behind the lock.
+    entered.notified().await;
+    release.notify_one();
     for (name, task) in [("first", first), ("second", second)] {
         let outcome = task
             .await
@@ -5079,8 +5090,12 @@ async fn oauth_rotation_cancel_after_dispatch() {
     use oauth_rotation_rig::{Rig, resolved_access};
     use oauth_rotation_support::{Exchange, NOW};
 
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let rig = Rig::new(vec![Exchange::Gated(Arc::clone(&gate))]);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let rig = Rig::new(vec![Exchange::Gated {
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    }]);
     rig.seed(NOW).await;
     let cancel = CancellationToken::new();
     let pending = {
@@ -5098,11 +5113,11 @@ async fn oauth_rotation_cancel_after_dispatch() {
                 .await
         })
     };
-    // Wait until the exchange is in flight, cancel the caller, then
-    // release the exchange.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // The entry announcement proves the exchange is in flight;
+    // cancel the caller while it is provably blocked, then release it.
+    entered.notified().await;
     cancel.cancel();
-    gate.notify_waiters();
+    release.notify_one();
     let outcome = pending
         .await
         .unwrap_or_else(|join_error| panic!("late task join: {join_error}"));
