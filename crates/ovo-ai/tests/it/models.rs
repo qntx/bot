@@ -5425,13 +5425,16 @@ async fn oauth_rotation_store_errors_are_auth() {
     let models = create_models(options);
     let scripted = ScriptedRefresh::new(vec![Exchange::Rotate]);
     oauth_provider("rotating", scripted.handler()).set(&models);
-    let error = models
+    let error = match models
         .get_auth(
             ProviderOrModel::Id("rotating"),
             &AuthResolutionOverrides::default(),
         )
         .await
-        .unwrap_err();
+    {
+        Err(error) => error,
+        Ok(result) => panic!("the store failure must surface, got {result:?}"),
+    };
     assert_eq!(error.code, ModelsErrorCode::Auth, "store failures are auth");
     assert_eq!(
         error.to_string(),
