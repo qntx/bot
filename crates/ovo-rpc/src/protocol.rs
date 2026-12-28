@@ -69,12 +69,17 @@ enum RpcCommand {
     Steer(Input),
     FollowUp(Input),
     ClearQueue,
-    Abort,
+    Control(Control),
     SetSteeringMode(QueueMode),
     SetFollowUpMode(QueueMode),
     Bash(String, Option<bool>),
-    AbortBash,
     Query(Query),
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(crate) enum Control {
+    Abort,
+    AbortBash,
 }
 
 impl RpcCommand {
@@ -104,7 +109,7 @@ impl RpcCommand {
             "steer" => Self::Steer(Input::parse(fields).ok_or_else(invalid)?),
             "follow_up" => Self::FollowUp(Input::parse(fields).ok_or_else(invalid)?),
             "clear_queue" => Self::ClearQueue,
-            "abort" => Self::Abort,
+            "abort" => Self::Control(Control::Abort),
             "set_steering_mode" => Self::SetSteeringMode(queue_mode(fields.remove("mode"))?),
             "set_follow_up_mode" => Self::SetFollowUpMode(queue_mode(fields.remove("mode"))?),
             "bash" => {
@@ -118,7 +123,7 @@ impl RpcCommand {
                 };
                 Self::Bash(command, exclude)
             }
-            "abort_bash" => Self::AbortBash,
+            "abort_bash" => Self::Control(Control::AbortBash),
             _ => Self::Query(Query::parse(name, fields.remove("since"))?),
         })
     }
@@ -605,8 +610,11 @@ impl Request {
         }
     }
 
-    pub(crate) const fn is_control(&self) -> bool {
-        matches!(self.command, RpcCommand::Abort | RpcCommand::AbortBash)
+    pub(crate) const fn control(&self) -> Option<Control> {
+        match self.command {
+            RpcCommand::Control(kind) => Some(kind),
+            _ => None,
+        }
     }
 
     pub(crate) fn busy(self) -> Result<String, json::JsonError> {
@@ -664,12 +672,11 @@ impl Request {
                 save_mode(session, AgentSession::set_follow_up_mode, mode).await
             }
             RpcCommand::Bash(text, exclude) => Replies::bash(&session, id, text, exclude).await,
-            RpcCommand::AbortBash => {
-                session.abort_bash();
-                Ok(None)
-            }
-            RpcCommand::Abort => {
-                session.abort().await;
+            RpcCommand::Control(kind) => {
+                match kind {
+                    Control::AbortBash => session.abort_bash(),
+                    Control::Abort => session.abort().await,
+                }
                 Ok(None)
             }
         };

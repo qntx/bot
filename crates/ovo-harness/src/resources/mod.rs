@@ -2,6 +2,7 @@
 //! files.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ovo_config::paths::{resolve, resource_path_key};
 use ovo_config::settings::string_array_entries;
@@ -230,8 +231,9 @@ pub struct Resources {
     pub skills: Vec<Skill>,
     /// Skill loading diagnostics.
     pub skill_diagnostics: Vec<ResourceDiagnostic>,
-    /// Loaded prompt templates in precedence order, first name winning.
-    pub templates: Vec<PromptTemplate>,
+    /// Immutable catalog in precedence order, shared across in-flight
+    /// expansions. A reload publishes a new catalog.
+    pub templates: Arc<[PromptTemplate]>,
     /// Prompt template loading diagnostics.
     pub prompt_diagnostics: Vec<ResourceDiagnostic>,
     /// Warning texts (the CLI prints them as `Warning: …`).
@@ -831,7 +833,7 @@ pub fn load_resources(options: &ResourceOptions) -> Resources {
         append_system_prompt,
         skills: skills_load.skills,
         skill_diagnostics: skills_load.diagnostics,
-        templates: templates_out,
+        templates: templates_out.into(),
         prompt_diagnostics,
         warnings,
     }

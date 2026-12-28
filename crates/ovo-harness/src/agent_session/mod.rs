@@ -268,7 +268,7 @@ pub(crate) struct MutableState {
     normalized_messages: Vec<(AgentMessage, AgentMessage)>,
     /// Deferred bash records (`_pendingBashMessages`).
     pending_bash_messages: Vec<AgentMessage>,
-    bash_recording_error: Option<crate::writer::WriteError>,
+    bash_recording_failures: u64,
     /// Cancellation of each running user shell execution
     /// (`_bashAbortControllers`), keyed by a sequence number because
     /// tokens carry no identity.
@@ -393,13 +393,8 @@ pub(crate) struct Shared {
     state: Arc<Mutex<MutableState>>,
     agent: Mutex<Option<Arc<Agent>>>,
     context_window: u64,
-    /// The one settings owner of the session. Runtime readers lock it at
-    /// the moment upstream reads `this.settingsManager`, so a reload is
-    /// visible to the next decision rather than to copies baked at creation.
-    /// The handle is shared of its own right: the stream closure captures
-    /// exactly this Arc, never the enclosing `Shared`, because `Shared`
-    /// stores the closure and a strong reference would keep both alive
-    /// forever.
+    /// Published effective settings. Runtime readers and the stream closure
+    /// share this snapshot, not the lock used for storage and reload.
     settings: Arc<Mutex<ovo_config::SettingsManager>>,
     current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
@@ -905,6 +900,7 @@ impl Executor for ToolExecutor {
 /// concurrently.
 pub struct AgentSession {
     agent: Arc<Agent>,
+    settings_writer: Mutex<ovo_config::SettingsManager>,
     shared: Arc<Shared>,
     models: Arc<ovo_ai::models::Models>,
     spawner: Arc<dyn Spawn>,
@@ -1576,7 +1572,27 @@ fn build_system_prompt_base(
     prompt_options
 }
 
+// Use the typed accessors on a value snapshot, without serializing or
+// reloading the document. Only the writer owns the two source scopes.
+fn effective_settings(source: &ovo_config::SettingsManager) -> ovo_config::SettingsManager {
+    let mut view = ovo_config::SettingsManager::in_memory(Map::new());
+    view.apply_overrides(source.settings());
+    view
+}
+
 impl AgentSession {
+    fn edit_settings(&self, edit: impl FnOnce(&mut ovo_config::SettingsManager)) {
+        let mut writer = self
+            .settings_writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        edit(&mut writer);
+        let updated = effective_settings(&writer);
+        let previous = std::mem::replace(&mut *self.shared.settings(), updated);
+        drop(writer);
+        drop(previous);
+    }
+
     /// Construct a runtime over a session manager.
     ///
     /// # Errors
@@ -1601,20 +1617,12 @@ impl AgentSession {
         let (registry, active_tools_vec, active_names, shell_environment) =
             build_tool_loadout(&options, &snapshot)?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
-        // Creation has finished reading the manager. Move that same owner
-        // into the shared runtime state; the in-memory placeholder left in
-        // `options` is never read and drops with the rest of the inputs.
-        let settings = std::mem::replace(
-            &mut options.settings,
-            ovo_config::SettingsManager::in_memory(Map::new()),
-        );
-
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
             state,
             agent: Mutex::new(None),
             context_window: model.as_ref().map_or(0, |model| model.context_window),
-            settings: Arc::new(Mutex::new(settings)),
+            settings: Arc::new(Mutex::new(effective_settings(&options.settings))),
             current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
@@ -1632,6 +1640,7 @@ impl AgentSession {
         Ok(Self {
             agent,
             shared,
+            settings_writer: Mutex::new(options.settings),
             registry: Mutex::new(registry),
             activity_lock: tokio::sync::RwLock::new(()),
             exclude_tools: options.exclude_tools.clone(),
@@ -1785,12 +1794,17 @@ impl AgentSession {
             let Some(skill) = expand::skill_command(text, &resources.skills) else {
                 return (expand_prompt_template(text, &resources.templates), None);
             };
-            let templates = resources.templates.clone();
+            let templates = Arc::clone(&resources.templates);
             drop(loader);
             (skill, templates)
         };
         let (text, error) = skill.expand(text, &self.resource_reads).await;
-        (expand_prompt_template(&text, &templates), error)
+        // A rendered skill starts with '<'. Only the original slash input
+        // returned on failure can still name a prompt template.
+        match error {
+            None => (text, None),
+            Some(error) => (expand_prompt_template(&text, &templates), Some(error)),
+        }
     }
 
     fn prompt_options(&self) -> SystemPromptOptions {
@@ -2185,16 +2199,18 @@ impl AgentSession {
     /// and save to settings. Upstream's setter is fire-and-forget `void`,
     /// so a write failure is dropped here as there.
     pub fn set_steering_mode(&self, mode: QueueMode) {
-        self.agent.set_steering_mode(mode);
-        let mut settings = self.shared.settings();
-        drop(settings.set_steering_mode(settings_queue_mode(mode)));
+        self.edit_settings(|settings| {
+            self.agent.set_steering_mode(mode);
+            drop(settings.set_steering_mode(settings_queue_mode(mode)));
+        });
     }
 
     /// `setFollowUpMode` (agent-session.ts L2952-L2956).
     pub fn set_follow_up_mode(&self, mode: QueueMode) {
-        self.agent.set_follow_up_mode(mode);
-        let mut settings = self.shared.settings();
-        drop(settings.set_follow_up_mode(settings_queue_mode(mode)));
+        self.edit_settings(|settings| {
+            self.agent.set_follow_up_mode(mode);
+            drop(settings.set_follow_up_mode(settings_queue_mode(mode)));
+        });
     }
 
     /// Execute one user shell command (`executeBash`, agent-session.ts
@@ -2326,10 +2342,11 @@ impl AgentSession {
         !self.shared.lock().bash_tokens.is_empty()
     }
 
-    /// Take the last unreported failure to append shell history, including
+    /// Take the number of unreported shell history append failures, including
     /// deferred results. Execution itself is complete and must not be retried.
-    pub fn take_bash_recording_error(&self) -> Option<crate::writer::WriteError> {
-        self.shared.lock().bash_recording_error.take()
+    #[must_use]
+    pub fn take_bash_recording_failures(&self) -> u64 {
+        std::mem::take(&mut self.shared.lock().bash_recording_failures)
     }
 
     /// Whether deferred bash records wait for the next flush

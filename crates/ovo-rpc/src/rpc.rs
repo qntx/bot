@@ -1,11 +1,12 @@
 //! LF-delimited RPC over a single session and pair of byte streams.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
-use futures::{FutureExt as _, Stream, StreamExt as _};
+use futures::{FutureExt as _, Stream, StreamExt as _, TryFutureExt as _};
 use ovo_harness::{AgentSession, AgentSessionRuntime, SessionEvent, SessionEvents};
 use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -13,7 +14,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::jsonl::{JsonlEncoder, JsonlLines};
 use crate::output::{StdoutWriteError, StdoutWriter};
-use crate::protocol::{Decoded, Output, Replies, Request};
+use crate::protocol::{Control, Decoded, Output, Replies, Request};
 
 /// Signals that initiate RPC shutdown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,70 +61,90 @@ enum RpcError {
     Write(#[from] StdoutWriteError),
     #[error(transparent)]
     Projection(#[from] crate::JsonEventError),
+    #[error("RPC reply capacity exceeded; connection closed")]
+    Overloaded,
     #[error("RPC event stream closed unexpectedly")]
     Closed,
 }
 
 const MAX_IN_FLIGHT: usize = 256;
 
+type Handler = BoxFuture<'static, Result<Option<Control>, ovo_ai::json::JsonError>>;
+
 struct Dispatcher {
     session: Arc<AgentSession>,
-    pending: FuturesUnordered<BoxFuture<'static, Result<(), ovo_ai::json::JsonError>>>,
+    pending: FuturesUnordered<Handler>,
+    reserved: HashSet<Control>,
 }
 
 impl Dispatcher {
-    async fn start(&mut self, line: String, replies: &Replies) -> Result<(), RpcError> {
-        // Reserve independent admission for cancellation, never wait for
-        // the very operation that the next record might cancel.
-        let record = match Request::decode(&line)? {
-            Decoded::Ignore => return Ok(()),
-            Decoded::Run(request) if self.has_capacity(&request) => {
-                self.pending.push(
-                    request
-                        .dispatch(Arc::clone(&self.session), replies.clone())
-                        .boxed(),
-                );
-                return Ok(());
-            }
-            Decoded::Run(request) => request.busy()?,
-            Decoded::Reject(record) => record,
+    // A handler owns either ordinary capacity or its kind's reservation
+    // until settlement. Repeated aborts cannot occupy the other kind's slot.
+    fn admit(&mut self, line: &str, replies: &Replies) -> Result<Option<String>, RpcError> {
+        let request = match Request::decode(line)? {
+            Decoded::Ignore => return Ok(None),
+            Decoded::Reject(record) => return Ok(Some(record)),
+            Decoded::Run(request) => request,
         };
-        let mut send = std::pin::pin!(replies.output.send(Output::Reply(record)));
-        loop {
-            tokio::select! {
-                _ = &mut send => return Ok(()),
-                Some(result) = self.pending.next() => result?,
-            }
-        }
+        let reserve = if self.pending.len() - self.reserved.len() < MAX_IN_FLIGHT {
+            None
+        } else if let Some(kind) = request.control().filter(|kind| self.reserved.insert(*kind)) {
+            Some(kind)
+        } else {
+            return Ok(Some(request.busy()?));
+        };
+        self.pending.push(
+            request
+                .dispatch(Arc::clone(&self.session), replies.clone())
+                .map_ok(move |()| reserve)
+                .boxed(),
+        );
+        Ok(None)
     }
 
-    fn has_capacity(&self, request: &Request) -> bool {
-        let limit = if request.is_control() {
-            MAX_IN_FLIGHT + 2
-        } else {
-            MAX_IN_FLIGHT
-        };
-        self.pending.len() < limit
+    // Finish decoding this bounded read, including its controls, but
+    // never wait for reply space or read another batch on overload.
+    fn admit_batch(
+        &mut self,
+        batch: impl IntoIterator<Item = String>,
+        replies: &Replies,
+    ) -> Result<Vec<Output>, RpcError> {
+        let mut overflow = Vec::new();
+        for line in batch {
+            let Some(record) = self.admit(&line, replies)? else {
+                continue;
+            };
+            match replies.output.try_send(Output::Reply(record)) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err(RpcError::Closed),
+                Err(mpsc::error::TrySendError::Full(reply)) => overflow.push(reply),
+            }
+        }
+        Ok(overflow)
     }
 
     async fn serve(
         &mut self,
         input: &mut (impl AsyncRead + Unpin),
         replies: &Replies,
-    ) -> Result<Option<String>, RpcError> {
+    ) -> Result<Vec<Output>, RpcError> {
         let mut lines = JsonlLines::default();
         let mut bytes = [0; 8192];
         loop {
             let count = tokio::select! {
                 biased;
                 result = input.read(&mut bytes) => result?,
-                Some(result) = self.pending.next() => { result?; continue; }
+                Some(result) = self.pending.next() => {
+                    if let Some(kind) = result? { self.reserved.remove(&kind); }
+                    continue;
+                }
             };
             if count == 0 {
-                return Ok(lines.finish());
+                return self.admit_batch(lines.finish(), replies);
             }
-            for line in lines.push(bytes.split_at(count).0) {
-                self.start(line, replies).await?;
+            let overflow = self.admit_batch(lines.push(bytes.split_at(count).0), replies)?;
+            if !overflow.is_empty() {
+                return Ok(overflow);
             }
         }
     }
@@ -158,18 +179,27 @@ impl Dispatcher {
         forward.events.close();
         forward.stop = None;
         self.session.abort_bash();
-        let Some(tail) = stopped? else {
+        let Some(overflow) = stopped? else {
             return Ok(false);
         };
+        let overloaded = !overflow.is_empty();
         let finish = async move {
-            if let Some(line) = tail {
-                self.start(line, &replies).await?;
+            for reply in overflow {
+                replies
+                    .output
+                    .send(reply)
+                    .await
+                    .map_err(|_| RpcError::Closed)?;
             }
             drop(replies);
-            self.settle().await
+            Ok(())
         };
-        tokio::try_join!(finish, forward.run(writer, report))?;
-        Ok(true)
+        tokio::try_join!(finish, self.settle(), forward.run(writer, report))?;
+        if overloaded {
+            Err(RpcError::Overloaded)
+        } else {
+            Ok(true)
+        }
     }
 
     async fn settle(&mut self) -> Result<(), RpcError> {
@@ -249,8 +279,12 @@ impl Forwarder {
 }
 
 fn report_history_failure(session: &AgentSession, report: &mut impl FnMut(&str)) {
-    if session.take_bash_recording_error().is_some() {
-        report("Shell completed but session persistence failed");
+    match session.take_bash_recording_failures() {
+        0 => {}
+        1 => report("Shell completed but session persistence failed"),
+        count => report(&format!(
+            "{count} shells completed but session persistence failed"
+        )),
     }
 }
 
@@ -282,6 +316,8 @@ pub enum Startup {
 /// requests, discards a late listing and preserves the signal status on late
 /// failure. Without a signal, startup failure returns 1.
 ///
+/// If the reply queue cannot accept another rejection, service stops
+/// after the current read, cancels live work, drains and returns 1.
 /// EOF drains accepted queries and returns 0 on success, even if one signal
 /// arrives during cleanup. If a signal initiates shutdown,
 /// [SIGTERM](ShutdownSignal::Term) skips the final flush and returns 143,
@@ -307,7 +343,6 @@ pub async fn run_rpc_mode(
 ) -> u8 {
     let mut signals = signals.fuse().inspect(|_| executor.kill_all());
     let (stop, mut shutdown) = watch::channel(None);
-    let mut writer = StdoutWriter::spawn(output, &handle);
     let mut repeated = std::pin::pin!(
         async {
             stop.send_replace(Some(signals.next().await?));
@@ -323,6 +358,15 @@ pub async fn run_rpc_mode(
         result = startup => result,
     };
     let run = async {
+        let mut writer = match StdoutWriter::spawn(output, &handle) {
+            Ok(writer) => writer,
+            Err(error) => {
+                if let Startup::Session(runtime) = started {
+                    runtime.dispose().await;
+                }
+                return Err(RpcError::Write(error));
+            }
+        };
         let service_result = match started {
             Startup::Failure if shutdown.borrow().is_none() => return Ok(1),
             Startup::Listing(text) if shutdown.borrow().is_none() => {
@@ -335,6 +379,7 @@ pub async fn run_rpc_mode(
                 let mut live = Dispatcher {
                     session: Arc::clone(runtime.session()),
                     pending: FuturesUnordered::new(),
+                    reserved: HashSet::new(),
                 };
                 let stopped = live
                     .drive(&mut input, &mut writer, &mut shutdown, &mut report)

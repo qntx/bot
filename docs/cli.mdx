@@ -59,7 +59,8 @@ JSON, missing or non-string command types and non-string ids use command
 `parse` without an id. A malformed command payload preserves its id. The
 server ignores unmatched `extension_ui_response` records. Diagnostics go to stderr.
 At 256 in-flight commands, new ordinary requests fail with `Too many in-flight commands`.
-The server reserves additional capacity for `abort` and `abort_bash`.
+The server reserves one additional slot each for `abort` and `abort_bash`.
+Repeating one cannot prevent the other from cancelling work.
 
 | Query                     | Response data                                                                                                                                                                                                                 |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -114,8 +115,9 @@ carries an output `delta` and the optional request id. The final response
 includes output, cancellation and truncation flags, plus the exit code when
 available. Use `abort_bash` to cancel running user shells independently of
 `abort`. A cancelled shell returns its output so far with `cancelled: true`.
-If recording the result fails, stderr reports the history failure separately.
-The command has already run; do not retry it to restore history.
+If recording results fails, stderr reports how many shell results were lost,
+including results deferred during an agent turn. The commands have already
+run; do not retry them to restore history.
 
 ### Shutdown
 
@@ -126,9 +128,14 @@ Keep reading stdout for pending events, query replies and shell results. The
 server waits for settlement, disposes the session, flushes stdout and exits 0.
 Pending inputs and replies do not carry over to a new connection.
 
-On Unix, SIGHUP exits 129 and SIGTERM skips the final flush and exits 143. One signal during EOF cleanup leaves the EOF result
-intact. A second signal forces exit with its own status. Permanent pipe errors
-exit 1.
+If a rejection cannot fit in the 256-record reply queue, the server stops
+reading after the current input buffer, cancels active work and drains the
+buffered responses. It reports overload on stderr and exits 1. Keep reading
+stdout even while sending requests; do not replay commands on disconnect.
+
+On Unix, SIGHUP exits 129 and SIGTERM skips the final flush and exits 143.
+One signal during EOF cleanup leaves the EOF result intact. A second signal
+forces exit with its own status. Permanent pipe errors exit 1.
 
 ## JSON mode
 

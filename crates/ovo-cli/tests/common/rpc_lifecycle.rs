@@ -123,7 +123,7 @@ struct Client {
 }
 
 fn pipes() -> (Client, DuplexStream, Output) {
-    let (input, reader) = tokio::io::duplex(4096);
+    let (input, reader) = tokio::io::duplex(8192);
     let (tx, records) = mpsc::unbounded_channel();
     (Client { input, records }, reader, Output { tx, gate: None })
 }
@@ -134,6 +134,21 @@ impl Client {
             .write_all(format!("{record}\n").as_bytes())
             .await
             .expect("command");
+    }
+    async fn fill_preflight(&mut self, probes: &Semaphore, count: usize) {
+        for n in 0..count {
+            self.send(json!({"type":"prompt","id":n.to_string(),"message":"held"}))
+                .await;
+            probes.acquire().await.expect("entered").forget();
+        }
+    }
+    async fn live_shell(&mut self) {
+        self.send(json!({"type":"bash","command":"printf ready; exec sleep 60"}))
+            .await;
+        assert_eq!(
+            self.next().await,
+            json!({"type":"bash_execution_update","delta":"ready"})
+        );
     }
     async fn next(&mut self) -> Value {
         self.records.recv().await.expect("record")
@@ -173,12 +188,7 @@ async fn full_preflight_keeps_control_and_eof_live() {
     let probes = Arc::clone(&host.probes);
     let (mut client, input, output) = pipes();
     let exercise = async move {
-        for n in 0..256 {
-            client
-                .send(json!({"type":"prompt","id":n.to_string(),"message":"held"}))
-                .await;
-            probes.acquire().await.expect("entered").forget();
-        }
+        client.fill_preflight(&probes, 256).await;
         client
             .send(json!({"type":"bash","command":"exit 1","id":"overflow"}))
             .await;
@@ -206,6 +216,146 @@ async fn full_preflight_keeps_control_and_eof_live() {
     };
     let (errors, ()) = bounded(async { tokio::join!(host.run(input, output, 0), exercise) }).await;
     assert_eq!(errors, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn repeated_controls_cannot_exclude_other_cancellation() {
+    for (first, last) in [("abort", "abort_bash"), ("abort_bash", "abort")] {
+        mixed_controls(first, last).await;
+    }
+}
+
+async fn mixed_controls(first: &str, last: &str) {
+    let dir = tempfile::tempdir().expect("temp");
+    let host = Host::memory(dir.path()).await;
+    host.hold.store(true, Ordering::SeqCst);
+    let probes = Arc::clone(&host.probes);
+    let hold = Arc::clone(&host.hold);
+    let session = Arc::clone(host.runtime.session());
+    let entered = hold_model(&host.faux);
+    let (mut client, input, output) = pipes();
+    let exercise = async move {
+        client.live_shell().await;
+        let held = if last == "abort" { 254 } else { 255 };
+        client.fill_preflight(&probes, held).await;
+        if last == "abort" {
+            hold.store(false, Ordering::SeqCst);
+            client.send(json!({"type":"prompt","message":"hold"})).await;
+            assert_eq!(client.next().await["data"]["disposition"], "started");
+            entered.await.expect("active model");
+        }
+        let batch = format!(
+            "{{\"type\":\"{first}\"}}\n{{\"type\":\"{first}\"}}\n{{\"type\":\"{last}\"}}\n"
+        );
+        client
+            .input
+            .write_all(batch.as_bytes())
+            .await
+            .expect("controls");
+        let mut responses = Vec::new();
+        while responses.len() < 4 {
+            let mut records = client.until("response").await;
+            let reply = records.pop().expect("reply");
+            assert!(
+                reply["command"] != last || reply["success"] == true,
+                "{reply}"
+            );
+            responses.push(reply);
+        }
+        assert!(
+            responses
+                .iter()
+                .any(|r| r["command"] == first && r["success"] == true)
+        );
+        assert!(
+            responses
+                .iter()
+                .any(|r| r["command"] == last && r["success"] == true)
+        );
+        assert!(
+            responses
+                .iter()
+                .any(|r| r["command"] == "bash" && r["data"]["cancelled"] == true)
+        );
+        assert!(!session.is_streaming());
+        assert!(!session.is_bash_running());
+        assert_eq!(client.close().await.len(), held);
+    };
+    let (errors, ()) = bounded(async { tokio::join!(host.run(input, output, 0), exercise) }).await;
+    assert_eq!(errors, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn rejection_pressure_never_hides_disconnect() {
+    for busy in [false, true] {
+        for count in [256, 257] {
+            check_pressure(busy, count, true).await;
+        }
+        // Overload itself must stop the shell, without a control or EOF.
+        check_pressure(busy, 257, false).await;
+    }
+}
+
+async fn check_pressure(busy: bool, count: usize, half_close: bool) {
+    let dir = tempfile::tempdir().expect("temp");
+    let host = Host::memory(dir.path()).await;
+    let session = Arc::clone(host.runtime.session());
+    host.hold.store(true, Ordering::SeqCst);
+    let probes = Arc::clone(&host.probes);
+    let (mut client, input, mut output) = pipes();
+    let (open, gate) = oneshot::channel();
+    output.gate = Some(("bash_execution_update", gate));
+    let exercise = async move {
+        client.live_shell().await;
+        let (line, rejected) = if busy {
+            client.fill_preflight(&probes, 255).await;
+            ("{\"type\":\"get_tree\"}\n", "get_tree")
+        } else {
+            ("{}\n", "parse")
+        };
+        let mut batch = line.repeat(count);
+        if half_close {
+            batch.push_str("{\"type\":\"abort_bash\"}\n");
+        }
+        client
+            .input
+            .write_all(batch.as_bytes())
+            .await
+            .expect("burst");
+        if half_close {
+            client.input.shutdown().await.expect("EOF");
+        }
+        wait_idle(&session).await;
+        open.send(()).expect("resume");
+        let tail = client.close().await;
+        assert_eq!(
+            tail.iter()
+                .filter(|r| r["command"] == rejected && r["success"] == false)
+                .count(),
+            count
+        );
+        assert_eq!(
+            tail.iter()
+                .any(|r| r["command"] == "abort_bash" && r["success"] == true),
+            half_close
+        );
+        assert!(
+            tail.iter()
+                .any(|r| r["command"] == "bash" && r["data"]["cancelled"] == true)
+        );
+        assert_eq!(
+            tail.len(),
+            count + 1 + usize::from(half_close) + if busy { 255 } else { 0 }
+        );
+    };
+    let (errors, ()) =
+        bounded(async { tokio::join!(host.run(input, output, u8::from(count > 256)), exercise) })
+            .await;
+    if count > 256 {
+        assert_eq!(errors, ["RPC reply capacity exceeded; connection closed"]);
+    } else {
+        assert_eq!(errors, Vec::<String>::new());
+    }
 }
 
 #[tokio::test]
@@ -455,8 +605,14 @@ async fn settings_lock_does_not_block_control() {
             std::fs::create_dir(&lock).expect("contend");
             client.send(json!({"type":name,"mode":"all"})).await;
             wait_mode(&session, name).await;
+            client.send(json!({"type":"get_state"})).await;
+            assert_eq!(client.next().await["data"][field], "all");
+            client.live_shell().await;
             client.send(json!({"type":"abort_bash"})).await;
-            assert_eq!(client.next().await["command"], "abort_bash");
+            let mut replies = [client.next().await, client.next().await];
+            replies.sort_by_key(|r| r["command"] == "bash");
+            assert_eq!(replies[0]["command"], "abort_bash");
+            assert_eq!(replies[1]["data"]["cancelled"], true);
             std::fs::remove_dir(&lock).expect("unlock");
             assert_eq!(client.next().await["command"], name);
             let stored: Value =
@@ -467,6 +623,138 @@ async fn settings_lock_does_not_block_control() {
     };
     let (errors, _) = bounded(async { tokio::join!(host.run(input, output, 0), exercise) }).await;
     assert_eq!(errors, Vec::<String>::new());
+}
+
+fn one_blocking_worker(work: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("runtime")
+        .block_on(bounded(work));
+}
+
+#[test]
+fn stdout_does_not_occupy_the_only_blocking_worker() {
+    one_blocking_worker(single_worker_io());
+}
+
+async fn single_worker_io() {
+    let dir = tempfile::tempdir().expect("temp");
+    let skill = dir.path().join("agent/skills/demo/SKILL.md");
+    std::fs::create_dir_all(skill.parent().expect("skill")).expect("directory");
+    std::fs::write(skill, "---\nname: demo\ndescription: Demo.\n---\nBody").expect("skill");
+    let host = Host::memory(dir.path()).await;
+    let (mut client, input, output) = pipes();
+    let exercise = async move {
+        client.send(json!({"type":"get_messages"})).await;
+        assert_eq!(client.next().await["success"], true);
+        client
+            .send(json!({"type":"set_steering_mode","mode":"all"}))
+            .await;
+        assert_eq!(client.next().await["success"], true);
+        client
+            .send(json!({"type":"steer","message":"/skill:demo"}))
+            .await;
+        assert!(
+            client.next().await["steering"][0]
+                .as_str()
+                .expect("skill")
+                .contains("Body")
+        );
+        assert_eq!(client.next().await["data"]["disposition"], "queued");
+        assert_eq!(client.close().await, Vec::<Value>::new());
+    };
+    let (errors, ()) = tokio::join!(host.run(input, output, 0), exercise);
+    assert_eq!(errors, Vec::<String>::new());
+}
+
+#[test]
+fn skills_share_the_catalog_and_fall_back_to_the_original_template() {
+    one_blocking_worker(check_skill_snapshots());
+}
+
+async fn check_skill_snapshots() {
+    let dir = tempfile::tempdir().expect("temp");
+    let skill = dir.path().join("agent/skills/demo/SKILL.md");
+    let templates = dir.path().join("agent/prompts");
+    std::fs::create_dir_all(skill.parent().expect("skill")).expect("directory");
+    std::fs::create_dir_all(&templates).expect("templates");
+    std::fs::write(&skill, "---\nname: demo\ndescription: Demo.\n---\nBody").expect("skill");
+    std::fs::write(templates.join("unrelated.md"), "x".repeat(4 * 1024 * 1024)).expect("template");
+    std::fs::write(templates.join("skill:demo.md"), "fallback $1").expect("fallback");
+    let host = Host::memory(dir.path()).await;
+    let session = Arc::clone(host.runtime.session());
+    let before = session.resources();
+    assert_eq!(before.templates.len(), 2);
+    // Hold both skill reads in the blocking queue. Each must retain a
+    // reference to the existing catalog, not copy the unrelated body.
+    let (open, gate) = oneshot::channel();
+    let blocker = tokio::task::spawn_blocking(move || gate.blocking_recv());
+    let initial = Arc::strong_count(&before.templates);
+    let mut steer = std::pin::pin!(session.steer("/skill:demo".into(), vec![]));
+    let mut follow = std::pin::pin!(session.follow_up("/skill:demo".into(), vec![]));
+    assert!(futures::poll!(&mut steer).is_pending());
+    assert!(futures::poll!(&mut follow).is_pending());
+    assert_eq!(Arc::strong_count(&before.templates), initial + 2);
+    open.send(()).expect("release");
+    blocker.await.expect("worker").expect("gate");
+    let (first, second) = tokio::join!(steer, follow);
+    assert!(first.is_none() && second.is_none());
+    assert!(session.steering_messages()[0].starts_with("<skill "));
+    std::fs::remove_file(skill).expect("remove");
+    assert!(
+        session
+            .steer("/skill:demo arg".into(), vec![])
+            .await
+            .is_some()
+    );
+    assert_eq!(session.steering_messages()[1], "fallback arg");
+    let after = session.resources();
+    assert!(Arc::ptr_eq(&before.templates, &after.templates));
+    host.runtime.dispose().await;
+}
+
+#[tokio::test]
+async fn deferred_shell_history_counts_every_failed_append() {
+    let dir = tempfile::tempdir().expect("temp");
+    let host = Host::start(dir.path(), "agent", SessionMode::Create).await;
+    let file = host.runtime.session().session_file().expect("session");
+    let entered = hold_model(&host.faux);
+    let (mut client, input, output) = pipes();
+    let exercise = async move {
+        client.send(json!({"type":"prompt","message":"hold"})).await;
+        assert_eq!(client.next().await["data"]["disposition"], "started");
+        entered.await.expect("started");
+        if file.exists() {
+            std::fs::rename(&file, file.with_extension("saved")).expect("save");
+        }
+        std::fs::create_dir_all(file).expect("refuse writes");
+        for marker in ["first", "second"] {
+            client
+                .send(
+                    json!({"type":"bash","command":format!("printf x >> count; printf {marker}")}),
+                )
+                .await;
+            let result = client.until("response").await;
+            assert_eq!(result.last().expect("reply")["data"]["output"], marker);
+        }
+        client.send(json!({"type":"abort"})).await;
+        assert_eq!(
+            client.until("response").await.last().expect("abort")["success"],
+            true
+        );
+        client.close().await
+    };
+    let (errors, _) = bounded(async { tokio::join!(host.run(input, output, 0), exercise) }).await;
+    assert_eq!(
+        std::fs::read(dir.path().join("count")).expect("side effects"),
+        b"xx"
+    );
+    assert_eq!(
+        errors,
+        ["2 shells completed but session persistence failed"]
+    );
 }
 
 #[tokio::test]
