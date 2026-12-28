@@ -187,12 +187,16 @@ async fn retries_429_then_succeeds() {
     assert!(response.is_ok(), "{response:?}");
 }
 
-#[tokio::test]
-async fn non_codex_retry_after_ignores_iso() {
+async fn post_with_retry_after(
+    date: &str,
+    expected_retries: u64,
+) -> Result<reqwest::Response, SendError> {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(
-            ResponseTemplate::new(503).insert_header("retry-after", "2099-01-01T00:00:00Z"),
+            ResponseTemplate::new(503)
+                .set_body_string("busy")
+                .insert_header("retry-after", date),
         )
         .up_to_n_times(1)
         .expect(1)
@@ -200,10 +204,10 @@ async fn non_codex_retry_after_ignores_iso() {
         .await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200))
-        .expect(1)
+        .expect(expected_retries)
         .mount(&server)
         .await;
-    let response = client()
+    client()
         .post_json(
             &server.uri(),
             &json_body(),
@@ -212,8 +216,25 @@ async fn non_codex_retry_after_ignores_iso() {
             &CancellationToken::new(),
             &|| 0.5,
         )
-        .await;
+        .await
+}
+
+#[tokio::test]
+async fn non_codex_retry_after_ignores_iso() {
+    let response = post_with_retry_after("2099-01-01T00:00:00Z", 1).await;
     assert!(response.is_ok(), "{response:?}");
+}
+
+#[tokio::test]
+async fn non_codex_retry_after_accepts_gmt_case_variants() {
+    for zone in ["gmt", "GmT", "GMT"] {
+        let date = format!("Thu, 01 Jan 2099 00:00:00 {zone}");
+        let response = post_with_retry_after(&date, 0).await;
+        assert!(
+            matches!(&response, Err(SendError::Provider(error)) if error.retry_delay_cap.is_some()),
+            "{date}: {response:?}"
+        );
+    }
 }
 
 #[tokio::test]

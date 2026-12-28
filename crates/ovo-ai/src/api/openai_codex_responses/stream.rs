@@ -14,29 +14,47 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, bounded_sse, byte_string_headers, closed, finish, header_pairs,
     initial_message, on_provider_stream_event, publish_effort, response_status_text, send,
 };
-use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{HttpClient, SendError, now_ms};
 use crate::http::error_body::with_cause_detail;
 use crate::http::retry::{DEFAULT_MAX_RETRY_DELAY_MS, codex_retry_after_delay_ms};
 use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
+use crate::retry::{compile_patterns, matches};
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::text::js_trim;
 use crate::transcript::TranscriptContext;
 use crate::types::content::StopReason;
 use crate::types::model::Model;
 
-type StaticRegex = LazyLock<Result<regex::Regex, regex::Error>>;
+type StaticRegex = LazyLock<Option<regex::Regex>>;
 
 static TERMINAL_RATE_LIMIT: StaticRegex = LazyLock::new(|| {
-    regex::Regex::new(
-        r"(?i)GoUsageLimitError|FreeUsageLimitError|Monthly usage limit reached|available balance|insufficient_quota|out of budget|quota exceeded|billing",
-    )
+    compile_patterns(&[
+        "GoUsageLimitError",
+        "FreeUsageLimitError",
+        "Monthly usage limit reached",
+        "available balance",
+        "insufficient_quota",
+        "out of budget",
+        "quota exceeded",
+        "billing",
+    ])
 });
 static RETRYABLE_TEXT: StaticRegex = LazyLock::new(|| {
-    regex::Regex::new(
-        r"(?i)rate.?limit|overloaded|service.?unavailable|upstream.?connect|connection.?refused",
-    )
+    compile_patterns(&[
+        "rate.?limit",
+        "overloaded",
+        "service.?unavailable",
+        "upstream.?connect",
+        "connection.?refused",
+    ])
+});
+static USAGE_LIMIT: StaticRegex = LazyLock::new(|| {
+    compile_patterns(&[
+        "usage_limit_reached",
+        "usage_not_included",
+        "rate_limit_exceeded",
+    ])
 });
 
 impl ChatApi for OpenAiCodexResponsesApi {
@@ -78,6 +96,9 @@ impl OpenAiCodexResponsesApi {
     /// echoes of final request headers are masked in diagnostics and cause
     /// the entire affected text or thinking replay signature to be omitted.
     /// A contaminated backfill clears the signature without changing visible text.
+    /// Unsafe tool item IDs and namespaces are omitted; an unsafe call ID or
+    /// tool name fails the stream instead of publishing a rewritten identity.
+    /// A terminal without a response fails even after a complete tool call.
     #[must_use]
     pub fn stream_with(
         &self,
@@ -149,7 +170,7 @@ impl OpenAiCodexResponsesApi {
             signal,
             model,
         };
-        let response = send_sse(&self.http, &input, sender.redactor_mut()).await?;
+        let response = send_sse(&self.http, &input, sender).await?;
         if matches!(response.status().as_u16(), 204 | 205) {
             return Err(String::from("No response body"));
         }
@@ -196,7 +217,7 @@ struct AttemptInput<'a> {
 async fn send_sse(
     http: &HttpClient,
     input: &AttemptInput<'_>,
-    redactor: &mut CredentialRedactor,
+    sender: &mut AssistantStreamSender,
 ) -> Result<reqwest::Response, String> {
     let max_retries = input.base.max_retries.unwrap_or(0);
     let mut attempt = 0;
@@ -205,7 +226,7 @@ async fn send_sse(
             return Err(String::from(ABORTED));
         }
         let can_retry = attempt < max_retries;
-        let delay = match send_attempt(http, input, redactor, can_retry).await {
+        let delay = match send_attempt(http, input, sender, can_retry).await {
             Ok(Attempt::Success(response)) => return Ok(response),
             Ok(Attempt::Retry(Some(delay))) => {
                 if let Some(message) = validate_retry_delay(delay, input.base.max_retry_delay_ms) {
@@ -230,7 +251,7 @@ async fn send_sse(
 async fn send_attempt(
     http: &HttpClient,
     input: &AttemptInput<'_>,
-    redactor: &mut CredentialRedactor,
+    sender: &mut AssistantStreamSender,
     can_retry: bool,
 ) -> Result<Attempt, String> {
     let transport = |error| transport_message(error, input.base.timeout_ms);
@@ -239,7 +260,7 @@ async fn send_attempt(
             input.url,
             &input.body,
             input.headers,
-            redactor,
+            sender.redactor_mut(),
             input.timeout,
             input.signal,
         )
@@ -257,7 +278,8 @@ async fn send_attempt(
         .read_error_body(&mut response, input.signal)
         .await
         .map_err(transport)?;
-    if can_retry && is_retryable_error(status.as_u16(), &body)? {
+    let body = fetch_text(&body);
+    if can_retry && is_retryable_error(status.as_u16(), body) {
         let header = |name: &str| metadata.headers.get(name).and_then(Value::as_str);
         return Ok(Attempt::Retry(codex_retry_after_delay_ms(
             header("retry-after-ms"),
@@ -265,7 +287,15 @@ async fn send_attempt(
             now_ms(),
         )));
     }
-    Err(parse_error_response(&response, &body, redactor))
+    // pi wraps the text in a new Response and reads it again for the denial.
+    Err(parse_error_response(&response, fetch_text(body), sender))
+}
+
+/// Pinned Node strips one BOM in Fetch and one in its UTF-8 decoder.
+fn fetch_text(body: &str) -> &str {
+    body.strip_prefix("\u{feff}\u{feff}")
+        .or_else(|| body.strip_prefix('\u{feff}'))
+        .unwrap_or(body)
 }
 
 /// The callback and the retry decision see the same Fetch header values.
@@ -278,7 +308,10 @@ fn fetch_metadata(response: &reqwest::Response) -> ResponseMetadata {
     for name in headers.keys() {
         let mut value = String::new();
         for (index, part) in headers.get_all(name).iter().enumerate() {
-            if index != 0 {
+            // Headers.entries exposes Set-Cookie separately; the last record wins.
+            if name == reqwest::header::SET_COOKIE {
+                value.clear();
+            } else if index != 0 {
                 value.push_str(", ");
             }
             value.extend(part.as_bytes().iter().copied().map(char::from));
@@ -350,21 +383,12 @@ fn validate_retry_delay(delay_ms: f64, max_retry_delay_ms: Option<f64>) -> Optio
     None
 }
 
-fn regex_matches(pattern: &StaticRegex, text: &str) -> Result<bool, String> {
-    match &**pattern {
-        Ok(regex) => Ok(regex.is_match(text)),
-        Err(error) => Err(format!("invalid Codex retry pattern: {error}")),
+fn is_retryable_error(status: u16, error_text: &str) -> bool {
+    match status {
+        429 => !matches(&TERMINAL_RATE_LIMIT, error_text),
+        500 | 502 | 503 | 504 => true,
+        _ => matches(&RETRYABLE_TEXT, error_text),
     }
-}
-
-fn is_retryable_error(status: u16, error_text: &str) -> Result<bool, String> {
-    if status == 429 && regex_matches(&TERMINAL_RATE_LIMIT, error_text)? {
-        return Ok(false);
-    }
-    if matches!(status, 429 | 500 | 502 | 503 | 504) {
-        return Ok(true);
-    }
-    regex_matches(&RETRYABLE_TEXT, error_text)
 }
 
 /// pi's `parseErrorResponse`: a friendly usage-limit message wins over the
@@ -372,7 +396,7 @@ fn is_retryable_error(status: u16, error_text: &str) -> Result<bool, String> {
 fn parse_error_response(
     response: &reqwest::Response,
     error_text: &str,
-    redactor: &CredentialRedactor,
+    sender: &mut AssistantStreamSender,
 ) -> String {
     if error_text.is_empty() {
         let reason = response_status_text(response);
@@ -387,52 +411,62 @@ fn parse_error_response(
         .as_ref()
         .and_then(|parsed| parsed.get("error"))
         .filter(|error| crate::json::is_truthy(error))
-        .and_then(|error| provider_message(error, response.status().as_u16(), redactor))
+        .and_then(|error| provider_message(error, response.status().as_u16(), sender))
         .unwrap_or_else(|| error_text.to_owned())
 }
 
-fn provider_message(error: &Value, status: u16, redactor: &CredentialRedactor) -> Option<String> {
+fn provider_message(
+    error: &Value,
+    status: u16,
+    sender: &mut AssistantStreamSender,
+) -> Option<String> {
     let truthy = |name: &str| {
         error
             .get(name)
             .filter(|value| crate::json::is_truthy(value))
     };
-    let code = truthy("code")
-        .or_else(|| truthy("type"))
-        .and_then(Value::as_str);
-    let usage_limited = code.is_some_and(|code| {
-        let code = code.to_lowercase();
-        code.contains("usage_limit_reached")
-            || code.contains("usage_not_included")
-            || code.contains("rate_limit_exceeded")
-    }) || status == 429;
-    if !usage_limited {
-        return truthy("message").and_then(Value::as_str).map(str::to_owned);
-    }
-    let plan = if let Some(value) = truthy("plan_type") {
-        // Calling toLowerCase on a non-string throws before pi selects a message.
-        let mut text = value.as_str()?.to_owned();
-        redactor.redact_field(&mut text);
-        format!(" ({} plan)", text.to_lowercase())
-    } else {
-        String::new()
+    let usage_limited = match truthy("code").or_else(|| truthy("type")) {
+        Some(value) => matches(&USAGE_LIMIT, &denial_string(value)?),
+        None => false,
     };
-    let when = truthy("resets_at")
-        .and_then(reset_seconds)
-        .map_or_default(|reset| reset_suffix(reset, now_ms()));
-    Some(
-        format!("You have hit your ChatGPT usage limit{plan}.{when}")
-            .trim()
-            .to_owned(),
-    )
+    if !usage_limited && status != 429 {
+        return truthy("message").and_then(denial_string);
+    }
+    let when = match truthy("resets_at") {
+        Some(value) => reset_suffix(reset_seconds(value)?, now_ms()),
+        None => String::new(),
+    };
+    let prefix = "You have hit your ChatGPT usage limit";
+    let Some(plan) = truthy("plan_type") else {
+        return Some(format!("{prefix}.{when}"));
+    };
+    // toLowerCase throws on non-strings. Friendly usage limits are final
+    // even in pi's catch branch, so only now can we commit classification.
+    let mut plan = plan.as_str()?.to_owned();
+    let render = |text: &str| format!("{prefix} ({} plan).{when}", text.to_lowercase());
+    sender.classify_terminal(&render(&plan));
+    sender.redactor().redact_field(&mut plan);
+    Some(render(&plan))
+}
+
+/// JSON cannot supply a callable replacement for Object.prototype.toString.
+/// Array.join implicitly converts every non-null element in turn.
+fn denial_string(value: &Value) -> Option<String> {
+    fn throws(value: &Value) -> bool {
+        match value {
+            Value::Array(items) => items.iter().any(throws),
+            Value::Object(object) => object.contains_key("toString"),
+            _ => false,
+        }
+    }
+    (!throws(value)).then(|| crate::json::js_string(value))
 }
 
 fn reset_seconds(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => number.as_f64(),
-        Value::String(text) => Some(crate::text::js_number_from_str(text)),
         Value::Bool(_) => Some(1.0),
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
+        _ => Some(crate::text::js_number_from_str(&denial_string(value)?)),
     }
 }
 
@@ -533,10 +567,16 @@ fn map_event(event: &Value) -> EventMapping<'_> {
     ) {
         return EventMapping::Pass(event);
     }
-    let end_turn = event
-        .get("response")
-        .and_then(|response| response.get("end_turn"))
-        .and_then(Value::as_bool);
+    let missing = |value: &str| {
+        EventMapping::Error(format!(
+            "Cannot read properties of {value} (reading 'output')"
+        ))
+    };
+    let end_turn = match event.get("response") {
+        None => return missing("undefined"),
+        Some(Value::Null) => return missing("null"),
+        Some(raw) => raw.get("end_turn").and_then(Value::as_bool),
+    };
     let mut mapped = event.clone();
     if let Some(object) = mapped.as_object_mut() {
         object.insert("type".into(), Value::from("response.completed"));
@@ -586,7 +626,7 @@ fn event_error_parts(event: &Value) -> (Option<String>, Option<String>) {
 mod tests {
     use std::time::Duration;
 
-    use super::{backoff_ms, is_retryable_error, node_timeout, validate_retry_delay};
+    use super::{backoff_ms, is_retryable_error as retryable, node_timeout, validate_retry_delay};
     use crate::http::retry::codex_retry_after_delay_ms;
 
     #[test]
@@ -666,19 +706,14 @@ mod tests {
         assert!(backoff_ms(u32::MAX).is_infinite());
     }
 
-    fn retryable(status: u16, error_text: &str) -> bool {
-        is_retryable_error(status, error_text).unwrap()
-    }
-
     #[test]
     fn usage_limit_numeric_string_reset_keeps_pi_suffix() {
         let error = serde_json::json!({
             "code": "usage_limit_reached",
             "resets_at": "1"
         });
-        let message =
-            super::provider_message(&error, 429, &super::CredentialRedactor::unconfigured())
-                .unwrap();
+        let mut sender = super::AssistantStreamSender::new(tokio::sync::mpsc::channel(1).0);
+        let message = super::provider_message(&error, 429, &mut sender).unwrap();
         assert!(
             message.ends_with("Try again in ~0 min."),
             "numeric string reset lost its suffix: {message}"

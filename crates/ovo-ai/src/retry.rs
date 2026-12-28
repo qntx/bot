@@ -193,7 +193,7 @@ fn js_fragment_to_rust(fragment: &str) -> Option<String> {
 /// Compile the upstream fragments: each must translate, then the joined
 /// alternation compiles without `(?i)` — case-insensitivity is encoded
 /// per letter by the translation.
-fn compile_patterns(fragments: &[&str]) -> Option<regex::Regex> {
+pub(crate) fn compile_patterns(fragments: &[&str]) -> Option<regex::Regex> {
     let translated = fragments
         .iter()
         .map(|fragment| js_fragment_to_rust(fragment))
@@ -207,7 +207,7 @@ static NON_RETRYABLE: LazyLock<Option<regex::Regex>> =
 static RETRYABLE: LazyLock<Option<regex::Regex>> =
     LazyLock::new(|| compile_patterns(RETRYABLE_FRAGMENTS));
 
-fn matches(pattern: &LazyLock<Option<regex::Regex>>, text: &str) -> bool {
+pub(crate) fn matches(pattern: &LazyLock<Option<regex::Regex>>, text: &str) -> bool {
     pattern.as_ref().is_some_and(|regex| regex.is_match(text))
 }
 

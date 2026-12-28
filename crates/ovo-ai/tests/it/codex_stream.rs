@@ -779,6 +779,179 @@ fn fixture(url: String, account: &str) -> (Model, Context, StreamOptions, Captur
     (model, context, options, capture)
 }
 
+#[tokio::test]
+async fn codex_plan_masking_preserves_recovery_classification() {
+    for (plan, marker, retryable) in [
+        ("Overloaded BiLLing", "BiLLing", false),
+        ("Overloaded", "Overloaded", true),
+    ] {
+        let body = json!({"error":{"plan_type":plan}}).to_string();
+        let server = serve(&json!({"responses":[{"status":429,"body":body}]})).await;
+        let api =
+            OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+        for secret in [None, Some(marker)] {
+            let (model, context, mut base, _) = fixture(server.uri(), "plan-account");
+            base.headers = secret.map(|s| Map::from_iter([("x-secret".into(), Value::from(s))]));
+            let message = api
+                .stream(&model, normalize_context(&context), base)
+                .result()
+                .await;
+            assert_eq!(message.stop_reason, StopReason::Error);
+            if let Some(secret) = secret {
+                assert_private(&message, &[secret, &secret.to_lowercase()]);
+            }
+            assert_eq!(
+                ovo_ai::retry::is_retryable_assistant_error(&message),
+                retryable,
+                "masking must not change recovery"
+            );
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+}
+
+async fn replay_body(
+    api: &OpenAiCodexResponsesApi,
+    model: &Model,
+    mut context: Context,
+    base: StreamOptions,
+    message: AssistantMessage,
+) -> String {
+    context.messages.push(Message::Assistant(Box::new(message)));
+    let mut options = OpenAiCodexResponsesOptions::default();
+    options.base = base;
+    let request = api
+        .prepare(model, &normalize_context(&context), &options)
+        .await
+        .unwrap_or_else(|e| panic!("replay: {e}"));
+    String::from_utf8(request.body).unwrap_or_else(|e| panic!("request: {e}"))
+}
+
+async fn assert_replay_hooks(capture: &Capture, server: &MockServer, events: &[Value]) {
+    assert_eq!(
+        *capture
+            .provider_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        events,
+        "original replay hook order"
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        1,
+        "no replay retries"
+    );
+}
+
+async fn check_tool_replay(
+    events: &[Value],
+    marker: &str,
+    expected: StopReason,
+) -> AssistantMessage {
+    let server = serve_events(events).await;
+    let (model, context, mut base, capture) = fixture(server.uri(), "TEST_MARKER");
+    base.headers = Some(Map::from_iter([(
+        "x-private".into(),
+        Value::from("CUSTOM_MARKER"),
+    )]));
+    base.max_retries = Some(1);
+    let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let mut stream = api.stream(&model, normalize_context(&context), base.clone());
+    while let Some(event) = stream.next().await {
+        assert_private(stream.partial(), &[marker]);
+        assert!(
+            !format!("{event:?}").contains(marker),
+            "tool event leaked metadata"
+        );
+    }
+    let message = stream.result().await;
+    assert_private(&message, &[marker]);
+    assert_eq!(message.stop_reason, expected, "tool result");
+    assert_replay_hooks(&capture, &server, events).await;
+    let replay = replay_body(&api, &model, context, base, message.clone()).await;
+    assert!(
+        !replay.contains(marker) && !replay.contains("<redacted>"),
+        "contaminated tool replay"
+    );
+    if expected == StopReason::ToolUse {
+        assert!(
+            replay.contains("call_1") && replay.contains("read"),
+            "lost callable identity"
+        );
+    }
+    message
+}
+
+#[tokio::test]
+async fn codex_tool_replay_checks_added_and_done() {
+    for (kind, id) in [("function_call", "fc_1"), ("custom_tool_call", "ctc_1")] {
+        let clean = json!({"type":kind,"name":"read","call_id":"call_1","id":id,
+            "namespace":"clean","arguments":"{}","input":"hi"});
+        let added = |item: &Value| json!({"type":"response.output_item.added","item":item});
+        let done = |item: &Value| json!({"type":"response.output_item.done","item":item});
+        let terminal = json!({"type":"response.done","response":{"status":"completed"}});
+        let failed = json!({"type":"response.failed"});
+        for field in ["id", "namespace", "call_id", "name"] {
+            let marker = match field {
+                "name" => token("TEST_MARKER"),
+                "call_id" => "CUSTOM_MARKER".into(),
+                _ => "TEST_MARKER".into(),
+            };
+            let mut echo = clean.clone();
+            echo[field] = Value::from(format!("{id}_{marker}"));
+            if matches!(field, "name" | "call_id") {
+                for events in [
+                    vec![added(&echo)],
+                    vec![done(&echo)],
+                    vec![added(&clean), done(&echo)],
+                ] {
+                    let result = check_tool_replay(&events, &marker, StopReason::Error).await;
+                    assert_eq!(
+                        result.content.len(),
+                        events.len() - 1,
+                        "unsafe identity was published"
+                    );
+                    assert_eq!(
+                        result.error_message.as_deref(),
+                        Some("Unsafe Codex tool call identifier"),
+                        "reject at the offending event, not EOF"
+                    );
+                }
+                continue;
+            }
+            for events in [
+                vec![added(&echo), done(&echo), terminal.clone()],
+                vec![done(&echo), terminal.clone()],
+                vec![added(&echo), failed.clone()],
+                vec![added(&clean), done(&echo), terminal.clone()],
+            ] {
+                let expected = if events.last() == Some(&failed) {
+                    StopReason::Error
+                } else {
+                    StopReason::ToolUse
+                };
+                let result = check_tool_replay(&events, &marker, expected).await;
+                let [AssistantContentBlock::ToolCall(call)] = result.content.as_slice() else {
+                    panic!("missing call")
+                };
+                let keep_id = field != "id" || events[0] == added(&clean);
+                assert_eq!(
+                    call.id,
+                    if keep_id {
+                        format!("call_1|{id}")
+                    } else {
+                        "call_1".into()
+                    }
+                );
+                assert_eq!(
+                    call.namespace.as_deref(),
+                    (field != "namespace").then_some("clean")
+                );
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Echo {
     Clean,
@@ -818,7 +991,7 @@ fn replay_events(marker: &str, echo: Echo, status: &str) -> [Value; 3] {
 async fn check_replay(account: &str, header: &str, marker: &str, echo: Echo, status: &str) {
     let events = replay_events(marker, echo, status);
     let server = serve_events(&events).await;
-    let (model, mut context, mut base, capture) = fixture(server.uri(), account);
+    let (model, context, mut base, capture) = fixture(server.uri(), account);
     base.headers = Some(Map::from_iter([("x-private".into(), Value::from(header))]));
     base.max_retries = Some(1);
     let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
@@ -847,28 +1020,9 @@ async fn check_replay(account: &str, header: &str, marker: &str, echo: Echo, sta
         },
         "classification before filtering"
     );
-    assert_eq!(
-        *capture
-            .provider_events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-        events,
-        "original replay hook order"
-    );
-    assert_eq!(
-        server.received_requests().await.unwrap_or_default().len(),
-        1,
-        "no replay retries"
-    );
+    assert_replay_hooks(&capture, &server, &events).await;
     assert_signatures(&message, echo);
-    context.messages.push(Message::Assistant(Box::new(message)));
-    let mut options = OpenAiCodexResponsesOptions::default();
-    options.base = base;
-    let request = api
-        .prepare(&model, &normalize_context(&context), &options)
-        .await
-        .unwrap_or_else(|e| panic!("replay: {e}"));
-    let body = String::from_utf8(request.body).unwrap_or_else(|e| panic!("request: {e}"));
+    let body = replay_body(&api, &model, context, base, message).await;
     assert!(
         !body.contains(marker) && !body.contains("<redacted>") && !body.contains("later"),
         "contaminated metadata replayed"

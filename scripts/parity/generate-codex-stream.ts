@@ -192,6 +192,88 @@ const CASES: Case[] = [
     responseCase(`no-body-${status}`, [{ status }], { options: { maxRetries: 1 } }),
   ),
   responseCase("empty-body-200", successResponses("")),
+  responseCase("repeated-set-cookie", [
+    { sse: completed(), headers: { "set-cookie": ["a=1", "b=2"], "x-list": ["a", "b"] } },
+  ]),
+  ...["done", "completed", "incomplete"].flatMap((kind) =>
+    [undefined, null].flatMap((response) =>
+      [false, true].map((withCall) =>
+        responseCase(
+          `terminal-${kind}-${String(response)}${withCall ? "-after-call" : ""}`,
+          successResponses(
+            sse(
+              withCall ? itemDone(0, functionCall({ arguments: "{}", status: "completed" })) : "",
+              record({ type: `response.${kind}`, response }),
+              completed(),
+            ),
+          ),
+          { options: { maxRetries: 1 } },
+        ),
+      ),
+    ),
+  ),
+  ...[1, 2, 3, 4, 5].map((count) =>
+    responseCase(
+      `usage-limit-leading-bom-${count}`,
+      [
+        {
+          status: 400,
+          body: "\uFEFF".repeat(count) + JSON.stringify({ error: { code: "usage_limit_reached" } }),
+        },
+      ],
+      { options: { maxRetries: 1 } },
+    ),
+  ),
+  responseCase("denial-composite-message", [
+    { status: 400, body: JSON.stringify({ error: { message: [null, ["invalid"], {}] } }) },
+  ]),
+  ...["code", "type"].map((key) =>
+    responseCase(
+      `usage-limit-array-${key}`,
+      [
+        {
+          status: 400,
+          body: JSON.stringify({ error: { [key]: ["usage_limit_reached"], message: "bad" } }),
+        },
+      ],
+      { options: { maxRetries: 1 } },
+    ),
+  ),
+  ...Object.entries({
+    object: {},
+    empty: [],
+    nested: [[1], null],
+    number: [1],
+    throws: [{ toString: 1 }],
+  }).map(([name, reset]) =>
+    responseCase(`usage-limit-reset-${name}`, [
+      { status: 429, body: JSON.stringify({ error: { resets_at: reset } }) },
+    ]),
+  ),
+  responseCase("usage-limit-code-throws", [
+    { status: 429, body: JSON.stringify({ error: { code: { toString: null } } }) },
+  ]),
+  responseCase("usage-limit-unicode-fold", [
+    {
+      status: 400,
+      body: JSON.stringify({ error: { code: "uſage_limit_reached", message: "bad" } }),
+    },
+  ]),
+  ...Object.entries({
+    cr: "rate\rlimit",
+    line: "rate\u2028limit",
+    astral: "rate😀limit",
+    fold: "ſervice unavailable",
+  }).map(([name, body]) =>
+    responseCase(`retry-js-${name}`, [{ status: 400, body, headers: { "retry-after": "61" } }], {
+      options: { maxRetries: 1 },
+    }),
+  ),
+  responseCase(
+    "terminal-js-fold",
+    [{ status: 429, body: "inſufficient_quota", headers: { "retry-after": "61" } }],
+    { options: { maxRetries: 1 } },
+  ),
   responseCase(
     "repeated-retry-after-ms",
     [{ status: 503, headers: { "retry-after-ms": ["1", "2"], "retry-after": "61" } }],
@@ -685,6 +767,7 @@ const CASES: Case[] = [
   ...[
     ...["1", "01"].map((day) => `Thu, ${day} Jan 2099 00:00:00 GMT`),
     "Thu, 01 jAn 2099 00:00:00 GMT",
+    ...["gmt", "GmT"].map((zone) => `Thu, 01 Jan 2099 00:00:00 ${zone}`),
     ...["0001", "0000"].map((fraction) => `2099-01-01T24:00:00.${fraction}Z`),
     ...["", ":00"].flatMap((seconds) =>
       ["", ".5"].map((fraction) => `2099-01-01T00:00${seconds}${fraction}Z`),
@@ -730,13 +813,15 @@ async function waitForDelay(delayMs: number | undefined, signal: AbortSignal | u
 }
 
 function respond(script: ScriptedResponse): Response {
-  if (script.status !== undefined) {
-    const headers = new Headers({ "content-type": "application/json" });
-    for (const [key, values] of Object.entries(script.headers ?? {})) {
-      for (const value of [values].flat()) {
-        headers.append(key, value);
-      }
+  const headers = new Headers({
+    "content-type": script.status === undefined ? "text/event-stream" : "application/json",
+  });
+  for (const [key, values] of Object.entries(script.headers ?? {})) {
+    for (const value of [values].flat()) {
+      headers.append(key, value);
     }
+  }
+  if (script.status !== undefined) {
     return new Response(script.body ?? null, { status: script.status, headers });
   }
   const bytes = new TextEncoder().encode(script.sse ?? "");
@@ -749,10 +834,7 @@ function respond(script: ScriptedResponse): Response {
       controller.close();
     },
   });
-  return new Response(body, {
-    status: 200,
-    headers: { "content-type": "text/event-stream" },
-  });
+  return new Response(body, { status: 200, headers });
 }
 
 function recordEvent(event: Record<string, unknown>): Record<string, unknown> {

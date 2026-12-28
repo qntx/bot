@@ -135,9 +135,30 @@ enum Provider {
 }
 
 impl Provider {
-    fn replay_signature(self, signature: String, sender: &AssistantStreamSender) -> Option<String> {
-        (!matches!(self, Self::Codex(_)) || sender.redactor().safe_to_replay(&signature))
-            .then_some(signature)
+    fn replay_metadata(self, value: String, sender: &AssistantStreamSender) -> Option<String> {
+        (!matches!(self, Self::Codex(_)) || sender.redactor().safe_to_replay(&value))
+            .then_some(value)
+    }
+
+    /// Only the call ID and name identify the invocation. The item suffix
+    /// and namespace are optional replay metadata, never display strings.
+    fn tool_call(self, item: &Value, sender: &AssistantStreamSender) -> Result<ToolCall, String> {
+        let field = |name: &str| item.get(name).and_then(Value::as_str);
+        let required = |value| {
+            self.replay_metadata(value, sender)
+                .ok_or_else(|| String::from("Unsafe Codex tool call identifier"))
+        };
+        let call_id = required(js_template(item.get("call_id")))?;
+        let id = format!("{call_id}|{}", js_template(item.get("id")));
+        Ok(ToolCall {
+            id: self.replay_metadata(id, sender).unwrap_or(call_id),
+            name: required(field("name").unwrap_or_default().to_owned())?,
+            arguments: Map::new(),
+            thought_signature: None,
+            namespace: field("namespace")
+                .and_then(|ns| self.replay_metadata(ns.to_owned(), sender)),
+            arguments_error: None,
+        })
     }
 }
 
@@ -345,8 +366,8 @@ impl<'a> ResponsesState<'a> {
                 text: String::new(),
             },
             Some("function_call") => {
-                let arguments = field("arguments").map_or_else(Map::new, initial_arguments);
-                let call = tool_call(item, arguments);
+                let mut call = self.provider.tool_call(item, sender)?;
+                call.arguments = field("arguments").map_or_else(Map::new, initial_arguments);
                 let index = sender
                     .toolcall_start(call.clone())
                     .await
@@ -365,10 +386,11 @@ impl<'a> ResponsesState<'a> {
                 }
             }
             Some("custom_tool_call") => {
+                let mut call = self.provider.tool_call(item, sender)?;
                 // `"input"` only stashes the input of a tool the model made up.
                 let property = self
                     .grammar_properties
-                    .get(field("name").unwrap_or_default())
+                    .get(&call.name)
                     .cloned()
                     .unwrap_or_else(|| String::from("input"));
                 let initial = field("input").unwrap_or_default();
@@ -377,9 +399,8 @@ impl<'a> ResponsesState<'a> {
                     .append_delta(&property, initial)
                     .map_err(|error| error.to_string())?
                     .unwrap_or_default();
-                let mut arguments = Map::new();
-                arguments.insert(property.clone(), Value::from(initial));
-                let call = tool_call(item, arguments);
+                call.arguments
+                    .insert(property.clone(), Value::from(initial));
                 let index = sender
                     .toolcall_start(call.clone())
                     .await
@@ -415,7 +436,8 @@ impl<'a> ResponsesState<'a> {
         item: &Value,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
-        if !self.slots.contains_key(&key) {
+        let started = self.slots.contains_key(&key);
+        if !started {
             self.create_slot(key, item, sender).await?;
         }
         let kind = item.get("type").and_then(Value::as_str);
@@ -451,9 +473,7 @@ impl<'a> ResponsesState<'a> {
             Slot::Text { index, .. } => {
                 let block = TextContent {
                     text: message_text(item),
-                    text_signature: self
-                        .provider
-                        .replay_signature(text_signature(item)?, sender),
+                    text_signature: self.provider.replay_metadata(text_signature(item)?, sender),
                 };
                 sender.text_end(index, block).await.map_err(|_| closed())
             }
@@ -462,6 +482,9 @@ impl<'a> ResponsesState<'a> {
                 mut call,
                 mut input,
             } => {
+                let fields = started
+                    .then(|| self.provider.tool_call(item, sender))
+                    .transpose()?;
                 // The item's arguments replace the streamed text; a grammar
                 // call closes with the provider's final input.
                 let arguments = item.get("arguments").and_then(Value::as_str);
@@ -476,8 +499,10 @@ impl<'a> ResponsesState<'a> {
                         send_piece(sender, index, &call, &mut input, piece).await?;
                     }
                 }
-                if let Some(namespace) = item.get("namespace").and_then(Value::as_str) {
-                    call.namespace = Some(namespace.to_owned());
+                if let Some(fields) = fields
+                    && item.get("namespace").is_some_and(Value::is_string)
+                {
+                    call.namespace = fields.namespace;
                     sender
                         .toolcall_fields(index, (*call).clone())
                         .await
@@ -522,7 +547,7 @@ impl<'a> ResponsesState<'a> {
             .find(|text| !text.is_empty())
             .unwrap_or(streamed);
         let signature = crate::json::to_string(item).map_err(|error| error.to_string())?;
-        let signature = self.provider.replay_signature(signature, sender);
+        let signature = self.provider.replay_metadata(signature, sender);
         self.reasoning_by_id.insert(
             js_template(item.get("id")),
             Reasoning {
@@ -642,7 +667,7 @@ impl<'a> ResponsesState<'a> {
             }
             stored.insert("encrypted_content".into(), encrypted.clone());
             let patched = crate::json::to_string(&stored).map_err(|error| error.to_string())?;
-            reasoning.signature = self.provider.replay_signature(patched, sender);
+            reasoning.signature = self.provider.replay_metadata(patched, sender);
             let block = ThinkingContent {
                 thinking: reasoning.thinking.clone(),
                 thinking_signature: reasoning.signature.clone(),
@@ -782,29 +807,6 @@ fn initial_arguments(text: &str) -> Map<String, Value> {
         change.apply(&mut value);
     }
     value.as_object().cloned().unwrap_or_default()
-}
-
-/// A tool call block for a function or custom call item: `call_id|id`.
-fn tool_call(item: &Value, arguments: Map<String, Value>) -> ToolCall {
-    ToolCall {
-        id: format!(
-            "{}|{}",
-            js_template(item.get("call_id")),
-            js_template(item.get("id"))
-        ),
-        name: item
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        arguments,
-        thought_signature: None,
-        namespace: item
-            .get("namespace")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        arguments_error: None,
-    }
 }
 
 /// A message item's text: output text and refusals, joined.

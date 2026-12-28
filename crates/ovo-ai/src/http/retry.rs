@@ -119,7 +119,7 @@ fn httpdate_ms(header: &str, month_matches: fn(&str, &str) -> bool) -> Option<f6
     let minute = field(clock.next()?, 2..=2)?;
     let second = field(clock.next()?, 2..=2)?;
     if clock.next().is_some()
-        || parts.next() != Some("GMT")
+        || !parts.next()?.eq_ignore_ascii_case("GMT")
         || parts.next().is_some()
         || !(1..=31).contains(&day)
         || !(0..=23).contains(&hour)
