@@ -172,21 +172,15 @@ pub enum SendError {
     /// Invalid request header value.
     #[error("invalid request header value")]
     InvalidHeaderValue,
-    /// The configured proxy URL is invalid.
-    #[error("invalid proxy url {url:?}")]
-    InvalidProxy {
-        /// The offending URL.
-        url: String,
-        /// The reqwest error.
-        #[source]
-        source: reqwest::Error,
-    },
-    /// Proxy resolution against the process environment failed.
+    /// The HTTP client rejected the resolved proxy URL.
+    #[error("invalid proxy URL")]
+    InvalidProxy {},
+    /// The selected proxy URL is malformed or uses an unsupported scheme.
     #[error("proxy resolution failed")]
-    ProxyResolution(#[source] crate::http::proxy::ProxyError),
+    ProxyResolution,
     /// The pooled reqwest client failed to build.
     #[error("failed to build the HTTP client")]
-    ClientBuild(#[source] reqwest::Error),
+    ClientBuild,
     /// The `CancellationToken` fired (in flight or during backoff).
     #[error("aborted")]
     Aborted,
@@ -370,11 +364,12 @@ impl HttpClient {
     }
 
     /// The pooled client for `url`'s proxy decision and redirect mode,
-    /// built on first use.
+    /// built on first use. Setup errors must not retain sources: providers
+    /// render the cause chain and it can include the proxy credentials.
     fn client_for(&self, url: &str, disable_redirects: bool) -> Result<reqwest::Client, SendError> {
         let proxy = match &self.config.env {
             Some(env) => resolve_http_proxy_url_for_target(url, env)
-                .map_err(SendError::ProxyResolution)?
+                .map_err(|_| SendError::ProxyResolution)?
                 .map(|proxy| proxy.to_string()),
             None => None,
         };
@@ -392,17 +387,14 @@ impl HttpClient {
         }
         if let Some(proxy) = &proxy {
             let built =
-                reqwest::Proxy::all(proxy.as_str()).map_err(|source| SendError::InvalidProxy {
-                    url: proxy.clone(),
-                    source,
-                })?;
+                reqwest::Proxy::all(proxy.as_str()).map_err(|_| SendError::InvalidProxy {})?;
             builder = builder.proxy(built);
         } else {
             // reqwest 0.13 otherwise installs `ProxyMatcher::system()`
             // and honors process env / platform proxy settings.
             builder = builder.no_proxy();
         }
-        let client = builder.build().map_err(SendError::ClientBuild)?;
+        let client = builder.build().map_err(|_| SendError::ClientBuild)?;
         clients.insert(key, client.clone());
         drop(clients);
         Ok(client)

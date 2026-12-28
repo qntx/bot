@@ -71,6 +71,27 @@ async fn post_keyed(client: &HttpClient, url: &str) -> Result<reqwest::Response,
         .await
 }
 
+#[test]
+fn rejected_proxy_configuration_has_no_public_cause() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    proptest::proptest!(|(marker in "[a-z]{1,64}")| {
+        for proxy in [
+            format!("http://user:{marker}@proxy.example:bad"),
+            format!("private{marker}://proxy.example"),
+        ] {
+            let mut config = HttpClientConfig::default();
+            config.env = Some(std::iter::once(("HTTP_PROXY".to_owned(), proxy.into())).collect());
+            let client = HttpClient::new(config);
+            let error = runtime.block_on(post_keyed(&client, "http://127.0.0.1:0")).expect_err("invalid proxy");
+            proptest::prop_assert_eq!(error.to_string(), "proxy resolution failed");
+            proptest::prop_assert!(std::error::Error::source(&error).is_none());
+        }
+    });
+}
+
 fn assert_manual_redirect(result: Result<reqwest::Response, SendError>, phase: &str) {
     let Err(SendError::Provider(error)) = result else {
         panic!("api-key redirect must stay in-band {phase}: {result:?}");

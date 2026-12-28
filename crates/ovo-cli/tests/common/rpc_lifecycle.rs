@@ -718,6 +718,83 @@ async fn openai_invalid_request_header_value_stays_private() {
     .await;
 }
 
+// run_case starts the real CLI with an empty environment, so proxy variables
+// cannot override httpProxy or bypass the loopback target via NO_PROXY.
+fn proxy_prompt(proxy: &str) -> Value {
+    let models = json!({"providers":{"openai":{
+        "baseUrl":"http://127.0.0.1:0",
+        "apiKey":format!("!printf OvoProbe{}", std::process::id()),
+        "models":[{"id":"probe","api":"openai-responses"}]
+    }}});
+    super::rpc::run_case(&json!({
+        "argv":["--mode","rpc","--model","openai/probe"],
+        "script":{}, "t0":1_767_323_045_678_i64,
+        "files":{
+            "agent/models.json":models.to_string(),
+            "agent/settings.json":json!({"httpProxy":proxy,"retry":{"enabled":false}}).to_string()
+        },
+        "steps":[
+            {"send":[r#"{"type":"prompt","id":"one","message":"start"}"#],"waitFor":{"kind":"event","type":"agent_settled"}},
+            {"send":[r#"{"type":"get_messages"}"#],"waitFor":{"kind":"response"}},
+            {"send":[],"waitFor":{"kind":"quiet"}}
+        ]
+    }))
+}
+
+#[test]
+fn openai_invalid_proxy_stays_private_after_start() {
+    let marker = format!("OvoPrivate{}", std::process::id());
+    let result = proxy_prompt(&format!("http://user:{marker}@proxy.example:bad"));
+    assert_eq!(result["exitCode"], 0);
+    assert_eq!(result["stderr"], "");
+    let stored = result["files"].to_string();
+    assert!(!stored.contains(&marker));
+    let records = result["stdout"].as_array().expect("records");
+    assert!(
+        records
+            .iter()
+            .all(|record| !record.to_string().contains(&marker))
+    );
+    let replies: Vec<_> = records.iter().filter(|r| r["type"] == "response").collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["data"]["disposition"], "started");
+    assert_eq!(replies[1]["command"], "get_messages");
+    let messages = replies[1]["data"]["messages"].as_array().expect("messages");
+    check_assistant(
+        &SettingsCase::RequestFailure("proxy resolution failed"),
+        messages.last().expect("assistant"),
+        records,
+        &stored,
+    );
+}
+
+#[tokio::test]
+async fn openai_valid_proxy_receives_request() {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("proxy");
+    let url = format!("http://{}", proxy.local_addr().expect("address"));
+    let prompt = tokio::task::spawn_blocking(move || proxy_prompt(&url));
+    bounded(async {
+        let (socket, _) = proxy.accept().await.expect("proxied request");
+        let mut reader = BufReader::new(socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.expect("request line");
+        assert_eq!(line, "POST http://127.0.0.1:0/responses HTTP/1.1\r\n");
+        reader
+            .get_mut()
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\n\r\nproxy reached")
+            .await
+            .expect("reply");
+        let result = prompt.await.expect("prompt");
+        assert_eq!(result["exitCode"], 0);
+        assert!(result["stdout"].to_string().contains("proxy reached"));
+    })
+    .await;
+}
+
 async fn check_http_header(
     provider: &str,
     api: &str,
