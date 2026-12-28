@@ -353,12 +353,11 @@ pub(super) async fn post_run_loop(
     agent: Arc<Agent>,
     shared: Arc<Shared>,
     mut handle: ovo_agent::RunHandle,
-    context_window: u64,
     outcome: oneshot::Sender<Result<(), PromptError>>,
 ) {
     let mut projection = BashProjection::Unchanged;
     let result = 'runs: loop {
-        let mut decision = post_run_step(&agent, &shared, &mut handle, context_window)
+        let mut decision = post_run_step(&agent, &shared, &mut handle)
             .await
             .map_err(PromptError::Settings);
         loop {
@@ -413,7 +412,6 @@ async fn post_run_step(
     agent: &Arc<Agent>,
     shared: &Arc<Shared>,
     handle: &mut ovo_agent::RunHandle,
-    context_window: u64,
 ) -> Result<PostRun, SessionSettingsError> {
     handle.await;
     if shared.lock().persist_error.is_some() {
@@ -440,6 +438,10 @@ async fn post_run_step(
 
     let assistant = shared.lock().run_last_assistant.take();
     let retry = shared.retry_config();
+    // The window of the live selection (`this.model`): a model change
+    // mid-run takes effect on the recovery decision of the interrupted
+    // turn, exactly like upstream's `this.model.contextWindow` read.
+    let context_window = compaction::current_model(shared).map_or(0, |model| model.context_window);
     let retryable = retry.enabled
         && assistant.as_ref().is_some_and(|assistant| {
             !is_context_overflow(assistant, Some(context_window))

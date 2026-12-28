@@ -7,6 +7,7 @@ pub mod queue;
 mod recovery;
 mod reload;
 mod route;
+pub mod select;
 pub mod stats;
 pub mod tree;
 
@@ -413,10 +414,12 @@ pub(crate) struct Shared {
     writer: Arc<SessionWriter>,
     state: Arc<Mutex<MutableState>>,
     agent: Mutex<Option<Arc<Agent>>>,
-    context_window: u64,
     /// Published effective settings. Runtime readers and the stream closure
     /// share this snapshot, not the lock used for storage and reload.
     settings: Arc<Mutex<ovo_config::SettingsManager>>,
+    /// The selected model (`this.model`, the object `agent.state.model`
+    /// mirrors upstream): one cell for stats, prompts, shell, compaction
+    /// and recovery, updated only through `apply_model_selection`.
     current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
     base_stream_options: Mutex<Option<SimpleStreamOptions>>,
@@ -752,13 +755,13 @@ impl Listener {
                 )
             };
             let messages = substitute_normalized_messages(&pairs, messages);
-            // The retry predicate needs the model context window. The
-            // current agent message metadata is enough for ordinary
-            // provider errors; when the model differs the post-run loop
-            // remains authoritative.
+            // The retry predicate needs the model context window of the
+            // live selection. The current agent message metadata is enough
+            // for ordinary provider errors; when the model differs the
+            // post-run loop remains authoritative.
             let will_retry = recovery::retryable_assistant(
                 &messages,
-                self.shared.context_window,
+                compaction::current_model(&self.shared).map_or(0, |model| model.context_window),
                 attempt,
                 aborted,
                 self.shared.retry_config(),
@@ -964,7 +967,8 @@ pub struct AgentSession {
     session_id: String,
     session_file: Option<PathBuf>,
     model_fallback_message: Option<String>,
-    model: Mutex<Option<Model>>,
+    scoped_models: Vec<crate::model::ScopedModel>,
+    selection: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for AgentSession {
@@ -973,7 +977,6 @@ impl std::fmt::Debug for AgentSession {
             .debug_struct("AgentSession")
             .field("session_id", &self.session_id)
             .field("session_file", &self.session_file)
-            .field("model", &self.model)
             .finish_non_exhaustive()
     }
 }
@@ -1663,7 +1666,6 @@ impl AgentSession {
             writer: Arc::clone(&writer),
             state,
             agent: Mutex::new(None),
-            context_window: model.as_ref().map_or(0, |model| model.context_window),
             settings: Arc::new(Mutex::new(effective_settings(&options.settings))),
             current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
@@ -1703,17 +1705,16 @@ impl AgentSession {
             session_id: snapshot.session_id,
             session_file: snapshot.session_file,
             model_fallback_message: fallback,
-            model: Mutex::new(model),
+            scoped_models: options.scoped_models.clone(),
+            selection: tokio::sync::Mutex::new(()),
         })
     }
 
-    /// Currently selected model.
+    /// Currently selected model (`this.model`): the live selection,
+    /// which `set_model`/`cycle_model` replace.
     #[must_use]
     pub fn model(&self) -> Option<Model> {
-        self.model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        compaction::current_model(&self.shared)
     }
 
     /// Effective thinking level.
@@ -2065,11 +2066,9 @@ impl AgentSession {
         };
         let shared = Arc::clone(&self.shared);
         let agent = Arc::clone(&self.agent);
-        let model_context_window = model.context_window;
         let completion = startup.settled.take();
         self.spawner.spawn(Box::pin(async move {
-            recovery::post_run_loop(agent, shared, handle, model_context_window, outcome_sender)
-                .await;
+            recovery::post_run_loop(agent, shared, handle, outcome_sender).await;
             drop(completion);
         }));
         Ok(PromptOutcome::Started(PromptRun {
@@ -2468,33 +2467,6 @@ impl AgentSession {
         }
     }
 
-    /// Set the thinking level, clamping to the current model and appending a
-    /// session entry only when the effective value changes.
-    pub async fn set_thinking_level(&self, level: ModelThinkingLevel) {
-        let level = self
-            .model()
-            .map_or(level, |model| clamp_thinking_level(&model, level));
-        if self.thinking_level() == level {
-            return;
-        }
-        self.agent.set_thinking_level(level);
-        if self
-            .shared
-            .append(
-                AppendSource::Session,
-                NewEntry::ThinkingLevelChange {
-                    thinking_level: thinking_wire(level).to_owned(),
-                },
-            )
-            .await
-            .is_ok()
-        {
-            self.shared.emit(&SessionEvent::ThinkingLevelChanged {
-                level: thinking_wire(level).to_owned(),
-            });
-        }
-    }
-
     /// Reject new prompts, compactions and [tree navigation](Self::navigate_tree).
     /// Cancel active runs and shell commands, then flush and join the writer.
     /// The runtime must not be used after this call.
@@ -2523,6 +2495,13 @@ impl AgentSession {
     }
 }
 
+/// `compact()` admission: repeat `this.abort()` — cancel the active run,
+/// compaction or navigation and await its settlement — until one
+/// acquisition of the session state lock observes no active operation and
+/// reserves the compaction inside that same acquisition. No lock is held
+/// across the settlement wait: a later caller cancels and awaits the
+/// earlier compaction the same way, so reservations cannot overlap and no
+/// finisher can clear another operation's busy state.
 async fn claim_compaction(
     session: &AgentSession,
     sender: Route,
@@ -2536,17 +2515,33 @@ async fn claim_compaction(
             if state.closing {
                 return Err(CompactError::Persist(crate::writer::WriteError::Closed));
             }
-            let Some(prior) = state.abort(&session.agent) else {
+            // `this.abort()` before every admission decision: pending
+            // prompt preflights are cancelled even on the pass that
+            // reserves, so they fail with `Cancelled` rather than
+            // observing the compaction state. Occupancy is strict: any
+            // active run, settlement waiter or compaction/navigation token
+            // must drain before the reservation lands, inside the same
+            // acquisition that observes the idle state — so reservations
+            // cannot overlap and no finisher can clear another operation's
+            // busy state.
+            let prior = state.abort(&session.agent);
+            let occupied = state.active
+                || state.settled.is_some()
+                || state.compaction_token.is_some()
+                || state.branch_summary_token.is_some();
+            if !occupied {
                 state.compaction_token = Some(token);
                 state.manual_compaction_sender = Some(sender);
                 state.settled = Some(settled);
                 return Ok(());
-            };
+            }
             drop(state);
             prior
         };
         drop(activity);
-        prior.wait().await;
+        if let Some(prior) = prior {
+            prior.wait().await;
+        }
     }
 }
 
@@ -2606,7 +2601,6 @@ mod release_unstarted_run_tests {
             writer,
             state: Arc::default(),
             agent: Mutex::new(None),
-            context_window: 0,
             settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
                 serde_json::Map::new(),
             ))),
@@ -2740,7 +2734,6 @@ mod stream_closure_retention {
             writer,
             state: Arc::default(),
             agent: Mutex::new(None),
-            context_window: 0,
             settings: Arc::clone(settings),
             current_model: Mutex::new(None),
             stream_fn: Mutex::new(None),
