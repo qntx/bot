@@ -14,7 +14,7 @@ use crate::api::stream_support::{
     on_provider_stream_event, send,
 };
 use crate::cost::calculate_cost;
-use crate::http::client::{SendError, read_error_body};
+use crate::http::client::SendError;
 use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, display_body, truncate_error_text};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -123,7 +123,9 @@ impl MistralConversationsApi {
         notify_response(&options.base, &response, model).await;
         let status = response.status();
         if !status.is_success() {
-            let body = read_error_body(&mut response, signal)
+            let body = self
+                .http
+                .read_error_body(&mut response, signal)
                 .await
                 .map_err(|error| error.to_string())?;
             let render = |text: &str| {

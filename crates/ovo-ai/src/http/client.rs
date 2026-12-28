@@ -403,14 +403,15 @@ impl HttpClient {
             );
             match outcome {
                 Outcome::Error { retry_delay_cap } => {
-                    let error = finish_error(
-                        sent?,
-                        &headers,
-                        route.proxy.as_ref(),
-                        token,
-                        retry_delay_cap,
-                    )
-                    .await?;
+                    let error = self
+                        .finish_error(
+                            sent?,
+                            &headers,
+                            route.proxy.as_ref(),
+                            token,
+                            retry_delay_cap,
+                        )
+                        .await?;
                     return Err(SendError::Provider(error));
                 }
                 Outcome::Wait(delay_ms) => {
@@ -579,79 +580,84 @@ fn now_ms() -> f64 {
 
 /// An HTTP error body must reach EOF within 65,536 bytes.
 ///
-/// A read failure is a transport error. At byte 65,537 the entire body is withheld and
-/// replaced with `response body exceeded 65536 bytes`. A peer that stalls
-/// at the limit for one second without closing yields `<truncated>`.
+/// A read failure is a transport error. At byte 65,537 the entire body is
+/// replaced with `response body exceeded 65536 bytes`. Only when idle timeouts
+/// are disabled does a one-second stall at the limit yield `<truncated>`.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
-/// Wait for EOF even at the limit. An incomplete prefix can expose part
-/// of a credential that the redactor cannot recognize.
-pub(crate) async fn read_error_body(
-    response: &mut reqwest::Response,
-    token: &CancellationToken,
-) -> Result<String, SendError> {
-    let mut out = Vec::new();
-    loop {
-        let next = tokio::select! {
-            biased;
-            () = token.cancelled() => return Err(SendError::Aborted),
-            next = response.chunk() => next.map_err(SendError::Request)?,
-            // A proxy can hold a full buffer open even with idle timeouts disabled.
-            () = tokio::time::sleep(Duration::from_secs(1)), if out.len() == MAX_ERROR_BODY_BYTES => {
+impl HttpClient {
+    /// Wait for EOF even at the limit. An incomplete prefix can expose part
+    /// of a credential that the redactor cannot recognize.
+    pub(crate) async fn read_error_body(
+        &self,
+        response: &mut reqwest::Response,
+        token: &CancellationToken,
+    ) -> Result<String, SendError> {
+        let mut out = Vec::new();
+        loop {
+            let next = tokio::select! {
+                biased;
+                () = token.cancelled() => return Err(SendError::Aborted),
+                next = response.chunk() => next.map_err(SendError::Request)?,
+                // Otherwise reqwest's read timeout already bounds the EOF check.
+                () = tokio::time::sleep(Duration::from_secs(1)),
+                    if self.config.idle_timeout.is_none() && out.len() == MAX_ERROR_BODY_BYTES => {
+                    response.headers_mut().remove(CONTENT_TYPE);
+                    return Ok(String::from("<truncated>"));
+                }
+            };
+            let Some(chunk) = next else {
+                return Ok(String::from_utf8_lossy(&out).into_owned());
+            };
+            if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
+                // The local notice is plain text even when the withheld body was JSON.
                 response.headers_mut().remove(CONTENT_TYPE);
-                return Ok(String::from("<truncated>"));
+                return Ok(String::from("response body exceeded 65536 bytes"));
             }
-        };
-        let Some(chunk) = next else {
-            return Ok(String::from_utf8_lossy(&out).into_owned());
-        };
-        if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
-            // The local notice is plain text even when the withheld body was JSON.
-            response.headers_mut().remove(CONTENT_TYPE);
-            return Ok(String::from("response body exceeded 65536 bytes"));
+            out.extend_from_slice(&chunk);
         }
-        out.extend_from_slice(&chunk);
     }
-}
 
-/// Only an actual final HTTP response needs a credential snapshot for display.
-async fn finish_error(
-    mut response: reqwest::Response,
-    headers: &HeaderMap,
-    proxy: Option<&url::Url>,
-    token: &CancellationToken,
-    retry_delay_cap: Option<RetryDelayCap>,
-) -> Result<HttpError, SendError> {
-    let status = response.status().as_u16();
-    let wire = read_error_body(&mut response, token).await?;
-    let mut content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let mut redactor = CredentialRedactor::from_headers(
-        headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
-    );
-    redactor.add_proxy(proxy);
-    let json_content = content_type
-        .as_ref()
-        .is_some_and(|mime| mime.contains("application/json"));
-    if let Some(mime) = &mut content_type {
-        redactor.redact_field(mime);
+    /// Only an actual final HTTP response needs a credential snapshot for display.
+    async fn finish_error(
+        &self,
+        mut response: reqwest::Response,
+        headers: &HeaderMap,
+        proxy: Option<&url::Url>,
+        token: &CancellationToken,
+        retry_delay_cap: Option<RetryDelayCap>,
+    ) -> Result<HttpError, SendError> {
+        let status = response.status().as_u16();
+        let wire = self.read_error_body(&mut response, token).await?;
+        let mut content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let mut redactor = CredentialRedactor::from_headers(
+            headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
+        );
+        redactor.add_proxy(proxy);
+        let json_content = content_type
+            .as_ref()
+            .is_some_and(|mime| mime.contains("application/json"));
+        if let Some(mime) = &mut content_type {
+            redactor.redact_field(mime);
+        }
+        let body = display_body(&redactor, &Value::String(wire.clone()))
+            .unwrap_or_else(|error| error.to_string());
+        let fields = serde_json::json!({"status":status,"body":body});
+        let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
+        Ok(HttpError {
+            message,
+            status: Some(status),
+            body: Some(body),
+            protocol_body: Some(wire.into()),
+            json_content,
+            content_type,
+            retry_delay_cap,
+        })
     }
-    let body = display_body(&redactor, &Value::String(wire.clone()))
-        .unwrap_or_else(|error| error.to_string());
-    let fields = serde_json::json!({"status":status,"body":body});
-    let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
-    Ok(HttpError {
-        message,
-        status: Some(status),
-        body: Some(body),
-        protocol_body: Some(wire.into()),
-        json_content,
-        content_type,
-        retry_delay_cap,
-    })
 }

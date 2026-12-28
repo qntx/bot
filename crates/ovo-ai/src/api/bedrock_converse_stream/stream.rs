@@ -22,7 +22,7 @@ use crate::api::stream_support::{
 };
 use crate::auth::env::{Env, env_value};
 use crate::cost::calculate_cost;
-use crate::http::client::{HttpClient, SendError, read_error_body};
+use crate::http::client::{HttpClient, SendError};
 use crate::http::error_body::{display_body, format_provider_error, normalize_provider_error};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
@@ -158,7 +158,9 @@ impl BedrockConverseStreamApi {
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         if !response.status().is_success() {
-            let error_body = read_error_body(&mut response, signal)
+            let error_body = self
+                .http
+                .read_error_body(&mut response, signal)
                 .await
                 .map_err(transport_exit)?;
             return Err(http_error(

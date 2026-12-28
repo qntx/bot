@@ -649,6 +649,7 @@ async fn pi_messages_json_error_body_with_escaped_secret_is_withheld() {
 enum SocketEnd {
     Close,
     KeepOpen,
+    ChunkTerminatorAfter(Duration),
 }
 
 async fn raw_response_message(response: &[u8], end: SocketEnd) -> AssistantMessage {
@@ -675,8 +676,16 @@ async fn raw_response_message(response: &[u8], end: SocketEnd) -> AssistantMessa
             .write_all(response)
             .await
             .unwrap_or_else(|error| panic!("write local response: {error}"));
-        if matches!(end, SocketEnd::Close) {
-            drop(socket);
+        match end {
+            SocketEnd::Close => drop(socket),
+            SocketEnd::KeepOpen => {}
+            SocketEnd::ChunkTerminatorAfter(delay) => {
+                tokio::time::sleep(delay).await;
+                socket
+                    .write_all(b"0\r\n\r\n")
+                    .await
+                    .unwrap_or_else(|error| panic!("write chunk terminator: {error}"));
+            }
         }
         stream.result().await
     })
@@ -747,6 +756,14 @@ async fn pi_messages_raw_socket_body_boundaries() {
     chunked.extend(b"\r\n");
     let chunked_message = raw_response_message(&chunked, SocketEnd::Close).await;
     assert_transport_failure_without_body(&chunked_message, "chunked closed without terminator");
+
+    let expected = format!("401 Unauthorized: {}", "a".repeat(65_536));
+    for delay in [Duration::ZERO, Duration::from_millis(1_500)] {
+        let message = raw_response_message(&chunked, SocketEnd::ChunkTerminatorAfter(delay)).await;
+        let text = message.error_message.as_deref().unwrap_or_default();
+        assert_eq!(text.len(), expected.len(), "body length after {delay:?}");
+        assert_eq!(text, expected, "complete chunked body after {delay:?}");
+    }
 }
 
 #[tokio::test]

@@ -12,7 +12,7 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, closed, header_pairs, initial_message, notify_response,
     on_provider_stream_event, send,
 };
-use crate::http::client::{SendError, read_error_body};
+use crate::http::client::SendError;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -196,7 +196,9 @@ impl PiMessagesApi {
         let status = response.status();
         if !status.is_success() {
             let reason = response_status_text(&response);
-            let body = read_error_body(&mut response, signal)
+            let body = self
+                .http
+                .read_error_body(&mut response, signal)
                 .await
                 .map_err(|error| RawFailure::Local(transport_error(error)))?;
             return Err(RawFailure::Http(RawHttpFailure {
