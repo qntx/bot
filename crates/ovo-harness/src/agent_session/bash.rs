@@ -108,7 +108,12 @@ pub(super) async fn flush_bash_messages(shared: &Arc<Shared>, messages: Vec<Agen
 
 pub(super) async fn append_bash_messages(shared: &Arc<Shared>, messages: Vec<AgentMessage>) {
     for message in messages {
-        drop(shared.append(message_entry(&message)).await);
+        if shared.append(message_entry(&message)).await.is_err() {
+            // Shared::append retains the persistence error. Count every
+            // affected result, even when an entire deferred batch fails.
+            let mut state = shared.lock();
+            state.bash_recording_failures = state.bash_recording_failures.saturating_add(1);
+        }
     }
 }
 

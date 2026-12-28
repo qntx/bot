@@ -11,7 +11,7 @@ use super::{
     BranchSummarySettings, CacheWarmingMode, CompactionSettings, DefaultProjectTrust,
     PackageSource, ProviderRetrySettings, QuietStartup, RetrySettings, SessionShareDestination,
     SettingsManager, SettingsValueError, SettingsWriteError, SteeringMode, Transport, bool_value,
-    js_string, nested, number_value, object, strings,
+    nested, number_value, object, strings,
 };
 use crate::paths;
 
@@ -100,10 +100,7 @@ fn timeout_error(
         return Ok(Some(parsed));
     }
     if let Some(value) = value {
-        return Err(SettingsValueError::new(format!(
-            "Invalid {name} setting: {}",
-            js_string(value)
-        )));
+        return Err(SettingsValueError::invalid(name, value, ""));
     }
     Ok(default)
 }
@@ -126,13 +123,15 @@ fn compaction_token(
     field: &str,
     model: Option<(&str, &str)>,
 ) -> Result<u64, SettingsValueError> {
+    const EXPECT_INTEGER: &str = ". Expected a non-negative safe integer.";
     let compaction = object(document, "compaction");
     let ordinary = compaction.and_then(|object| object.get(field));
     if let Some(value) = ordinary.filter(|value| non_negative_safe_integer(value).is_none()) {
-        return Err(SettingsValueError::new(format!(
-            "Invalid compaction.{field} setting: {}. Expected a non-negative safe integer.",
-            js_string(value)
-        )));
+        return Err(SettingsValueError::invalid(
+            &format!("compaction.{field}"),
+            value,
+            EXPECT_INTEGER,
+        ));
     }
     let mut override_value = None;
     if let Some((provider, model_id)) = model {
@@ -143,19 +142,21 @@ fn compaction_token(
             .and_then(|overrides| overrides.get(&key));
         if let Some(entry) = entry {
             let Some(entry_object) = entry.as_object() else {
-                return Err(SettingsValueError::new(format!(
-                    "Invalid compaction.modelOverrides[\"{key}\"] setting: {}. Expected an object.",
-                    js_string(entry)
-                )));
+                return Err(SettingsValueError::invalid(
+                    &format!("compaction.modelOverrides[\"{key}\"]"),
+                    entry,
+                    ". Expected an object.",
+                ));
             };
             override_value = entry_object.get(field);
             if let Some(value) =
                 override_value.filter(|value| non_negative_safe_integer(value).is_none())
             {
-                return Err(SettingsValueError::new(format!(
-                    "Invalid compaction.modelOverrides[\"{key}\"].{field} setting: {}. Expected a non-negative safe integer.",
-                    js_string(value)
-                )));
+                return Err(SettingsValueError::invalid(
+                    &format!("compaction.modelOverrides[\"{key}\"].{field}"),
+                    value,
+                    EXPECT_INTEGER,
+                ));
             }
         }
     }
@@ -627,12 +628,13 @@ impl SettingsManager {
     /// Returns an error when validation or persistence fails.
     pub fn set_http_idle_timeout_ms(&mut self, timeout: f64) -> Result<(), SettingsWriteError> {
         if !timeout.is_finite() || timeout < 0.0 {
-            return Err(SettingsWriteError::InvalidValue(SettingsValueError::new(
-                format!(
-                    "Invalid httpIdleTimeoutMs setting: {}",
-                    ovo_ai::text::js_number_to_string(timeout)
-                ),
-            )));
+            let rejected = Number::from_f64(timeout).map_or_else(
+                || Value::String(ovo_ai::text::js_number_to_string(timeout)),
+                Value::Number,
+            );
+            return Err(SettingsWriteError::InvalidValue(
+                SettingsValueError::invalid("httpIdleTimeoutMs", &rejected, ""),
+            ));
         }
         self.set_global_value("httpIdleTimeoutMs", Some(float_value(timeout.floor())))
     }
@@ -763,7 +765,7 @@ impl SettingsManager {
         ) {
             (false, None) => Ok(false),
             (false, Some(Value::Bool(enabled))) => Ok(*enabled),
-            _ => Err(SettingsValueError::new(
+            _ => Err(SettingsValueError::fixed(
                 "Cannot determine processSandbox from global settings. Command blocked.",
             )),
         }
@@ -932,8 +934,31 @@ pub(super) fn package_value(packages: Vec<PackageSource>) -> Value {
 #[cfg(test)]
 mod tests {
     use ovo_ai::auth::MapEnv;
+    use proptest::prelude::*;
 
     use super::*;
+
+    proptest! {
+        #[test]
+        fn rejected_timeouts_keep_raw_text_only_at_the_accessor(timeout in i32::MIN..-1) {
+            let mut settings = Map::new();
+            settings.insert("httpIdleTimeoutMs".into(), Value::from(timeout));
+            let mut manager = SettingsManager::in_memory(settings);
+            let read = manager.http_idle_timeout_ms().expect_err("negative timeout");
+            let Err(SettingsWriteError::InvalidValue(write)) =
+                manager.set_http_idle_timeout_ms(f64::from(timeout))
+            else {
+                return Err(TestCaseError::fail("negative timeout must be rejected"));
+            };
+            for error in [read, write] {
+                let raw = format!("Invalid httpIdleTimeoutMs setting: {timeout}");
+                prop_assert_eq!(error.to_string(), raw);
+                prop_assert_eq!(error.public_message(), "Invalid httpIdleTimeoutMs setting");
+                let debug = format!("{error:?}");
+                prop_assert!(!debug.contains(&timeout.to_string()));
+            }
+        }
+    }
 
     #[test]
     fn windows_external_editor_defaults_to_notepad() {

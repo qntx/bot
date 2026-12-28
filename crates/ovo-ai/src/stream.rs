@@ -78,9 +78,10 @@ impl AssistantStream {
     {
         let handle = tokio::runtime::Handle::try_current().map_err(SpawnError)?;
         let (sender, mut stream) = Self::channel(base, capacity);
-        stream.producer = Some(tokio_util::task::AbortOnDropHandle::new(
-            handle.spawn(producer(sender)),
-        ));
+        let work = producer(sender);
+        #[cfg(feature = "http")]
+        let work = crate::auth::redact::request::scope(work);
+        stream.producer = Some(tokio_util::task::AbortOnDropHandle::new(handle.spawn(work)));
         Ok(stream)
     }
 

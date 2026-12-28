@@ -6,6 +6,9 @@
 //! renderings before error text is stored or surfaced.
 
 #[cfg(feature = "http")]
+pub(crate) mod request;
+
+#[cfg(feature = "http")]
 use serde_json::Value;
 
 /// One uppercase hex digit of a nibble (0–15).
@@ -84,7 +87,19 @@ where
 /// parser, so prose, nested string levels and inputs a parser refuses are
 /// all covered by the same rule.
 #[cfg(feature = "http")]
-pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]) -> String {
+pub(crate) fn redact_with_canonical_secrets(text: String, secrets: &[String]) -> String {
+    // Some adapters render and truncate diagnostics themselves. Their header
+    // lists cannot see proxy authentication added by the transport.
+    let active = request::current();
+    if active.0.is_empty() {
+        return replace_secrets(text, secrets);
+    }
+    let all = canonical_secret_values(active.0.iter().chain(secrets));
+    replace_secrets(text, &all)
+}
+
+#[cfg(feature = "http")]
+fn replace_secrets(mut text: String, secrets: &[String]) -> String {
     let mut forms: Vec<String> = Vec::new();
     for secret in secrets {
         forms.push(secret.clone());
@@ -122,6 +137,26 @@ pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]
         text
     } else {
         String::from("<redacted>")
+    }
+}
+
+/// Walk only display data: protocol keys must be selected before this pass.
+#[cfg(feature = "http")]
+pub(crate) fn redact_json(value: &mut Value, redact: &impl Fn(String) -> String) {
+    match value {
+        Value::String(text) => *text = redact(std::mem::take(text)),
+        Value::Array(entries) => {
+            for entry in entries {
+                redact_json(entry, redact);
+            }
+        }
+        Value::Object(entries) => {
+            for (key, mut entry) in std::mem::take(entries) {
+                redact_json(&mut entry, redact);
+                entries.insert(redact(key), entry);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
 }
 
@@ -216,11 +251,9 @@ fn hex4(chars: &[char], start: usize) -> Option<u32> {
 fn push_header_value_variants(value: &str, secrets: &mut Vec<String>) {
     for candidate in [value, crate::http::headers::trim_http_whitespace(value)] {
         secrets.push(candidate.to_owned());
-        if let Some(prefix) = candidate.get(.."Bearer ".len())
-            && prefix.eq_ignore_ascii_case("Bearer ")
-            && candidate.len() > "Bearer ".len()
+        if let Some((scheme, token)) = candidate.split_once(' ')
+            && (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic"))
         {
-            let token = &candidate["Bearer ".len()..];
             secrets.push(token.to_owned());
             secrets.push(crate::http::headers::trim_http_whitespace(token).to_owned());
         }

@@ -40,7 +40,7 @@ saves the session first). `--mode json` selects print mode even without `-p`.
 ## RPC mode
 
 `ovo --mode rpc` starts a session and reads UTF-8 JSON commands from stdin.
-It uses the usual model selection and requires a configured model. These
+It uses the usual model selection and requires a configured model. State
 queries read the current session offline, without contacting the provider.
 Positional messages are ignored and `@file` arguments are rejected.
 
@@ -51,13 +51,16 @@ printf '%s\n' '{"type":"get_state","id":"q1"}' | ovo --mode rpc --no-session
 Each response is one JSON object followed by LF. Split on LF only and read
 stdout continuously. There is no greeting or session header. A successful
 response has `type: "response"`, the original `command`, `success: true` and
-a `data` object. The optional string `id` is echoed exactly, including
-the empty string. Queries may finish
-out of order. To correlate overlapping queries, give each a distinct id
+a `data` object when the command returns a value. The optional string `id` is echoed exactly, including
+the empty string. Commands may finish
+out of order. To correlate overlapping commands, give each a distinct id
 and match it in the response. Failures carry `success: false` and `error`. Malformed
 JSON, missing or non-string command types and non-string ids use command
 `parse` without an id. A malformed command payload preserves its id. The
 server ignores unmatched `extension_ui_response` records. Diagnostics go to stderr.
+At 256 in-flight commands, new ordinary requests fail with `Too many in-flight commands`.
+The server reserves one additional slot each for `abort` and `abort_bash`.
+Repeating one cannot prevent the other from cancelling work.
 
 | Query                     | Response data                                                                                                                                                                                                                 |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -72,12 +75,75 @@ server ignores unmatched `extension_ui_response` records. Diagnostics go to stde
 
 History queries include other branches. Treat stdout as private session data.
 
-Closing stdin dispatches any final unterminated record, waits for active
-queries, disposes the session,
-flushes stdout and exits 0. On Unix, SIGHUP exits 129 and SIGTERM skips the
-final flush and exits 143. One signal during EOF cleanup leaves the EOF result
-intact. A second signal forces exit with its own status. Permanent pipe errors
-exit 1.
+### Prompts and queues
+
+Send one record like the following and keep stdin open while reading events.
+The prompt can run tools with the permissions of the local process.
+
+```json
+{ "type": "prompt", "id": "p1", "message": "Summarize this repository" }
+```
+
+A rejected prompt returns one error. A successful prompt replies once with
+`data.disposition` set to `started` after preparation and before the new agent
+turn, or `queued` after the queue update. Automatic compaction during preparation
+can itself call a model. Read the same [session events as JSON mode](#json-mode)
+through `agent_settled` for the outcome, including model failures. Session events
+carry no prompt id. If a `models.json` lookup fails after `started`, the assistant
+error identifies the API key or header and whether to check a shell command or
+an environment variable. A resolved header can still fail HTTP validation.
+These errors omit commands, lookup names and header contents because they
+are saved in session history. If a provider or proxy echoes request credentials
+in an error, stop reason or diagnostic, ovo redacts them before publishing the
+message. This includes diagnostic details on successful turns. An incomplete
+HTTP error body is withheld because it can end partway through a credential.
+
+Skill and prompt template expansion apply to all three input commands. A failed skill read keeps the original text and reports one
+diagnostic on stderr, even if the command is rejected. Each accepts optional
+`images`, an array of objects with
+`type` set to `image`, base64 `data` and `mimeType`.
+
+- During a run, include `streamingBehavior` of `steer` or `followUp` on a
+  `prompt` to queue it. Omitting it rejects a competing prompt.
+- `steer` and `follow_up` take a `message` and return `queued`, even when idle.
+  Steering runs after the current tool calls and follow-up after current work.
+  `clear_queue` returns the removed `steering` and `followUp` texts.
+- `set_steering_mode` and `set_follow_up_mode` save a `mode` of `all` or
+  `one-at-a-time`. Check both modes and `pendingMessageCount` with `get_state`.
+- `abort` cancels the active agent run and waits for settlement.
+
+### User shell commands
+
+Only give trusted clients access to RPC. A `bash` command executes the supplied
+`command` string in the session working directory. For example, send
+`{"type":"bash","id":"b1","command":"pwd","excludeFromContext":true}`.
+The optional `excludeFromContext` keeps the result out of model input.
+The command and result still appear in history. Each `bash_execution_update`
+carries an output `delta` and the optional request id. The final response
+includes output, cancellation and truncation flags, plus the exit code when
+available. Use `abort_bash` to cancel running user shells independently of
+`abort`. A cancelled shell returns its output so far with `cancelled: true`.
+If recording results fails, stderr reports how many shell results were lost,
+including results deferred during an agent turn. The commands have already
+run; do not retry them to restore history.
+
+### Shutdown
+
+Closing stdin cancels active runs and shells without waiting for stdout.
+The server parses a final unterminated record like a terminated one. Prompts,
+shells and queue operations that cannot start receive a cancellation error.
+Keep reading stdout for pending events, query replies and shell results. The
+server waits for settlement, disposes the session, flushes stdout and exits 0.
+Pending inputs and replies do not carry over to a new connection.
+
+If a rejection cannot fit in the 256-record reply queue, the server stops
+reading after the current input buffer, cancels active work and drains the
+buffered responses. It reports overload on stderr and exits 1. Keep reading
+stdout even while sending requests; do not replay commands on disconnect.
+
+On Unix, SIGHUP exits 129 and SIGTERM skips the final flush and exits 143.
+One signal during EOF cleanup leaves the EOF result intact. A second signal
+forces exit with its own status. Permanent pipe errors exit 1.
 
 ## JSON mode
 
@@ -113,7 +179,7 @@ default: the directory of the `ovo` executable), and the providers' API-key
 variables. A key passed with `--api-key` is visible to other users in `ps`;
 prefer the environment.
 
-Implemented today: RPC state queries, text and JSON print modes with the six built-in providers of `ovo-ai`,
+Implemented today: RPC queries, prompting, queues and user shell commands, text and JSON print modes with the six built-in providers of `ovo-ai`,
 the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
 `ls` and `powershell` via `--tools` (`grep` and `find` need `rg`/`fd` on
 `PATH` — ovo does not download them), sessions, resume, automatic retry of

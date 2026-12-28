@@ -316,25 +316,6 @@ impl CredentialRedactor {
     fn redact_text(&self, text: &str) -> String {
         redact_with_canonical_secrets(text.to_owned(), &self.secrets)
     }
-
-    fn redact_json(&self, value: &mut Value) {
-        match value {
-            Value::String(text) => *text = self.redact_text(text),
-            Value::Array(entries) => {
-                for entry in entries {
-                    self.redact_json(entry);
-                }
-            }
-            Value::Object(entries) => {
-                let entries_vec = std::mem::take(entries);
-                for (key, mut entry) in entries_vec {
-                    self.redact_json(&mut entry);
-                    entries.insert(self.redact_text(&key), entry);
-                }
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
-        }
-    }
 }
 
 /// The terminal server record after its message metadata has been applied.
@@ -495,7 +476,7 @@ fn local_failure(
     details.insert(String::from("status"), Value::from(status));
     details.insert(String::from("statusText"), Value::from(status_text));
     if let Some(mut error) = error {
-        redactor.redact_json(&mut error);
+        crate::auth::redact::redact_json(&mut error, &|text| redactor.redact_text(&text));
         details.insert(String::from("error"), error);
     } else {
         details.insert(

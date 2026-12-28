@@ -11,12 +11,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use reqwest::header::{
-    CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue,
-};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::auth::redact::request::Credentials;
 use crate::http::error_body::{format_provider_error, normalize_provider_error};
 use crate::http::headers::HeaderRecord;
 use crate::http::proxy::resolve_http_proxy_url_for_target;
@@ -93,7 +92,12 @@ pub type ErrorResponseObserver = Arc<
 #[derive(Default)]
 pub struct HttpClient {
     config: HttpClientConfig,
-    clients: Mutex<HashMap<(Option<String>, bool), reqwest::Client>>,
+    clients: Mutex<HashMap<(Option<url::Url>, bool), reqwest::Client>>,
+}
+
+struct Route {
+    client: reqwest::Client,
+    proxy: Option<url::Url>,
 }
 
 /// A server-requested retry delay rejected by `maxRetryDelayMs`.
@@ -112,14 +116,25 @@ pub struct HttpError {
     pub message: String,
     /// HTTP status when a response arrived.
     pub status: Option<u16>,
-    /// The raw response body, for SDK-family specific error rendering.
+    /// The credential-redacted response body, for display only.
     pub body: Option<String>,
-    /// The response's `content-type` — SDK error rendering branches on it
-    /// (`@google/genai`'s `throwErrorIfNotOK`).
+    /// The credential-redacted response content type.
     pub content_type: Option<String>,
+    /// Protocol selection must not depend on the redacted display text.
+    protocol_body: Option<secrecy::SecretString>,
+    pub(crate) json_content: bool,
     /// Set when this response failed because its requested retry delay
     /// exceeded the cap; adapters render the plain upstream failover error.
     pub retry_delay_cap: Option<RetryDelayCap>,
+}
+
+impl HttpError {
+    /// Bounded wire data for adapter classification only, never for display.
+    pub(crate) fn protocol_body(&self) -> Option<&str> {
+        self.protocol_body
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret)
+    }
 }
 
 impl std::fmt::Display for HttpError {
@@ -168,39 +183,21 @@ pub enum SendError {
     /// A reqwest failure that is neither a timeout nor a connect failure.
     #[error("HTTP request failed")]
     Request(#[source] reqwest::Error),
-    /// A caller header name is not a valid header name.
-    #[error("invalid request header name {name:?}")]
-    InvalidHeaderName {
-        /// The offending name.
-        name: String,
-        /// The header parsing error.
-        #[source]
-        source: InvalidHeaderName,
-    },
-    /// A caller header value is not a valid header value.
-    #[error("invalid request header value for {name}")]
-    InvalidHeaderValue {
-        /// The header name.
-        name: String,
-        /// The header parsing error.
-        #[source]
-        source: InvalidHeaderValue,
-    },
-    /// The configured proxy URL is invalid.
-    #[error("invalid proxy url {url:?}")]
-    InvalidProxy {
-        /// The offending URL.
-        url: String,
-        /// The reqwest error.
-        #[source]
-        source: reqwest::Error,
-    },
-    /// Proxy resolution against the process environment failed.
+    /// Invalid request header name. Neither part of a rejected header is public.
+    #[error("invalid request header name")]
+    InvalidHeaderName,
+    /// Invalid request header value.
+    #[error("invalid request header value")]
+    InvalidHeaderValue,
+    /// The HTTP client rejected the resolved proxy URL.
+    #[error("invalid proxy URL")]
+    InvalidProxy {},
+    /// The selected proxy URL is malformed or uses an unsupported scheme.
     #[error("proxy resolution failed")]
-    ProxyResolution(#[source] crate::http::proxy::ProxyError),
+    ProxyResolution,
     /// The pooled reqwest client failed to build.
     #[error("failed to build the HTTP client")]
-    ClientBuild(#[source] reqwest::Error),
+    ClientBuild,
     /// The `CancellationToken` fired (in flight or during backoff).
     #[error("aborted")]
     Aborted,
@@ -384,18 +381,21 @@ impl HttpClient {
     }
 
     /// The pooled client for `url`'s proxy decision and redirect mode,
-    /// built on first use.
-    fn client_for(&self, url: &str, disable_redirects: bool) -> Result<reqwest::Client, SendError> {
+    /// built on first use. Setup errors must not retain sources: providers
+    /// render the cause chain and it can include the proxy credentials.
+    fn client_for(&self, url: &str, disable_redirects: bool) -> Result<Route, SendError> {
         let proxy = match &self.config.env {
             Some(env) => resolve_http_proxy_url_for_target(url, env)
-                .map_err(SendError::ProxyResolution)?
-                .map(|proxy| proxy.to_string()),
+                .map_err(|_| SendError::ProxyResolution)?,
             None => None,
         };
         let key = (proxy.clone(), disable_redirects);
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(client) = clients.get(&key) {
-            return Ok(client.clone());
+            return Ok(Route {
+                client: client.clone(),
+                proxy,
+            });
         }
         let mut builder = reqwest::Client::builder().http1_only();
         if disable_redirects {
@@ -406,20 +406,17 @@ impl HttpClient {
         }
         if let Some(proxy) = &proxy {
             let built =
-                reqwest::Proxy::all(proxy.as_str()).map_err(|source| SendError::InvalidProxy {
-                    url: proxy.clone(),
-                    source,
-                })?;
+                reqwest::Proxy::all(proxy.as_str()).map_err(|_| SendError::InvalidProxy {})?;
             builder = builder.proxy(built);
         } else {
             // reqwest 0.13 otherwise installs `ProxyMatcher::system()`
             // and honors process env / platform proxy settings.
             builder = builder.no_proxy();
         }
-        let client = builder.build().map_err(SendError::ClientBuild)?;
+        let client = builder.build().map_err(|_| SendError::ClientBuild)?;
         clients.insert(key, client.clone());
         drop(clients);
-        Ok(client)
+        Ok(Route { client, proxy })
     }
 }
 
@@ -462,26 +459,31 @@ fn decide(
 /// headers arrive. Timeouts and connect failures report no status so the
 /// retry decision treats them as retryable.
 async fn send_once(
-    client: &reqwest::Client,
+    client: &Route,
     url: &str,
     body: &Bytes,
     headers: &[(&str, impl AsRef<[u8]> + Sync)],
     timeout: Duration,
     token: &CancellationToken,
 ) -> Result<Attempt, SendError> {
-    let builder = request(client, url, body, headers)?;
+    let (builder, credentials) = request(client, url, body, headers)?;
     let send = tokio::time::timeout(timeout, builder.send());
     let outcome = tokio::select! {
         outcome = send => outcome,
         () = token.cancelled() => return Err(SendError::Aborted),
     };
     match outcome {
-        Ok(Ok(response)) => Ok(Attempt {
-            status: Some(u32::from(response.status().as_u16())),
-            headers: header_record(response.headers()),
-            response: Some(response),
-            failure: None,
-        }),
+        Ok(Ok(mut response)) => {
+            if !response.status().is_success() {
+                response.extensions_mut().insert(credentials);
+            }
+            Ok(Attempt {
+                status: Some(u32::from(response.status().as_u16())),
+                headers: header_record(response.headers()),
+                response: Some(response),
+                failure: None,
+            })
+        }
         Err(_elapsed) => Ok(Attempt {
             status: None,
             headers: HeaderRecord::default(),
@@ -519,31 +521,27 @@ async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendErr
 /// The POST with the caller's headers and a JSON content type unless the
 /// caller set one.
 fn request(
-    client: &reqwest::Client,
+    route: &Route,
     url: &str,
     body: &Bytes,
     headers: &[(&str, impl AsRef<[u8]>)],
-) -> Result<reqwest::RequestBuilder, SendError> {
+) -> Result<(reqwest::RequestBuilder, Credentials), SendError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
-        let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|source| {
-            SendError::InvalidHeaderName {
-                name: (*name).to_owned(),
-                source,
-            }
-        })?;
-        let header_value = HeaderValue::from_bytes(value.as_ref()).map_err(|source| {
-            SendError::InvalidHeaderValue {
-                name: (*name).to_owned(),
-                source,
-            }
-        })?;
+        let header_name =
+            HeaderName::from_bytes(name.as_bytes()).map_err(|_| SendError::InvalidHeaderName)?;
+        let header_value =
+            HeaderValue::from_bytes(value.as_ref()).map_err(|_| SendError::InvalidHeaderValue)?;
         map.insert(header_name, header_value);
     }
     if !map.contains_key(CONTENT_TYPE) {
         map.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     }
-    Ok(client.post(url).headers(map).body(body.clone()))
+    let credentials = Credentials::capture(&map, route.proxy.as_ref());
+    Ok((
+        route.client.post(url).headers(map).body(body.clone()),
+        credentials,
+    ))
 }
 
 fn header_record(headers: &HeaderMap) -> HeaderRecord {
@@ -585,23 +583,26 @@ pub(crate) async fn read_capped_body(
 ) -> Result<String, SendError> {
     let mut out: Vec<u8> = Vec::new();
     loop {
-        if out.len() >= cap {
-            break;
-        }
         let next = tokio::select! {
             biased;
             () = token.cancelled() => return Err(SendError::Aborted),
             next = response.chunk() => next,
         };
         match next {
-            Ok(Some(chunk)) => {
-                let remaining = cap - out.len();
-                out.extend(chunk.iter().copied().take(remaining));
-            }
-            Ok(None) | Err(_) => break,
+            Ok(Some(chunk)) if chunk.len() <= cap - out.len() => out.extend_from_slice(&chunk),
+            // A partial body can end inside a credential or a JSON escape.
+            Ok(Some(_)) | Err(_) => return Ok(String::from("<truncated>")),
+            Ok(None) => break,
         }
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn response_text(response: &reqwest::Response, text: String) -> String {
+    match response.extensions().get::<Credentials>() {
+        Some(credentials) => credentials.redact(text),
+        None => text,
+    }
 }
 
 /// The typed transport error for a response-less attempt, when one was
@@ -647,16 +648,20 @@ async fn finish_error(
             status: None,
             body: None,
             content_type: None,
+            protocol_body: None,
+            json_content: false,
             retry_delay_cap: None,
         });
     };
     let status = response.status().as_u16();
-    let content_type = response
+    let wire = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
+    let mime = response
         .headers()
         .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
+        .and_then(|value| value.to_str().ok());
+    let json_content = mime.is_some_and(|value| value.contains("application/json"));
+    let content_type = mime.map(|value| response_text(&response, value.to_owned()));
+    let body = response_text(&response, wire.clone());
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));
     Ok(HttpError {
@@ -664,6 +669,8 @@ async fn finish_error(
         status: Some(status),
         body: Some(body),
         content_type,
+        protocol_body: Some(wire.into()),
+        json_content,
         retry_delay_cap: None,
     })
 }

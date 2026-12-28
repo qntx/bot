@@ -71,6 +71,8 @@ fn extract_status(f: &serde_json::Map<String, Value>) -> Option<f64> {
 
 fn extract_body(f: &serde_json::Map<String, Value>) -> Option<String> {
     let body_text = pick_body_text(f)?;
+    #[cfg(feature = "http")]
+    let body_text = crate::auth::redact::request::current().redact(body_text);
     let trimmed = body_text.trim();
     if trimmed.is_empty() {
         return None;

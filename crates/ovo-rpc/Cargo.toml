@@ -26,6 +26,8 @@ tokio       = { workspace = true, features = ["rt", "signal", "sync", "io-util",
 libc = { workspace = true }
 
 [dev-dependencies]
+ovo-host    = { path = "../ovo-host", version = "=0.10.0" }
+tokio       = { workspace = true, features = ["test-util"] }
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
 ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = false }
 ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }

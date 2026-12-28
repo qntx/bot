@@ -43,7 +43,6 @@ use ovo_ai::retry::is_retryable_assistant_error;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::Model;
-use ovo_config::settings::SettingsValueError;
 use ovo_session::{
     Entry, LeafSelector, NewEntry, build_session_projection, entry_context_messages,
     latest_compaction,
@@ -51,7 +50,7 @@ use ovo_session::{
 use serde_json::Value;
 
 use super::events::CompactionReason;
-use super::{PromptError, SessionEvent, Shared, bash, compaction};
+use super::{PromptError, SessionEvent, SessionSettingsError, Shared, bash, compaction};
 use crate::compaction::CompactionSettings;
 
 /// `retry` settings snapshot (agent-session.ts L1294/L4013): the automatic
@@ -390,7 +389,7 @@ pub(super) async fn post_run_loop(
 async fn after_compaction(
     shared: &Arc<Shared>,
     assistant: Option<&AssistantMessage>,
-) -> Result<PostRun, SettingsValueError> {
+) -> Result<PostRun, SessionSettingsError> {
     if let Some(assistant) = assistant {
         if check_compaction(shared, assistant, true).await? {
             return Ok(PostRun::Continue);
@@ -410,7 +409,7 @@ async fn post_run_step(
     shared: &Arc<Shared>,
     handle: &mut ovo_agent::RunHandle,
     context_window: u64,
-) -> Result<PostRun, SettingsValueError> {
+) -> Result<PostRun, SessionSettingsError> {
     handle.await;
     let aborted = shared.lock().run_token.is_cancelled();
     if aborted {
@@ -688,7 +687,7 @@ pub(crate) async fn check_compaction(
     shared: &Arc<Shared>,
     assistant: &AssistantMessage,
     skip_aborted: bool,
-) -> Result<bool, SettingsValueError> {
+) -> Result<bool, SessionSettingsError> {
     // `_checkCompaction` resolves `getCompactionSettings` first: an invalid
     // value fails even when automatic compaction is off or nothing would
     // compact (agent-session.ts L3194).

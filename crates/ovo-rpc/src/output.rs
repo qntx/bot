@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 /// A terminal stdout failure or a writer lifecycle failure.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -11,12 +11,12 @@ pub(crate) enum StdoutWriteError {
     /// The output stream failed permanently.
     #[error("stdout write failed: {0}")]
     Write(String),
-    /// The writer task ended before acknowledging every record.
+    /// The writer ended before acknowledging every record.
     #[error("stdout writer closed before every record was written")]
     Closed,
-    /// The writer task could not be joined.
-    #[error("stdout writer task failed to join: {0}")]
-    Join(String),
+    /// The dedicated writer thread could not start.
+    #[error("stdout writer failed to start: {0}")]
+    Spawn(String),
 }
 
 #[derive(Debug)]
@@ -30,7 +30,7 @@ enum Request {
 pub(crate) struct StdoutWriter {
     sender: mpsc::Sender<Request>,
     progress: watch::Receiver<Result<u64, StdoutWriteError>>,
-    task: tokio::task::JoinHandle<io::Result<()>>,
+    done: oneshot::Receiver<io::Result<()>>,
     submitted: u64,
 }
 
@@ -104,16 +104,29 @@ fn writer_loop(
 }
 
 impl StdoutWriter {
-    pub(crate) fn spawn(output: Box<dyn Write + Send>, handle: &tokio::runtime::Handle) -> Self {
+    pub(crate) fn spawn(
+        output: Box<dyn Write + Send>,
+        handle: &tokio::runtime::Handle,
+    ) -> Result<Self, StdoutWriteError> {
         let (sender, receiver) = mpsc::channel::<Request>(256);
         let (ack, progress) = watch::channel(Ok(0));
-        let task = handle.spawn_blocking(move || writer_loop(output, receiver, &ack));
-        Self {
+        let (finished, done) = oneshot::channel();
+        // A lifetime-long receiver must not occupy a blocking-pool slot
+        // required by the handlers whose records it is waiting for.
+        let handle = handle.clone();
+        std::thread::Builder::new()
+            .name("ovo-stdout".into())
+            .spawn(move || {
+                let _guard = handle.enter();
+                drop(finished.send(writer_loop(output, receiver, &ack)));
+            })
+            .map_err(|e| StdoutWriteError::Spawn(e.to_string()))?;
+        Ok(Self {
             sender,
             progress,
-            task,
+            done,
             submitted: 0,
-        }
+        })
     }
 
     pub(crate) async fn write(&mut self, record: String) -> Result<(), StdoutWriteError> {
@@ -121,6 +134,16 @@ impl StdoutWriter {
         self.sender
             .send(Request::Record(record))
             .await
+            .map_err(|_| StdoutWriteError::Closed)?;
+        self.submitted += 1;
+        Ok(())
+    }
+
+    /// RPC drains before taking a record. Commit it without a cancellation
+    /// point between removing it from the stream and handing it to the writer.
+    pub(crate) fn submit_drained(&mut self, record: String) -> Result<(), StdoutWriteError> {
+        self.sender
+            .try_send(Request::Record(record))
             .map_err(|_| StdoutWriteError::Closed)?;
         self.submitted += 1;
         Ok(())
@@ -141,10 +164,7 @@ impl StdoutWriter {
             .send(Request::FlushAndClose)
             .await
             .map_err(|_| StdoutWriteError::Closed)?;
-        let flush = self
-            .task
-            .await
-            .map_err(|error| StdoutWriteError::Join(error.to_string()))?;
+        let flush = self.done.await.map_err(|_| StdoutWriteError::Closed)?;
         self.progress.borrow().clone()?;
         flush.map_err(|error| StdoutWriteError::Write(error.to_string()))
     }
@@ -209,14 +229,15 @@ mod tests {
     }
 
     #[test]
-    fn drain_acknowledges_records_in_order_and_finish_joins() {
+    fn drain_acknowledges_records_in_order_and_finish_waits_for_flush() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime");
         runtime.block_on(async {
             let (output, bytes) = SharedBuffer::new(None);
             let mut writer =
-                StdoutWriter::spawn(Box::new(output), &tokio::runtime::Handle::current());
+                StdoutWriter::spawn(Box::new(output), &tokio::runtime::Handle::current())
+                    .expect("writer");
             writer.write("one\n".to_owned()).await.expect("write one");
             writer.write("two\n".to_owned()).await.expect("write two");
             writer.drain().await.expect("drain");
@@ -258,7 +279,8 @@ mod tests {
             bytes: Arc::clone(&bytes),
             errors: vec![libc::ENOBUFS, libc::EAGAIN, libc::EWOULDBLOCK].into_iter(),
         };
-        let mut writer = StdoutWriter::spawn(Box::new(output), &tokio::runtime::Handle::current());
+        let mut writer = StdoutWriter::spawn(Box::new(output), &tokio::runtime::Handle::current())
+            .expect("writer");
         writer.write("record\n".to_owned()).await.expect("submit");
         writer.finish().await.expect("finish");
         assert_eq!(buffer_text(&bytes), "record\n");
@@ -273,7 +295,8 @@ mod tests {
             let (output, _bytes) = SharedBuffer::new(Some(1));
             let flushes = Arc::clone(&output.flushes);
             let mut writer =
-                StdoutWriter::spawn(Box::new(output), &tokio::runtime::Handle::current());
+                StdoutWriter::spawn(Box::new(output), &tokio::runtime::Handle::current())
+                    .expect("writer");
             writer.write("lost\n".to_owned()).await.expect("queue");
             let error = writer.drain().await.expect_err("write must fail");
             assert!(

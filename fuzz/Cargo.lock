@@ -1273,6 +1273,7 @@ dependencies = [
  "futures",
  "hyper",
  "jsonwebtoken",
+ "percent-encoding",
  "regex",
  "reqwest",
  "rustix",
