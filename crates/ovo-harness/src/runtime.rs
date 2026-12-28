@@ -615,6 +615,8 @@ impl AgentSessionRuntime {
         self.apply(factory_cwd, manager).await
     }
 
+    /// parity: AI-AUTH-OAUTH
+    ///
     /// Dispose the session for process exit: abort, flush, and join the
     /// writer, then drain pending credential mutations — an OAuth
     /// refresh may already have spent the single-use refresh token, so
