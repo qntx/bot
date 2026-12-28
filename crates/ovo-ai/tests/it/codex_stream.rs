@@ -5,7 +5,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use futures::StreamExt;
 use ovo_ai::api::openai_codex_responses::{OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
@@ -13,7 +12,7 @@ use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::ChatApi;
 use ovo_ai::stream::{AssistantMessageEvent, AssistantStream};
 use ovo_ai::transcript::{TranscriptContext, normalize_context};
-use ovo_ai::types::content::StopReason;
+use ovo_ai::types::content::{AssistantContentBlock, StopReason};
 use ovo_ai::types::context::Context;
 use ovo_ai::types::message::{AssistantMessage, Message};
 use ovo_ai::types::model::Model;
@@ -23,13 +22,7 @@ use tokio_util::sync::CancellationToken;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn token(account: &str) -> String {
-    let payload = json!({"https://api.openai.com/auth":{"chatgpt_account_id":account}});
-    format!(
-        "header.{}.signature",
-        STANDARD_NO_PAD.encode(ovo_ai::json::to_vec(&payload).unwrap_or_else(|e| panic!("{e}")))
-    )
-}
+use super::codex::token;
 
 /// An event as the generator records it: terminal events keep type and
 /// reason; `toolcall_start` keeps its push-time partial snapshot.
@@ -63,18 +56,27 @@ async fn serve(case: &Value) -> MockServer {
     let scripts = case["responses"].as_array().cloned().unwrap_or_default();
     for (index, script) in scripts.iter().enumerate() {
         let mut template = if let Some(status) = script["status"].as_u64() {
-            ResponseTemplate::new(u16::try_from(status).unwrap_or(500))
-                .insert_header("content-type", "application/json")
-                .set_body_string(script["body"].as_str().unwrap_or_default())
+            ResponseTemplate::new(u16::try_from(status).unwrap_or(500)).set_body_raw(
+                script["body"].as_str().unwrap_or_default(),
+                "application/json",
+            )
         } else {
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(script["sse"].as_str().unwrap_or_default())
+            ResponseTemplate::new(200).set_body_raw(
+                script["sse"].as_str().unwrap_or_default(),
+                "text/event-stream",
+            )
         };
         if let Some(headers) = script["headers"].as_object() {
             for (name, value) in headers {
                 if let Some(value) = value.as_str() {
                     template = template.insert_header(name.as_str(), value);
+                } else if let Some(values) = value.as_array() {
+                    for part in values {
+                        let part = part
+                            .as_str()
+                            .unwrap_or_else(|| panic!("expected string header {name}"));
+                        template = template.append_header(name.as_str(), part);
+                    }
                 }
             }
         }
@@ -97,7 +99,7 @@ async fn serve(case: &Value) -> MockServer {
 struct Capture {
     provider_events: Arc<Mutex<Vec<Value>>>,
     provider_event_models: Arc<Mutex<Vec<Value>>>,
-    response_statuses: Arc<Mutex<Vec<Value>>>,
+    responses: Arc<Mutex<Vec<Value>>>,
     payload_count: Arc<Mutex<usize>>,
 }
 
@@ -116,21 +118,26 @@ fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptio
     if case["abort"].as_str() == Some("before") {
         signal.cancel();
     }
-    let response_statuses = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let responses = Arc::new(Mutex::new(Vec::<Value>::new()));
     {
-        let captured = Arc::clone(&response_statuses);
+        let captured = Arc::clone(&responses);
         let cancel_on_response = case["abort"].as_str() == Some("on-response");
         let cancel_during_retry = case["abort"].as_str() == Some("during-retry-sleep");
         let token = signal.clone();
         options.on_response = Some(Arc::new(move |response, _model| {
             let captured = Arc::clone(&captured);
             let status = response.status;
+            let mut headers = response.headers.clone();
+            // Added by the loopback HTTP server, not by the scripted Fetch response.
+            for name in ["date", "content-length", "transfer-encoding"] {
+                headers.shift_remove(name);
+            }
             let token = token.clone();
             Box::pin(async move {
                 captured
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(Value::from(status));
+                    .push(json!({"status": status, "headers": headers}));
                 if cancel_on_response {
                     token.cancel();
                 }
@@ -189,7 +196,7 @@ fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptio
         Capture {
             provider_events,
             provider_event_models,
-            response_statuses,
+            responses,
             payload_count,
         },
     )
@@ -221,7 +228,7 @@ fn recorded_headers(request: &wiremock::Request) -> Map<String, Value> {
             .headers
             .get_all(name)
             .iter()
-            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+            .map(|value| value.as_bytes().iter().copied().map(char::from).collect())
             .collect();
         headers.insert(String::from(name), Value::from(values.join(",")));
     }
@@ -253,6 +260,14 @@ fn normalize_dynamic_message(name: &str, mut got: Value, mut want: Value) -> (Va
             );
             value["errorMessage"] = Value::from("Invalid Codex SSE JSON: <engine>");
         }
+    }
+    if name == "usage-limit-plan-echo" {
+        assert_eq!(
+            want["errorMessage"], "You have hit your ChatGPT usage limit (mixed-marker plan).",
+            "pi lowercases the unmasked plan"
+        );
+        want["errorMessage"] =
+            Value::from("You have hit your ChatGPT usage limit (<redacted> plan).");
     }
     if let Some(mode) = name.strip_prefix("incomplete-header-") {
         assert_eq!(want["stopReason"], "length", "{name}: pi stop");
@@ -353,17 +368,17 @@ fn assert_callback_replay(name: &str, case: &Value, capture: &Capture) {
         "{name}: providerEventModels\n  got:  {provider_event_models}\n  want: {}",
         case["providerEventModels"]
     );
-    let statuses = {
+    let responses = {
         let captured = capture
-            .response_statuses
+            .responses
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Value::Array(captured.clone())
     };
     assert!(
-        js_value_eq(&statuses, &case["responseStatuses"]),
-        "{name}: responseStatuses\n  got:  {statuses}\n  want: {}",
-        case["responseStatuses"]
+        js_value_eq(&responses, &case["responseMetadata"]),
+        "{name}: responseMetadata\n  got:  {responses}\n  want: {}",
+        case["responseMetadata"]
     );
     let payload_count = *capture
         .payload_count
@@ -439,7 +454,11 @@ async fn replay_case(http: &Arc<HttpClient>, identity: &Value, case: &Value, acc
         while let Some(event) = stream.next().await {
             events.push(recorded(&event, stream.partial()));
         }
-        (events, final_message(stream.result().await))
+        let message = stream.result().await;
+        if name == "usage-limit-plan-echo" {
+            assert_private(&message, &["MiXeD-Marker", "mixed-marker"]);
+        }
+        (events, final_message(message))
     };
     let (events, got_message) = if name == "abort-during-retry-sleep" {
         tokio::time::timeout(std::time::Duration::from_millis(500), collect)
@@ -671,27 +690,24 @@ fn assert_private(message: &AssistantMessage, markers: &[&str]) {
     }
 }
 
-async fn check_diagnostics(
-    events: &[Value],
-    account: &str,
-    header: &str,
-    expected_id: &str,
-) -> AssistantMessage {
+async fn serve_events(events: &[Value]) -> MockServer {
     use std::fmt::Write;
 
     let mut sse = String::new();
     for event in events {
         writeln!(sse, "data: {event}\n").unwrap_or_else(|e| panic!("sse: {e}"));
     }
-    let server = serve(&json!({"responses":[{"sse":sse}]})).await;
-    let vectors = vector("vectors/ai/codex-stream.json");
-    let case = &vectors["cases"][0];
-    let mut model: Model =
-        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
-    model.base_url = server.uri();
-    let context: Context =
-        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
-    let (mut base, capture) = stream_options(case, &vectors["identity"], account);
+    serve(&json!({"responses":[{"sse":sse}]})).await
+}
+
+async fn check_diagnostics(
+    events: &[Value],
+    account: &str,
+    header: &str,
+    expected_id: &str,
+) -> AssistantMessage {
+    let server = serve_events(events).await;
+    let (model, context, mut base, capture) = fixture(server.uri(), account);
     base.headers = Some(Map::from_iter([(
         "x-diagnostic".into(),
         Value::from(header),
@@ -751,6 +767,149 @@ async fn check_diagnostics(
     message
 }
 
+fn fixture(url: String, account: &str) -> (Model, Context, StreamOptions, Capture) {
+    let vectors = vector("vectors/ai/codex-stream.json");
+    let case = &vectors["cases"][0];
+    let mut model: Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = url;
+    let context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let (options, capture) = stream_options(case, &vectors["identity"], account);
+    (model, context, options, capture)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Echo {
+    Clean,
+    Message,
+    Reasoning,
+    Backfill,
+}
+
+fn replay_events(marker: &str, echo: Echo, status: &str) -> [Value; 3] {
+    let id = if echo == Echo::Message {
+        marker
+    } else {
+        "msg_clean"
+    };
+    let metadata = if echo == Echo::Reasoning {
+        marker
+    } else {
+        "clean"
+    };
+    let encrypted = if echo == Echo::Backfill {
+        marker
+    } else {
+        "encrypted-clean"
+    };
+    [
+        json!({"type":"response.output_item.done","item":{"type":"message","id":id,
+            "content":[{"type":"output_text","text":"visible"}]}}),
+        json!({"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_clean",
+            "metadata":{"nested":metadata},"summary":[{"text":"thought"}]}}),
+        json!({"type":"response.done","response":{"status":status,"output":[
+            {"type":"reasoning","id":"rs_clean","encrypted_content":encrypted},
+            {"type":"reasoning","id":"rs_clean","encrypted_content":"later"}
+        ]}}),
+    ]
+}
+
+async fn check_replay(account: &str, header: &str, marker: &str, echo: Echo, status: &str) {
+    let events = replay_events(marker, echo, status);
+    let server = serve_events(&events).await;
+    let (model, mut context, mut base, capture) = fixture(server.uri(), account);
+    base.headers = Some(Map::from_iter([("x-private".into(), Value::from(header))]));
+    base.max_retries = Some(1);
+    let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let mut stream = api.stream(&model, normalize_context(&context), base.clone());
+    while let Some(event) = stream.next().await {
+        assert_private(stream.partial(), &[marker]);
+        if matches!(event, AssistantMessageEvent::ThinkingEnd { .. }) {
+            let AssistantContentBlock::Thinking(block) = &stream.partial().content[1] else {
+                panic!("missing thinking")
+            };
+            assert_eq!(
+                block.thinking_signature.is_some(),
+                echo != Echo::Reasoning,
+                "signature at thinking end"
+            );
+        }
+    }
+    let message = stream.result().await;
+    assert_private(&message, &[marker]);
+    assert_eq!(
+        message.stop_reason,
+        if status == "completed" {
+            StopReason::Stop
+        } else {
+            StopReason::Error
+        },
+        "classification before filtering"
+    );
+    assert_eq!(
+        *capture
+            .provider_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        events,
+        "original replay hook order"
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        1,
+        "no replay retries"
+    );
+    assert_signatures(&message, echo);
+    context.messages.push(Message::Assistant(Box::new(message)));
+    let mut options = OpenAiCodexResponsesOptions::default();
+    options.base = base;
+    let request = api
+        .prepare(&model, &normalize_context(&context), &options)
+        .await
+        .unwrap_or_else(|e| panic!("replay: {e}"));
+    let body = String::from_utf8(request.body).unwrap_or_else(|e| panic!("request: {e}"));
+    assert!(
+        !body.contains(marker) && !body.contains("<redacted>") && !body.contains("later"),
+        "contaminated metadata replayed"
+    );
+    if status == "completed" {
+        assert_eq!(
+            body.contains("msg_clean"),
+            echo != Echo::Message,
+            "text ID replay"
+        );
+        assert_eq!(
+            body.contains("encrypted-clean"),
+            matches!(echo, Echo::Clean | Echo::Message),
+            "encrypted replay"
+        );
+    }
+}
+
+fn assert_signatures(message: &AssistantMessage, echo: Echo) {
+    let [
+        AssistantContentBlock::Text(text),
+        AssistantContentBlock::Thinking(thinking),
+    ] = message.content.as_slice()
+    else {
+        panic!("missing visible blocks")
+    };
+    assert_eq!(text.text, "visible", "model text survives");
+    assert_eq!(thinking.thinking, "thought", "model thinking survives");
+    assert_eq!(
+        text.text_signature.is_some(),
+        echo != Echo::Message,
+        "text signature"
+    );
+    let keep_reasoning = matches!(echo, Echo::Clean | Echo::Message);
+    assert_eq!(
+        thinking.thinking_signature.is_some(),
+        keep_reasoning,
+        "signature after backfill"
+    );
+}
+
 #[tokio::test]
 async fn codex_terminal_diagnostics_redact_token_account_and_header_echoes() {
     for index in 0..3 {
@@ -758,6 +917,11 @@ async fn codex_terminal_diagnostics_redact_token_account_and_header_echoes() {
         let header = format!("header-{index}-synthetic");
         let access = token(&account);
         let marker = [&access, &account, &header][index];
+        for echo in [Echo::Clean, Echo::Message, Echo::Reasoning, Echo::Backfill] {
+            for status in ["completed", "failed"] {
+                check_replay(&account, &header, marker, echo, status).await;
+            }
+        }
         let created =
             json!({"type":"response.created","response":{"id":format!("created-{marker}")}});
         let added = json!({"type":"response.output_item.added","output_index":0,
@@ -830,6 +994,206 @@ async fn codex_offline_ends_with_one_error_terminal() {
             .is_some_and(|error| !error.is_empty()),
         "offline error is empty"
     );
+}
+
+#[tokio::test]
+async fn codex_denial_body_boundaries() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const CAP: usize = 65_536;
+    for len in [CAP - 1, CAP, CAP + 1] {
+        let body = r#"{"error":{"message":"selected"}}"#;
+        let padded = format!("{body}{}", " ".repeat(len - body.len()));
+        let server = serve(&json!({"responses":[{"status":403,"body":padded}]})).await;
+        let (model, context, options, _) = fixture(server.uri(), "boundary");
+        let api =
+            OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+        let message = api
+            .stream(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert_eq!(
+            message.error_message.as_deref(),
+            Some(if len > CAP {
+                "response body exceeded 65536 bytes"
+            } else {
+                "selected"
+            })
+        );
+    }
+    for (len, cancel) in [(CAP - 1, false), (CAP, false), (CAP, true)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (model, context, mut options, _) = fixture(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "boundary",
+        );
+        let headers = Arc::new(tokio::sync::Notify::new());
+        let received = Arc::clone(&headers);
+        options.on_response = Some(Arc::new(move |_, _| {
+            received.notify_one();
+            Box::pin(std::future::ready(()))
+        }));
+        let signal = options.signal.clone().unwrap();
+        let api =
+            OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+        let stream = api.stream(&model, normalize_context(&context), options);
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_exact(&mut [0; 4]).await.unwrap();
+        let head = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\n\r\n",
+            len + 1
+        );
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&vec![b'x'; len]).await.unwrap();
+        if cancel {
+            tokio::time::timeout(std::time::Duration::from_secs(3), headers.notified())
+                .await
+                .unwrap();
+            signal.cancel();
+        } else {
+            socket.shutdown().await.unwrap();
+        }
+        let message = tokio::time::timeout(std::time::Duration::from_secs(3), stream.result())
+            .await
+            .unwrap();
+        assert_private(&message, &["xxxx"]);
+        if cancel {
+            assert_eq!(message.stop_reason, StopReason::Aborted);
+        } else {
+            assert_eq!(message.stop_reason, StopReason::Error);
+            assert!(
+                message
+                    .error_message
+                    .unwrap()
+                    .starts_with("HTTP request failed")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_sse_limits_cumulative_bytes() {
+    const CAP: usize = 16 * 1024 * 1024;
+    let start =
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\"}}\n\n";
+    let delta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"a\"}\n\n";
+    let terminal = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"accepted\",\"status\":\"completed\"}}\n\n";
+    for count in [1, 4096] {
+        let prefix = format!("{start}{}", delta.repeat(count));
+        let pad = CAP - prefix.len() - terminal.len();
+        let heartbeat = format!(":{}\r\n\r\n\n", "x".repeat(1018));
+        let padding = format!(
+            "{}{}",
+            heartbeat.repeat(pad / 1024),
+            "\n".repeat(pad % 1024)
+        );
+        for extra in ["", "\n"] {
+            let body = format!("{prefix}{padding}{extra}{terminal}trailing");
+            for split in [CAP - terminal.len() / 2, CAP] {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    check_limit(&body, split, count, extra.is_empty()),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            }
+        }
+    }
+}
+
+async fn check_limit(
+    body: &str,
+    split: usize,
+    count: usize,
+    accepted: bool,
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let (model, context, mut options, capture) =
+        fixture(format!("http://{}", listener.local_addr()?), "budget");
+    options.max_retries = Some(1);
+    let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let mut stream = api.stream(&model, normalize_context(&context), options);
+    let (mut socket, _) = listener.accept().await?;
+    socket.read_exact(&mut [0; 4]).await?;
+    let write = async {
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .await?;
+        let chunks: [&[u8]; 2] = body.as_bytes().split_at(split).into();
+        for chunk in chunks {
+            socket
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .await?;
+            socket.write_all(chunk).await?;
+            socket.write_all(b"\r\n").await?;
+        }
+        socket.write_all(b"0\r\n\r\n").await
+    };
+    let read = async {
+        let mut terminals = 0;
+        let mut deltas = 0;
+        while let Some(event) = stream.next().await {
+            match event {
+                AssistantMessageEvent::Error { .. } | AssistantMessageEvent::Done { .. } => {
+                    terminals += 1;
+                }
+                AssistantMessageEvent::TextDelta { .. } => deltas += 1,
+                _ => {}
+            }
+        }
+        assert_eq!((terminals, deltas), (1, count), "terminal and delta counts");
+        Ok(stream.result().await)
+    };
+    let ((), message) = tokio::select! {
+        _ = listener.accept() => return Err(std::io::Error::other("retried after starting the stream")),
+        result = async { tokio::try_join!(write, read) } => result?,
+    };
+    assert_eq!(
+        capture
+            .responses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1,
+        "one POST"
+    );
+    assert_eq!(
+        capture
+            .provider_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        1 + count + usize::from(accepted),
+        "cut record must not reach the hook"
+    );
+    assert!(
+        matches!(&message.content[..], [AssistantContentBlock::Text(text)] if text.text == "a".repeat(count)),
+        "accepted prefix must survive"
+    );
+    if accepted {
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Stop,
+            "terminal exactly at budget"
+        );
+        assert_eq!(
+            message.response_id.as_deref(),
+            Some("accepted"),
+            "terminal ID"
+        );
+    } else {
+        assert_eq!(message.stop_reason, StopReason::Error, "overflow");
+        assert!(
+            message
+                .error_message
+                .is_some_and(|error| error.contains("16777216")),
+            "missing cumulative limit"
+        );
+        assert!(message.response_id.is_none(), "cut terminal was applied");
+    }
+    Ok(())
 }
 
 /// The vector body is framed byte-by-byte around a split emoji: HTTP chunk
@@ -909,7 +1273,7 @@ async fn codex_sse_handles_chunked_split_utf8() {
         assert_eq!(message.stop_reason, StopReason::Stop);
         assert_eq!(
             message.content.first().and_then(|block| match block {
-                ovo_ai::types::content::AssistantContentBlock::Text(text) => Some(text.text.as_str()),
+                AssistantContentBlock::Text(text) => Some(text.text.as_str()),
                 _ => None,
             }),
             Some("héllo 🦀")

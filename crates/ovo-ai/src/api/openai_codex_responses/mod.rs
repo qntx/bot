@@ -296,10 +296,7 @@ impl OpenAiCodexResponsesApi {
 
 /// Effort reported as `providerThinkingLevel` for the reply, independent of
 /// the initial request effort.
-pub(crate) fn configuration_update_effort(
-    model: &Model,
-    level: Option<ModelThinkingLevel>,
-) -> Option<&str> {
+fn configuration_update_effort(model: &Model, level: Option<ModelThinkingLevel>) -> Option<&str> {
     let compat = OpenAiResponsesCompat::with_strict_default(model, true);
     resolve_effort(model, level).filter(|_| compat.supports_mid_convo_effort && level.is_some())
 }

@@ -11,15 +11,14 @@ use tokio_util::sync::CancellationToken;
 use super::{ABORTED, OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions, cancellable};
 use crate::api::openai_responses::shared::ResponsesState;
 use crate::api::stream_support::{
-    STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    on_provider_stream_event, send,
+    STREAM_CAPACITY, bounded_sse, byte_string_headers, closed, finish, header_pairs,
+    initial_message, on_provider_stream_event, publish_effort, response_status_text, send,
 };
 use crate::auth::redact::CredentialRedactor;
-use crate::http::client::{SendError, now_ms};
+use crate::http::client::{HttpClient, SendError, now_ms};
 use crate::http::error_body::with_cause_detail;
 use crate::http::retry::{DEFAULT_MAX_RETRY_DELAY_MS, codex_retry_after_delay_ms};
-use crate::http::sse::{EndOfStream, SseEventStream};
-use crate::options::{SimpleStreamOptions, StreamOptions};
+use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::text::js_trim;
@@ -69,7 +68,16 @@ impl ChatApi for OpenAiCodexResponsesApi {
 }
 
 impl OpenAiCodexResponsesApi {
-    /// `stream`/`streamSimple` over the SSE transport.
+    /// Stream one zstd-compressed request over SSE. Retries default to zero,
+    /// apply only before streaming, and reuse the prepared body. A positive
+    /// `timeout_ms` bounds response headers, not the body or callbacks.
+    ///
+    /// Unlike pi, the first terminal record must fit in 16 MiB of body bytes,
+    /// including framing and heartbeats. Overflow preserves accepted partials
+    /// without flushing a cut record. The raw event hook runs before folding;
+    /// echoes of final request headers are masked in diagnostics and cause
+    /// the entire affected text or thinking replay signature to be omitted.
+    /// A contaminated backfill clears the signature without changing visible text.
     #[must_use]
     pub fn stream_with(
         &self,
@@ -102,20 +110,36 @@ impl OpenAiCodexResponsesApi {
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
     ) -> Result<DoneReason, String> {
-        // Upstream writes the active mid-conversation effort before any failure.
-        if let Some(level) = super::configuration_update_effort(model, options.reasoning_effort) {
-            send(sender, Metadata::ProviderThinkingLevel(level.to_owned())).await?;
-        }
-        let mut request = self.prepare(model, context, options).await?;
+        let mut request = match self.prepare(model, context, options).await {
+            Ok(request) => request,
+            Err(error) => {
+                let level = super::configuration_update_effort(model, options.reasoning_effort);
+                publish_effort(sender, level.map(str::to_owned)).await?;
+                return Err(error);
+            }
+        };
         request
             .headers
             .insert("content-encoding".into(), Value::from("zstd"));
-        let headers = header_pairs(&request.headers);
-        sender
-            .redactor_mut()
-            .extend_confidential_headers(headers.iter().copied());
-        let compressed = zstd::bulk::compress(&request.body, 3)
-            .map_err(|error| format!("Failed to compress Codex request: {error}"))?;
+        let headers = byte_string_headers(&request.headers);
+        let redactor = sender.redactor_mut();
+        redactor.extend_confidential_headers(header_pairs(&request.headers));
+        if headers.iter().any(|(_, bytes)| !bytes.is_ascii()) {
+            redactor.extend_confidential_headers(
+                headers
+                    .iter()
+                    .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes))),
+            );
+        }
+        publish_effort(sender, request.provider_thinking_level).await?;
+        if signal.is_cancelled() {
+            return Err(String::from(ABORTED));
+        }
+        let compressed =
+            tokio::task::spawn_blocking(move || zstd::bulk::compress(&request.body, 3))
+                .await
+                .map_err(|_| String::from("Codex request compression task failed"))?
+                .map_err(|error| format!("Failed to compress Codex request: {error}"))?;
         let input = AttemptInput {
             url: &request.url,
             headers: &headers,
@@ -126,6 +150,9 @@ impl OpenAiCodexResponsesApi {
             model,
         };
         let response = send_sse(&self.http, &input, sender.redactor_mut()).await?;
+        if matches!(response.status().as_u16(), 204 | 205) {
+            return Err(String::from("No response body"));
+        }
         sender.start().await.map_err(|_| closed())?;
         let mut state = ResponsesState::codex(
             model,
@@ -152,27 +179,13 @@ impl OpenAiCodexResponsesApi {
 enum Attempt {
     /// A successful streaming response.
     Success(reqwest::Response),
-    /// The response branch already waited; try the next attempt.
-    Retry,
-    /// The error thrown out of pi's `try` branch.
-    Failure(AttemptFailure),
-}
-
-struct AttemptFailure {
-    message: String,
-    kind: FailureKind,
-}
-
-enum FailureKind {
-    /// Transport or friendly provider error; pi's `catch` can retry both.
-    Ordinary,
-    /// `RetryDelayExceededError`, which pi never retries.
-    RetryDelayCap,
+    /// A retryable denial, with an optional server-requested delay.
+    Retry(Option<f64>),
 }
 
 struct AttemptInput<'a> {
     url: &'a str,
-    headers: &'a [(&'a str, &'a str)],
+    headers: &'a [(&'a str, Vec<u8>)],
     body: bytes::Bytes,
     timeout: Option<Duration>,
     base: &'a StreamOptions,
@@ -181,7 +194,7 @@ struct AttemptInput<'a> {
 }
 
 async fn send_sse(
-    http: &crate::http::client::HttpClient,
+    http: &HttpClient,
     input: &AttemptInput<'_>,
     redactor: &mut CredentialRedactor,
 ) -> Result<reqwest::Response, String> {
@@ -192,37 +205,36 @@ async fn send_sse(
             return Err(String::from(ABORTED));
         }
         let can_retry = attempt < max_retries;
-        match send_attempt(http, input, redactor, can_retry, attempt).await {
-            Attempt::Success(response) => return Ok(response),
-            Attempt::Retry => {}
-            Attempt::Failure(failure) => {
-                if input.signal.is_cancelled() {
-                    return Err(String::from(ABORTED));
+        let delay = match send_attempt(http, input, redactor, can_retry).await {
+            Ok(Attempt::Success(response)) => return Ok(response),
+            Ok(Attempt::Retry(Some(delay))) => {
+                if let Some(message) = validate_retry_delay(delay, input.base.max_retry_delay_ms) {
+                    return Err(message);
                 }
-                let retry = can_retry
-                    && !matches!(failure.kind, FailureKind::RetryDelayCap)
-                    && failure.message != ABORTED
-                    && !failure.message.contains("usage limit");
-                if !retry {
-                    return Err(failure.message);
-                }
-                if !sleep(backoff_ms(attempt), input.signal).await {
-                    return Err(String::from(ABORTED));
-                }
+                delay
             }
+            Ok(Attempt::Retry(None)) => backoff_ms(attempt),
+            // pi's catch can retry even a non-retryable status after selecting its message.
+            Err(message) if can_retry && message != ABORTED && !message.contains("usage limit") => {
+                backoff_ms(attempt)
+            }
+            Err(message) => return Err(message),
+        };
+        if !sleep(delay, input.signal).await {
+            return Err(String::from(ABORTED));
         }
         attempt += 1;
     }
 }
 
 async fn send_attempt(
-    http: &crate::http::client::HttpClient,
+    http: &HttpClient,
     input: &AttemptInput<'_>,
     redactor: &mut CredentialRedactor,
     can_retry: bool,
-    attempt: u32,
-) -> Attempt {
-    let sent = http
+) -> Result<Attempt, String> {
+    let transport = |error| transport_message(error, input.base.timeout_ms);
+    let mut response = http
         .send_single(
             input.url,
             &input.body,
@@ -231,85 +243,51 @@ async fn send_attempt(
             input.timeout,
             input.signal,
         )
-        .await;
-    let mut response = match sent {
-        Ok(response) => response,
-        Err(error) => {
-            return Attempt::Failure(AttemptFailure {
-                message: transport_message(error, input.base.timeout_ms),
-                kind: FailureKind::Ordinary,
-            });
-        }
-    };
-    if let Err(message) = cancellable(
-        notify_response(input.base, &response, input.model),
-        input.signal,
-    )
-    .await
-    {
-        return Attempt::Failure(AttemptFailure {
-            message,
-            kind: FailureKind::Ordinary,
-        });
-    }
+        .await
+        .map_err(transport)?;
     let status = response.status();
+    let metadata = fetch_metadata(&response);
+    if let Some(hook) = &input.base.on_response {
+        cancellable(hook(&metadata, input.model), input.signal).await?;
+    }
     if status.is_success() {
-        return Attempt::Success(response);
+        return Ok(Attempt::Success(response));
     }
-    let error_body = match http.read_error_body(&mut response, input.signal).await {
-        Ok(body) => body,
-        Err(error) => {
-            return Attempt::Failure(AttemptFailure {
-                message: transport_message(error, input.base.timeout_ms),
-                kind: FailureKind::Ordinary,
-            });
-        }
-    };
-    let retryable = match is_retryable_error(status.as_u16(), &error_body) {
-        Ok(retryable) => retryable,
-        Err(message) => {
-            return Attempt::Failure(AttemptFailure {
-                message,
-                kind: FailureKind::Ordinary,
-            });
-        }
-    };
-    if can_retry && retryable {
-        let now = now_ms();
-        let delay = codex_retry_after_delay_ms(
-            response
-                .headers()
-                .get("retry-after-ms")
-                .and_then(|value| value.to_str().ok()),
-            response
-                .headers()
-                .get("retry-after")
-                .and_then(|value| value.to_str().ok()),
-            now,
-        );
-        if let Some(delay) = delay
-            && let Some(message) = validate_retry_delay(delay, input.base.max_retry_delay_ms)
-        {
-            return Attempt::Failure(AttemptFailure {
-                message,
-                kind: FailureKind::RetryDelayCap,
-            });
-        }
-        let delay = delay.unwrap_or_else(|| backoff_ms(attempt));
-        drop(response);
-        return if sleep(delay, input.signal).await {
-            Attempt::Retry
-        } else {
-            Attempt::Failure(AttemptFailure {
-                message: String::from(ABORTED),
-                kind: FailureKind::Ordinary,
-            })
-        };
+    let body = http
+        .read_error_body(&mut response, input.signal)
+        .await
+        .map_err(transport)?;
+    if can_retry && is_retryable_error(status.as_u16(), &body)? {
+        let header = |name: &str| metadata.headers.get(name).and_then(Value::as_str);
+        return Ok(Attempt::Retry(codex_retry_after_delay_ms(
+            header("retry-after-ms"),
+            header("retry-after"),
+            now_ms(),
+        )));
     }
-    Attempt::Failure(AttemptFailure {
-        message: parse_error_response(&response, &error_body),
-        kind: FailureKind::Ordinary,
-    })
+    Err(parse_error_response(&response, &body, redactor))
+}
+
+/// The callback and the retry decision see the same Fetch header values.
+fn fetch_metadata(response: &reqwest::Response) -> ResponseMetadata {
+    let headers = response.headers();
+    let mut metadata = ResponseMetadata {
+        status: response.status().as_u16(),
+        ..ResponseMetadata::default()
+    };
+    for name in headers.keys() {
+        let mut value = String::new();
+        for (index, part) in headers.get_all(name).iter().enumerate() {
+            if index != 0 {
+                value.push_str(", ");
+            }
+            value.extend(part.as_bytes().iter().copied().map(char::from));
+        }
+        metadata
+            .headers
+            .insert(name.as_str().into(), Value::String(value));
+    }
+    metadata
 }
 
 fn header_timeout(timeout_ms: Option<u64>) -> Option<Duration> {
@@ -391,48 +369,37 @@ fn is_retryable_error(status: u16, error_text: &str) -> Result<bool, String> {
 
 /// pi's `parseErrorResponse`: a friendly usage-limit message wins over the
 /// provider's own message; raw non-JSON text remains the error.
-fn parse_error_response(response: &reqwest::Response, error_text: &str) -> String {
-    let mut message = if error_text.is_empty() {
-        error_status_text(response)
-    } else {
-        error_text.to_owned()
-    };
-    let parsed = crate::json::from_str::<Value>(error_text).ok();
-    let Some(error_value) = parsed
+fn parse_error_response(
+    response: &reqwest::Response,
+    error_text: &str,
+    redactor: &CredentialRedactor,
+) -> String {
+    if error_text.is_empty() {
+        let reason = response_status_text(response);
+        return if reason.is_empty() {
+            String::from("Request failed")
+        } else {
+            reason
+        };
+    }
+    crate::json::from_str::<Value>(error_text)
+        .ok()
         .as_ref()
         .and_then(|parsed| parsed.get("error"))
         .filter(|error| crate::json::is_truthy(error))
-    else {
-        return message;
-    };
-    let error = error_value.as_object();
-    let friendly = usage_limit_message(error, response.status().as_u16());
-    if let Some(provider_message) = error
-        .and_then(|error| error.get("message"))
-        .and_then(Value::as_str)
-        .filter(|text| !text.is_empty())
-    {
-        provider_message.clone_into(&mut message);
-    }
-    friendly.unwrap_or(message)
+        .and_then(|error| provider_message(error, response.status().as_u16(), redactor))
+        .unwrap_or_else(|| error_text.to_owned())
 }
 
-fn usage_limit_message(
-    error: Option<&serde_json::Map<String, Value>>,
-    status: u16,
-) -> Option<String> {
-    let code = error.and_then(|error| {
+fn provider_message(error: &Value, status: u16, redactor: &CredentialRedactor) -> Option<String> {
+    let truthy = |name: &str| {
         error
-            .get("code")
-            .and_then(Value::as_str)
-            .filter(|code| !code.is_empty())
-            .or_else(|| {
-                error
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .filter(|kind| !kind.is_empty())
-            })
-    });
+            .get(name)
+            .filter(|value| crate::json::is_truthy(value))
+    };
+    let code = truthy("code")
+        .or_else(|| truthy("type"))
+        .and_then(Value::as_str);
     let usage_limited = code.is_some_and(|code| {
         let code = code.to_lowercase();
         code.contains("usage_limit_reached")
@@ -440,16 +407,17 @@ fn usage_limit_message(
             || code.contains("rate_limit_exceeded")
     }) || status == 429;
     if !usage_limited {
-        return None;
+        return truthy("message").and_then(Value::as_str).map(str::to_owned);
     }
-    let plan = error
-        .and_then(|error| error.get("plan_type"))
-        .and_then(Value::as_str)
-        .filter(|plan| !plan.is_empty())
-        .map_or_default(|plan| format!(" ({} plan)", plan.to_lowercase()));
-    let when = error
-        .and_then(|error| error.get("resets_at"))
-        .filter(|value| crate::json::is_truthy(value))
+    let plan = if let Some(value) = truthy("plan_type") {
+        // Calling toLowerCase on a non-string throws before pi selects a message.
+        let mut text = value.as_str()?.to_owned();
+        redactor.redact_field(&mut text);
+        format!(" ({} plan)", text.to_lowercase())
+    } else {
+        String::new()
+    };
+    let when = truthy("resets_at")
         .and_then(reset_seconds)
         .map_or_default(|reset| reset_suffix(reset, now_ms()));
     Some(
@@ -485,25 +453,6 @@ fn reset_suffix(reset: f64, now_ms: f64) -> String {
     )
 }
 
-fn error_status_text(response: &reqwest::Response) -> String {
-    let status = response.status();
-    let phrase = response
-        .extensions()
-        .get::<hyper::ext::ReasonPhrase>()
-        .map(|phrase| {
-            phrase
-                .as_bytes()
-                .iter()
-                .copied()
-                .map(char::from)
-                .collect::<String>()
-        });
-    match phrase.as_deref().or_else(|| status.canonical_reason()) {
-        None | Some("") => String::from("Request failed"),
-        Some(text) => text.to_owned(),
-    }
-}
-
 enum EventMapping<'a> {
     Ignore,
     Error(String),
@@ -522,7 +471,7 @@ async fn process_events(
     base: &StreamOptions,
     model: &Model,
 ) -> Result<(), String> {
-    let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
+    let mut events = bounded_sse(response, "Codex");
     loop {
         let next = tokio::select! {
             biased;
@@ -530,7 +479,7 @@ async fn process_events(
             next = events.next() => next,
         };
         let Some(next) = next else { break };
-        let sse = next.map_err(|error| error.to_string())?;
+        let sse = next?;
         let data = match js_trim(&sse.data) {
             "" | "[DONE]" => continue,
             data => data,
@@ -727,7 +676,9 @@ mod tests {
             "code": "usage_limit_reached",
             "resets_at": "1"
         });
-        let message = super::usage_limit_message(error.as_object(), 429).unwrap();
+        let message =
+            super::provider_message(&error, 429, &super::CredentialRedactor::unconfigured())
+                .unwrap();
         assert!(
             message.ends_with("Try again in ~0 min."),
             "numeric string reset lost its suffix: {message}"

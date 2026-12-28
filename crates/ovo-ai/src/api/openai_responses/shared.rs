@@ -123,7 +123,8 @@ enum Slot {
 struct Reasoning {
     index: usize,
     thinking: String,
-    signature: String,
+    // None is permanent: a later encrypted backfill cannot restore a withheld item.
+    signature: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -131,6 +132,13 @@ enum Provider {
     OpenAi(Option<ServiceTier>),
     Azure,
     Codex(Option<ServiceTier>),
+}
+
+impl Provider {
+    fn replay_signature(self, signature: String, sender: &AssistantStreamSender) -> Option<String> {
+        (!matches!(self, Self::Codex(_)) || sender.redactor().safe_to_replay(&signature))
+            .then_some(signature)
+    }
 }
 
 fn codex_service_tier<'a>(
@@ -443,7 +451,9 @@ impl<'a> ResponsesState<'a> {
             Slot::Text { index, .. } => {
                 let block = TextContent {
                     text: message_text(item),
-                    text_signature: Some(text_signature(item)?),
+                    text_signature: self
+                        .provider
+                        .replay_signature(text_signature(item)?, sender),
                 };
                 sender.text_end(index, block).await.map_err(|_| closed())
             }
@@ -512,6 +522,7 @@ impl<'a> ResponsesState<'a> {
             .find(|text| !text.is_empty())
             .unwrap_or(streamed);
         let signature = crate::json::to_string(item).map_err(|error| error.to_string())?;
+        let signature = self.provider.replay_signature(signature, sender);
         self.reasoning_by_id.insert(
             js_template(item.get("id")),
             Reasoning {
@@ -522,7 +533,7 @@ impl<'a> ResponsesState<'a> {
         );
         let block = ThinkingContent {
             thinking,
-            thinking_signature: Some(signature),
+            thinking_signature: signature,
             redacted: None,
         };
         sender
@@ -621,17 +632,20 @@ impl<'a> ResponsesState<'a> {
             let Some(reasoning) = self.reasoning_by_id.get_mut(&js_template(item.get("id"))) else {
                 continue;
             };
+            let Some(signature) = &reasoning.signature else {
+                continue;
+            };
             let mut stored: Map<String, Value> =
-                crate::json::from_str(&reasoning.signature).map_err(|error| error.to_string())?;
+                crate::json::from_str(signature).map_err(|error| error.to_string())?;
             if stored.get("encrypted_content").is_some_and(is_truthy) {
                 continue;
             }
             stored.insert("encrypted_content".into(), encrypted.clone());
-            reasoning.signature =
-                crate::json::to_string(&stored).map_err(|error| error.to_string())?;
+            let patched = crate::json::to_string(&stored).map_err(|error| error.to_string())?;
+            reasoning.signature = self.provider.replay_signature(patched, sender);
             let block = ThinkingContent {
                 thinking: reasoning.thinking.clone(),
-                thinking_signature: Some(reasoning.signature.clone()),
+                thinking_signature: reasoning.signature.clone(),
                 redacted: None,
             };
             sender

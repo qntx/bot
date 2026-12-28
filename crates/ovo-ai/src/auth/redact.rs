@@ -253,6 +253,11 @@ impl CredentialRedactor {
             .unwrap_or_else(|| "<redacted>".into());
     }
 
+    /// A replay signature must stay byte-for-byte intact or be withheld.
+    pub(crate) fn safe_to_replay(&self, text: &str) -> bool {
+        self.checked_field(text).as_deref() == Some(text)
+    }
+
     fn checked_field(&self, text: &str) -> Option<String> {
         let masked = self.checked_text(text)?;
         if self.forms().is_empty() {

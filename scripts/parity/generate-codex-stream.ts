@@ -1,7 +1,7 @@
 /**
  * `generate-codex-stream.ts` — response-side vectors for the Codex Responses SSE transport.
  * Scripted responses run through pi's real dist `stream`/`streamSimple`; each case records
- * normalized events, original provider events, callback statuses, decompressed requests, request
+ * normalized events, original provider events, callback metadata, decompressed requests, request
  * count and the final message. Retry cases script more than one response. Run with Node.
  */
 import { writeFileSync } from "node:fs";
@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 
 import { normalizeContext } from "@earendil-works/pi-ai";
-import type { Context } from "@earendil-works/pi-ai";
+import type { Context, UserMessage } from "@earendil-works/pi-ai";
 
 type Json = Record<string, unknown>;
 type StreamResult = AsyncIterable<Record<string, unknown>> & {
@@ -48,9 +48,9 @@ const payload = btoa(
   JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: account } }),
 );
 const apiKey = `header.${payload}.signature`;
-const user = { role: "user", content: "hi", timestamp: 0 };
-const CONTEXT = { messages: [user] };
-const TOOL_CONTEXT = {
+const user: UserMessage = { role: "user", content: "hi", timestamp: 0 };
+const CONTEXT: Context = { messages: [user] };
+const TOOL_CONTEXT: Context = {
   messages: [user],
   tools: [
     {
@@ -154,13 +154,13 @@ type ScriptedResponse = {
   status?: number;
   body?: string;
   sse?: string;
-  headers?: Record<string, string>;
+  headers?: Record<string, string | string[]>;
   delayMs?: number;
 };
 type Case = {
   name: string;
   model: Json;
-  context?: Json;
+  context?: Context;
   simple?: boolean;
   options?: Json;
   responses: ScriptedResponse[];
@@ -187,6 +187,41 @@ const SUCCESS = sse(created, textReply("recovered"), completed());
 
 const CASES: Case[] = [
   responseCase("text-usage-end-turn", TEXT),
+  responseCase("byte-string-header", TEXT, { options: { headers: { "x-latin": "latin-ÿ" } } }),
+  ...[204, 205].map((status) =>
+    responseCase(`no-body-${status}`, [{ status }], { options: { maxRetries: 1 } }),
+  ),
+  responseCase("empty-body-200", successResponses("")),
+  responseCase(
+    "repeated-retry-after-ms",
+    [{ status: 503, headers: { "retry-after-ms": ["1", "2"], "retry-after": "61" } }],
+    { options: { maxRetries: 1 } },
+  ),
+  responseCase(
+    "usage-limit-plan-echo",
+    [{ status: 429, body: JSON.stringify({ error: { plan_type: "MiXeD-Marker" } }) }],
+    { options: { headers: { "x-plan": "MiXeD-Marker" } } },
+  ),
+  responseCase(
+    "usage-limit-plan-number",
+    [
+      {
+        status: 400,
+        body: JSON.stringify({
+          error: { code: "usage_limit_reached", plan_type: 42, message: "not selected" },
+        }),
+      },
+    ],
+    { options: { maxRetries: 1 } },
+  ),
+  ...["", "q"].map((suffix) =>
+    responseCase(`usage-limit-radix-overflow${suffix}`, [
+      {
+        status: 429,
+        body: JSON.stringify({ error: { resets_at: `0x${"f".repeat(257)}${suffix}` } }),
+      },
+    ]),
+  ),
   responseCase(
     "missing-type-blank-and-done-skipped",
     successResponses(
@@ -649,6 +684,8 @@ const CASES: Case[] = [
   ),
   ...[
     ...["1", "01"].map((day) => `Thu, ${day} Jan 2099 00:00:00 GMT`),
+    "Thu, 01 jAn 2099 00:00:00 GMT",
+    ...["0001", "0000"].map((fraction) => `2099-01-01T24:00:00.${fraction}Z`),
     ...["", ":00"].flatMap((seconds) =>
       ["", ".5"].map((fraction) => `2099-01-01T00:00${seconds}${fraction}Z`),
     ),
@@ -694,10 +731,13 @@ async function waitForDelay(delayMs: number | undefined, signal: AbortSignal | u
 
 function respond(script: ScriptedResponse): Response {
   if (script.status !== undefined) {
-    return new Response(script.body ?? "", {
-      status: script.status,
-      headers: { "content-type": "application/json", ...script.headers },
-    });
+    const headers = new Headers({ "content-type": "application/json" });
+    for (const [key, values] of Object.entries(script.headers ?? {})) {
+      for (const value of [values].flat()) {
+        headers.append(key, value);
+      }
+    }
+    return new Response(script.body ?? null, { status: script.status, headers });
   }
   const bytes = new TextEncoder().encode(script.sse ?? "");
   const body = new ReadableStream<Uint8Array>({
@@ -782,7 +822,7 @@ for (const testCase of CASES) {
   }
   const providerEvents: Array<Record<string, unknown>> = [];
   const providerEventModels: Array<Record<string, unknown>> = [];
-  const responseStatuses: unknown[] = [];
+  const responseMetadata: Json[] = [];
   let payloadCount = 0;
   const realDateNow = Date.now;
   if (
@@ -792,45 +832,38 @@ for (const testCase of CASES) {
     Date.now = () => 0;
   }
   const run = testCase.simple === true ? codexModule.streamSimple : codexModule.stream;
-  const stream = run(
-    testCase.model,
-    normalizeContext(
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- case contexts are handwritten Context literals
-      (testCase.context ?? CONTEXT) as Context,
-    ),
-    {
-      apiKey,
-      transport: "sse",
-      identity: { userAgent: { custom: "example/1" } },
-      ...testCase.options,
-      fetch,
-      signal: controller.signal,
-      onPayload: () => {
-        payloadCount += 1;
-        return undefined;
-      },
-      onResponse: (response: { status?: unknown }) => {
-        responseStatuses.push(response.status);
-        if (testCase.abort === "on-response") {
-          controller.abort();
-        }
-        if (testCase.abort === "during-retry-sleep" && response.status === 429) {
-          setTimeout(() => controller.abort(), 1).unref();
-        }
-      },
-      onProviderStreamEvent: (
-        data: Record<string, unknown>,
-        eventModel: { id?: unknown; provider?: unknown; api?: unknown },
-      ) => {
-        providerEvents.push(data);
-        providerEventModels.push({
-          id: eventModel.id,
-          provider: eventModel.provider,
-          api: eventModel.api,
-        });
-      },
+  const stream = run(testCase.model, normalizeContext(testCase.context ?? CONTEXT), {
+    apiKey,
+    transport: "sse",
+    identity: { userAgent: { custom: "example/1" } },
+    ...testCase.options,
+    fetch,
+    signal: controller.signal,
+    onPayload: () => {
+      payloadCount += 1;
+      return undefined;
     },
-  );
+    onResponse: (response: Json) => {
+      responseMetadata.push(response);
+      if (testCase.abort === "on-response") {
+        controller.abort();
+      }
+      if (testCase.abort === "during-retry-sleep" && response["status"] === 429) {
+        setTimeout(() => controller.abort(), 1).unref();
+      }
+    },
+    onProviderStreamEvent: (
+      data: Record<string, unknown>,
+      eventModel: { id?: unknown; provider?: unknown; api?: unknown },
+    ) => {
+      providerEvents.push(data);
+      providerEventModels.push({
+        id: eventModel.id,
+        provider: eventModel.provider,
+        api: eventModel.api,
+      });
+    },
+  });
   snapshotToolcallStart(stream);
   const events: Array<Record<string, unknown>> = [];
   // oxlint-disable-next-line no-await-in-loop -- cases run one at a time
@@ -846,7 +879,7 @@ for (const testCase of CASES) {
     events,
     providerEvents,
     providerEventModels,
-    responseStatuses,
+    responseMetadata,
     payloadCount,
     requests,
     requestCount: requests.length,

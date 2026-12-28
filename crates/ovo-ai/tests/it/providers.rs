@@ -5,7 +5,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::{path::Path, sync::Arc};
 
-use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use futures::StreamExt;
 use ovo_ai::auth::env::{Env, MapEnv};
 use ovo_ai::auth::file_exists::MapFileExists;
@@ -749,7 +748,7 @@ fn captured_api_options(provider: &str, value: &Value) -> StreamOptions {
             value.get("apiKey").is_none(),
             "openai-codex recorded its bearer credential"
         );
-        codex_token("synthetic")
+        super::codex::token("synthetic")
     } else {
         String::from(
             value["apiKey"]
@@ -764,15 +763,6 @@ fn captured_api_options(provider: &str, value: &Value) -> StreamOptions {
     options.max_retries =
         Some(u32::try_from(max_retries).unwrap_or_else(|e| panic!("captured maxRetries: {e}")));
     options
-}
-
-/// A valid three-part token whose only claim is the synthetic routing account.
-fn codex_token(account: &str) -> String {
-    let payload = json!({"https://api.openai.com/auth":{"chatgpt_account_id":account}});
-    format!(
-        "header.{}.signature",
-        STANDARD_NO_PAD.encode(ovo_ai::json::to_vec(&payload).unwrap_or_else(|e| panic!("{e}")))
-    )
 }
 
 fn codex_credential(access: String, expires: f64) -> Credential {
@@ -859,7 +849,10 @@ async fn codex_uses_current_oauth() {
         "missing/wrong/stale credentials produced HTTP"
     );
 
-    for access in [codex_token("first-account"), codex_token("second-account")] {
+    for access in [
+        super::codex::token("first-account"),
+        super::codex::token("second-account"),
+    ] {
         models
             .login(ID, codex_credential(access, FUTURE))
             .await
@@ -877,7 +870,7 @@ async fn codex_uses_current_oauth() {
     let requests = server.received_requests().await.unwrap_or_default();
     assert_eq!(requests.len(), 2, "successful credential rotations");
     for (request, account) in requests.iter().zip(["first-account", "second-account"]) {
-        let expected = format!("Bearer {}", codex_token(account));
+        let expected = format!("Bearer {}", super::codex::token(account));
         assert_eq!(
             request.headers["authorization"].to_str().unwrap_or(""),
             expected,

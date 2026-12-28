@@ -159,8 +159,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -211,6 +216,1015 @@
 				"responseId": "resp_codex",
 				"endTurn": true,
 				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "byte-string-header",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_codex\",\"status\":\"in_progress\"}}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}\n\ndata: {\"type\":\"response.done\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}},\"end_turn\":true}}\n\n"
+				}
+			],
+			"options": {
+				"maxRetries": 0,
+				"headers": {
+					"x-latin": "latin-ÿ"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "Hello"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.created",
+					"response": {
+						"id": "resp_codex",
+						"status": "in_progress"
+					}
+				},
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Hello",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.done",
+					"response": {
+						"id": "resp_codex",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120,
+							"input_tokens_details": {
+								"cached_tokens": 10
+							}
+						},
+						"end_turn": true
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				}
+			],
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1",
+						"x-latin": "latin-ÿ"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "Hello",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 90,
+					"output": 20,
+					"cacheRead": 10,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00008999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0.0000049999999999999996,
+						"cacheWrite": 0,
+						"total": 0.00013499999999999997,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_codex",
+				"endTurn": true,
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "no-body-204",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 204
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseMetadata": [
+				{
+					"status": 204,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "No response body"
+			}
+		},
+		{
+			"name": "no-body-205",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 205
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseMetadata": [
+				{
+					"status": 205,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "No response body"
+			}
+		},
+		{
+			"name": "empty-body-200",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": ""
+				}
+			],
+			"options": {
+				"maxRetries": 0
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "OpenAI Responses stream ended before a terminal response event"
+			}
+		},
+		{
+			"name": "repeated-retry-after-ms",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 503,
+					"headers": {
+						"retry-after-ms": [
+							"1",
+							"2"
+						],
+						"retry-after": "61"
+					}
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseMetadata": [
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "61",
+						"retry-after-ms": "1, 2"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Server requested 61s retry delay (max: 60s)"
+			}
+		},
+		{
+			"name": "usage-limit-plan-echo",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 429,
+					"body": "{\"error\":{\"plan_type\":\"MiXeD-Marker\"}}"
+				}
+			],
+			"options": {
+				"maxRetries": 0,
+				"headers": {
+					"x-plan": "MiXeD-Marker"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1",
+						"x-plan": "MiXeD-Marker"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "You have hit your ChatGPT usage limit (mixed-marker plan)."
+			}
+		},
+		{
+			"name": "usage-limit-plan-number",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 400,
+					"body": "{\"error\":{\"code\":\"usage_limit_reached\",\"plan_type\":42,\"message\":\"not selected\"}}"
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseMetadata": [
+				{
+					"status": 400,
+					"headers": {
+						"content-type": "application/json"
+					}
+				},
+				{
+					"status": 400,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				},
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 2,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "{\"error\":{\"code\":\"usage_limit_reached\",\"plan_type\":42,\"message\":\"not selected\"}}"
+			}
+		},
+		{
+			"name": "usage-limit-radix-overflow",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 429,
+					"body": "{\"error\":{\"resets_at\":\"0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}}"
+				}
+			],
+			"options": {
+				"maxRetries": 0
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "You have hit your ChatGPT usage limit. Try again in ~Infinity min."
+			}
+		},
+		{
+			"name": "usage-limit-radix-overflowq",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 429,
+					"body": "{\"error\":{\"resets_at\":\"0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffq\"}}"
+				}
+			],
+			"options": {
+				"maxRetries": 0
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "You have hit your ChatGPT usage limit. Try again in ~NaN min."
 			}
 		},
 		{
@@ -356,8 +1370,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -555,8 +1574,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -680,8 +1704,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -864,8 +1893,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -1101,8 +2135,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -1273,8 +2312,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -1400,8 +2444,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -1521,8 +2570,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -1641,8 +2695,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -1761,8 +2820,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -1960,8 +3024,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -2138,8 +3207,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -2249,8 +3323,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -2354,8 +3433,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -2461,8 +3545,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -2634,8 +3723,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -2751,8 +3845,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -2867,8 +3966,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -3027,8 +4131,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -3231,8 +4340,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -3399,8 +4513,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -3508,8 +4627,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -3615,8 +4739,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -3772,8 +4901,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -3972,9 +5106,19 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				400,
-				200
+			"responseMetadata": [
+				{
+					"status": 400,
+					"headers": {
+						"content-type": "application/json"
+					}
+				},
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -4089,8 +5233,13 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				400
+			"responseMetadata": [
+				{
+					"status": 400,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -4180,8 +5329,13 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				429
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -4278,8 +5432,14 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				429
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after-ms": "1000"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -4374,8 +5534,13 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				400
+			"responseMetadata": [
+				{
+					"status": 400,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -4466,8 +5631,13 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				403
+			"responseMetadata": [
+				{
+					"status": 403,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -4557,8 +5727,13 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				400
+			"responseMetadata": [
+				{
+					"status": 400,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -4648,8 +5823,13 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				429
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -4739,10 +5919,25 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				429,
-				429,
-				429
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				},
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				},
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -4858,10 +6053,25 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				429,
-				429,
-				429
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				},
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				},
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -4977,8 +6187,13 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				429
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -5175,9 +6390,21 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				429,
-				200
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "10",
+						"retry-after-ms": "1"
+					}
+				},
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -5395,9 +6622,20 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				500,
-				200
+			"responseMetadata": [
+				{
+					"status": 500,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "Sun, 06 Nov 9223372036854775807 08:49:37 GMT"
+					}
+				},
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -5512,8 +6750,14 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				429
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "2099-01-01T00:00:00Z"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -5717,10 +6961,28 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				500,
-				503,
-				200
+			"responseMetadata": [
+				{
+					"status": 500,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "0",
+						"retry-after-ms": "not-a-number"
+					}
+				},
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "Sun, 06 Nov 1994 08:49:37 GMT"
+					}
+				},
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -5948,9 +7210,19 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				400,
-				200
+			"responseMetadata": [
+				{
+					"status": 400,
+					"headers": {
+						"content-type": "application/json"
+					}
+				},
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -6066,9 +7338,19 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				400,
-				400
+			"responseMetadata": [
+				{
+					"status": 400,
+					"headers": {
+						"content-type": "application/json"
+					}
+				},
+				{
+					"status": 400,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -6274,9 +7556,19 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				429,
-				200
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json"
+					}
+				},
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -6495,9 +7787,21 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				429,
-				200
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "61",
+						"retry-after-ms": ""
+					}
+				},
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -6715,9 +8019,20 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				429,
-				200
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "Infinity"
+					}
+				},
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -6832,8 +8147,14 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				429
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "0x3d"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -6926,8 +8247,14 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				429
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "0x10000000000000000"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -7124,9 +8451,20 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				429,
-				200
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "2147484"
+					}
+				},
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -7241,8 +8579,14 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				429
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "61"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -7336,8 +8680,14 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				429
+			"responseMetadata": [
+				{
+					"status": 429,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after-ms": "2000"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -7532,8 +8882,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -7647,7 +9002,7 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [],
+			"responseMetadata": [],
 			"payloadCount": 1,
 			"requests": [
 				{
@@ -7837,8 +9192,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -7934,8 +9294,13 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				503
+			"responseMetadata": [
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -8025,7 +9390,7 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [],
+			"responseMetadata": [],
 			"payloadCount": 1,
 			"requests": [],
 			"requestCount": 0,
@@ -8103,8 +9468,13 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -8225,8 +9595,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -8351,8 +9726,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -8477,8 +9857,13 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				200
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -8578,8 +9963,14 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				503
+			"responseMetadata": [
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "Thu, 1 Jan 2099 00:00:00 GMT"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -8675,8 +10066,14 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				503
+			"responseMetadata": [
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "Thu, 01 Jan 2099 00:00:00 GMT"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -8717,6 +10114,443 @@
 				},
 				"stopReason": "error",
 				"errorMessage": "Server requested 4070908800s retry delay (max: 60s)"
+			}
+		},
+		{
+			"name": "retry-after-date-Thu, 01 jAn 2099 00:00:00 GMT",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 503,
+					"body": "temporary",
+					"headers": {
+						"retry-after": "Thu, 01 jAn 2099 00:00:00 GMT"
+					}
+				},
+				{
+					"sse": "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_codex\",\"status\":\"in_progress\"}}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"recovered\"}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"recovered\",\"annotations\":[]}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}\n\n"
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseMetadata": [
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "Thu, 01 jAn 2099 00:00:00 GMT"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Server requested 4070908800s retry delay (max: 60s)"
+			}
+		},
+		{
+			"name": "retry-after-date-2099-01-01T24:00:00.0001Z",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 503,
+					"body": "temporary",
+					"headers": {
+						"retry-after": "2099-01-01T24:00:00.0001Z"
+					}
+				},
+				{
+					"sse": "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_codex\",\"status\":\"in_progress\"}}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"recovered\"}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"recovered\",\"annotations\":[]}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}\n\n"
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "recovered"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "recovered"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.created",
+					"response": {
+						"id": "resp_codex",
+						"status": "in_progress"
+					}
+				},
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "recovered"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "recovered",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_codex",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120,
+							"input_tokens_details": {
+								"cached_tokens": 10
+							}
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				}
+			],
+			"responseMetadata": [
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "2099-01-01T24:00:00.0001Z"
+					}
+				},
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				},
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 2,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "recovered",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 90,
+					"output": 20,
+					"cacheRead": 10,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00008999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0.0000049999999999999996,
+						"cacheWrite": 0,
+						"total": 0.00013499999999999997,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_codex",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "retry-after-date-2099-01-01T24:00:00.0000Z",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 503,
+					"body": "temporary",
+					"headers": {
+						"retry-after": "2099-01-01T24:00:00.0000Z"
+					}
+				},
+				{
+					"sse": "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_codex\",\"status\":\"in_progress\"}}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"recovered\"}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"recovered\",\"annotations\":[]}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}\n\n"
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseMetadata": [
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "2099-01-01T24:00:00.0000Z"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"user-agent": "example/1"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Server requested 4070995200s retry delay (max: 60s)"
 			}
 		},
 		{
@@ -8772,8 +10606,14 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				503
+			"responseMetadata": [
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "2099-01-01T00:00Z"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -8969,9 +10809,20 @@
 					"api": "openai-codex-responses"
 				}
 			],
-			"responseStatuses": [
-				503,
-				200
+			"responseMetadata": [
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "2099-01-01T00:00.5Z"
+					}
+				},
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -9089,8 +10940,14 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				503
+			"responseMetadata": [
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "2099-01-01T00:00:00Z"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
@@ -9186,8 +11043,14 @@
 			],
 			"providerEvents": [],
 			"providerEventModels": [],
-			"responseStatuses": [
-				503
+			"responseMetadata": [
+				{
+					"status": 503,
+					"headers": {
+						"content-type": "application/json",
+						"retry-after": "2099-01-01T00:00:00.5Z"
+					}
+				}
 			],
 			"payloadCount": 1,
 			"requests": [
