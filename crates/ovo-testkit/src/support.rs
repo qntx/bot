@@ -10,7 +10,13 @@
 /// non-empty `cases` array.
 #[must_use]
 pub fn vector(path: &str) -> serde_json::Value {
-    let full = format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), path);
+    // Resolve at runtime, not through `env!("CARGO_MANIFEST_DIR")`: that
+    // macro bakes the compiling workspace into the rlib, so a shared
+    // target cache can serve vector lookups rooted in another workspace's
+    // stale checkout. The integration-test working directory is the
+    // consuming crate's manifest directory, two levels below the repo
+    // root for every consumer here.
+    let full = format!("../../{path}");
     load_vector(path, &full)
 }
 

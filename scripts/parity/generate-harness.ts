@@ -5228,6 +5228,18 @@ const queries = [
   "get_tree",
 ].map((name) => query(name));
 const timestamp = new RealDate(T0).toISOString();
+// A minimal persistent session: header, model and thinking entries, no
+// messages. pi creates a session file at a new `--session` path while ovo
+// only opens existing files, so persistent scenarios seed this shape.
+function seededHistory(modelId: string, thinking: string): string {
+  return [
+    { type: "session", version: 3, id: "rpcseed", cwd: "$ROOT/work" },
+    { type: "model_change", id: "model", parentId: null, provider: "faux", modelId },
+    { type: "thinking_level_change", id: "level", parentId: "model", thinkingLevel: thinking },
+  ]
+    .map((entry) => JSON.stringify({ ...entry, timestamp }))
+    .join("\n");
+}
 const history = [
   { type: "session", version: 3, id: "reopened", cwd: "$ROOT/work" },
   { type: "model_change", id: "model", parentId: null, provider: "faux", modelId: "faux-1" },
@@ -5305,9 +5317,9 @@ writeVectors("vectors/harness/rpc.json", [
       query("get_state"),
       quiet,
     ],
-    {},
+    { "work/history.jsonl": `${seededHistory("faux-1", "off")}\n` },
     [reply([text("faux-2 here")])],
-    { models: twoModels, session: true },
+    { models: twoModels },
   ),
   await runRpcScenario(
     "model-cycling",
@@ -5321,12 +5333,11 @@ writeVectors("vectors/harness/rpc.json", [
       command("cycle_model", {}, "scoped-high-again"),
       quiet,
     ],
-    {},
+    { "work/history.jsonl": `${seededHistory("faux-1", "off")}\n` },
     [],
     {
       models: twoModels,
       argv: ["--models", "faux/faux-1,faux/faux-2:high"],
-      session: true,
     },
   ),
   await runRpcScenario(
@@ -5338,12 +5349,11 @@ writeVectors("vectors/harness/rpc.json", [
       command("cycle_model", {}, "sole-nowhere"),
       quiet,
     ],
-    {},
+    { "work/history.jsonl": `${seededHistory("faux-1", "off")}\n` },
     [],
     {
       models: twoModels,
       argv: ["--models", "faux/faux-2"],
-      session: true,
     },
   ),
   await runRpcScenario(
@@ -5355,9 +5365,9 @@ writeVectors("vectors/harness/rpc.json", [
       command("cycle_model", {}, "unscoped-wrap"),
       quiet,
     ],
-    {},
+    { "work/history.jsonl": `${seededHistory("faux-1", "off")}\n` },
     [],
-    { models: twoModels, session: true },
+    { models: twoModels },
   ),
   await runRpcScenario(
     "compaction-control",
@@ -5378,12 +5388,13 @@ writeVectors("vectors/harness/rpc.json", [
       quiet,
     ],
     {
+      "work/history.jsonl": `${seededHistory("faux-1", "off")}\n`,
       "agent/settings.json": JSON.stringify({
         compaction: { reserveTokens: 8, keepRecentTokens: 8 },
       }),
     },
     [reply([text("First answer")]), reply([text("Second answer")]), compactionSummary],
-    { session: true },
+    {},
   ),
   await runRpcScenario(
     "retry-control",
@@ -5399,12 +5410,15 @@ writeVectors("vectors/harness/rpc.json", [
       settled,
       quiet,
     ],
-    { "agent/settings.json": JSON.stringify({ retry: { baseDelayMs: 30000 } }) },
+    {
+      "work/history.jsonl": `${seededHistory("faux-1", "off")}\n`,
+      "agent/settings.json": JSON.stringify({ retry: { baseDelayMs: 30000 } }),
+    },
     [
       reply([], { stopReason: "error", errorMessage: "529 overloaded_error: Overloaded" }),
       reply([], { stopReason: "error", errorMessage: "529 overloaded_error: Overloaded" }),
     ],
-    { session: true },
+    {},
   ),
 
   await runRpcScenario("responses", [
