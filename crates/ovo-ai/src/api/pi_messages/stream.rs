@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use futures::{Stream, StreamExt, TryStreamExt};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Number, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -185,8 +186,12 @@ impl PiMessagesApi {
             let raw: Value = crate::json::from_str(data)
                 .map_err(|error| LocalFailure::new(error.to_string()))?;
             on_provider_stream_event(&options.base, &raw, model).await;
+            let fields = raw
+                .as_object()
+                .ok_or_else(|| LocalFailure::new("pi-messages record must be a JSON object"))?;
+            let record = Fields(fields).decode().map_err(LocalFailure::new)?;
             if let Some(terminal) = converter
-                .apply(&raw, sender)
+                .apply(record, sender)
                 .await
                 .map_err(LocalFailure::new)?
             {
@@ -345,110 +350,170 @@ struct PiMessagesRewriteImpact {
     system_prompt_changed: bool,
 }
 
-// Optional wire fields may be absent but not null.
-fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
-}
-
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TerminalFields {
-    usage: Usage,
-    #[serde(default, deserialize_with = "present")]
-    response_id: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    response_model: Option<String>,
-    #[serde(default, deserialize_with = "present")]
-    provider_thinking_level: Option<String>,
-    rewrite: Option<PiMessagesRewriteImpact>,
-}
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-enum Record {
+#[serde(rename_all = "snake_case")]
+enum Tag {
     Start,
     TextStart,
-    TextDelta {
-        delta: String,
-    },
-    TextEnd {
-        content: String,
-        #[serde(default, deserialize_with = "present")]
-        content_signature: Option<String>,
-    },
+    TextDelta,
+    TextEnd,
     ThinkingStart,
-    ThinkingDelta {
-        delta: String,
-    },
-    ThinkingEnd {
-        content: String,
-        #[serde(default, deserialize_with = "present")]
-        content_signature: Option<String>,
-        #[serde(default, deserialize_with = "present")]
-        redacted: Option<bool>,
-    },
-    ToolcallStart {
-        id: String,
-        tool_name: String,
-    },
-    ToolcallDelta {
-        delta: String,
-    },
-    ToolcallEnd {
-        tool_call: ToolCall,
-    },
-    Done {
-        reason: PiDoneReason,
-    },
-    Error {
-        reason: ErrorReason,
-        #[serde(default, deserialize_with = "present")]
-        error_message: Option<String>,
-    },
+    ThinkingDelta,
+    ThinkingEnd,
+    ToolcallStart,
+    ToolcallDelta,
+    ToolcallEnd,
+    Done,
+    Error,
 }
 
-impl Record {
-    fn decode(raw: &Value) -> Result<(&str, Self), String> {
-        // Serde also accepts positional arrays for structs and externally
-        // tagged objects for unit variants. Neither is a pi wire record.
-        if !raw.is_object() {
-            return Err("pi-messages record must be a JSON object".into());
-        }
-        let tag = raw
-            .get("type")
-            .ok_or("missing field `type`")?
+enum Event {
+    Start,
+    TextStart,
+    ThinkingStart,
+    ToolcallStart(ToolCall),
+    Delta(Kind, String),
+    TextEnd(TextContent),
+    ThinkingEnd(ThinkingContent),
+    ToolcallEnd(ToolCall),
+    Terminal(ServerTerminal, Vec<Metadata>),
+}
+
+struct Record<'a> {
+    tag: &'a str,
+    index: Option<&'a Value>,
+    event: Event,
+}
+
+struct Fields<'a>(&'a Map<String, Value>);
+
+impl<'a> Fields<'a> {
+    fn value(&self, key: &str) -> Result<&'a Value, String> {
+        self.0
+            .get(key)
+            .ok_or_else(|| format!("missing field `{key}`"))
+    }
+
+    fn required<T: DeserializeOwned>(&self, key: &str) -> Result<T, String> {
+        T::deserialize(self.value(key)?).map_err(|e| e.to_string())
+    }
+
+    fn optional<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, String> {
+        self.0
+            .get(key)
+            .map(T::deserialize)
+            .transpose()
+            .map_err(|e| e.to_string())
+    }
+
+    // Serde also accepts externally tagged objects for unit variants.
+    fn string_enum<T: DeserializeOwned>(&self, key: &str) -> Result<(&'a str, T), String> {
+        let value = self.value(key)?;
+        let text = value
             .as_str()
-            .ok_or("pi-messages field type must be a string")?;
-        if tag == "toolcall_end" {
-            let call = raw
-                .get("toolCall")
-                .ok_or("missing field `toolCall`")?
-                .as_object()
-                .ok_or("pi-messages toolCall must be a JSON object")?;
-            if call.get("type").and_then(Value::as_str) != Some("toolCall") {
-                return Err(
-                    "pi-messages toolCall field type must be the string \"toolCall\"".into(),
-                );
-            }
+            .ok_or_else(|| format!("pi-messages field {key} must be a string"))?;
+        Ok((text, T::deserialize(value).map_err(|e| e.to_string())?))
+    }
+
+    // Serde accepts positional arrays for structs; pi requires objects.
+    fn object(key: &str, value: &'a Value) -> Result<&'a Value, String> {
+        if !value.is_object() {
+            return Err(format!("pi-messages {key} must be a JSON object"));
         }
-        if matches!(tag, "error" | "done") {
-            if raw.get("reason").is_some_and(|v| !v.is_string()) {
-                return Err("pi-messages field reason must be a string".into());
-            }
-            if let Some(key) = ["usage", "rewrite"]
-                .into_iter()
-                .find(|key| raw.get(key).is_some_and(|v| !v.is_object()))
-            {
-                return Err(format!("pi-messages {key} must be a JSON object"));
-            }
+        Ok(value)
+    }
+
+    fn metadata(&self) -> Result<Vec<Metadata>, String> {
+        let usage = Usage::deserialize(Self::object("usage", self.value("usage")?)?)
+            .map_err(|e| e.to_string())?;
+        let rewrite = self
+            .0
+            .get("rewrite")
+            .map(|value| {
+                PiMessagesRewriteImpact::deserialize(Self::object("rewrite", value)?)
+                    .map_err(|e| e.to_string())
+            })
+            .transpose()?;
+        let mut fields = vec![Metadata::Usage(usage)];
+        fields.extend(
+            [
+                self.optional("responseId")?.map(Metadata::ResponseId),
+                self.optional("responseModel")?.map(Metadata::ResponseModel),
+                self.optional("providerThinkingLevel")?
+                    .map(Metadata::ProviderThinkingLevel),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        if let Some(impact) = rewrite {
+            let details = serde_json::to_value(impact).map_err(|e| e.to_string())?;
+            fields.push(Metadata::Diagnostic(AssistantMessageDiagnostic {
+                kind: "pi_messages_rewrite".into(),
+                timestamp: wall_ms(),
+                error: None,
+                details: details.as_object().cloned(),
+            }));
         }
-        Ok((tag, Self::deserialize(raw).map_err(|e| e.to_string())?))
+        Ok(fields)
+    }
+
+    // The first malformed field in protocol order wins, independent of JSON
+    // key order. Only a fully decoded event may enter the stream state machine.
+    fn decode(&self) -> Result<Record<'a>, String> {
+        let (tag, kind) = self.string_enum("type")?;
+        let event = match kind {
+            Tag::Start => Event::Start,
+            Tag::TextStart => Event::TextStart,
+            Tag::ThinkingStart => Event::ThinkingStart,
+            Tag::ToolcallStart => Event::ToolcallStart(ToolCall {
+                id: self.required("id")?,
+                name: self.required("toolName")?,
+                arguments: Map::new(),
+                thought_signature: None,
+                namespace: None,
+                arguments_error: None,
+            }),
+            Tag::TextDelta => Event::Delta(Kind::Text, self.required("delta")?),
+            Tag::ThinkingDelta => Event::Delta(Kind::Thinking, self.required("delta")?),
+            Tag::ToolcallDelta => Event::Delta(Kind::ToolCall, self.required("delta")?),
+            Tag::TextEnd => Event::TextEnd(TextContent {
+                text: self.required("content")?,
+                text_signature: self.optional("contentSignature")?,
+            }),
+            Tag::ThinkingEnd => Event::ThinkingEnd(ThinkingContent {
+                thinking: self.required("content")?,
+                thinking_signature: self.optional("contentSignature")?,
+                redacted: self.optional("redacted")?,
+            }),
+            Tag::ToolcallEnd => {
+                let call = Self::object("toolCall", self.value("toolCall")?)?;
+                if call.get("type").and_then(Value::as_str) != Some("toolCall") {
+                    return Err(
+                        "pi-messages toolCall field type must be the string \"toolCall\"".into(),
+                    );
+                }
+                Event::ToolcallEnd(ToolCall::deserialize(call).map_err(|e| e.to_string())?)
+            }
+            Tag::Done => {
+                let reason = match self.string_enum("reason")?.1 {
+                    PiDoneReason::Stop => DoneReason::Stop,
+                    PiDoneReason::Length => DoneReason::Length,
+                    PiDoneReason::ToolUse => DoneReason::ToolUse,
+                };
+                Event::Terminal(ServerTerminal::Done(reason), self.metadata()?)
+            }
+            Tag::Error => {
+                let (_, reason) = self.string_enum("reason")?;
+                let fields = self.metadata()?;
+                let message = self.optional("errorMessage")?.unwrap_or_default();
+                Event::Terminal(ServerTerminal::Error(reason, message), fields)
+            }
+        };
+        Ok(Record {
+            tag,
+            index: self.0.get("contentIndex"),
+            event,
+        })
     }
 }
 
@@ -478,162 +543,68 @@ struct EventConverter {
 impl EventConverter {
     async fn apply(
         &mut self,
-        raw: &Value,
+        Record {
+            tag,
+            index: field,
+            event,
+        }: Record<'_>,
         sender: &mut AssistantStreamSender,
     ) -> Result<Option<ServerTerminal>, String> {
-        use Record::{
-            Done, Error, Start, TextDelta, TextEnd, TextStart, ThinkingDelta, ThinkingEnd,
-            ThinkingStart, ToolcallDelta, ToolcallEnd, ToolcallStart,
-        };
-        let (tag, event) = Record::decode(raw)?;
-        let extra = matches!(event, Start | Done { .. } | Error { .. });
-        if extra && raw.get("contentIndex").is_some() {
-            self.index(raw, tag, false)?;
+        if matches!(event, Event::Start | Event::Terminal(..)) && field.is_some() {
+            self.index(field, tag, false)?;
         }
-        if !self.started && !matches!(event, Start) {
+        if !self.started && !matches!(event, Event::Start) {
             return Err(format!("pi-messages {tag} event before the start event"));
         }
-        let mut active = |kind, ending| self.active(raw, tag, kind, ending);
+        let mut end = |kind| self.active(field, tag, kind, true);
         match event {
-            Start => {
+            Event::Start => {
                 if self.started {
                     return Err("pi-messages start event repeated".into());
                 }
                 self.started = true;
-                sender.start().await.map_err(|_| closed())?;
-                return Ok(None);
+                sender.start().await
             }
-            Done { reason } => {
-                Self::terminal(raw, sender).await?;
-                return Ok(Some(ServerTerminal::Done(match reason {
-                    PiDoneReason::Stop => DoneReason::Stop,
-                    PiDoneReason::Length => DoneReason::Length,
-                    PiDoneReason::ToolUse => DoneReason::ToolUse,
-                })));
+            Event::Terminal(outcome, fields) => {
+                for update in fields {
+                    send(sender, update).await?;
+                }
+                return Ok(Some(outcome));
             }
-            Error {
-                reason,
-                error_message,
-            } => {
-                Self::terminal(raw, sender).await?;
-                return Ok(Some(ServerTerminal::Error(
-                    reason,
-                    error_message.unwrap_or_default(),
-                )));
-            }
-            TextStart | ThinkingStart | ToolcallStart { .. } => {
-                self.index(raw, tag, true)?;
-                let kind = match event {
-                    ToolcallStart { id, tool_name } => {
-                        sender
-                            .toolcall_start(ToolCall {
-                                id,
-                                name: tool_name,
-                                arguments: Map::new(),
-                                thought_signature: None,
-                                namespace: None,
-                                arguments_error: None,
-                            })
-                            .await
-                            .map_err(|_| closed())?;
-                        Kind::ToolCall
+            Event::TextStart | Event::ThinkingStart | Event::ToolcallStart(_) => {
+                self.index(field, tag, true)?;
+                let (kind, sent) = match event {
+                    Event::ToolcallStart(call) => {
+                        (Kind::ToolCall, sender.toolcall_start(call).await)
                     }
-                    ThinkingStart => {
-                        sender.thinking_start().await.map_err(|_| closed())?;
-                        Kind::Thinking
-                    }
-                    _ => {
-                        sender.text_start().await.map_err(|_| closed())?;
-                        Kind::Text
-                    }
+                    Event::ThinkingStart => (Kind::Thinking, sender.thinking_start().await),
+                    _ => (Kind::Text, sender.text_start().await),
                 };
+                sent.map_err(|_| closed())?;
                 self.blocks.push((kind, true));
                 return Ok(None);
             }
-            TextDelta { delta } => sender.text_delta(active(Kind::Text, false)?, &delta).await,
-            ThinkingDelta { delta } => {
-                sender
-                    .thinking_delta(active(Kind::Thinking, false)?, &delta)
-                    .await
+            Event::Delta(kind, delta) => {
+                let index = self.active(field, tag, kind, false)?;
+                match kind {
+                    Kind::Text => sender.text_delta(index, &delta).await,
+                    Kind::Thinking => sender.thinking_delta(index, &delta).await,
+                    Kind::ToolCall => sender.toolcall_delta(index, &delta).await,
+                }
             }
-            ToolcallDelta { delta } => {
-                sender
-                    .toolcall_delta(active(Kind::ToolCall, false)?, &delta)
-                    .await
+            Event::TextEnd(text) => sender.text_end(end(Kind::Text)?, text).await,
+            Event::ThinkingEnd(thinking) => {
+                sender.thinking_end(end(Kind::Thinking)?, thinking).await
             }
-            TextEnd {
-                content,
-                content_signature,
-            } => {
-                sender
-                    .text_end(
-                        active(Kind::Text, true)?,
-                        TextContent {
-                            text: content,
-                            text_signature: content_signature,
-                        },
-                    )
-                    .await
-            }
-            ThinkingEnd {
-                content,
-                content_signature,
-                redacted,
-            } => {
-                sender
-                    .thinking_end(
-                        active(Kind::Thinking, true)?,
-                        ThinkingContent {
-                            thinking: content,
-                            thinking_signature: content_signature,
-                            redacted,
-                        },
-                    )
-                    .await
-            }
-            ToolcallEnd { tool_call } => {
-                sender
-                    .toolcall_end_direct(active(Kind::ToolCall, true)?, tool_call)
-                    .await
+            Event::ToolcallEnd(call) => {
+                sender.toolcall_end_direct(end(Kind::ToolCall)?, call).await
             }
         }
         .map_err(|_| closed())?;
         Ok(None)
     }
 
-    async fn terminal(raw: &Value, sender: &mut AssistantStreamSender) -> Result<(), String> {
-        let fields = TerminalFields::deserialize(raw).map_err(|e| e.to_string())?;
-        send(sender, Metadata::Usage(fields.usage)).await?;
-        for field in [
-            fields.response_id.map(Metadata::ResponseId),
-            fields.response_model.map(Metadata::ResponseModel),
-            fields
-                .provider_thinking_level
-                .map(Metadata::ProviderThinkingLevel),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            send(sender, field).await?;
-        }
-        if let Some(impact) = fields.rewrite {
-            let details = serde_json::to_value(impact).map_err(|e| e.to_string())?;
-            send(
-                sender,
-                Metadata::Diagnostic(AssistantMessageDiagnostic {
-                    kind: "pi_messages_rewrite".into(),
-                    timestamp: wall_ms(),
-                    error: None,
-                    details: details.as_object().cloned(),
-                }),
-            )
-            .await?;
-        }
-        Ok(())
-    }
-
-    fn index(&self, raw: &Value, tag: &str, start: bool) -> Result<usize, String> {
-        let field = raw.get("contentIndex");
+    fn index(&self, field: Option<&Value>, tag: &str, start: bool) -> Result<usize, String> {
         let limit = self.blocks.len() as f64;
         let Some(n) = field.and_then(Value::as_f64).filter(|n| {
             n.fract() == 0.0 && *n >= 0.0 && (if start { *n <= limit } else { *n < limit })
@@ -662,12 +633,12 @@ impl EventConverter {
 
     fn active(
         &mut self,
-        raw: &Value,
+        field: Option<&Value>,
         tag: &str,
         kind: Kind,
         ending: bool,
     ) -> Result<usize, String> {
-        let index = self.index(raw, tag, false)?;
+        let index = self.index(field, tag, false)?;
         let Some((actual, open)) = self.blocks.get_mut(index) else {
             return Err(format!(
                 "Invalid contentIndex {index} in pi-messages {tag} event"

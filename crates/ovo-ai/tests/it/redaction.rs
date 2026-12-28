@@ -2416,6 +2416,120 @@ mod echoes {
         }
     }
 
+    async fn pi_decoder_error(started: bool, record: Value, expected: &str) {
+        let pi = PiMessagesApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let prefix = if started {
+            "data: {\"type\":\"start\"}\n\n"
+        } else {
+            ""
+        };
+        check_publication(
+            &pi,
+            &vector("vectors/ai/pi-messages-stream.json"),
+            sse(format!("{prefix}data: {record}\n\n")),
+            json!({"/errorMessage":expected}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pi_decode_before_stream_order() {
+        pi_decoder_error(
+            false,
+            json!({"type":"error","reason":"error","errorMessage":"denied"}),
+            "missing field `usage`",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pi_decode_before_terminal_index() {
+        pi_decoder_error(
+            true,
+            json!({"type":"done","reason":"stop","contentIndex":0}),
+            "missing field `usage`",
+        )
+        .await;
+        let usage = ovo_ai::types::usage::Usage::default();
+        pi_decoder_error(
+            true,
+            json!({"type":"error","reason":"error","usage":usage,"contentIndex":0,"responseId":null}),
+            "invalid type: null, expected a string",
+        ).await;
+    }
+
+    #[tokio::test]
+    async fn pi_decode_block_fields_in_protocol_order() {
+        for record in [
+            json!({"type":"toolcall_start","contentIndex":0,"toolName":null}),
+            json!({"toolName":null,"type":"toolcall_start","contentIndex":0}),
+        ] {
+            pi_decoder_error(true, record, "missing field `id`").await;
+        }
+        for tag in ["text_end", "thinking_end"] {
+            pi_decoder_error(
+                true,
+                json!({"type":tag,"contentIndex":0,"contentSignature":null}),
+                "missing field `content`",
+            )
+            .await;
+        }
+        pi_decoder_error(
+            true,
+            json!({"type":"thinking_end","redacted":null,"contentSignature":42,"content":"x"}),
+            "invalid type: integer `42`, expected a string",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pi_decode_terminal_fields_in_protocol_order() {
+        pi_decoder_error(
+            true,
+            json!({"type":"done","usage":null}),
+            "missing field `reason`",
+        )
+        .await;
+        pi_decoder_error(
+            true,
+            json!({"type":"error","reason":"error","errorMessage":null,"rewrite":null,"usage":{}}),
+            "missing field `input`",
+        )
+        .await;
+        let usage = ovo_ai::types::usage::Usage::default();
+        pi_decoder_error(
+            true,
+            json!({"type":"error","reason":"error","errorMessage":null,
+                "responseModel":false,"usage":usage,"rewrite":{}}),
+            "missing field `policyId`",
+        )
+        .await;
+        for (first, second) in [
+            ("responseId", "responseModel"),
+            ("responseModel", "providerThinkingLevel"),
+            ("providerThinkingLevel", "errorMessage"),
+        ] {
+            for fields in [
+                json!({(first):42,(second):false}),
+                json!({(second):false,(first):42}),
+            ] {
+                let mut record = fields;
+                record["type"] = json!("error");
+                record["reason"] = json!("error");
+                record["usage"] = json!(usage);
+                pi_decoder_error(
+                    true,
+                    record,
+                    "invalid type: integer `42`, expected a string",
+                )
+                .await;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn pi_only_checks_the_finished_decoder_error() {
         let pi = PiMessagesApi::new(
@@ -2543,7 +2657,7 @@ mod echoes {
         assert_eq!(requests.len(), 1, "one request");
         assert_eq!(
             requests[0].headers["authorization"], "Bearer unrelatedKey",
-            "depth control"
+            "unrelated credential control"
         );
     }
 
