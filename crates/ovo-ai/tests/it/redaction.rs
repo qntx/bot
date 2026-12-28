@@ -1678,6 +1678,65 @@ mod echoes {
         }
     }
 
+    #[tokio::test]
+    async fn masking_before_display_cuts_preserves_recovery() {
+        use ovo_ai::api::mistral_conversations::MistralConversationsApi;
+        use ovo_ai::api::openai_completions::OpenAiCompletionsApi;
+        use ovo_ai::api::openai_responses::OpenAiResponsesApi;
+
+        let http = Arc::new(HttpClient::default());
+        let mistral = MistralConversationsApi::new(Arc::clone(&http));
+        let pi = PiMessagesApi::new(Arc::clone(&http), Arc::new(MapEnv::new([])));
+        let responses = OpenAiResponsesApi::new(Arc::clone(&http));
+        let completions = OpenAiCompletionsApi::new(Arc::clone(&http));
+        #[cfg(feature = "bedrock")]
+        let bedrock = ovo_ai::api::bedrock_converse_stream::BedrockConverseStreamApi::new(
+            http,
+            Arc::new(MapEnv::new([])),
+        );
+        let cases: &[(&dyn ChatApi, Value, bool)] = &[
+            (&mistral, vector("vectors/ai/mistral-stream.json"), false),
+            (&pi, vector("vectors/ai/pi-messages-stream.json"), false),
+            (
+                &responses,
+                vector("vectors/ai/openai-responses-stream.json")["cases"][0].take(),
+                true,
+            ),
+            (
+                &completions,
+                vector("vectors/ai/openai-completions-stream.json")["cases"][0].take(),
+                true,
+            ),
+            #[cfg(feature = "bedrock")]
+            (&bedrock, vector("vectors/ai/bedrock-stream.json"), false),
+        ];
+        for &(api, ref fixture, structured) in cases {
+            for (key, retry, overflow) in [
+                ("overloaded", true, false),
+                ("prompt is too long", false, true),
+            ] {
+                let response = if structured {
+                    ResponseTemplate::new(400).set_body_json(json!({"error":{"message":key}}))
+                } else {
+                    ResponseTemplate::new(400).set_body_string(key)
+                };
+                let message = bearer_failure(api, fixture, response, key, key).await;
+                assert_eq!(
+                    ovo_ai::retry::is_retryable_assistant_error(&message),
+                    retry,
+                    "{} retry",
+                    message.api
+                );
+                assert_eq!(
+                    ovo_ai::overflow::is_context_overflow(&message, None),
+                    overflow,
+                    "{} overflow",
+                    message.api
+                );
+            }
+        }
+    }
+
     async fn response_error(error: Value, marker: &str) -> String {
         use ovo_ai::api::openai_responses::OpenAiResponsesApi;
 

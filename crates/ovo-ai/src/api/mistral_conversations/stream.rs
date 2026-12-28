@@ -126,10 +126,14 @@ impl MistralConversationsApi {
             let body = read_error_body(&mut response, signal)
                 .await
                 .map_err(|error| error.to_string())?;
+            let render = |text: &str| {
+                let detail = error_detail(&response, js_trim(text));
+                format!("Mistral API error ({}): {detail}", status.as_u16())
+            };
+            sender.classify_terminal(&render(&body));
             let body = display_body(sender.redactor(), &Value::String(body))
                 .map_err(|error| error.to_string())?;
-            let detail = error_detail(&response, js_trim(&body));
-            return Err(format!("Mistral API error ({}): {detail}", status.as_u16()));
+            return Err(render(&body));
         }
         if matches!(status.as_u16(), 204 | 205) {
             return Err(String::from("Mistral response has no body"));

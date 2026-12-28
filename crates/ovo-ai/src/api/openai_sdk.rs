@@ -331,6 +331,12 @@ mod stream {
             }
         }
 
+        /// Original bounded rendering for recovery and hint selection only.
+        pub(crate) fn original(&self) -> NormalizedProviderError {
+            let fields = serde_json::json!({"status": self.status, "error": self.error});
+            normalize_provider_error(&self.message, Some(&fields))
+        }
+
         /// `normalizeProviderError` of this error.
         pub(crate) fn normalized(
             &self,

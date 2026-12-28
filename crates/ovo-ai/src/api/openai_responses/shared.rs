@@ -86,7 +86,7 @@ pub(crate) fn catch_message(
     }
 }
 
-pub(super) fn format_error(error: &NormalizedProviderError, model: &Model) -> String {
+pub(crate) fn format_error(error: &NormalizedProviderError, model: &Model) -> String {
     let provider = model.provider.as_str();
     let name = if provider == "openai" {
         "OpenAI"

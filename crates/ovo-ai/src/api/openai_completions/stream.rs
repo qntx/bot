@@ -141,6 +141,10 @@ async fn run(
             {
                 return Err(message);
             }
+            sender.classify_terminal(&with_metadata(
+                format_provider_error(&sdk_error.original(), None),
+                sdk_error.raw_metadata(),
+            ));
             return Err(catch_message(&sdk_error, sender.redactor()));
         }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
@@ -222,17 +226,17 @@ fn catch_message(error: &SdkError, redactor: &crate::auth::redact::CredentialRed
         Ok(value) => value,
         Err(error) => return error.to_string(),
     };
-    let mut rendered = format_provider_error(&normalized, None);
-    if let Some(raw) = error
-        .raw_metadata()
-        .map(|mut raw| {
-            if error.status.is_some() {
-                redactor.redact_field(&mut raw);
-            }
-            raw
-        })
-        .filter(|raw| !rendered.contains(raw.as_str()))
+    let mut raw = error.raw_metadata();
+    if error.status.is_some()
+        && let Some(text) = &mut raw
     {
+        redactor.redact_field(text);
+    }
+    with_metadata(format_provider_error(&normalized, None), raw)
+}
+
+fn with_metadata(mut rendered: String, raw: Option<String>) -> String {
+    if let Some(raw) = raw.filter(|raw| !rendered.contains(raw.as_str())) {
         rendered.push('\n');
         rendered.push_str(&raw);
     }

@@ -21,7 +21,6 @@ use crate::api::stream_support::{
     request_policy, send,
 };
 use crate::auth::env::{Env, env_value};
-use crate::auth::redact::CredentialRedactor;
 use crate::cost::calculate_cost;
 use crate::http::client::{HttpClient, SendError, read_error_body};
 use crate::http::error_body::{display_body, format_provider_error, normalize_provider_error};
@@ -170,7 +169,7 @@ impl BedrockConverseStreamApi {
                     .headers()
                     .get("x-amzn-errortype")
                     .and_then(|value| value.to_str().ok()),
-                sender.redactor(),
+                sender,
             )
             .into());
         }
@@ -1885,7 +1884,7 @@ fn http_error(
     body: &str,
     response_request_id: Option<&str>,
     response_error_type: Option<&str>,
-    redactor: &CredentialRedactor,
+    sender: &mut AssistantStreamSender,
 ) -> BedrockStreamError {
     let parsed = crate::json::from_str::<Value>(body)
         .ok()
@@ -1919,22 +1918,32 @@ fn http_error(
     let original = raw_code.as_deref().map(sanitize_error_code);
     let known = original.and_then(exception_prefix);
     let exception = original.is_some_and(|code| code.ends_with("Exception"));
+    let render = |text: &str| {
+        let fields = serde_json::json!({"status":status,"body":text});
+        format_provider_error(&normalize_provider_error(&core, Some(&fields)), None)
+    };
+    let original_core = if parsed_json {
+        core.clone()
+    } else {
+        render(body)
+    };
+    let hint = retention_hint(&original_core);
+    sender.classify_terminal(&format_bedrock_error(
+        &original_core,
+        known.or(original),
+        hint,
+    ));
     // AWS separators can occur inside an echoed token. Split only after
     // masking for display, retaining the original exception classification.
     if let Some(raw) = &mut raw_code {
-        redactor.redact_field(raw);
+        sender.redactor().redact_field(raw);
     }
     let displayed = raw_code.as_deref().map(sanitize_error_code);
     let prefix = known.or(displayed);
     let message = if parsed_json {
-        format_bedrock_error(&core, prefix, retention_hint(&core))
+        format_bedrock_error(&core, prefix, hint)
     } else {
-        let render = |text: &str| {
-            let fields = serde_json::json!({"status":status,"body":text});
-            format_provider_error(&normalize_provider_error(&core, Some(&fields)), None)
-        };
-        let hint = retention_hint(&render(body));
-        match display_body(redactor, &Value::String(body.to_owned())) {
+        match display_body(sender.redactor(), &Value::String(body.to_owned())) {
             Ok(text) => format_bedrock_error(&render(&text), prefix, hint),
             Err(error) => return BedrockStreamError::plain(error.to_string()),
         }

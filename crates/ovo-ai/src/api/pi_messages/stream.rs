@@ -140,7 +140,7 @@ impl PiMessagesApi {
         };
         self.exchange(&request, model, options, signal, sender)
             .await
-            .map_err(|failure| local_failure(failure, model, &request.url, sender.redactor()))
+            .map_err(|failure| local_failure(failure, model, &request.url, sender))
     }
 
     /// The post-prepare exchange: every failure after preparation originates
@@ -376,7 +376,7 @@ fn local_failure(
     failure: RawFailure,
     model: &Model,
     url: &str,
-    redactor: &CredentialRedactor,
+    sender: &mut AssistantStreamSender,
 ) -> LocalFailure {
     let http = match failure {
         RawFailure::Local(message) => {
@@ -390,9 +390,6 @@ fn local_failure(
         mut body,
     } = http;
     let error = structured_error(&body);
-    // Withholding an escaped reason phrase must preserve the status and suffix.
-    redactor.redact_field(&mut status_text);
-    redactor.redact_field(&mut body);
     let error_message = error
         .as_ref()
         .and_then(|error| error.get("message"))
@@ -402,12 +399,19 @@ fn local_failure(
         .and_then(|error| error.get("code"))
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let suffix = error_message.unwrap_or(&body);
     let code_suffix = code
         .as_deref()
         .filter(|code| !code.is_empty())
         .map_or_else(String::new, |code| format!(" ({code})"));
-    let message = format!("{status} {status_text}: {suffix}{code_suffix}");
+    let render = |phrase: &str, fallback: &str| {
+        let suffix = error_message.unwrap_or(fallback);
+        format!("{status} {phrase}: {suffix}{code_suffix}")
+    };
+    sender.classify_terminal(&render(&status_text, &body));
+    // Withholding an escaped reason phrase must preserve the status and suffix.
+    sender.redactor().redact_field(&mut status_text);
+    sender.redactor().redact_field(&mut body);
+    let message = render(&status_text, &body);
 
     let mut details = Map::new();
     details.insert(String::from("version"), Value::from(1));

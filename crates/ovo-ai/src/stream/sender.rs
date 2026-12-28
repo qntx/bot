@@ -139,8 +139,11 @@ fn redact_error(
     text: &mut String,
     class: &mut Option<ErrorClassification>,
 ) {
-    class.get_or_insert_with(|| classify(text));
+    let original = text.clone();
     redactor.redact_field(text);
+    if *text != original {
+        class.get_or_insert_with(|| classify(&original));
+    }
 }
 
 #[cfg(feature = "http")]

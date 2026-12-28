@@ -11,7 +11,7 @@ use super::{
     AzureEndpointOverrides, AzureOpenAiResponsesOptions, AzureRequest, AzureRequestTarget,
     build_request_with_target, resolve_request_target,
 };
-use crate::api::openai_responses::shared::{ResponsesState, catch_message, process};
+use crate::api::openai_responses::shared::{ResponsesState, catch_message, format_error, process};
 use crate::api::openai_sdk::status_error;
 use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json,
@@ -163,6 +163,7 @@ async fn run(
             {
                 return Err(message);
             }
+            sender.classify_terminal(&format_error(&sdk_error.original(), model));
             return Err(catch_message(&sdk_error, model, sender.redactor()));
         }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
