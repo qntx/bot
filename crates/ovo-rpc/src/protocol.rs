@@ -745,6 +745,7 @@ impl Request {
         mut replies: Replies,
     ) -> Result<(), json::JsonError> {
         let id = self.id.as_deref();
+        let mut token: Option<ovo_harness::RetryCancellation> = None;
         let result = match self.command {
             RpcCommand::Query(query) => query.read(&session).await.map(Some),
             RpcCommand::Prompt(input, behavior) => {
@@ -792,7 +793,11 @@ impl Request {
             | RpcCommand::SetModel { .. }
             | RpcCommand::CycleModel
             | RpcCommand::SetThinkingLevel(_)
-            | RpcCommand::CycleThinkingLevel => control_command(session, self.command).await,
+            | RpcCommand::CycleThinkingLevel => {
+                let (result, cancellation) = control_command(session, self.command).await;
+                token = cancellation;
+                result
+            }
             RpcCommand::Control(kind) => {
                 match kind {
                     Control::AbortBash => session.abort_bash(),
@@ -808,6 +813,12 @@ impl Request {
         }
         .encode()?;
         drop(replies.output.send(Output::Reply(record)).await);
+        // `abort_retry` holds settlement until its response is in the
+        // output channel, reproducing upstream's microtask order
+        // (cancellation events, response, then settlement).
+        if let Some(cancellation) = token {
+            cancellation.finish();
+        }
         Ok(())
     }
 }
@@ -817,8 +828,11 @@ impl Request {
 async fn control_command(
     session: Arc<AgentSession>,
     command: RpcCommand,
-) -> Result<Option<EncodedData>, CommandError> {
-    match command {
+) -> (
+    Result<Option<EncodedData>, CommandError>,
+    Option<ovo_harness::RetryCancellation>,
+) {
+    let result = match command {
         RpcCommand::Compact(instructions) => compact_command(&session, instructions).await,
         RpcCommand::SetAutoCompaction(enabled) => {
             save_setting(session, move |session| {
@@ -833,8 +847,8 @@ async fn control_command(
             .await
         }
         RpcCommand::AbortRetry => {
-            session.abort_retry();
-            Ok(None)
+            let token = session.abort_retry_settled().await;
+            return (Ok(None), token);
         }
         RpcCommand::SetModel { provider, model_id } => {
             set_model_command(&session, &provider, &model_id).await
@@ -857,18 +871,20 @@ async fn control_command(
             Ok(None)
         }
         RpcCommand::CycleThinkingLevel => {
-            match session.cycle_thinking_level().await {
+            session.cycle_thinking_level().await.map_or_else(
                 // pi serializes the null result explicitly: `"data":null`.
-                None => Ok(Some(EncodedData("null".to_owned()))),
-                Some(level) => Ok(Some(EncodedData(json::to_string(
-                    &RpcData::CycledThinkingLevel { level },
-                )?))),
-            }
+                || Ok(Some(EncodedData("null".to_owned()))),
+                |level| match json::to_string(&RpcData::CycledThinkingLevel { level }) {
+                    Ok(data) => Ok(Some(EncodedData(data))),
+                    Err(error) => Err(error.into()),
+                },
+            )
         }
         _ => Err(CommandError::Unknown(
             "control dispatch mismatch".to_owned(),
         )),
-    }
+    };
+    (result, None)
 }
 
 async fn compact_command(

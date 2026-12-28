@@ -177,5 +177,18 @@ pub(super) fn replay(case: &Value) {
             }
         }
     }
+    if actual != expected {
+        let stamp = std::process::id();
+        std::fs::write(
+            format!("/tmp/rpc-actual-{stamp}-{name}.json"),
+            serde_json::to_string_pretty(&actual).expect("actual"),
+        )
+        .expect("dump actual");
+        std::fs::write(
+            format!("/tmp/rpc-expected-{stamp}-{name}.json"),
+            serde_json::to_string_pretty(&expected).expect("expected"),
+        )
+        .expect("dump expected");
+    }
     assert_eq!(actual, expected, "{name}");
 }

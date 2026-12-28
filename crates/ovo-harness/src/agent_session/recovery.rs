@@ -574,6 +574,28 @@ async fn retry_backoff(
             attempt,
             final_error: Some("Retry cancelled".to_owned()),
         });
+        // Wake `abort_retry` callers after the events, then hold the run
+        // driver until each submitted its response: upstream's microtask
+        // order writes the `abort_retry` response after the cancellation
+        // events but before settlement resumes.
+        shared.retry_finished.notify_waiters();
+        while shared
+            .retry_waiters
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0
+        {
+            let notified = shared.retry_replied.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if shared
+                .retry_waiters
+                .load(std::sync::atomic::Ordering::Acquire)
+                == 0
+            {
+                break;
+            }
+            notified.await;
+        }
     }
     cancelled
 }

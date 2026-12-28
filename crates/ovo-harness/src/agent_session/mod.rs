@@ -414,6 +414,15 @@ pub(crate) struct Shared {
     writer: Arc<SessionWriter>,
     state: Arc<Mutex<MutableState>>,
     agent: Mutex<Option<Arc<Agent>>>,
+    /// Signalled when retry cancellation finishes emitting, so
+    /// `abort_retry` can answer after the cancellation events like
+    /// upstream's synchronous `abort()`/microtask ordering.
+    pub(crate) retry_finished: tokio::sync::Notify,
+    /// Signalled when an `abort_retry` caller submitted its response; the
+    /// cancellation rendezvous releases the run driver then.
+    pub(crate) retry_replied: tokio::sync::Notify,
+    /// `abort_retry` callers whose response is not yet submitted.
+    pub(crate) retry_waiters: std::sync::atomic::AtomicUsize,
     /// Published effective settings. Runtime readers and the stream closure
     /// share this snapshot, not the lock used for storage and reload.
     settings: Arc<Mutex<ovo_config::SettingsManager>>,
@@ -1666,6 +1675,9 @@ impl AgentSession {
             writer: Arc::clone(&writer),
             state,
             agent: Mutex::new(None),
+            retry_finished: tokio::sync::Notify::new(),
+            retry_replied: tokio::sync::Notify::new(),
+            retry_waiters: std::sync::atomic::AtomicUsize::new(0),
             settings: Arc::new(Mutex::new(effective_settings(&options.settings))),
             current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
@@ -2601,6 +2613,9 @@ mod release_unstarted_run_tests {
             writer,
             state: Arc::default(),
             agent: Mutex::new(None),
+            retry_finished: tokio::sync::Notify::new(),
+            retry_replied: tokio::sync::Notify::new(),
+            retry_waiters: std::sync::atomic::AtomicUsize::new(0),
             settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
                 serde_json::Map::new(),
             ))),
@@ -2734,6 +2749,9 @@ mod stream_closure_retention {
             writer,
             state: Arc::default(),
             agent: Mutex::new(None),
+            retry_finished: tokio::sync::Notify::new(),
+            retry_replied: tokio::sync::Notify::new(),
+            retry_waiters: std::sync::atomic::AtomicUsize::new(0),
             settings: Arc::clone(settings),
             current_model: Mutex::new(None),
             stream_fn: Mutex::new(None),
