@@ -379,6 +379,26 @@ mod tests {
         super::rpc::replay(&case("persistent"));
     }
 
+    /// parity: RPC-COMMANDS
+    ///
+    /// Model selection, thinking levels, manual compaction and retry
+    /// control: the next provider request (`requests.jsonl` in `files`),
+    /// emitted events, RPC responses and the reopened session transcript
+    /// must all match pi byte for byte.
+    #[test]
+    fn model_and_recovery_commands_match_pi() {
+        for name in [
+            "model-control",
+            "model-cycling",
+            "model-cycling-edge",
+            "unscoped-cycling",
+            "compaction-control",
+            "retry-control",
+        ] {
+            super::rpc::replay(&case(name));
+        }
+    }
+
     #[test]
     fn malformed_input_and_empty_text() {
         let mut input = case("memory")["input"].take();
