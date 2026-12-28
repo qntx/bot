@@ -2069,6 +2069,348 @@ mod echoes {
         );
     }
 
+    #[cfg(feature = "bedrock")]
+    fn malformed_frame(kind: &str, payload: &str) -> ResponseTemplate {
+        use aws_smithy_eventstream::frame::write_message_to;
+        use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
+        let frame = Message::new(payload.as_bytes().to_vec())
+            .add_header(Header::new(
+                ":message-type",
+                HeaderValue::String(kind.to_owned().into()),
+            ))
+            .add_header(Header::new(
+                "other",
+                HeaderValue::String("anotherHeader".into()),
+            ));
+        let mut bytes = Vec::new();
+        write_message_to(&frame, &mut bytes).unwrap_or_else(|e| panic!("frame: {e}"));
+        ResponseTemplate::new(200)
+            .set_body_bytes(bytes)
+            .insert_header("x-amzn-requestid", "clean-id")
+    }
+
+    #[cfg(feature = "bedrock")]
+    #[tokio::test]
+    async fn bedrock_decoder_checks_header_with_every_payload() {
+        let api = ovo_ai::api::bedrock_converse_stream::BedrockConverseStreamApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let fixture = vector("vectors/ai/bedrock-stream.json");
+        for payload in ["", "{}"] {
+            let response = malformed_frame(SLASH, payload);
+            let clean = bearer_failure(
+                &api,
+                &fixture,
+                response.clone(),
+                "unrelatedKey",
+                "absentMarker",
+            )
+            .await;
+            assert!(
+                clean
+                    .error_message
+                    .as_deref()
+                    .is_some_and(|s| s.contains(SLASH)),
+                "{clean:?}"
+            );
+            assert_eq!(
+                json!(clean)["diagnostics"][0]["details"]["requestId"],
+                "clean-id"
+            );
+            let masked = bearer_failure(&api, &fixture, response, SLASH, "wireProbe").await;
+            assert_eq!(masked.error_message.as_deref(), Some("<redacted>"));
+            assert!(json!(masked)["diagnostics"][0].get("details").is_none());
+        }
+        // Each other source must independently suppress even a clean quoted type.
+        for key in ["anotherHeader", "clean-id", "nestedValue", "unmarshall"] {
+            let response = malformed_frame("unknown-kind", r#"{"data":["nestedValue"]}"#);
+            let masked = bearer_failure(&api, &fixture, response, key, key).await;
+            assert_eq!(masked.error_message.as_deref(), Some("<redacted>"));
+            assert!(json!(masked)["diagnostics"][0].get("details").is_none());
+        }
+    }
+
+    #[cfg(feature = "bedrock")]
+    #[tokio::test]
+    async fn bedrock_decoder_limits_rendered_header() {
+        let api = ovo_ai::api::bedrock_converse_stream::BedrockConverseStreamApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let fixture = vector("vectors/ai/bedrock-stream.json");
+        for payload in ["{}", ""] {
+            for n in [128, 256] {
+                let header = deep(n);
+                let message = if n == 128 {
+                    format!(
+                        "Malformed Bedrock event stream: failed to unmarshall message: unrecognized `:message-type`: {header}"
+                    )
+                } else {
+                    "<redacted>".into()
+                };
+                check_publication(
+                    &api,
+                    &fixture,
+                    malformed_frame(&header, payload),
+                    json!({
+                        "/errorMessage":message,
+                        "/diagnostics/0/details/requestId":"clean-id"
+                    }),
+                )
+                .await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pi_protocol_names_are_local() {
+        let api = PiMessagesApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let fixture = vector("vectors/ai/pi-messages-stream.json");
+        for (event, want) in [
+            (
+                json!({"type":"text_delta","contentIndex":9,"delta":"clean"}),
+                "Invalid contentIndex 9 in pi-messages text_delta event",
+            ),
+            (
+                json!({"type":"text_delta","contentIndex":0}),
+                "missing field `delta`",
+            ),
+        ] {
+            for token in ["unrelatedKey", "text_delta", "contentIndex"] {
+                let response = sse(format!("data: {{\"type\":\"start\"}}\n\ndata: {event}\n\n"));
+                let got = bearer_failure(&api, &fixture, response, token, "absentMarker").await;
+                assert_eq!(got.error_message.as_deref(), Some(want), "{token}");
+            }
+        }
+        let unknown = sse(escaped(&format!("data: {}\n\n", json!({"type":SLASH}))));
+        let masked = bearer_failure(&api, &fixture, unknown, SLASH, "wireProbe").await;
+        assert_eq!(masked.error_message.as_deref(), Some("<redacted>"));
+    }
+
+    #[tokio::test]
+    async fn pi_index_limits_the_quoted_value() {
+        let api = PiMessagesApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let fixture = vector("vectors/ai/pi-messages-stream.json");
+        for n in [64, 128, 256] {
+            let event = json!({"type":"text_start","contentIndex":deep(n)});
+            let quoted = if n == 64 {
+                format!("\"{}\"", deep(128))
+            } else {
+                "<redacted>".into()
+            };
+            let message = format!("Invalid contentIndex {quoted} in pi-messages text_start event");
+            let response = sse(format!("data: {{\"type\":\"start\"}}\n\ndata: {event}\n\n"));
+            check_publication(&api, &fixture, response, json!({"/errorMessage":message})).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn pi_parser_checks_raw_record() {
+        let api = PiMessagesApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let fixture = vector("vectors/ai/pi-messages-stream.json");
+        let raw = sse(format!("data: {{\"value\":\"{SLASH}\",\n\n"));
+        let clean =
+            bearer_failure(&api, &fixture, raw.clone(), "unrelatedKey", "absentMarker").await;
+        assert_eq!(
+            clean.error_message.as_deref(),
+            Some("EOF while parsing a value at line 1 column 26")
+        );
+        let masked = bearer_failure(&api, &fixture, raw, SLASH, "wireProbe").await;
+        assert_eq!(masked.error_message.as_deref(), Some("<redacted>"));
+    }
+
+    #[tokio::test]
+    async fn responses_sdk_checks_only_rendered_fields() {
+        let api = ovo_ai::api::openai_responses::OpenAiResponsesApi::new(Arc::new(
+            HttpClient::new(HttpClientConfig::default()),
+        ));
+        let fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
+        for token in ["unrelatedKey", "responseId", "response", "clean-id"] {
+            let data = json!({"type":"error","message":"denied","responseId":"clean-id"});
+            let response = sse(format!("event: error\ndata: {data}\n\n"));
+            let got = bearer_failure(&api, fixture, response, token, "absentMarker").await;
+            assert_eq!(got.error_message.as_deref(), Some("denied"), "{token}");
+        }
+        let response = sse(escaped(&format!(
+            "event: error\ndata: {}\n\n",
+            json!({"message":SLASH})
+        )));
+        let got = bearer_failure(&api, fixture, response, SLASH, "wireProbe").await;
+        assert_eq!(got.error_message.as_deref(), Some("<redacted>"));
+    }
+
+    async fn check_publication(
+        api: &dyn ChatApi,
+        fixture: &Value,
+        response: ResponseTemplate,
+        expected: Value,
+    ) {
+        let server = MockServer::start().await;
+        let (model, context) = local_fixture(&server, fixture);
+        Mock::given(method("POST"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        let mut options = StreamOptions::default();
+        options.api_key = Some("unrelatedKey".into());
+        let mut stream = api.stream(&model, normalize_context(&context), options);
+        let check = |message: &AssistantMessage, terminal: bool| {
+            let actual = json!(message);
+            for (path, want) in expected.as_object().into_iter().flatten() {
+                let got = actual.pointer(path);
+                if terminal || got.is_some() {
+                    assert_eq!(got, Some(want), "{path}: {actual}");
+                }
+            }
+        };
+        check(stream.partial(), false);
+        let mut errors = 0;
+        while let Some(event) = stream.next().await {
+            let terminal = matches!(event, AssistantMessageEvent::Error { .. });
+            check(stream.partial(), terminal);
+            if let AssistantMessageEvent::Error { error_message, .. } = event {
+                errors += 1;
+                assert_eq!(error_message, expected["/errorMessage"], "terminal event");
+            }
+        }
+        assert_eq!(errors, 1, "one terminal failure");
+        check(&stream.result().await, true);
+        let requests = captured(&server).await;
+        assert_eq!(requests.len(), 1, "one request");
+        assert_eq!(
+            requests[0].headers["authorization"], "Bearer unrelatedKey",
+            "depth control"
+        );
+    }
+
+    #[tokio::test]
+    async fn isolated_field_depths() {
+        let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+        let pi = PiMessagesApi::new(Arc::clone(&http), Arc::new(MapEnv::new([])));
+        let fixture = vector("vectors/ai/pi-messages-stream.json");
+        let rows = [
+            "responseId",
+            "responseModel",
+            "providerThinkingLevel",
+            "diagnosticKey",
+            "diagnosticValue",
+            "rawStopReason",
+            "errorMessage",
+            #[cfg(feature = "bedrock")]
+            "requestId",
+            #[cfg(feature = "bedrock")]
+            "errorCode",
+        ];
+        for field in rows {
+            for n in [128, 256] {
+                let value = deep(n);
+                let want = if n == 128 { &value } else { "<redacted>" };
+                match field {
+                    "diagnosticKey" | "diagnosticValue" => {
+                        let entry = |s: &str| {
+                            if field == "diagnosticKey" {
+                                json!({(s):"clean"})
+                            } else {
+                                json!({"clean":s})
+                            }
+                        };
+                        let body = json!({"error":{"message":"denied","nested":[entry(&value)]}});
+                        let expected = json!({"/errorMessage":"400 Bad Request: denied","/diagnostics/0/details/error/nested":[entry(want)]});
+                        check_publication(
+                            &pi,
+                            &fixture,
+                            ResponseTemplate::new(400).set_body_json(body),
+                            expected,
+                        )
+                        .await;
+                    }
+                    "rawStopReason" => {
+                        let api = ovo_ai::api::openai_responses::OpenAiResponsesApi::new(
+                            Arc::clone(&http),
+                        );
+                        let event = json!({"type":"response.completed","response":{"id":"clean-id","status":value}});
+                        let expected = json!({"/rawStopReason":want,"/responseId":"clean-id","/errorMessage":format!("Unhandled stop reason: {want}")});
+                        check_publication(
+                            &api,
+                            &vector("vectors/ai/openai-responses-stream.json")["cases"][0],
+                            sse(format!("data: {event}\n\n")),
+                            expected,
+                        )
+                        .await;
+                    }
+                    #[cfg(feature = "bedrock")]
+                    "requestId" | "errorCode" => {
+                        let api =
+                            ovo_ai::api::bedrock_converse_stream::BedrockConverseStreamApi::new(
+                                Arc::clone(&http),
+                                Arc::new(MapEnv::new([])),
+                            );
+                        let code = if field == "errorCode" {
+                            format!("{value}Exception")
+                        } else {
+                            "CleanException".into()
+                        };
+                        let id = if field == "requestId" {
+                            value.as_str()
+                        } else {
+                            "clean-id"
+                        };
+                        let safe_code = if field == "errorCode" && n == 256 {
+                            "<redacted>"
+                        } else {
+                            &code
+                        };
+                        let response = ResponseTemplate::new(400)
+                            .insert_header("x-amzn-requestid", id)
+                            .set_body_json(json!({"code":code,"message":"denied"}));
+                        let expected = json!({
+                            "/errorMessage":format!("{safe_code}: denied"),
+                            "/diagnostics/0/details/requestId":if field=="requestId"{want}else{id},
+                            "/diagnostics/0/details/errorCode":safe_code
+                        });
+                        check_publication(
+                            &api,
+                            &vector("vectors/ai/bedrock-stream.json"),
+                            response,
+                            expected,
+                        )
+                        .await;
+                    }
+                    _ => {
+                        let mut event = json!({
+                            "type":"error", "reason":"error", "usage":ovo_ai::types::usage::Usage::default(),
+                            "responseId":"clean-id", "responseModel":"clean-model",
+                            "providerThinkingLevel":"low", "errorMessage":"denied"
+                        });
+                        let mut expected = json!({
+                            "/responseId":"clean-id", "/responseModel":"clean-model",
+                            "/providerThinkingLevel":"low", "/errorMessage":"denied"
+                        });
+                        event[field] = value.clone().into();
+                        expected[format!("/{field}")] = want.into();
+                        check_publication(
+                            &pi,
+                            &fixture,
+                            sse(format!("data: {{\"type\":\"start\"}}\n\ndata: {event}\n\n")),
+                            expected,
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn pi_does_not_search_canonical_status() {
         let api = PiMessagesApi::new(

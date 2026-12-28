@@ -350,19 +350,20 @@ fn frame_failure(
 ) -> BedrockStreamError {
     let payload = std::str::from_utf8(frame.payload()).unwrap_or_default();
     let data = crate::json::from_str(payload).unwrap_or_else(|_| Value::from(payload));
-    let source = match data {
-        Value::Object(fields) => Value::Array(fields.into_values().collect()),
-        other => Value::Array(
-            frame
-                .headers()
-                .iter()
-                .filter_map(|h| Some(Value::from(h.value().as_string().ok()?.as_str())))
-                .chain([other])
-                .collect(),
-        ),
-    };
-    let ([id], details) = redactor.publish([request_id.unwrap_or_default()], source.clone());
-    error.message = details.quoted(&source, error.message);
+    let mut sources: Vec<_> = frame
+        .headers()
+        .iter()
+        .filter_map(|h| Some(Value::from(h.value().as_string().ok()?.as_str())))
+        .collect();
+    match data {
+        Value::Object(fields) => sources.extend(fields.into_values()),
+        other => sources.push(other),
+    }
+    let ([message, id], _) = redactor.publish(
+        [&error.message, request_id.unwrap_or_default()],
+        Value::Array(sources),
+    );
+    error.message = message.text();
     error.diagnostic = failure_diagnostic(None, None, id);
     error
 }
@@ -1849,7 +1850,6 @@ fn failure_diagnostic(
     }
     if let Some(code) = error_code
         .and_then(Published::into_inner)
-        .filter(|s| s.ends_with("Exception"))
         .as_deref()
         .and_then(normalize_diagnostic_value)
     {
@@ -1920,9 +1920,10 @@ fn stream_exception_error(
     };
     let prefix = kind.and_then(exception_prefix);
     let hint = kind.and_then(|_| data.as_str()).map_or("", retention_hint);
+    let exception_code = kind.is_some() || wire_code.ends_with("Exception");
     let ([wire, id], payload) =
         redactor.publish([&wire_code, response_request_id.unwrap_or_default()], data);
-    let code = wire.map(|s| kind.map_or(s, str::to_owned));
+    let code = exception_code.then(|| wire.map(|s| kind.map_or(s, str::to_owned)));
     let core = payload.render(|v| match v {
         Value::Null if kind.is_some() => "Unknown".into(),
         Value::Null => "UnknownError".into(),
@@ -1931,7 +1932,7 @@ fn stream_exception_error(
     });
     BedrockStreamError {
         message: format_bedrock_error(&core, prefix, hint),
-        diagnostic: failure_diagnostic(None, Some(code), id),
+        diagnostic: failure_diagnostic(None, code, id),
     }
 }
 
@@ -1956,10 +1957,9 @@ fn http_error(
             .or_else(|| object.get("__type").and_then(error_code_value))
     });
     let raw_code = response_error_type.map(str::to_owned).or(body_code);
-    let known = raw_code
-        .as_deref()
-        .map(sanitize_error_code)
-        .and_then(exception_prefix);
+    let original_code = raw_code.as_deref().map(sanitize_error_code);
+    let known = original_code.and_then(exception_prefix);
+    let exception_code = original_code.is_some_and(|s| s.ends_with("Exception"));
     let render = |text: &str| {
         if parsed.is_some() {
             return core.map_or_else(|| "UnknownError".into(), |_| text.to_owned());
@@ -2002,7 +2002,7 @@ fn http_error(
             known.or(prefix.as_deref()),
             hint,
         ),
-        diagnostic: failure_diagnostic(Some(status), Some(code), id),
+        diagnostic: failure_diagnostic(Some(status), exception_code.then_some(code), id),
     }
 }
 

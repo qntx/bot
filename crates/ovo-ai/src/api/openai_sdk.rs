@@ -323,6 +323,17 @@ mod stream {
             }
         }
 
+        /// Responses prints only the SDK message. Unlike Completions, it
+        /// does not append metadata or display a separate error object.
+        pub(crate) fn response_message(self, redactor: &CredentialRedactor) -> String {
+            let Some(message) = selected_message(&self.error) else {
+                // The SDK fallback displays the complete error as JSON.
+                return self.normalized(redactor).0.message;
+            };
+            let (_, safe) = redactor.publish([], message.clone());
+            safe.render(|value| message_text(&value))
+        }
+
         /// Only the original, bounded SDK rendering decides fixed guidance.
         pub(crate) fn original(&self) -> NormalizedProviderError {
             self.normalize(self.raw, &self.error)
@@ -438,10 +449,11 @@ mod stream {
     fn api_error_message(status: Option<u16>, error: Option<&Value>, message: &str) -> String {
         let msg = error.map_or_else(
             || message.to_owned(),
-            |error| match error.get("message").filter(|m| is_truthy(m)) {
-                Some(Value::String(text)) => text.clone(),
-                Some(other) => crate::json::to_string(other).unwrap_or_default(),
-                None => crate::json::to_string(error).unwrap_or_default(),
+            |error| {
+                selected_message(error).map_or_else(
+                    || crate::json::to_string(error).unwrap_or_default(),
+                    message_text,
+                )
             },
         );
         match (status, msg.is_empty()) {
@@ -449,6 +461,17 @@ mod stream {
             (Some(status), true) => format!("{status} status code (no body)"),
             (None, false) => msg,
             (None, true) => String::from("(no status code or body)"),
+        }
+    }
+
+    fn selected_message(error: &Value) -> Option<&Value> {
+        error.get("message").filter(|v| is_truthy(v))
+    }
+
+    fn message_text(value: &Value) -> String {
+        match value {
+            Value::String(text) => text.clone(),
+            other => crate::json::to_string(other).unwrap_or_default(),
         }
     }
 

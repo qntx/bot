@@ -209,18 +209,6 @@ impl<T> Published<T> {
 }
 
 #[cfg(feature = "http")]
-impl Published<Value> {
-    /// A decoder can quote arbitrary inputs in its error. Its preformatted
-    /// message is usable only if every quoted input survived unchanged.
-    pub(crate) fn quoted(self, source: &Value, message: String) -> String {
-        match self.0 {
-            Some(value) if &value == source => message,
-            _ => "<redacted>".into(),
-        }
-    }
-}
-
-#[cfg(feature = "http")]
 impl Published<String> {
     pub(crate) fn text(self) -> String {
         self.render(std::convert::identity)

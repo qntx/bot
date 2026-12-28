@@ -50,7 +50,7 @@ pub(crate) async fn process(
         let model = state.model;
         let event = match read_record(&sse).map_err(|error| {
             let hint = stream_hint(model, &error.original().message);
-            error.normalized(sender.redactor()).0.message + hint
+            error.response_message(sender.redactor()) + hint
         })? {
             SdkRecord::Done => break,
             SdkRecord::Skip => continue,

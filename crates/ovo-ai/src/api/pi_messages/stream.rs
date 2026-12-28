@@ -196,23 +196,21 @@ impl PiMessagesApi {
                 "" | "[DONE]" => continue,
                 data => data,
             };
-            let raw: Value = crate::json::from_str(data)
-                .map_err(|error| LocalFailure::new(error.to_string()))?;
+            let raw: Value = crate::json::from_str(data).map_err(|error| {
+                let ([message, _], _) = sender
+                    .redactor()
+                    .publish([&error.to_string(), &sse_event.data], Value::Null);
+                LocalFailure::new(message.text())
+            })?;
             on_provider_stream_event(&options.base, &raw, model).await;
-            let failure = |output: &AssistantStreamSender, message: String| {
-                let fields = raw.as_object().map_or_else(
-                    || raw.clone(),
-                    |o| Value::Array(o.values().cloned().collect()),
-                );
-                let (_, safe) = output.redactor().publish([], fields.clone());
-                LocalFailure::new(safe.quoted(&fields, message))
+            let decoder = Decoder {
+                object: json_object(&raw, "record")?,
+                redactor: sender.redactor(),
             };
-            let wire_event = decode_wire_event(&raw, sender.redactor())
-                .map_err(|message| failure(sender, message))?;
+            let (tag, event) = decoder.event()?;
             if let Some(terminal) = converter
-                .apply(wire_event, sender)
-                .await
-                .map_err(|message| failure(sender, message))?
+                .apply(tag, event, raw.get("contentIndex"), sender)
+                .await?
             {
                 return Ok(terminal);
             }
@@ -429,13 +427,38 @@ struct PiMessagesRewriteImpact {
     system_prompt_changed: bool,
 }
 
-/// A wire `contentIndex`, distinguishing a missing field (`undefined` in
-/// upstream's error text) from JSON null.
-#[derive(Clone, Debug, Default)]
-enum WireContentIndex {
-    #[default]
-    Undefined,
-    Value(Value),
+/// Protocol errors contain only local names and numbers. A foreign decoder
+/// error or a nonnumeric index must instead pass through the disclosure gate.
+#[derive(Debug, thiserror::Error)]
+enum ProtocolError {
+    #[error("pi-messages {0} must be a JSON object")]
+    Object(&'static str),
+    #[error("pi-messages field {0} must be a string")]
+    StringField(&'static str),
+    #[error("missing field `{0}`")]
+    Missing(&'static str),
+    #[error("pi-messages toolCall field type must be the string \"toolCall\"")]
+    ToolType,
+    #[error("pi-messages {0} event before the start event")]
+    BeforeStart(&'static str),
+    #[error("pi-messages start event repeated")]
+    RepeatedStart,
+    #[error("Invalid contentIndex undefined in pi-messages {0} event")]
+    MissingIndex(&'static str),
+    #[error("Invalid contentIndex {number} in pi-messages {0} event", number = crate::text::js_number_to_string(*.1))]
+    InvalidIndex(&'static str, f64),
+    #[error("pi-messages {0} event repeats contentIndex {1}")]
+    RepeatedIndex(&'static str, usize),
+    #[error("pi-messages {0} event at contentIndex {1} does not match the {2} block")]
+    WrongBlock(&'static str, usize, &'static str),
+    #[error("pi-messages {0} event at contentIndex {1} uses a closed {2} block")]
+    ClosedBlock(&'static str, usize, &'static str),
+}
+
+impl From<ProtocolError> for LocalFailure {
+    fn from(error: ProtocolError) -> Self {
+        Self::new(error.to_string())
+    }
 }
 
 /// Terminal metadata common to pi's `done` and `error` records. The error
@@ -444,7 +467,6 @@ enum WireContentIndex {
 /// string.
 struct TerminalFields {
     outcome: Result<PiDoneReason, ErrorReason>,
-    content_index: WireContentIndex,
     usage: Usage,
     response_id: Option<Published<String>>,
     response_model: Option<Published<String>>,
@@ -453,57 +475,12 @@ struct TerminalFields {
     error_message: Option<Published<String>>,
 }
 
-/// `PiMessagesEvent` from the private protocol, split at the edge into
-/// indexed stream records and terminal records. `contentIndex` stays a raw
-/// value until validation so range errors can keep pi's exact message for
-/// strings, nulls, fractions and negative numbers.
 enum PiMessagesEvent {
-    Indexed(IndexedEvent),
+    Start,
+    Open(StartBlock),
+    Delta(WireBlockKind, String),
+    End(EndBlock),
     Terminal(TerminalFields),
-}
-
-enum IndexedEvent {
-    Start {
-        content_index: WireContentIndex,
-    },
-    TextStart {
-        content_index: WireContentIndex,
-    },
-    TextDelta {
-        content_index: WireContentIndex,
-        delta: String,
-    },
-    TextEnd {
-        content_index: WireContentIndex,
-        content: String,
-        content_signature: Option<String>,
-    },
-    ThinkingStart {
-        content_index: WireContentIndex,
-    },
-    ThinkingDelta {
-        content_index: WireContentIndex,
-        delta: String,
-    },
-    ThinkingEnd {
-        content_index: WireContentIndex,
-        content: String,
-        content_signature: Option<String>,
-        redacted: Option<bool>,
-    },
-    ToolcallStart {
-        content_index: WireContentIndex,
-        id: String,
-        tool_name: String,
-    },
-    ToolcallDelta {
-        content_index: WireContentIndex,
-        delta: String,
-    },
-    ToolcallEnd {
-        content_index: WireContentIndex,
-        tool_call: ToolCall,
-    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -525,215 +502,152 @@ enum PiMessagesRecordType {
 
 /// Require a JSON value to be an object before handing it to serde. Serde's
 /// derived structs otherwise accept positional arrays as well.
-fn json_object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, String> {
-    value
-        .as_object()
-        .ok_or_else(|| format!("pi-messages {path} must be a JSON object"))
+fn json_object<'a>(
+    value: &'a Value,
+    path: &'static str,
+) -> Result<&'a Map<String, Value>, ProtocolError> {
+    value.as_object().ok_or(ProtocolError::Object(path))
 }
 
-/// Require an enum wire field to be a string before serde maps it to a unit
-/// enum. Serde otherwise also accepts externally tagged object and array
-/// spellings of unit variants.
-fn string_enum<T>(object: &Map<String, Value>, key: &str) -> Result<T, String>
-where
-    T: DeserializeOwned,
-{
-    let value = required_value(object, key)?;
-    let Some(text) = value.as_str() else {
-        return Err(format!("pi-messages field {key} must be a string"));
-    };
-    serde_json::from_value(Value::String(text.to_owned())).map_err(|error| error.to_string())
+struct Decoder<'a> {
+    object: &'a Map<String, Value>,
+    redactor: &'a CredentialRedactor,
 }
 
-fn required_value<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a Value, String> {
-    object
-        .get(key)
-        .ok_or_else(|| format!("missing field `{key}`"))
-}
-
-fn required<T>(object: &Map<String, Value>, key: &str) -> Result<T, String>
-where
-    T: DeserializeOwned,
-{
-    serde_json::from_value(required_value(object, key)?.clone()).map_err(|error| error.to_string())
-}
-
-fn optional<T>(object: &Map<String, Value>, key: &str) -> Result<Option<T>, String>
-where
-    T: DeserializeOwned,
-{
-    object.get(key).map_or_else(
-        || Ok(None),
-        |value| serde_json::from_value(value.clone()).map_err(|error| error.to_string()),
-    )
-}
-
-fn wire_content_index(object: &Map<String, Value>) -> WireContentIndex {
-    object
-        .get("contentIndex")
-        .cloned()
-        .map_or_else(WireContentIndex::default, WireContentIndex::Value)
-}
-
-fn decode_tool_call(object: &Map<String, Value>) -> Result<ToolCall, String> {
-    let value = required_value(object, "toolCall")?;
-    let call = json_object(value, "toolCall")?;
-    if call.get("type").and_then(Value::as_str) != Some("toolCall") {
-        return Err(String::from(
-            "pi-messages toolCall field type must be the string \"toolCall\"",
-        ));
-    }
-    serde_json::from_value(Value::Object(call.clone())).map_err(|error| error.to_string())
-}
-
-fn decode_terminal_fields(
-    object: &Map<String, Value>,
-    redactor: &CredentialRedactor,
-    outcome: Result<PiDoneReason, ErrorReason>,
-) -> Result<TerminalFields, String> {
-    let usage_value = required_value(object, "usage")?;
-    let usage_object = json_object(usage_value, "usage")?;
-    let usage = serde_json::from_value(Value::Object(usage_object.clone()))
-        .map_err(|error| error.to_string())?;
-    if let Some(v) = object.get("rewrite") {
-        json_object(v, "rewrite")?;
-    }
-    let impact = optional::<PiMessagesRewriteImpact>(object, "rewrite")?;
-    let field = |key| optional::<String>(object, key);
-    let id = field("responseId")?;
-    let model = field("responseModel")?;
-    let level = field("providerThinkingLevel")?;
-    let error = outcome
-        .is_err()
-        .then(|| field("errorMessage"))
-        .transpose()?
-        .flatten();
-    let policy = impact.as_ref().map(|r| &r.policy_id);
-    let fields = [
-        id.as_ref(),
-        model.as_ref(),
-        level.as_ref(),
-        error.as_ref(),
-        policy,
-    ]
-    .map(|s| s.map_or_default(String::as_str));
-    let ([safe_id, safe_model, safe_level, safe_error, safe_policy], _) =
-        redactor.publish(fields, Value::Null);
-    let rewrite = impact.map(|mut r| {
-        Box::new(AssistantMessageDiagnostic {
-            kind: "pi_messages_rewrite".into(),
-            timestamp: wall_ms(),
-            error: None,
-            details: safe_policy.into_inner().and_then(|s| {
-                r.policy_id = s;
-                serde_json::to_value(r).ok()?.as_object().cloned()
-            }),
+impl Decoder<'_> {
+    fn decode<T: DeserializeOwned>(&self, value: &Value) -> Result<T, LocalFailure> {
+        T::deserialize(value).map_err(|error| {
+            let ([message], _) = self.redactor.publish([&error.to_string()], value.clone());
+            LocalFailure::new(message.text())
         })
-    });
-    Ok(TerminalFields {
-        outcome,
-        content_index: wire_content_index(object),
-        usage,
-        response_id: id.map(|_| safe_id),
-        response_model: model.map(|_| safe_model),
-        provider_thinking_level: level.map(|_| safe_level),
-        rewrite,
-        error_message: error.map(|_| safe_error),
-    })
-}
-
-fn decode_wire_event(
-    raw: &Value,
-    redactor: &CredentialRedactor,
-) -> Result<PiMessagesEvent, String> {
-    let object = json_object(raw, "record")?;
-    let record_type: PiMessagesRecordType = string_enum(object, "type")?;
-    match record_type {
-        PiMessagesRecordType::Start => Ok(PiMessagesEvent::Indexed(IndexedEvent::Start {
-            content_index: wire_content_index(object),
-        })),
-        PiMessagesRecordType::TextStart => Ok(PiMessagesEvent::Indexed(IndexedEvent::TextStart {
-            content_index: wire_content_index(object),
-        })),
-        PiMessagesRecordType::TextDelta => Ok(PiMessagesEvent::Indexed(IndexedEvent::TextDelta {
-            content_index: wire_content_index(object),
-            delta: required(object, "delta")?,
-        })),
-        PiMessagesRecordType::TextEnd => Ok(PiMessagesEvent::Indexed(IndexedEvent::TextEnd {
-            content_index: wire_content_index(object),
-            content: required(object, "content")?,
-            content_signature: optional(object, "contentSignature")?,
-        })),
-        PiMessagesRecordType::ThinkingStart => {
-            Ok(PiMessagesEvent::Indexed(IndexedEvent::ThinkingStart {
-                content_index: wire_content_index(object),
-            }))
-        }
-        PiMessagesRecordType::ThinkingDelta => {
-            Ok(PiMessagesEvent::Indexed(IndexedEvent::ThinkingDelta {
-                content_index: wire_content_index(object),
-                delta: required(object, "delta")?,
-            }))
-        }
-        PiMessagesRecordType::ThinkingEnd => {
-            Ok(PiMessagesEvent::Indexed(IndexedEvent::ThinkingEnd {
-                content_index: wire_content_index(object),
-                content: required(object, "content")?,
-                content_signature: optional(object, "contentSignature")?,
-                redacted: optional(object, "redacted")?,
-            }))
-        }
-        PiMessagesRecordType::ToolcallStart => {
-            Ok(PiMessagesEvent::Indexed(IndexedEvent::ToolcallStart {
-                content_index: wire_content_index(object),
-                id: required(object, "id")?,
-                tool_name: required(object, "toolName")?,
-            }))
-        }
-        PiMessagesRecordType::ToolcallDelta => {
-            Ok(PiMessagesEvent::Indexed(IndexedEvent::ToolcallDelta {
-                content_index: wire_content_index(object),
-                delta: required(object, "delta")?,
-            }))
-        }
-        PiMessagesRecordType::ToolcallEnd => {
-            Ok(PiMessagesEvent::Indexed(IndexedEvent::ToolcallEnd {
-                content_index: wire_content_index(object),
-                tool_call: decode_tool_call(object)?,
-            }))
-        }
-        PiMessagesRecordType::Done | PiMessagesRecordType::Error => {
-            let outcome = if matches!(record_type, PiMessagesRecordType::Done) {
-                Ok(string_enum(object, "reason")?)
-            } else {
-                Err(string_enum(object, "reason")?)
-            };
-            decode_terminal_fields(object, redactor, outcome).map(PiMessagesEvent::Terminal)
-        }
-    }
-}
-
-impl IndexedEvent {
-    const fn type_name(&self) -> &'static str {
-        match self {
-            Self::Start { .. } => "start",
-            Self::TextStart { .. } => "text_start",
-            Self::TextDelta { .. } => "text_delta",
-            Self::TextEnd { .. } => "text_end",
-            Self::ThinkingStart { .. } => "thinking_start",
-            Self::ThinkingDelta { .. } => "thinking_delta",
-            Self::ThinkingEnd { .. } => "thinking_end",
-            Self::ToolcallStart { .. } => "toolcall_start",
-            Self::ToolcallDelta { .. } => "toolcall_delta",
-            Self::ToolcallEnd { .. } => "toolcall_end",
-        }
     }
 
-    const fn extra_content_index(&self) -> Option<&WireContentIndex> {
-        match self {
-            Self::Start { content_index } => Some(content_index),
-            _ => None,
+    fn value(&self, key: &'static str) -> Result<&Value, ProtocolError> {
+        self.object.get(key).ok_or(ProtocolError::Missing(key))
+    }
+
+    fn required<T: DeserializeOwned>(&self, key: &'static str) -> Result<T, LocalFailure> {
+        self.decode(self.value(key)?)
+    }
+
+    fn optional<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, LocalFailure> {
+        self.object.get(key).map_or(Ok(None), |v| self.decode(v))
+    }
+
+    // Serde would also accept externally tagged objects for unit variants.
+    fn string_enum<T: DeserializeOwned>(&self, key: &'static str) -> Result<T, LocalFailure> {
+        let value = self.value(key)?;
+        if !value.is_string() {
+            return Err(ProtocolError::StringField(key).into());
         }
+        self.decode(value)
+    }
+
+    fn tool_call(&self) -> Result<ToolCall, LocalFailure> {
+        let value = self.value("toolCall")?;
+        let call = json_object(value, "toolCall")?;
+        if call.get("type").and_then(Value::as_str) != Some("toolCall") {
+            return Err(ProtocolError::ToolType.into());
+        }
+        self.decode(value)
+    }
+
+    fn terminal(
+        &self,
+        outcome: Result<PiDoneReason, ErrorReason>,
+    ) -> Result<TerminalFields, LocalFailure> {
+        let usage_value = self.value("usage")?;
+        json_object(usage_value, "usage")?;
+        let usage = self.decode(usage_value)?;
+        if let Some(v) = self.object.get("rewrite") {
+            json_object(v, "rewrite")?;
+        }
+        let impact = self.optional::<PiMessagesRewriteImpact>("rewrite")?;
+        let field = |key| self.optional::<String>(key);
+        let id = field("responseId")?;
+        let model = field("responseModel")?;
+        let level = field("providerThinkingLevel")?;
+        let error = outcome
+            .is_err()
+            .then(|| field("errorMessage"))
+            .transpose()?
+            .flatten();
+        let policy = impact.as_ref().map(|r| &r.policy_id);
+        let fields = [
+            id.as_ref(),
+            model.as_ref(),
+            level.as_ref(),
+            error.as_ref(),
+            policy,
+        ]
+        .map(|s| s.map_or_default(String::as_str));
+        let ([safe_id, safe_model, safe_level, safe_error, safe_policy], _) =
+            self.redactor.publish(fields, Value::Null);
+        let rewrite = impact.map(|mut r| {
+            Box::new(AssistantMessageDiagnostic {
+                kind: "pi_messages_rewrite".into(),
+                timestamp: wall_ms(),
+                error: None,
+                details: safe_policy.into_inner().and_then(|s| {
+                    r.policy_id = s;
+                    serde_json::to_value(r).ok()?.as_object().cloned()
+                }),
+            })
+        });
+        Ok(TerminalFields {
+            outcome,
+            usage,
+            response_id: id.map(|_| safe_id),
+            response_model: model.map(|_| safe_model),
+            provider_thinking_level: level.map(|_| safe_level),
+            rewrite,
+            error_message: error.map(|_| safe_error),
+        })
+    }
+
+    fn event(&self) -> Result<(&'static str, PiMessagesEvent), LocalFailure> {
+        use PiMessagesEvent::{Delta, End, Open, Start, Terminal};
+        use PiMessagesRecordType as Tag;
+        let delta = |kind| self.required("delta").map(|s| Delta(kind, s));
+        Ok(match self.string_enum("type")? {
+            Tag::Start => ("start", Start),
+            Tag::TextStart => ("text_start", Open(StartBlock::Text)),
+            Tag::TextDelta => ("text_delta", delta(WireBlockKind::Text)?),
+            Tag::TextEnd => (
+                "text_end",
+                End(EndBlock::Text {
+                    content: self.required("content")?,
+                    content_signature: self.optional("contentSignature")?,
+                }),
+            ),
+            Tag::ThinkingStart => ("thinking_start", Open(StartBlock::Thinking)),
+            Tag::ThinkingDelta => ("thinking_delta", delta(WireBlockKind::Thinking)?),
+            Tag::ThinkingEnd => (
+                "thinking_end",
+                End(EndBlock::Thinking {
+                    content: self.required("content")?,
+                    content_signature: self.optional("contentSignature")?,
+                    redacted: self.optional("redacted")?,
+                }),
+            ),
+            Tag::ToolcallStart => (
+                "toolcall_start",
+                Open(StartBlock::ToolCall {
+                    id: self.required("id")?,
+                    name: self.required("toolName")?,
+                }),
+            ),
+            Tag::ToolcallDelta => ("toolcall_delta", delta(WireBlockKind::ToolCall)?),
+            Tag::ToolcallEnd => ("toolcall_end", End(EndBlock::ToolCall(self.tool_call()?))),
+            Tag::Done => (
+                "done",
+                Terminal(self.terminal(Ok(self.string_enum("reason")?))?),
+            ),
+            Tag::Error => (
+                "error",
+                Terminal(self.terminal(Err(self.string_enum("reason")?))?),
+            ),
+        })
     }
 }
 
@@ -770,176 +684,68 @@ struct EventConverter {
 impl EventConverter {
     async fn apply(
         &mut self,
+        tag: &'static str,
         event: PiMessagesEvent,
+        raw: Option<&Value>,
         sender: &mut AssistantStreamSender,
-    ) -> Result<Option<ServerTerminal>, String> {
-        let stream_start = matches!(event, PiMessagesEvent::Indexed(IndexedEvent::Start { .. }));
-        // Validate an extra contentIndex even on start/done/error, as pi does.
-        let (type_name, extra) = match &event {
-            PiMessagesEvent::Indexed(e) => (e.type_name(), e.extra_content_index()),
-            PiMessagesEvent::Terminal(t) => (
-                if t.outcome.is_ok() { "done" } else { "error" },
-                Some(&t.content_index),
-            ),
-        };
-        if let Some(raw_index) = extra {
-            self.validate_extra_content_index(raw_index, type_name)?;
+    ) -> Result<Option<ServerTerminal>, LocalFailure> {
+        use PiMessagesEvent::{Delta, End, Open, Start, Terminal};
+        // On start and terminal records pi checks an optional index before ordering.
+        if matches!(event, Start | Terminal(_)) && raw.is_some() {
+            self.existing(raw, tag, sender.redactor())?;
         }
-        if !stream_start && !self.started {
-            return Err(format!(
-                "pi-messages {type_name} event before the start event"
-            ));
+        if !self.started && !matches!(event, Start) {
+            return Err(ProtocolError::BeforeStart(tag).into());
         }
         match event {
-            PiMessagesEvent::Indexed(event) => {
-                self.indexed(sender, event).await?;
-                Ok(None)
+            Start => {
+                if self.started {
+                    return Err(ProtocolError::RepeatedStart.into());
+                }
+                self.started = true;
+                sender.start().await.map_err(|_| closed())
             }
-            PiMessagesEvent::Terminal(fields) => terminal_metadata(sender, fields).await.map(Some),
-        }
-    }
-
-    async fn indexed(
-        &mut self,
-        sender: &mut AssistantStreamSender,
-        event: IndexedEvent,
-    ) -> Result<(), String> {
-        match event {
-            IndexedEvent::Start { .. } => self.start(sender).await?,
-            IndexedEvent::TextStart { content_index } => {
-                self.start_block(sender, StartBlock::Text, &content_index, "text_start")
-                    .await?;
+            Terminal(fields) => {
+                return terminal_metadata(sender, fields)
+                    .await
+                    .map(Some)
+                    .map_err(LocalFailure::new);
             }
-            IndexedEvent::ThinkingStart { content_index } => {
-                self.start_block(
-                    sender,
-                    StartBlock::Thinking,
-                    &content_index,
-                    "thinking_start",
-                )
-                .await?;
+            Open(block) => {
+                let number = Self::index_number(raw, tag, sender.redactor())?;
+                let index = content_index_as_usize(number);
+                if index > self.blocks.len() {
+                    return Err(ProtocolError::InvalidIndex(tag, number).into());
+                }
+                if index < self.blocks.len() {
+                    return Err(ProtocolError::RepeatedIndex(tag, index).into());
+                }
+                self.start_block(sender, block).await
             }
-            IndexedEvent::ToolcallStart {
-                content_index,
-                id,
-                tool_name,
-            } => {
-                self.start_block(
-                    sender,
-                    StartBlock::ToolCall {
-                        id,
-                        name: tool_name,
-                    },
-                    &content_index,
-                    "toolcall_start",
-                )
-                .await?;
+            Delta(kind, text) => {
+                let (index, _) = self.open_block(raw, tag, kind, sender.redactor())?;
+                match kind {
+                    WireBlockKind::Text => sender.text_delta(index, &text).await,
+                    WireBlockKind::Thinking => sender.thinking_delta(index, &text).await,
+                    WireBlockKind::ToolCall => sender.toolcall_delta(index, &text).await,
+                }
+                .map_err(|_| closed())
             }
-            IndexedEvent::TextDelta {
-                content_index,
-                delta,
-            } => {
-                self.delta(
-                    sender,
-                    WireBlockKind::Text,
-                    &content_index,
-                    &delta,
-                    "text_delta",
-                )
-                .await?;
-            }
-            IndexedEvent::ThinkingDelta {
-                content_index,
-                delta,
-            } => {
-                self.delta(
-                    sender,
-                    WireBlockKind::Thinking,
-                    &content_index,
-                    &delta,
-                    "thinking_delta",
-                )
-                .await?;
-            }
-            IndexedEvent::ToolcallDelta {
-                content_index,
-                delta,
-            } => {
-                self.delta(
-                    sender,
-                    WireBlockKind::ToolCall,
-                    &content_index,
-                    &delta,
-                    "toolcall_delta",
-                )
-                .await?;
-            }
-            IndexedEvent::TextEnd {
-                content_index,
-                content,
-                content_signature,
-            } => {
-                self.end_block(
-                    sender,
-                    EndBlock::Text {
-                        content,
-                        content_signature,
-                    },
-                    &content_index,
-                    "text_end",
-                )
-                .await?;
-            }
-            IndexedEvent::ThinkingEnd {
-                content_index,
-                content,
-                content_signature,
-                redacted,
-            } => {
-                self.end_block(
-                    sender,
-                    EndBlock::Thinking {
-                        content,
-                        content_signature,
-                        redacted,
-                    },
-                    &content_index,
-                    "thinking_end",
-                )
-                .await?;
-            }
-            IndexedEvent::ToolcallEnd {
-                content_index,
-                tool_call,
-            } => {
-                self.end_block(
-                    sender,
-                    EndBlock::ToolCall(tool_call),
-                    &content_index,
-                    "toolcall_end",
-                )
-                .await?;
+            End(block) => {
+                let (index, state) = self.open_block(raw, tag, block.kind(), sender.redactor())?;
+                state.open = false;
+                Self::end_block(sender, block, index).await
             }
         }
-        Ok(())
-    }
-
-    async fn start(&mut self, sender: &mut AssistantStreamSender) -> Result<(), String> {
-        if self.started {
-            return Err(String::from("pi-messages start event repeated"));
-        }
-        self.started = true;
-        sender.start().await.map_err(|_| closed())
+        .map_err(LocalFailure::new)?;
+        Ok(None)
     }
 
     async fn start_block(
         &mut self,
         sender: &mut AssistantStreamSender,
         block: StartBlock,
-        raw_index: &WireContentIndex,
-        event_type: &str,
     ) -> Result<(), String> {
-        self.content_index(raw_index, true, event_type)?;
         let kind = block.kind();
         self.blocks.push(WireBlock { kind, open: true });
         match block {
@@ -960,31 +766,11 @@ impl EventConverter {
         .map_err(|_| closed())
     }
 
-    async fn delta(
-        &self,
-        sender: &mut AssistantStreamSender,
-        kind: WireBlockKind,
-        raw_index: &WireContentIndex,
-        delta: &str,
-        event_type: &str,
-    ) -> Result<(), String> {
-        let index = self.open_index(raw_index, kind, event_type)?;
-        match kind {
-            WireBlockKind::Text => sender.text_delta(index, delta).await,
-            WireBlockKind::Thinking => sender.thinking_delta(index, delta).await,
-            WireBlockKind::ToolCall => sender.toolcall_delta(index, delta).await,
-        }
-        .map_err(|_| closed())
-    }
-
     async fn end_block(
-        &mut self,
         sender: &mut AssistantStreamSender,
         block: EndBlock,
-        raw_index: &WireContentIndex,
-        event_type: &str,
+        index: usize,
     ) -> Result<(), String> {
-        let index = self.end_index(raw_index, block.kind(), event_type)?;
         match block {
             EndBlock::Text {
                 content,
@@ -1021,92 +807,56 @@ impl EventConverter {
         .map_err(|_| closed())
     }
 
-    fn validate_extra_content_index(
-        &self,
-        raw: &WireContentIndex,
-        event_type: &str,
-    ) -> Result<(), String> {
-        if matches!(raw, WireContentIndex::Undefined) {
-            return Ok(());
-        }
-        self.content_index(raw, false, event_type).map(|_| ())
-    }
-
-    /// pi's range rule: a start may add the next block; every other indexed
-    /// record must address an existing one. Non-numbers, fractions, negative
-    /// numbers, sparse starts and oversized indexes keep upstream's text.
-    fn content_index(
-        &self,
-        raw: &WireContentIndex,
-        start: bool,
-        event_type: &str,
-    ) -> Result<usize, String> {
-        let number = Self::content_index_number(raw, event_type)?;
-        let length = self.blocks.len() as f64;
-        let out_of_range = if start {
-            number > length
-        } else {
-            number >= length
+    fn index_number(
+        raw: Option<&Value>,
+        tag: &'static str,
+        redactor: &CredentialRedactor,
+    ) -> Result<f64, LocalFailure> {
+        let value = raw.ok_or(ProtocolError::MissingIndex(tag))?;
+        let Some(number) = value.as_f64() else {
+            let printed =
+                crate::json::to_string(value).map_err(|e| LocalFailure::new(e.to_string()))?;
+            let ([index], _) = redactor.publish([&printed], value.clone());
+            return Err(LocalFailure::new(index.render(|i| {
+                format!("Invalid contentIndex {i} in pi-messages {tag} event")
+            })));
         };
-        if out_of_range {
-            return invalid_content_index(raw, event_type);
+        if number < 0.0 || number.fract() != 0.0 {
+            return Err(ProtocolError::InvalidIndex(tag, number).into());
         }
-        let index = content_index_as_usize(number);
-        if start && index != self.blocks.len() {
-            return Err(format!(
-                "pi-messages {event_type} event repeats contentIndex {index}"
-            ));
-        }
-        Ok(index)
-    }
-
-    /// The numeric part of pi's content-index rule. JSON numbers cannot be
-    /// non-finite; fractions, negative numbers and non-numbers keep
-    /// upstream's invalid-index text.
-    fn content_index_number(raw: &WireContentIndex, event_type: &str) -> Result<f64, String> {
-        let WireContentIndex::Value(value) = raw else {
-            return invalid_content_index(raw, event_type);
-        };
-        let Some(number) = value
-            .as_f64()
-            .filter(|index| index.fract() == 0.0 && *index >= 0.0)
-        else {
-            return invalid_content_index(raw, event_type);
-        };
         Ok(number)
     }
 
-    fn open_index(
-        &self,
-        raw: &WireContentIndex,
-        kind: WireBlockKind,
-        event_type: &str,
-    ) -> Result<usize, String> {
-        let number = Self::content_index_number(raw, event_type)?;
+    fn existing(
+        &mut self,
+        raw: Option<&Value>,
+        tag: &'static str,
+        redactor: &CredentialRedactor,
+    ) -> Result<(usize, &mut WireBlock), LocalFailure> {
+        let number = Self::index_number(raw, tag, redactor)?;
         let index = content_index_as_usize(number);
-        let Some(block) = self.blocks.get(index) else {
-            return invalid_content_index(raw, event_type);
-        };
-        validate_open(block, index, kind, event_type)?;
-        Ok(index)
+        let block = self
+            .blocks
+            .get_mut(index)
+            .ok_or(ProtocolError::InvalidIndex(tag, number))?;
+        Ok((index, block))
     }
 
-    /// Validate an end record and close its block in the same lookup, so no
-    /// unchecked indexing stands between validation and the state change.
-    fn end_index(
+    fn open_block(
         &mut self,
-        raw: &WireContentIndex,
+        raw: Option<&Value>,
+        tag: &'static str,
         kind: WireBlockKind,
-        event_type: &str,
-    ) -> Result<usize, String> {
-        let number = Self::content_index_number(raw, event_type)?;
-        let index = content_index_as_usize(number);
-        let Some(block) = self.blocks.get_mut(index) else {
-            return invalid_content_index(raw, event_type);
-        };
-        validate_open(block, index, kind, event_type)?;
-        block.open = false;
-        Ok(index)
+        redactor: &CredentialRedactor,
+    ) -> Result<(usize, &mut WireBlock), LocalFailure> {
+        let (index, block) = self.existing(raw, tag, redactor)?;
+        if block.kind != kind {
+            return Err(ProtocolError::WrongBlock(tag, index, block.kind.name()).into());
+        }
+        if !block.open {
+            return Err(ProtocolError::ClosedBlock(tag, index, kind.name()).into());
+        }
+        Ok((index, block))
     }
 }
 
@@ -1117,27 +867,6 @@ impl EventConverter {
 )]
 const fn content_index_as_usize(number: f64) -> usize {
     number as usize
-}
-
-fn validate_open(
-    block: &WireBlock,
-    index: usize,
-    kind: WireBlockKind,
-    event_type: &str,
-) -> Result<(), String> {
-    if block.kind != kind {
-        return Err(format!(
-            "pi-messages {event_type} event at contentIndex {index} does not match the {} block",
-            block.kind.name()
-        ));
-    }
-    if !block.open {
-        return Err(format!(
-            "pi-messages {event_type} event at contentIndex {index} uses a closed {} block",
-            kind.name()
-        ));
-    }
-    Ok(())
 }
 
 enum StartBlock {
@@ -1179,25 +908,12 @@ impl EndBlock {
     }
 }
 
-fn invalid_content_index<T>(raw: &WireContentIndex, event_type: &str) -> Result<T, String> {
-    let printed = match raw {
-        WireContentIndex::Undefined => String::from("undefined"),
-        WireContentIndex::Value(value) => {
-            crate::json::to_string(value).map_err(|error| error.to_string())?
-        }
-    };
-    Err(format!(
-        "Invalid contentIndex {printed} in pi-messages {event_type} event"
-    ))
-}
-
 async fn terminal_metadata(
     sender: &mut AssistantStreamSender,
     fields: TerminalFields,
 ) -> Result<ServerTerminal, String> {
     let TerminalFields {
         outcome,
-        content_index: _,
         usage,
         response_id,
         response_model,
