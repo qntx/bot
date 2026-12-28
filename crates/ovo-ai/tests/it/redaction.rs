@@ -352,6 +352,127 @@ mod echoes {
         result
     }
 
+    const EFFORT: &str = "syntheticEffort";
+
+    async fn effort_denial(
+        fixture: &Value,
+        header: &str,
+        stream: impl Fn(Model, ovo_ai::transcript::TranscriptContext, StreamOptions) -> AssistantStream,
+    ) {
+        for (original, key, expected) in [
+            (EFFORT, "unrelatedKey", EFFORT),
+            ("unrelatedKey", EFFORT, "<redacted>"),
+        ] {
+            let server = MockServer::start().await;
+            let (mut model, context) = local_fixture(&server, fixture);
+            model.reasoning = true;
+            model
+                .compat
+                .get_or_insert_default()
+                .insert("supportsMidConvoEffort".into(), true.into());
+            let value = if header == "authorization" {
+                format!("Bearer {key}")
+            } else {
+                key.to_owned()
+            };
+            let mut base = StreamOptions::default();
+            base.api_key = Some(original.into());
+            base.headers = Some(serde_json::Map::from_iter([(header.into(), json!(value))]));
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(400).set_body_json(json!({"error":{"message":"denied"}})),
+                )
+                .mount(&server)
+                .await;
+            let result = observe(
+                stream(model, normalize_context(&context), base),
+                key,
+                StopReason::Error,
+            )
+            .await;
+            let requests = captured(&server).await;
+            assert_eq!(requests.len(), 1, "one effort request");
+            assert_eq!(requests[0].headers[header], value, "effective header");
+            assert_eq!(
+                result.provider_thinking_level.as_deref(),
+                Some(expected),
+                "request effort"
+            );
+            assert!(
+                result
+                    .error_message
+                    .as_deref()
+                    .is_some_and(|text| text.contains("denied")),
+                "clean denial"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_effort_uses_request_headers() {
+        use ovo_ai::api::anthropic_messages::{AnthropicMessagesApi, AnthropicOptions};
+        let api = AnthropicMessagesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+        effort_denial(
+            &vector("vectors/ai/anthropic-stream.json"),
+            "x-api-key",
+            |model, context, base| {
+                let mut options = AnthropicOptions::default();
+                options.base = base;
+                options.thinking_enabled = Some(true);
+                options.effort = Some(EFFORT.into());
+                api.stream_with(&model, context, options)
+            },
+        )
+        .await;
+    }
+
+    fn responses_effort(
+        mut model: Model,
+        context: ovo_ai::transcript::TranscriptContext,
+        base: StreamOptions,
+    ) -> AssistantStream {
+        use ovo_ai::api::openai_responses::{OpenAiResponsesApi, OpenAiResponsesOptions};
+        use ovo_ai::types::model::{ThinkingLevel, ThinkingLevelMapValue};
+        let api = OpenAiResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+        model.thinking_level_map.get_or_insert_default().high =
+            Some(ThinkingLevelMapValue::Value(EFFORT.into()));
+        let mut options = OpenAiResponsesOptions::default();
+        options.base = base;
+        options.reasoning_effort = Some(ThinkingLevel::High);
+        api.stream_with(&model, context, options)
+    }
+
+    #[tokio::test]
+    async fn responses_effort_uses_request_headers() {
+        effort_denial(
+            &vector("vectors/ai/openai-responses-stream.json")["cases"][0],
+            "authorization",
+            responses_effort,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn responses_effort_on_invalid_url() {
+        let server = MockServer::start().await;
+        let fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
+        for (key, expected) in [("unrelatedKey", EFFORT), (EFFORT, "<redacted>")] {
+            let (mut model, context) = local_fixture(&server, fixture);
+            model
+                .compat
+                .get_or_insert_default()
+                .insert("supportsMidConvoEffort".into(), true.into());
+            model.base_url = "invalid".into();
+            let mut base = StreamOptions::default();
+            base.api_key = Some(key.into());
+            let stream = responses_effort(model, normalize_context(&context), base);
+            let result = observe(stream, key, StopReason::Error).await;
+            assert_eq!(result.error_message.as_deref(), Some("Invalid URL"));
+            assert_eq!(result.provider_thinking_level.as_deref(), Some(expected));
+        }
+        assert!(captured(&server).await.is_empty());
+    }
+
     /// parity: AI-API-PI-MESSAGES
     async fn pi_echo(marker: &str) {
         let server = MockServer::start().await;

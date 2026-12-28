@@ -7,15 +7,15 @@ use bytes::Bytes;
 use tokio_util::sync::CancellationToken;
 
 use super::shared::{ResponsesState, format_error, process};
-use super::{OpenAiResponsesOptions, build_request, configuration_update_effort};
+use super::{OpenAiResponsesOptions, configuration_update_effort, prepare_request};
 use crate::api::openai_sdk::status_error;
 use crate::api::stream_support::{
-    STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json, send,
+    STREAM_CAPACITY, begin_request, closed, finish, initial_message, notify_response, post_json,
 };
 use crate::http::client::{HttpClient, SendError};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
-use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
+use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason};
 use crate::transcript::TranscriptContext;
 use crate::types::model::Model;
 
@@ -99,12 +99,13 @@ async fn run(
     signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
 ) -> Result<DoneReason, String> {
-    // Upstream writes it on the output before anything can fail.
-    if let Some(level) = configuration_update_effort(model, options) {
-        send(sender, Metadata::ProviderThinkingLevel(level)).await?;
-    }
     let base = &options.base;
-    let request = build_request(model, context, options)?;
+    let setup = prepare_request(model, context, options)?;
+    if let Ok(headers) = &setup.headers {
+        let effort = configuration_update_effort(model, options);
+        begin_request(sender, headers, effort).await?;
+    }
+    let request = setup.build(model, options)?;
     let body = crate::api::stream_support::on_payload_body(
         base,
         &serde_json::Value::Object(request.params.clone()),
@@ -115,7 +116,6 @@ async fn run(
     )
     .await?;
     let body = Bytes::from(body);
-    sender.set_request_headers(&request.headers);
     let sent = post_json(
         http,
         &request.url,

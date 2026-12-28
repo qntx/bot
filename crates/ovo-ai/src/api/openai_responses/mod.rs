@@ -320,16 +320,27 @@ pub fn build_request(
     context: &TranscriptContext,
     options: &OpenAiResponsesOptions,
 ) -> Result<OpenAiResponsesRequest, String> {
+    prepare_request(model, context, options)?.build(model, options)
+}
+
+struct RequestSetup {
+    transcript: TranscriptContext,
+    compat: OpenAiResponsesCompat,
+    retention: CacheRetention,
+    // Effort needs the headers early, but tool validation errors take precedence.
+    headers: Result<Map<String, Value>, String>,
+}
+
+fn prepare_request(
+    model: &Model,
+    context: &TranscriptContext,
+    options: &OpenAiResponsesOptions,
+) -> Result<RequestSetup, String> {
     let base = &options.base;
     let compat = OpenAiResponsesCompat::of(model);
     let transcript = resolve_transcript(context, Some(compat.supports_mid_convo_system_messages));
     let api_key = client_api_key(model.provider.as_str(), base)?;
     let retention = resolve_cache_retention(base.cache_retention, base.env.as_ref());
-    let grammar_tool_input_properties = create_grammar_tool_input_properties(
-        &get_declared_tools(transcript.messages()),
-        compat.supports_openai_grammar_tools,
-    )
-    .map_err(|error| error.to_string())?;
     let session_id = base
         .session_id
         .as_deref()
@@ -340,23 +351,44 @@ pub fn build_request(
         base,
         &api_key,
         &session_affinity(session_id, compat.session_affinity_format),
-    )?;
-    let params = build_params(
-        model,
-        &transcript,
-        options,
-        &compat,
+    );
+    Ok(RequestSetup {
+        transcript,
+        compat,
         retention,
-        &grammar_tool_input_properties,
-    )?;
-    Ok(OpenAiResponsesRequest {
-        url: endpoint_url(&model.base_url, "responses")?,
         headers,
-        body: crate::json::to_vec(&Value::Object(params.clone()))
-            .map_err(|error| error.to_string())?,
-        params,
-        grammar_tool_input_properties,
     })
+}
+
+impl RequestSetup {
+    fn build(
+        self,
+        model: &Model,
+        options: &OpenAiResponsesOptions,
+    ) -> Result<OpenAiResponsesRequest, String> {
+        let grammar_tool_input_properties = create_grammar_tool_input_properties(
+            &get_declared_tools(self.transcript.messages()),
+            self.compat.supports_openai_grammar_tools,
+        )
+        .map_err(|error| error.to_string())?;
+        let headers = self.headers?;
+        let params = build_params(
+            model,
+            &self.transcript,
+            options,
+            &self.compat,
+            self.retention,
+            &grammar_tool_input_properties,
+        )?;
+        Ok(OpenAiResponsesRequest {
+            url: endpoint_url(&model.base_url, "responses")?,
+            headers,
+            body: crate::json::to_vec(&Value::Object(params.clone()))
+                .map_err(|error| error.to_string())?,
+            params,
+            grammar_tool_input_properties,
+        })
+    }
 }
 
 /// `buildParams`: the body in upstream insertion order.
