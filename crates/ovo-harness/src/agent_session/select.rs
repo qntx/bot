@@ -1,291 +1,261 @@
-//! Model and thinking-level selection (`agent-session.ts` model management).
-//!
-//! Availability is fresh where upstream caches: ovo has no
-//! `ModelRuntime.getAvailableSnapshot()` cache, so every availability query
-//! runs `Models::get_available(None)` — a credential added or removed
-//! mid-session takes effect on the next query instead of only after a
-//! restart (upstream caches its snapshot at login/refresh boundaries).
-//! `checkAuth` therefore cannot report `No API key` for a model the fresh
-//! availability query just returned; the error remains reachable for a
-//! direct `set_model` on a model the caller obtained elsewhere.
+//! Live model selection and recovery settings (pi 1.10 `agent-session.ts`).
 
-use ovo_ai::cost::{clamp_thinking_level, get_supported_thinking_levels};
+use ovo_ai::cost::{EXTENDED_THINKING_LEVELS, clamp_thinking_level, get_supported_thinking_levels};
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::NewEntry;
 
-use super::{AgentSession, AppendSource, SessionEvent, thinking_wire};
+use super::{AgentSession, AppendSource, MutableState, SessionEvent, thinking_wire};
+use crate::model::same_model;
+use crate::writer::WriteError;
 
-/// Model-selection failure (Display = upstream message).
-#[derive(Clone, Debug, thiserror::Error)]
+/// Selection errors never include credential-store diagnostics.
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ModelSelectError {
-    /// The provider's authentication check found no usable credential.
-    #[error("No API key for {provider}/{model_id}")]
-    NoAuth {
-        /// Provider of the model.
-        provider: String,
-        /// Model id.
-        model_id: String,
-    },
-    /// The credential lookup itself failed; the message carries no
-    /// credential material.
+    /// No exact match among available models.
+    #[error("Model not found: {0}/{1}")]
+    NotFound(String, String),
+    /// The provider has no usable credential.
+    #[error("No API key for {0}/{1}")]
+    NoAuth(String, String),
+    /// Credential lookup failed.
     #[error("Authentication check failed")]
     Probe,
+    /// The availability scan failed.
+    #[error("Model availability lookup failed")]
+    Availability,
+    /// The session could not record the selection.
+    #[error(transparent)]
+    Persist(#[from] WriteError),
 }
 
-impl From<ovo_ai::models_error::ModelsError> for ModelSelectError {
-    fn from(_: ovo_ai::models_error::ModelsError) -> Self {
-        Self::Probe
-    }
-}
-
-/// `cycleModel`'s result: the new selection.
-#[derive(Clone, Debug, PartialEq)]
+/// The effective selection after a forward model cycle.
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct CycledModel {
-    /// The model cycling landed on.
+    /// Newly selected model.
     pub model: Model,
-    /// The effective thinking level after applying the switch.
+    /// Clamped thinking level.
     pub thinking_level: ModelThinkingLevel,
-    /// Whether cycling walked the scoped pool.
+    /// Whether the session has a nonempty scope.
     pub is_scoped: bool,
 }
 
-/// `modelsAreEqual` over chat models (`getModelType` is `"chat"` for the
-/// chat-only surface here): provider and id.
-fn same_model(left: &Model, right: &Model) -> bool {
-    left.provider == right.provider && left.id == right.id
-}
-
-/// `getNextCycleIndex` (agent-session.ts L110-L118): the next pool index,
-/// `None` for an empty pool or a sole current model; a missing current
-/// model picks the first entry.
-const fn next_cycle_index(current: Option<usize>, length: usize) -> Option<usize> {
-    if length == 0 {
-        return None;
-    }
-    // Upstream checks the missing-current case before the sole-entry one:
-    // a current model outside the pool still cycles onto its first entry.
-    match current {
-        None => Some(0),
-        Some(_) if length == 1 => None,
-        Some(index) => Some((index + 1) % length),
-    }
-}
-
 impl AgentSession {
-    /// Models of providers with configured credentials, in registry order.
+    /// Configured models in registry order. Unlike pi's cached snapshot,
+    /// every call sees local credential changes since the preceding query.
     ///
     /// # Errors
-    /// Returns the credential-store failure of the availability lookup.
-    pub async fn available_models(&self) -> Result<Vec<Model>, ovo_ai::models_error::ModelsError> {
-        self.models.get_available(None).await
+    /// Returns a redacted error when the credential store cannot be read.
+    pub async fn available_models(&self) -> Result<Vec<Model>, ModelSelectError> {
+        self.models
+            .get_available(None)
+            .await
+            .map_err(|_| ModelSelectError::Availability)
     }
 
-    /// Thinking levels of the current model (`getAvailableThinkingLevels`):
-    /// every level when no model is selected, else the supported ones.
+    /// Levels supported by the current model, or all levels before selection.
     #[must_use]
     pub fn available_thinking_levels(&self) -> Vec<ModelThinkingLevel> {
-        self.model().map_or_else(
-            || {
-                vec![
-                    ModelThinkingLevel::Off,
-                    ModelThinkingLevel::Minimal,
-                    ModelThinkingLevel::Low,
-                    ModelThinkingLevel::Medium,
-                    ModelThinkingLevel::High,
-                    ModelThinkingLevel::Xhigh,
-                    ModelThinkingLevel::Max,
-                ]
-            },
-            |model| get_supported_thinking_levels(&model),
+        self.model().as_ref().map_or_else(
+            || EXTENDED_THINKING_LEVELS.to_vec(),
+            get_supported_thinking_levels,
         )
     }
 
-    /// `_getThinkingLevelForModelSwitch` (agent-session.ts L2324-L2336):
-    /// the explicit scoped level wins, then the per-model preference, the
-    /// global default, and finally the current level.
-    fn thinking_for_model_switch(
-        &self,
-        model: &Model,
-        explicit: Option<ModelThinkingLevel>,
-    ) -> ModelThinkingLevel {
-        if let Some(level) = explicit {
-            return level;
+    fn selection(&self) -> Result<std::sync::MutexGuard<'_, MutableState>, WriteError> {
+        let state = self.shared.lock();
+        if state.closing {
+            return Err(WriteError::Closed);
         }
-        let settings = self.shared.settings();
-        if let Some(level) = settings.model_thinking_level(model.provider.as_str(), &model.id) {
-            return level;
-        }
-        settings
-            .default_thinking_level()
-            .unwrap_or_else(|| self.thinking_level())
+        Ok(state)
     }
 
-    /// `setThinkingLevel` without the selection lock: clamp to the model's
-    /// capabilities and append plus emit only when the effective value
-    /// changes.
-    async fn set_thinking_level_locked(&self, level: ModelThinkingLevel) {
-        let available = self.available_thinking_levels();
-        let effective = if available.contains(&level) {
-            level
-        } else {
-            self.model()
-                .map_or(level, |model| clamp_thinking_level(&model, level))
-        };
-        if self.thinking_level() == effective {
-            return;
-        }
-        self.agent.set_thinking_level(effective);
-        if self
-            .shared
-            .append(
+    // Append sends synchronously. Serialize the live selection, writer sends
+    // and event as one operation; wait for persistence only after unlocking.
+    fn change_level<'a>(
+        &'a self,
+        state: &mut MutableState,
+        requested: ModelThinkingLevel,
+    ) -> impl Future<Output = Result<(), WriteError>> + use<'a> {
+        let level = self
+            .model()
+            .map_or(requested, |model| clamp_thinking_level(&model, requested));
+        let write = (self.thinking_level() != level).then(|| {
+            self.agent.set_thinking_level(level);
+            let level = thinking_wire(level).to_owned();
+            let write = self.shared.append(
                 AppendSource::Session,
                 NewEntry::ThinkingLevelChange {
-                    thinking_level: thinking_wire(effective).to_owned(),
+                    thinking_level: level.clone(),
                 },
-            )
-            .await
-            .is_ok()
-        {
-            self.shared.emit(&SessionEvent::ThinkingLevelChanged {
-                level: thinking_wire(effective).to_owned(),
-            });
-        }
-    }
-
-    /// Install `model` as the selection: mirror it into the agent state,
-    /// append the `model_change` entry even on reselection, then apply the
-    /// switch thinking level. Callers hold the selection lock.
-    async fn apply_model_selection(&self, model: Model, explicit: Option<ModelThinkingLevel>) {
-        let thinking = self.thinking_for_model_switch(&model, explicit);
-        self.agent.set_model(model.clone());
-        let change = NewEntry::ModelChange {
-            provider: model.provider.to_string(),
-            model_id: model.id.clone(),
-        };
-        *self
-            .shared
-            .current_model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(model);
-        // `sessionManager.appendModelChange` is fire-and-forget upstream;
-        // the append records any persistence failure for the next preflight.
-        drop(self.shared.append(AppendSource::Session, change).await);
-        self.set_thinking_level_locked(thinking).await;
-    }
-
-    /// `setModel` (agent-session.ts L2170-L2187): validate credentials, then
-    /// install the model and append the change entry even when the same
-    /// model is reselected. Selection changes serialize per session.
-    ///
-    /// # Errors
-    /// Returns [`ModelSelectError::NoAuth`] when the provider has no usable
-    /// credential, or [`ModelSelectError::Probe`] when the credential lookup
-    /// itself failed. The session is unchanged on either failure.
-    pub async fn set_model(&self, model: Model) -> Result<(), ModelSelectError> {
-        let _selection = self.selection.lock().await;
-        match self.models.check_auth(model.provider.as_str()).await {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                return Err(ModelSelectError::NoAuth {
-                    provider: model.provider.to_string(),
-                    model_id: model.id.clone(),
-                });
+            );
+            state.push(
+                &SessionEvent::ThinkingLevelChanged { level },
+                std::iter::empty(),
+            );
+            write
+        });
+        async move {
+            if let Some(write) = write {
+                write.await?;
             }
-            Err(error) => return Err(error.into()),
+            Ok(())
         }
-        self.apply_model_selection(model, None).await;
-        Ok(())
     }
 
-    /// `cycleModel` (agent-session.ts L2204-L2267): cycle the nonempty scope
-    /// filtered by fresh availability, otherwise every available model. A
-    /// missing current model picks the first pool entry; an empty pool or
-    /// the sole pool model returns `None` without mutation.
+    fn change_model<'a>(
+        &'a self,
+        state: &mut MutableState,
+        model: &Model,
+        explicit: Option<ModelThinkingLevel>,
+    ) -> impl Future<Output = Result<(), WriteError>> + use<'a> {
+        let level = explicit
+            .or_else(|| {
+                let settings = self.shared.settings();
+                settings
+                    .model_thinking_level(model.provider.as_str(), &model.id)
+                    .or_else(|| settings.default_thinking_level())
+            })
+            .unwrap_or_else(|| self.thinking_level());
+        // A pending prompt must not enter with another provider's auth check.
+        if self.model().is_some_and(|old| !same_model(&old, model)) {
+            std::mem::take(&mut state.preflight_token).cancel();
+        }
+        self.agent.set_model(model.clone());
+        let change = self.shared.append(
+            AppendSource::Session,
+            NewEntry::ModelChange {
+                provider: model.provider.to_string(),
+                model_id: model.id.clone(),
+            },
+        );
+        let thinking = self.change_level(state, level);
+        async move {
+            change.await?;
+            thinking.await
+        }
+    }
+
+    /// Select an exact provider/id, recording even an explicit reselection.
     ///
     /// # Errors
-    /// Returns the credential-store failure of the availability lookup.
-    pub async fn cycle_model(
-        &self,
-    ) -> Result<Option<CycledModel>, ovo_ai::models_error::ModelsError> {
-        let _selection = self.selection.lock().await;
+    /// Unknown models and failed authentication leave the selection intact.
+    /// Persistence failures are reported after applying the live change.
+    pub async fn set_model(&self, provider: &str, id: &str) -> Result<Model, ModelSelectError> {
+        let model = self
+            .available_models()
+            .await?
+            .into_iter()
+            .find(|model| model.provider.as_str() == provider && model.id == id)
+            .ok_or_else(|| ModelSelectError::NotFound(provider.into(), id.into()))?;
+        if self
+            .models
+            .check_auth(provider)
+            .await
+            .map_err(|_| ModelSelectError::Probe)?
+            .is_none()
+        {
+            return Err(ModelSelectError::NoAuth(provider.into(), id.into()));
+        }
+        let write = self.change_model(&mut *self.selection()?, &model, None);
+        write.await?;
+        Ok(model)
+    }
+
+    /// Advance through the available scope (otherwise the registry), wrapping
+    /// forward. An absent current model starts at the first available entry.
+    ///
+    /// # Errors
+    /// Reports credential-store and persistence failures.
+    pub async fn cycle_model(&self) -> Result<Option<CycledModel>, ModelSelectError> {
         let available = self.available_models().await?;
-        // `_cycleScopedModel`/`_cycleAvailableModel`: the pool entry and its
-        // pattern-explicit thinking level, scoped entries filtered to the
-        // currently available models.
-        let pool: Vec<(&Model, Option<ModelThinkingLevel>)> = if self.scoped_models.is_empty() {
-            available.iter().map(|model| (model, None)).collect()
-        } else {
+        let is_scoped = !self.scoped_models.is_empty();
+        let pool: Vec<_> = if is_scoped {
             self.scoped_models
                 .iter()
-                .filter_map(|scoped| {
+                .filter_map(|entry| {
                     available
                         .iter()
-                        .any(|model| same_model(model, &scoped.model))
-                        .then_some((
-                            &scoped.model,
-                            scoped.thinking_level.map(ModelThinkingLevel::from),
-                        ))
+                        .find(|model| same_model(model, &entry.model))
+                        .map(|model| (model, entry.thinking_level))
                 })
                 .collect()
+        } else {
+            available.iter().map(|model| (model, None)).collect()
         };
-        let is_scoped = !self.scoped_models.is_empty();
-        let current = self.model();
-        let current_index = current.as_ref().and_then(|current| {
-            pool.iter()
-                .position(|(model, _)| same_model(model, current))
-        });
-        let Some(next) = next_cycle_index(current_index, pool.len()) else {
-            return Ok(None);
+        let (selected, write) = {
+            let mut state = self.selection()?;
+            let current = self.model().as_ref().and_then(|current| {
+                pool.iter()
+                    .position(|(model, _)| same_model(model, current))
+            });
+            if current.is_some() && pool.len() == 1 {
+                return Ok(None);
+            }
+            let Some(&(model, explicit)) = current
+                .and_then(|i| pool.get(i + 1))
+                .or_else(|| pool.first())
+            else {
+                return Ok(None);
+            };
+            let write = self.change_model(&mut state, model, explicit);
+            let thinking_level = self.thinking_level();
+            drop(state);
+            (
+                CycledModel {
+                    model: model.clone(),
+                    thinking_level,
+                    is_scoped,
+                },
+                write,
+            )
         };
-        let Some((model, explicit)) = pool.get(next).copied() else {
-            return Ok(None);
-        };
-        self.apply_model_selection(model.clone(), explicit).await;
-        Ok(Some(CycledModel {
-            model: model.clone(),
-            thinking_level: self.thinking_level(),
-            is_scoped,
-        }))
+        write.await?;
+        Ok(Some(selected))
     }
 
-    /// `setThinkingLevel` (agent-session.ts L2270-L2292): serialized with
-    /// model changes, clamped to the current model, appended and emitted
-    /// only when the effective level changes.
-    pub async fn set_thinking_level(&self, level: ModelThinkingLevel) {
-        let _selection = self.selection.lock().await;
-        self.set_thinking_level_locked(level).await;
-    }
-
-    /// `cycleThinkingLevel` (agent-session.ts L2294-L2306): the next
-    /// supported level, wrapping forward; `None` when the model does not
-    /// reason. The returned level is the pre-clamp pool entry, exactly as
-    /// upstream reports it.
-    pub async fn cycle_thinking_level(&self) -> Option<ModelThinkingLevel> {
-        let _selection = self.selection.lock().await;
-        let model = self.model()?;
-        if !model.reasoning {
-            return None;
-        }
-        let levels = self.available_thinking_levels();
-        let current = levels
-            .iter()
-            .position(|level| *level == self.thinking_level())
-            .unwrap_or(0);
-        // A reasoning model always reports at least two levels, so the
-        // wrapped index is in range.
-        let next = levels.get((current + 1) % levels.len()).copied()?;
-        self.set_thinking_level_locked(next).await;
-        Some(next)
-    }
-
-    /// `setAutoCompactionEnabled` (agent-session.ts L2809-L2811): toggle
-    /// automatic compaction in the global settings; the next compaction
-    /// decision reads the new value without a restart.
+    /// Clamp to supported levels and record only an effective change.
     ///
     /// # Errors
-    /// Returns the save failure when the global settings write fails.
+    /// Returns a transcript write failure.
+    pub async fn set_thinking_level(&self, level: ModelThinkingLevel) -> Result<(), WriteError> {
+        let write = self.change_level(&mut *self.selection()?, level);
+        write.await
+    }
+
+    /// Advance to the next supported level, or return `None` for nonreasoning models.
+    ///
+    /// # Errors
+    /// Returns a transcript write failure.
+    pub async fn cycle_thinking_level(&self) -> Result<Option<ModelThinkingLevel>, WriteError> {
+        let (level, write) = {
+            let mut state = self.selection()?;
+            let Some(model) = self.model().filter(|model| model.reasoning) else {
+                return Ok(None);
+            };
+            let levels = get_supported_thinking_levels(&model);
+            let current = self.thinking_level();
+            let Some(&next) = levels
+                .iter()
+                .skip_while(|level| **level != current)
+                .nth(1)
+                .or_else(|| levels.first())
+            else {
+                return Ok(None);
+            };
+            let write = self.change_level(&mut state, next);
+            drop(state);
+            (next, write)
+        };
+        write.await?;
+        Ok(Some(level))
+    }
+
+    /// Set automatic compaction in global settings.
+    ///
+    /// # Errors
+    /// Reports failure to save the live edit.
     pub fn set_auto_compaction_enabled(
         &self,
         enabled: bool,
@@ -293,12 +263,10 @@ impl AgentSession {
         self.edit_settings(|settings| settings.set_compaction_enabled(enabled))
     }
 
-    /// `setAutoRetryEnabled` (agent-session.ts L3307-L3309): toggle
-    /// automatic retry in the global settings. Runtime retry decisions,
-    /// including summarization retry, read the live setting.
+    /// Set automatic retry in global settings, including summary retries.
     ///
     /// # Errors
-    /// Returns the save failure when the global settings write fails.
+    /// Reports failure to save the live edit.
     pub fn set_auto_retry_enabled(
         &self,
         enabled: bool,
@@ -306,20 +274,9 @@ impl AgentSession {
         self.edit_settings(|settings| settings.set_retry_enabled(enabled))
     }
 
-    /// Whether automatic retry is enabled (`autoRetryEnabled`).
+    /// Whether automatic retries are enabled in effective settings.
     #[must_use]
     pub fn auto_retry_enabled(&self) -> bool {
         self.shared.settings().retry_enabled()
     }
-}
-
-/// Selection-change output shared by the RPC layer: the model in its wire
-/// form (no provider headers or custom extras), mirroring the `get_state`
-/// normalization.
-#[must_use]
-pub fn public_model(model: &Model) -> Model {
-    let mut public = model.clone();
-    public.headers = None;
-    public.extra.clear();
-    public
 }

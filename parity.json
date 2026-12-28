@@ -1344,10 +1344,20 @@
       "upstream": [
         "packages/coding-agent/src/modes/rpc/rpc-mode.ts",
         "packages/coding-agent/src/modes/rpc/rpc-types.ts",
-        "packages/coding-agent/src/core/agent-session.ts"
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/model-resolver.ts",
+        "packages/coding-agent/src/core/settings-manager.ts",
+        "packages/coding-agent/src/cli/args.ts",
+        "packages/coding-agent/src/main.ts",
+        "packages/ai/src/models.ts"
       ],
       "vectors": ["vectors/harness/rpc.json"],
-      "rust": ["crates/ovo-cli/tests/rpc_vectors.rs", "crates/ovo-cli/tests/rpc_shutdown.rs"],
+      "rust": [
+        "crates/ovo-cli/tests/rpc_vectors.rs",
+        "crates/ovo-cli/tests/common/rpc_commands.rs",
+        "crates/ovo-rpc/tests/catalog.rs",
+        "crates/ovo-cli/tests/rpc_shutdown.rs"
+      ],
       "classes": ["engine-error-text"],
       "audit": { "round": 1, "status": "proven", "issues": [] }
     },

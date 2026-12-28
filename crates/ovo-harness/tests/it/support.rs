@@ -769,7 +769,10 @@ pub(super) fn perform(
                     .get("level")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                runtime.set_thinking_level(thinking_level(level)).await;
+                runtime
+                    .set_thinking_level(thinking_level(level))
+                    .await
+                    .expect("save thinking level");
                 result_object(Value::Null)
             }
             "getUserMessagesForForking" => result_object(

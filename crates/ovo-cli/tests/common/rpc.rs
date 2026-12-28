@@ -155,6 +155,34 @@ pub(super) fn run_case(input: &Value) -> Value {
         .block_on(run(command, steps));
     let mut files = serde_json::Map::new();
     super::common::collect_jsonl(&root, &root, &mut files);
+    if let Some(history) = files.get("work/history.jsonl") {
+        let store = ovo_session::SessionStore::new(
+            root.join("agent"),
+            std::sync::Arc::new(ovo_session::SystemSources),
+        );
+        let reopened = store
+            .open(
+                &root.join("work/history.jsonl"),
+                ovo_session::OpenOptions::default(),
+            )
+            .expect("reopen history");
+        let entries = reopened
+            .session()
+            .entries()
+            .map(ovo_session::Entry::as_map)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            json!(entries),
+            json!(
+                history
+                    .as_array()
+                    .expect("history")
+                    .iter()
+                    .skip(1)
+                    .collect::<Vec<_>>()
+            )
+        );
+    }
     result["files"] = files.into();
     super::common::normalize_root(&mut result, &root, &super::common::encoded_cwd(&root));
     result
@@ -176,19 +204,6 @@ pub(super) fn replay(case: &Value) {
                 record["error"] = Value::from("Failed to parse command: <engine>");
             }
         }
-    }
-    if actual != expected {
-        let stamp = std::process::id();
-        std::fs::write(
-            format!("/tmp/rpc-actual-{stamp}-{name}.json"),
-            serde_json::to_string_pretty(&actual).expect("actual"),
-        )
-        .expect("dump actual");
-        std::fs::write(
-            format!("/tmp/rpc-expected-{stamp}-{name}.json"),
-            serde_json::to_string_pretty(&expected).expect("expected"),
-        )
-        .expect("dump expected");
     }
     assert_eq!(actual, expected, "{name}");
 }

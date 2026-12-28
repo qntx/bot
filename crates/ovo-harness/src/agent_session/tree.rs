@@ -355,7 +355,7 @@ async fn summarize_navigation(
     let Some(request) = super::compaction::summarization_request(
         &context.shared,
         model,
-        context.agent.state().thinking_level,
+        context.agent.thinking_level(),
         context.token.clone(),
     ) else {
         return Err(NavigateTreeError::Persist(WriteError::Closed));
@@ -532,41 +532,6 @@ impl Drop for NavigationOccupancy {
         }
     }
 }
-
-/// Cancellation of one in-progress retry backoff.
-///
-/// Held until the `abort_retry` response is submitted. Dropping it
-/// releases the run driver to settle: upstream's microtask order writes
-/// the response after the cancellation events but before settlement
-/// resumes.
-#[must_use = "dropping the token releases settlement before the response is submitted"]
-pub struct RetryCancellation {
-    shared: Arc<Shared>,
-}
-
-impl std::fmt::Debug for RetryCancellation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("RetryCancellation").finish_non_exhaustive()
-    }
-}
-
-impl RetryCancellation {
-    /// Mark the response submitted and release settlement.
-    pub fn finish(self) {
-        let shared = Arc::clone(&self.shared);
-        drop(self);
-        shared.retry_replied.notify_one();
-    }
-}
-
-impl Drop for RetryCancellation {
-    fn drop(&mut self) {
-        self.shared
-            .retry_waiters
-            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-    }
-}
-
 
 impl AgentSession {
     /// Navigate to a different node in the session tree.
@@ -748,36 +713,13 @@ impl AgentSession {
         .await
     }
 
-    /// Cancel only the retry backoff sleep.
-    pub fn abort_retry(&self) {
-        let cancel = self.shared.lock().retry_cancel.take();
-        if let Some(cancel) = cancel {
-            cancel.notify_one();
-        }
-    }
-
-    /// `abortRetry` as the RPC layer needs it: cancel the backoff and wait
-    /// until the cancellation finished emitting its events. Upstream's
-    /// `AbortController` rejection is a microtask ahead of the response
-    /// write, so `entry_appended` and `auto_retry_end` always precede the
-    /// `abort_retry` response; the returned token holds settlement until
-    /// the response is submitted, reproducing that order.
-    pub async fn abort_retry_settled(&self) -> Option<RetryCancellation> {
-        let wait = {
-            let cancel = self.shared.lock().retry_cancel.take()?;
-            self.shared
-                .retry_waiters
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            let finished = self.shared.retry_finished.notified();
-            cancel.notify_one();
-            finished
+    /// Cancel only the retry backoff. Returns whether a retry was pending.
+    pub fn abort_retry(&self) -> bool {
+        let Some(cancel) = self.shared.lock().retry_cancel.take() else {
+            return false;
         };
-        tokio::pin!(wait);
-        wait.as_mut().enable();
-        wait.await;
-        Some(RetryCancellation {
-            shared: Arc::clone(&self.shared),
-        })
+        cancel.notify_one();
+        true
     }
 
     /// Read the live session manager on the writer thread.

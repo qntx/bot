@@ -1,7 +1,8 @@
 //! Model selection (`core/model-resolver.ts` and `core/auth-guidance.ts`).
 
 use ovo_ai::models::Models;
-use ovo_ai::types::model::{Model, ThinkingLevel};
+use ovo_ai::types::model::{Model, ModelThinkingLevel};
+use serde::Deserialize as _;
 
 /// Default chat model ids in upstream's provider-map order.
 pub const DEFAULT_MODEL_PER_PROVIDER: [(&str, &str); 43] = [
@@ -57,7 +58,7 @@ pub struct ResolvedModel {
     /// Selected catalog or custom fallback model.
     pub model: Model,
     /// Thinking level parsed from the pattern.
-    pub thinking_level: Option<ThinkingLevel>,
+    pub thinking_level: Option<ModelThinkingLevel>,
     /// Non-fatal upstream warning.
     pub warning: Option<String>,
 }
@@ -123,28 +124,19 @@ pub enum ModelError {
     Auth(ovo_ai::models_error::ModelsError),
 }
 
-fn valid_thinking_level(level: &str) -> Option<ThinkingLevel> {
-    match level {
-        "minimal" => Some(ThinkingLevel::Minimal),
-        "low" => Some(ThinkingLevel::Low),
-        "medium" => Some(ThinkingLevel::Medium),
-        "high" => Some(ThinkingLevel::High),
-        "xhigh" => Some(ThinkingLevel::Xhigh),
-        "max" => Some(ThinkingLevel::Max),
-        _ => None,
-    }
-}
-
 /// A scope pattern matches a model by `provider/id` or bare `id`.
 fn glob_scoped_match(pattern: &str, model: &Model) -> bool {
     glob_match(pattern, &format!("{}/{}", model.provider, model.id))
         || glob_match(pattern, &model.id)
 }
 
-fn split_thinking_suffix(text: &str) -> Option<(String, ThinkingLevel)> {
-    let index = text.rfind(':')?;
-    let level = valid_thinking_level(text.get(index + 1..)?)?;
-    Some((text.get(..index)?.to_owned(), level))
+fn split_thinking_suffix(text: &str) -> Option<(String, ModelThinkingLevel)> {
+    let (base, suffix) = text.rsplit_once(':')?;
+    let level = ModelThinkingLevel::deserialize(serde::de::value::StrDeserializer::<
+        serde::de::value::Error,
+    >::new(suffix))
+    .ok()?;
+    Some((base.to_owned(), level))
 }
 
 fn split_provider_prefix<'a>(text: &str, models: &'a [Model]) -> Option<(&'a str, String)> {
@@ -174,7 +166,7 @@ fn split_provider_prefix<'a>(text: &str, models: &'a [Model]) -> Option<(&'a str
     best
 }
 
-fn same_model(left: &Model, right: &Model) -> bool {
+pub(crate) fn same_model(left: &Model, right: &Model) -> bool {
     left.provider == right.provider && left.id == right.id
 }
 
@@ -237,13 +229,13 @@ fn best_fuzzy_match(matches: &[Model]) -> Option<Model> {
 enum ReferenceResult {
     Resolved {
         model: Model,
-        thinking_level: Option<ThinkingLevel>,
+        thinking_level: Option<ModelThinkingLevel>,
         warning: Option<String>,
     },
     Ambiguous {
         candidates: Vec<Model>,
         usable_count: usize,
-        thinking_level: Option<ThinkingLevel>,
+        thinking_level: Option<ModelThinkingLevel>,
         warning: Option<String>,
     },
     NotFound {
@@ -256,7 +248,7 @@ struct ReferenceTarget {
     provider_models: Vec<Model>,
     model_text: String,
     model_id: String,
-    thinking_level: Option<ThinkingLevel>,
+    thinking_level: Option<ModelThinkingLevel>,
 }
 
 fn select_reference(
@@ -640,7 +632,7 @@ pub async fn resolve_cli_model(
     models: &Models,
     provider: Option<&str>,
     pattern: &str,
-    thinking: Option<ThinkingLevel>,
+    thinking: Option<ModelThinkingLevel>,
     inline_api_key: bool,
 ) -> Result<ResolvedModel, ModelError> {
     let all = models.get_models(None);
@@ -732,7 +724,7 @@ pub async fn resolve_cli_model(
             };
             let mut fallback = build_fallback_model(&target.provider_models, &model_id);
             let requested = thinking.or(fallback_thinking);
-            if requested.is_some() {
+            if requested.is_some_and(|level| level != ModelThinkingLevel::Off) {
                 fallback.reasoning = true;
             }
             Ok(ResolvedModel {
@@ -908,7 +900,7 @@ pub struct ScopedModel {
     /// The selected model.
     pub model: Model,
     /// Thinking level explicitly set in the pattern (`provider/*:high`).
-    pub thinking_level: Option<ThinkingLevel>,
+    pub thinking_level: Option<ModelThinkingLevel>,
 }
 
 /// Why a scope pattern produced a warning (`ModelScopeDiagnostic.code`).
@@ -990,7 +982,7 @@ fn glob_match(pattern: &str, candidate: &str) -> bool {
 pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult {
     let usable = |_provider: &str| true;
     let mut result = ScopeResult::default();
-    let add = |model: &Model, thinking_level: Option<ThinkingLevel>, out: &mut ScopeResult| {
+    let add = |model: &Model, thinking_level: Option<ModelThinkingLevel>, out: &mut ScopeResult| {
         if !out
             .scoped_models
             .iter()
@@ -1122,7 +1114,7 @@ mod tests {
             .await
             .expect("resolved");
         assert_eq!(resolved.model.id, "faux-1");
-        assert_eq!(resolved.thinking_level, Some(ThinkingLevel::High));
+        assert_eq!(resolved.thinking_level, Some(ModelThinkingLevel::High));
         assert!(resolved.warning.is_none());
     }
 
@@ -1195,7 +1187,7 @@ mod tests {
         ]
     }
 
-    fn scoped_pairs(result: &ScopeResult) -> Vec<(String, Option<ThinkingLevel>)> {
+    fn scoped_pairs(result: &ScopeResult) -> Vec<(String, Option<ModelThinkingLevel>)> {
         result
             .scoped_models
             .iter()
@@ -1224,12 +1216,12 @@ mod tests {
             .map(|scoped| scoped.model.id.as_str())
             .collect();
         assert_eq!(ids, ["claude-sonnet-4-5", "gpt-4o"]);
-        let thinking: Vec<Option<ThinkingLevel>> = result
+        let thinking: Vec<Option<ModelThinkingLevel>> = result
             .scoped_models
             .iter()
             .map(|scoped| scoped.thinking_level)
             .collect();
-        assert_eq!(thinking, [Some(ThinkingLevel::High), None]);
+        assert_eq!(thinking, [Some(ModelThinkingLevel::High), None]);
         assert_eq!(
             result.diagnostics,
             vec![
@@ -1256,7 +1248,11 @@ mod tests {
         let mut catalog = scope_catalog();
         catalog.push(scope_model("azure", "gpt-4o"));
         catalog.push(scope_model("openai-codex", "gpt-4o-mini"));
-        for (pattern, thinking) in [("gpt-4o:high", Some(ThinkingLevel::High)), ("GPT-4o", None)] {
+        for (pattern, thinking) in [
+            ("gpt-4o:high", Some(ModelThinkingLevel::High)),
+            ("GPT-4o:off", Some(ModelThinkingLevel::Off)),
+            ("GPT-4o", None),
+        ] {
             let patterns: Vec<String> = vec![pattern.to_owned()];
             let result = resolve_model_scope(&patterns, &catalog);
             let mut pairs = scoped_pairs(&result);
@@ -1311,7 +1307,7 @@ mod tests {
             pairs,
             vec![(
                 String::from("custom/bracketed-model[1m]"),
-                Some(ThinkingLevel::High)
+                Some(ModelThinkingLevel::High)
             )]
         );
         assert_eq!(result.diagnostics, Vec::new());

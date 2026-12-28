@@ -414,22 +414,9 @@ pub(crate) struct Shared {
     writer: Arc<SessionWriter>,
     state: Arc<Mutex<MutableState>>,
     agent: Mutex<Option<Arc<Agent>>>,
-    /// Signalled when retry cancellation finishes emitting, so
-    /// `abort_retry` can answer after the cancellation events like
-    /// upstream's synchronous `abort()`/microtask ordering.
-    pub(crate) retry_finished: tokio::sync::Notify,
-    /// Signalled when an `abort_retry` caller submitted its response; the
-    /// cancellation rendezvous releases the run driver then.
-    pub(crate) retry_replied: tokio::sync::Notify,
-    /// `abort_retry` callers whose response is not yet submitted.
-    pub(crate) retry_waiters: std::sync::atomic::AtomicUsize,
     /// Published effective settings. Runtime readers and the stream closure
     /// share this snapshot, not the lock used for storage and reload.
     settings: Arc<Mutex<ovo_config::SettingsManager>>,
-    /// The selected model (`this.model`, the object `agent.state.model`
-    /// mirrors upstream): one cell for stats, prompts, shell, compaction
-    /// and recovery, updated only through `apply_model_selection`.
-    current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
     base_stream_options: Mutex<Option<SimpleStreamOptions>>,
     sources: Arc<dyn Sources>,
@@ -503,6 +490,10 @@ impl Shared {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn context_window(&self) -> u64 {
+        compaction::current_model(self).map_or(0, |model| model.context_window)
     }
 
     pub(crate) fn settings(&self) -> std::sync::MutexGuard<'_, ovo_config::SettingsManager> {
@@ -702,11 +693,7 @@ impl Listener {
         }
         let normalized = normalize_queued_message_images(
             message,
-            self.shared
-                .current_model
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref(),
+            compaction::current_model(&self.shared).as_ref(),
             self.shared.image_auto_resize(),
         );
         if normalized == *message {
@@ -764,13 +751,9 @@ impl Listener {
                 )
             };
             let messages = substitute_normalized_messages(&pairs, messages);
-            // The retry predicate needs the model context window of the
-            // live selection. The current agent message metadata is enough
-            // for ordinary provider errors; when the model differs the
-            // post-run loop remains authoritative.
             let will_retry = recovery::retryable_assistant(
                 &messages,
-                compaction::current_model(&self.shared).map_or(0, |model| model.context_window),
+                self.shared.context_window(),
                 attempt,
                 aborted,
                 self.shared.retry_config(),
@@ -977,7 +960,6 @@ pub struct AgentSession {
     session_file: Option<PathBuf>,
     model_fallback_message: Option<String>,
     scoped_models: Vec<crate::model::ScopedModel>,
-    selection: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for AgentSession {
@@ -1275,7 +1257,7 @@ async fn resolve_initial_model(
         let chosen = saved_in_scope.or_else(|| options.scoped_models.first());
         if let Some(chosen) = chosen {
             let thinking = if options.thinking_level.is_none() {
-                chosen.thinking_level.map(ModelThinkingLevel::from)
+                chosen.thinking_level
             } else {
                 None
             };
@@ -1675,16 +1657,12 @@ impl AgentSession {
             writer: Arc::clone(&writer),
             state,
             agent: Mutex::new(None),
-            retry_finished: tokio::sync::Notify::new(),
-            retry_replied: tokio::sync::Notify::new(),
-            retry_waiters: std::sync::atomic::AtomicUsize::new(0),
             settings: Arc::new(Mutex::new(effective_settings(&options.settings))),
-            current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources: Arc::clone(&options.sources),
         });
-        let agent = build_agent(&options, &snapshot, thinking, model.clone(), &shared);
+        let agent = build_agent(&options, &snapshot, thinking, model, &shared);
         *shared
             .agent
             .lock()
@@ -1717,8 +1695,7 @@ impl AgentSession {
             session_id: snapshot.session_id,
             session_file: snapshot.session_file,
             model_fallback_message: fallback,
-            scoped_models: options.scoped_models.clone(),
-            selection: tokio::sync::Mutex::new(()),
+            scoped_models: options.scoped_models,
         })
     }
 
@@ -1726,7 +1703,7 @@ impl AgentSession {
     /// which `set_model`/`cycle_model` replace.
     #[must_use]
     pub fn model(&self) -> Option<Model> {
-        compaction::current_model(&self.shared)
+        self.agent.selected_model()
     }
 
     /// Effective thinking level.
@@ -1931,8 +1908,8 @@ impl AgentSession {
     }
 
     async fn thinking_selection_change(&self) -> Option<NewEntry> {
-        let model = self.model()?;
         let entries = self.shared.writer.branch_entries().await?;
+        let model = self.model()?;
         let latest = entries.iter().rev().find_map(|entry| {
             (entry.get("type").and_then(Value::as_str) == Some("thinking_level_change"))
                 .then(|| entry.get("thinkingLevel").and_then(Value::as_str))
@@ -2507,13 +2484,6 @@ impl AgentSession {
     }
 }
 
-/// `compact()` admission: repeat `this.abort()` — cancel the active run,
-/// compaction or navigation and await its settlement — until one
-/// acquisition of the session state lock observes no active operation and
-/// reserves the compaction inside that same acquisition. No lock is held
-/// across the settlement wait: a later caller cancels and awaits the
-/// earlier compaction the same way, so reservations cannot overlap and no
-/// finisher can clear another operation's busy state.
 async fn claim_compaction(
     session: &AgentSession,
     sender: Route,
@@ -2527,33 +2497,17 @@ async fn claim_compaction(
             if state.closing {
                 return Err(CompactError::Persist(crate::writer::WriteError::Closed));
             }
-            // `this.abort()` before every admission decision: pending
-            // prompt preflights are cancelled even on the pass that
-            // reserves, so they fail with `Cancelled` rather than
-            // observing the compaction state. Occupancy is strict: any
-            // active run, settlement waiter or compaction/navigation token
-            // must drain before the reservation lands, inside the same
-            // acquisition that observes the idle state — so reservations
-            // cannot overlap and no finisher can clear another operation's
-            // busy state.
-            let prior = state.abort(&session.agent);
-            let occupied = state.active
-                || state.settled.is_some()
-                || state.compaction_token.is_some()
-                || state.branch_summary_token.is_some();
-            if !occupied {
+            let Some(prior) = state.abort(&session.agent) else {
                 state.compaction_token = Some(token);
                 state.manual_compaction_sender = Some(sender);
                 state.settled = Some(settled);
                 return Ok(());
-            }
+            };
             drop(state);
             prior
         };
         drop(activity);
-        if let Some(prior) = prior {
-            prior.wait().await;
-        }
+        prior.wait().await;
     }
 }
 
@@ -2613,13 +2567,9 @@ mod release_unstarted_run_tests {
             writer,
             state: Arc::default(),
             agent: Mutex::new(None),
-            retry_finished: tokio::sync::Notify::new(),
-            retry_replied: tokio::sync::Notify::new(),
-            retry_waiters: std::sync::atomic::AtomicUsize::new(0),
             settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
                 serde_json::Map::new(),
             ))),
-            current_model: Mutex::new(None),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources,
@@ -2749,11 +2699,7 @@ mod stream_closure_retention {
             writer,
             state: Arc::default(),
             agent: Mutex::new(None),
-            retry_finished: tokio::sync::Notify::new(),
-            retry_replied: tokio::sync::Notify::new(),
-            retry_waiters: std::sync::atomic::AtomicUsize::new(0),
             settings: Arc::clone(settings),
-            current_model: Mutex::new(None),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources,

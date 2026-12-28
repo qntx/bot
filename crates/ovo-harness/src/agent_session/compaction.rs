@@ -130,11 +130,7 @@ pub(super) fn stream_parts(
 }
 
 pub(super) fn current_model(shared: &Shared) -> Option<Model> {
-    shared
-        .current_model
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    agent(shared)?.selected_model()
 }
 
 pub(super) fn summarization_request(
@@ -404,8 +400,7 @@ pub(crate) async fn run_auto_compaction(
         );
         token
     };
-    let Some(request) =
-        summarization_request(shared, model, agent.state().thinking_level, token.clone())
+    let Some(request) = summarization_request(shared, model, agent.thinking_level(), token.clone())
     else {
         shared.lock().compaction_token = None;
         return Ok(false);
@@ -698,7 +693,7 @@ pub(crate) async fn run_manual_compaction(
             return Err(CompactError::Cancelled);
         };
         let Some(request) =
-            summarization_request(&shared, model, agent.state().thinking_level, token.clone())
+            summarization_request(&shared, model, agent.thinking_level(), token.clone())
         else {
             return Err(CompactError::Cancelled);
         };

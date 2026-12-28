@@ -9,6 +9,7 @@ use ovo_agent::{AgentMessage, QueueMode};
 use ovo_ai::json;
 use ovo_ai::types::content::ImageContent;
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
+use ovo_harness::agent_session::select::ModelSelectError;
 use ovo_harness::resources::expand::ExpansionError;
 use ovo_harness::resources::slash::{SlashCommandInfo, assemble_rpc_commands};
 use ovo_harness::{AgentSession, BashExecutionOptions, ForkMessage, SessionStats, WriteError};
@@ -70,38 +71,46 @@ enum RpcCommand {
     FollowUp(Input),
     ClearQueue,
     Control(Control),
-    SetSteeringMode(QueueMode),
-    SetFollowUpMode(QueueMode),
+    Setting(Setting),
     Bash(String, Option<bool>),
+    Command(SessionCommand),
+    Query(Query),
+}
+
+enum Setting {
+    Steering(QueueMode),
+    FollowUp(QueueMode),
+    AutoCompaction(bool),
+    AutoRetry(bool),
+}
+
+// These commands can wait for a provider, a credential probe or another run.
+enum SessionCommand {
     Compact(Option<String>),
-    SetAutoCompaction(bool),
-    SetAutoRetry(bool),
-    AbortRetry,
     SetModel { provider: String, model_id: String },
     CycleModel,
-    SetThinkingLevel(String),
+    SetThinkingLevel(ModelThinkingLevel),
     CycleThinkingLevel,
-    Query(Query),
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(crate) enum Control {
     Abort,
     AbortBash,
+    AbortRetry,
 }
 
 impl RpcCommand {
     fn parse(name: &str, fields: &mut HashMap<String, Field>) -> Result<Self, CommandError> {
         let invalid = || CommandError::Invalid(name.to_owned());
-        let queue_mode = |field| {
-            let Some(Field::Text(mode)) = field else {
-                return Err(invalid());
-            };
-            QueueMode::deserialize(serde::de::value::StringDeserializer::<
-                serde::de::value::Error,
-            >::new(mode))
-            .map_err(|_| invalid())
+        let text = |field| match field {
+            Some(Field::Text(value)) => Ok(value),
+            _ => Err(invalid()),
         };
+        let variant = |field| {
+            text(field).map(serde::de::value::StringDeserializer::<serde::de::value::Error>::new)
+        };
+        let queue_mode = |field| QueueMode::deserialize(variant(field)?).map_err(|_| invalid());
         Ok(match name {
             "prompt" => {
                 let behavior = match fields.remove("streamingBehavior") {
@@ -118,8 +127,12 @@ impl RpcCommand {
             "follow_up" => Self::FollowUp(Input::parse(fields).ok_or_else(invalid)?),
             "clear_queue" => Self::ClearQueue,
             "abort" => Self::Control(Control::Abort),
-            "set_steering_mode" => Self::SetSteeringMode(queue_mode(fields.remove("mode"))?),
-            "set_follow_up_mode" => Self::SetFollowUpMode(queue_mode(fields.remove("mode"))?),
+            "set_steering_mode" => {
+                Self::Setting(Setting::Steering(queue_mode(fields.remove("mode"))?))
+            }
+            "set_follow_up_mode" => {
+                Self::Setting(Setting::FollowUp(queue_mode(fields.remove("mode"))?))
+            }
             "bash" => {
                 let Some(Field::Text(command)) = fields.remove("command") else {
                     return Err(invalid());
@@ -138,28 +151,21 @@ impl RpcCommand {
                     Some(Field::Text(instructions)) => Some(instructions),
                     Some(_) => return Err(invalid()),
                 };
-                Self::Compact(instructions)
+                Self::Command(SessionCommand::Compact(instructions))
             }
-            "set_auto_compaction" => Self::SetAutoCompaction(enabled(name, fields)?),
-            "set_auto_retry" => Self::SetAutoRetry(enabled(name, fields)?),
-            "abort_retry" => Self::AbortRetry,
-            "set_model" => {
-                let Some(Field::Text(provider)) = fields.remove("provider") else {
-                    return Err(invalid());
-                };
-                let Some(Field::Text(model_id)) = fields.remove("modelId") else {
-                    return Err(invalid());
-                };
-                Self::SetModel { provider, model_id }
-            }
-            "cycle_model" => Self::CycleModel,
-            "set_thinking_level" => {
-                let Some(Field::Text(level)) = fields.remove("level") else {
-                    return Err(invalid());
-                };
-                Self::SetThinkingLevel(level)
-            }
-            "cycle_thinking_level" => Self::CycleThinkingLevel,
+            "set_auto_compaction" => Self::Setting(Setting::AutoCompaction(enabled(name, fields)?)),
+            "set_auto_retry" => Self::Setting(Setting::AutoRetry(enabled(name, fields)?)),
+            "abort_retry" => Self::Control(Control::AbortRetry),
+            "set_model" => Self::Command(SessionCommand::SetModel {
+                provider: text(fields.remove("provider"))?,
+                model_id: text(fields.remove("modelId"))?,
+            }),
+            "cycle_model" => Self::Command(SessionCommand::CycleModel),
+            "set_thinking_level" => Self::Command(SessionCommand::SetThinkingLevel(
+                ModelThinkingLevel::deserialize(variant(fields.remove("level"))?)
+                    .map_err(|_| invalid())?,
+            )),
+            "cycle_thinking_level" => Self::Command(SessionCommand::CycleThinkingLevel),
             _ => Self::Query(Query::parse(name, fields.remove("since"))?),
         })
     }
@@ -247,8 +253,10 @@ enum CommandError {
     SaveMode,
     #[error("Shell execution failed")]
     Shell,
-    #[error("Model availability lookup failed")]
-    Availability,
+    #[error(transparent)]
+    Selection(#[from] ModelSelectError),
+    #[error(transparent)]
+    Compact(#[from] ovo_harness::CompactError),
     #[error("Failed to save setting")]
     SaveSetting,
 }
@@ -316,19 +324,14 @@ impl Query {
             },
             Self::Entries { since } => read_entries(session, since).await?,
             Self::Tree => return read_tree(session).await,
-            Self::AvailableModels => {
-                // `Models::get_available` per query, registry order: a
-                // credential change takes effect immediately, unlike
-                // upstream's cached `getAvailableSnapshot`.
-                let models = session
+            Self::AvailableModels => RpcData::AvailableModels {
+                models: session
                     .available_models()
-                    .await
-                    .map_err(|_| CommandError::Availability)?
-                    .iter()
+                    .await?
+                    .into_iter()
                     .map(public_model)
-                    .collect();
-                RpcData::AvailableModels { models }
-            }
+                    .collect(),
+            },
             Self::AvailableThinkingLevels => RpcData::AvailableThinkingLevels {
                 levels: session.available_thinking_levels(),
             },
@@ -449,11 +452,7 @@ impl RpcSessionState {
     async fn read(session: &AgentSession) -> Result<Self, WriteError> {
         let session_name = session.session_name().await?;
         Ok(Self {
-            model: session.model().map(|mut model| {
-                model.headers = None;
-                model.extra.clear();
-                model
-            }),
+            model: session.model().map(public_model),
             thinking_level: session.thinking_level(),
             is_streaming: session.is_streaming(),
             is_compacting: session.is_compacting(),
@@ -498,31 +497,54 @@ enum RpcData {
     AvailableThinkingLevels {
         levels: Vec<ModelThinkingLevel>,
     },
-    Compaction(Box<ovo_harness::compaction::CompactionResult>),
-    CycledModel(Box<CycledModelData>),
+    CycledModel {
+        model: Box<Model>,
+        thinking_level: ModelThinkingLevel,
+        is_scoped: bool,
+    },
     CycledThinkingLevel {
         level: ModelThinkingLevel,
     },
 }
 
-/// The wire form of a model: no provider headers or custom extras, exactly
-/// the normalization `get_state` applies. pi leaks `headers` in
-/// `get_available_models` and `set_model` replies; ovo strips them so
-/// credential material never crosses the RPC boundary.
-/// `cycleModel`'s reply payload.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CycledModelData {
-    model: Model,
-    thinking_level: ModelThinkingLevel,
-    is_scoped: bool,
+// Headers and provider-specific fields may carry credentials.
+fn public_model(mut model: Model) -> Model {
+    model.headers = None;
+    model.extra.clear();
+    model
 }
 
-fn public_model(model: &Model) -> Model {
-    let mut public = model.clone();
-    public.headers = None;
-    public.extra.clear();
-    public
+impl SessionCommand {
+    async fn execute(self, session: &AgentSession) -> Result<Option<EncodedData>, CommandError> {
+        let data = match self {
+            Self::SetModel { provider, model_id } => json::to_string(&public_model(
+                session.set_model(&provider, &model_id).await?,
+            ))?,
+            Self::CycleModel => json::to_string(&session.cycle_model().await?.map(|selection| {
+                RpcData::CycledModel {
+                    model: Box::new(public_model(selection.model)),
+                    thinking_level: selection.thinking_level,
+                    is_scoped: selection.is_scoped,
+                }
+            }))?,
+            Self::SetThinkingLevel(level) => {
+                session.set_thinking_level(level).await?;
+                return Ok(None);
+            }
+            Self::CycleThinkingLevel => json::to_string(
+                &session
+                    .cycle_thinking_level()
+                    .await?
+                    .map(|level| RpcData::CycledThinkingLevel { level }),
+            )?,
+            Self::Compact(instructions) => {
+                let mut run = session.compact(instructions).await;
+                while run.next().await.is_some() {}
+                json::to_string(&run.outcome().await?)?
+            }
+        };
+        Ok(Some(EncodedData(data)))
+    }
 }
 
 #[derive(Serialize)]
@@ -549,6 +571,7 @@ struct RpcResponse<'a> {
 
 pub(crate) enum Output {
     Reply(String),
+    RetryCancelled(String),
     Start(Option<String>, oneshot::Sender<()>),
     Diagnostic(String),
 }
@@ -745,8 +768,13 @@ impl Request {
         mut replies: Replies,
     ) -> Result<(), json::JsonError> {
         let id = self.id.as_deref();
-        let mut token: Option<ovo_harness::RetryCancellation> = None;
+        let mut output: fn(String) -> Output = Output::Reply;
         let result = match self.command {
+            RpcCommand::Command(command) => tokio::select! {
+                biased;
+                _ = replies.closing.changed() => Err(CommandError::Cancelled),
+                result = command.execute(&session) => result,
+            },
             RpcCommand::Query(query) => query.read(&session).await.map(Some),
             RpcCommand::Prompt(input, behavior) => {
                 match replies.prompt(&session, id, input, behavior).await {
@@ -764,10 +792,7 @@ impl Request {
                     .queue(session.follow_up(input.message, input.images))
                     .await
             }
-            RpcCommand::ClearQueue
-            | RpcCommand::Bash(..)
-            | RpcCommand::SetSteeringMode(_)
-            | RpcCommand::SetFollowUpMode(_)
+            RpcCommand::ClearQueue | RpcCommand::Bash(..) | RpcCommand::Setting(_)
                 if replies.closing.has_changed().is_err() =>
             {
                 Err(CommandError::Cancelled)
@@ -779,29 +804,19 @@ impl Request {
                     follow_up: queues.follow_up,
                 })?)))
             }
-            RpcCommand::SetSteeringMode(mode) => {
-                save_mode(session, AgentSession::set_steering_mode, mode).await
-            }
-            RpcCommand::SetFollowUpMode(mode) => {
-                save_mode(session, AgentSession::set_follow_up_mode, mode).await
-            }
+            RpcCommand::Setting(setting) => setting.save(session).await,
             RpcCommand::Bash(text, exclude) => Replies::bash(&session, id, text, exclude).await,
-            RpcCommand::Compact(_)
-            | RpcCommand::SetAutoCompaction(_)
-            | RpcCommand::SetAutoRetry(_)
-            | RpcCommand::AbortRetry
-            | RpcCommand::SetModel { .. }
-            | RpcCommand::CycleModel
-            | RpcCommand::SetThinkingLevel(_)
-            | RpcCommand::CycleThinkingLevel => {
-                let (result, cancellation) = control_command(session, self.command).await;
-                token = cancellation;
-                result
+            RpcCommand::Control(Control::AbortBash) => {
+                session.abort_bash();
+                Ok(None)
             }
-            RpcCommand::Control(kind) => {
-                match kind {
-                    Control::AbortBash => session.abort_bash(),
-                    Control::Abort => session.abort().await,
+            RpcCommand::Control(Control::Abort) => {
+                session.abort().await;
+                Ok(None)
+            }
+            RpcCommand::Control(Control::AbortRetry) => {
+                if session.abort_retry() {
+                    output = Output::RetryCancelled;
                 }
                 Ok(None)
             }
@@ -812,166 +827,31 @@ impl Request {
             result: result.map_err(|e| e.to_string()),
         }
         .encode()?;
-        drop(replies.output.send(Output::Reply(record)).await);
-        // `abort_retry` holds settlement until its response is in the
-        // output channel, reproducing upstream's microtask order
-        // (cancellation events, response, then settlement).
-        if let Some(cancellation) = token {
-            cancellation.finish();
-        }
+        drop(replies.output.send(output(record)).await);
         Ok(())
     }
 }
 
-/// Model, thinking-level, compaction and retry commands: the pi 1.10
-/// `rpc-types.ts` control surface beyond queueing and shell commands.
-async fn control_command(
-    session: Arc<AgentSession>,
-    command: RpcCommand,
-) -> (
-    Result<Option<EncodedData>, CommandError>,
-    Option<ovo_harness::RetryCancellation>,
-) {
-    let result = match command {
-        RpcCommand::Compact(instructions) => compact_command(&session, instructions).await,
-        RpcCommand::SetAutoCompaction(enabled) => {
-            save_setting(session, move |session| {
-                session.set_auto_compaction_enabled(enabled)
-            })
-            .await
-        }
-        RpcCommand::SetAutoRetry(enabled) => {
-            save_setting(session, move |session| {
-                session.set_auto_retry_enabled(enabled)
-            })
-            .await
-        }
-        RpcCommand::AbortRetry => {
-            let token = session.abort_retry_settled().await;
-            return (Ok(None), token);
-        }
-        RpcCommand::SetModel { provider, model_id } => {
-            set_model_command(&session, &provider, &model_id).await
-        }
-        RpcCommand::CycleModel => cycle_model_command(&session).await,
-        RpcCommand::SetThinkingLevel(level) => {
-            // pi clamps unknown levels toward the first available one
-            // (`indexOf` misses); a parse failure here maps to `off`
-            // and clamping, never a command error.
-            let level = match level.as_str() {
-                "minimal" => ModelThinkingLevel::Minimal,
-                "low" => ModelThinkingLevel::Low,
-                "medium" => ModelThinkingLevel::Medium,
-                "high" => ModelThinkingLevel::High,
-                "xhigh" => ModelThinkingLevel::Xhigh,
-                "max" => ModelThinkingLevel::Max,
-                _ => ModelThinkingLevel::Off,
-            };
-            session.set_thinking_level(level).await;
-            Ok(None)
-        }
-        RpcCommand::CycleThinkingLevel => {
-            session.cycle_thinking_level().await.map_or_else(
-                // pi serializes the null result explicitly: `"data":null`.
-                || Ok(Some(EncodedData("null".to_owned()))),
-                |level| match json::to_string(&RpcData::CycledThinkingLevel { level }) {
-                    Ok(data) => Ok(Some(EncodedData(data))),
-                    Err(error) => Err(error.into()),
-                },
-            )
-        }
-        _ => Err(CommandError::Unknown(
-            "control dispatch mismatch".to_owned(),
-        )),
-    };
-    (result, None)
-}
-
-async fn compact_command(
-    session: &AgentSession,
-    instructions: Option<String>,
-) -> Result<Option<EncodedData>, CommandError> {
-    use futures::StreamExt as _;
-    let mut run = session.compact(instructions).await;
-    // Consume the run's own stream before `outcome()`: the forwarder
-    // drains session events concurrently, but the run channel backs up
-    // when nobody reads it.
-    while run.next().await.is_some() {}
-    match run.outcome().await {
-        Ok(result) => Ok(Some(EncodedData(json::to_string(&RpcData::Compaction(
-            Box::new(result),
-        ))?))),
-        Err(error) => Err(CommandError::Prompt(error.to_string())),
-    }
-}
-
-async fn set_model_command(
-    session: &AgentSession,
-    provider: &str,
-    model_id: &str,
-) -> Result<Option<EncodedData>, CommandError> {
-    // Find in the fresh availability query, exactly like upstream's scan
-    // of its cached snapshot, then `setModel` re-checks credentials before
-    // mutating the session.
-    let Ok(models) = session.available_models().await else {
-        return Err(CommandError::Availability);
-    };
-    let Some(model) = models
-        .iter()
-        .find(|model| model.provider.as_str() == provider && model.id == model_id)
-    else {
-        return Err(CommandError::Prompt(format!(
-            "Model not found: {provider}/{model_id}"
-        )));
-    };
-    match session.set_model(model.clone()).await {
-        Ok(()) => Ok(Some(EncodedData(json::to_string(&public_model(model))?))),
-        Err(error) => Err(CommandError::Prompt(error.to_string())),
-    }
-}
-
-async fn cycle_model_command(session: &AgentSession) -> Result<Option<EncodedData>, CommandError> {
-    let Ok(cycled) = session.cycle_model().await else {
-        return Err(CommandError::Availability);
-    };
-    match cycled {
-        // pi serializes the null result explicitly: `"data":null`.
-        None => Ok(Some(EncodedData("null".to_owned()))),
-        Some(cycled) => Ok(Some(EncodedData(json::to_string(&RpcData::CycledModel(
-            Box::new(CycledModelData {
-                model: public_model(&cycled.model),
-                thinking_level: cycled.thinking_level,
-                is_scoped: cycled.is_scoped,
-            }),
-        ))?))),
-    }
-}
-
-async fn save_mode<E: Send + 'static>(
-    session: Arc<AgentSession>,
-    set: fn(&AgentSession, QueueMode) -> Result<(), E>,
-    mode: QueueMode,
-) -> Result<Option<EncodedData>, CommandError> {
-    tokio::task::spawn_blocking(move || set(&session, mode))
+impl Setting {
+    async fn save(self, session: Arc<AgentSession>) -> Result<Option<EncodedData>, CommandError> {
+        tokio::task::spawn_blocking(move || match self {
+            Self::Steering(mode) => session
+                .set_steering_mode(mode)
+                .map_err(|_| CommandError::SaveMode),
+            Self::FollowUp(mode) => session
+                .set_follow_up_mode(mode)
+                .map_err(|_| CommandError::SaveMode),
+            Self::AutoCompaction(enabled) => session
+                .set_auto_compaction_enabled(enabled)
+                .map_err(|_| CommandError::SaveSetting),
+            Self::AutoRetry(enabled) => session
+                .set_auto_retry_enabled(enabled)
+                .map_err(|_| CommandError::SaveSetting),
+        })
         .await
-        .map_err(|_| CommandError::SettingsWorker)?
-        .map_err(|_| CommandError::SaveMode)?;
-    Ok(None)
-}
-
-async fn save_setting<E, F>(
-    session: Arc<AgentSession>,
-    set: F,
-) -> Result<Option<EncodedData>, CommandError>
-where
-    E: Send + 'static,
-    F: FnOnce(&AgentSession) -> Result<(), E> + Send + 'static,
-{
-    tokio::task::spawn_blocking(move || set(&session))
-        .await
-        .map_err(|_| CommandError::SettingsWorker)?
-        .map_err(|_| CommandError::SaveSetting)?;
-    Ok(None)
+        .map_err(|_| CommandError::SettingsWorker)??;
+        Ok(None)
+    }
 }
 
 impl Replies {

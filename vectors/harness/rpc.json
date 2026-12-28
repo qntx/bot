@@ -23,7 +23,8 @@
             },
             {
               "id": "faux-2",
-              "reasoning": true
+              "reasoning": true,
+              "contextWindow": 64000
             }
           ],
           "responses": [
@@ -59,7 +60,8 @@
         },
         "t0": 1767323045678,
         "files": {
-          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n"
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"reopened\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n",
+          "agent/settings.json": "{\n  \"defaultThinkingLevel\": \"low\",\n  \"modelThinkingLevels\": {\n    \"faux/faux-2\": \"minimal\"\n  }\n}\n"
         },
         "steps": [
           {
@@ -100,6 +102,15 @@
           },
           {
             "send": [
+              "{\"type\":\"get_available_thinking_levels\",\"id\":\"get_available_thinking_levels\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_available_thinking_levels"
+            }
+          },
+          {
+            "send": [
               "{\"type\":\"set_thinking_level\",\"id\":\"think-high\",\"level\":\"high\"}"
             ],
             "waitFor": {
@@ -121,6 +132,15 @@
             "waitFor": {
               "kind": "event",
               "type": "agent_settled"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_session_stats\",\"id\":\"get_session_stats\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_session_stats"
             }
           },
           {
@@ -224,11 +244,11 @@
           },
           {
             "send": [
-              "{\"type\":\"set_thinking_level\",\"id\":\"think-invalid\",\"level\":\"invalid-level\"}"
+              "{\"type\":\"set_thinking_level\",\"id\":\"unchanged\",\"level\":\"off\"}"
             ],
             "waitFor": {
               "kind": "response",
-              "id": "think-invalid"
+              "id": "unchanged"
             }
           },
           {
@@ -291,7 +311,7 @@
                     "cacheRead": 0,
                     "cacheWrite": 0
                   },
-                  "contextWindow": 128000,
+                  "contextWindow": 64000,
                   "maxTokens": 16384,
                   "api": "faux-cli",
                   "provider": "faux",
@@ -312,6 +332,10 @@
             }
           },
           {
+            "type": "thinking_level_changed",
+            "level": "minimal"
+          },
+          {
             "id": "set2",
             "type": "response",
             "command": "set_model",
@@ -330,7 +354,7 @@
                 "cacheRead": 0,
                 "cacheWrite": 0
               },
-              "contextWindow": 128000,
+              "contextWindow": 64000,
               "maxTokens": 16384,
               "api": "faux-cli",
               "provider": "faux",
@@ -357,22 +381,37 @@
                   "cacheRead": 0,
                   "cacheWrite": 0
                 },
-                "contextWindow": 128000,
+                "contextWindow": 64000,
                 "maxTokens": 16384,
                 "api": "faux-cli",
                 "provider": "faux",
                 "baseUrl": "http://localhost:0"
               },
-              "thinkingLevel": "off",
+              "thinkingLevel": "minimal",
               "isStreaming": false,
               "isCompacting": false,
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "rpcseed",
+              "sessionId": "reopened",
               "autoCompactionEnabled": true,
               "messageCount": 0,
               "pendingMessageCount": 0
+            }
+          },
+          {
+            "id": "get_available_thinking_levels",
+            "type": "response",
+            "command": "get_available_thinking_levels",
+            "success": true,
+            "data": {
+              "levels": [
+                "off",
+                "minimal",
+                "low",
+                "medium",
+                "high"
+              ]
             }
           },
           {
@@ -1043,6 +1082,34 @@
             "aborted": false
           },
           {
+            "id": "get_session_stats",
+            "type": "response",
+            "command": "get_session_stats",
+            "success": true,
+            "data": {
+              "sessionFile": "$ROOT/work/history.jsonl",
+              "sessionId": "reopened",
+              "userMessages": 1,
+              "assistantMessages": 1,
+              "toolCalls": 0,
+              "toolResults": 0,
+              "totalMessages": 3,
+              "tokens": {
+                "input": 0,
+                "output": 3,
+                "cacheRead": 0,
+                "cacheWrite": 1330,
+                "total": 1333
+              },
+              "cost": 0,
+              "contextUsage": {
+                "tokens": 1333,
+                "contextWindow": 64000,
+                "percent": 2.0828124999999997
+              }
+            }
+          },
+          {
             "id": "clamp",
             "type": "response",
             "command": "set_thinking_level",
@@ -1068,7 +1135,7 @@
                   "cacheRead": 0,
                   "cacheWrite": 0
                 },
-                "contextWindow": 128000,
+                "contextWindow": 64000,
                 "maxTokens": 16384,
                 "api": "faux-cli",
                 "provider": "faux",
@@ -1080,7 +1147,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "rpcseed",
+              "sessionId": "reopened",
               "autoCompactionEnabled": true,
               "messageCount": 3,
               "pendingMessageCount": 0
@@ -1171,7 +1238,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "rpcseed",
+              "sessionId": "reopened",
               "autoCompactionEnabled": true,
               "messageCount": 3,
               "pendingMessageCount": 0
@@ -1236,7 +1303,7 @@
             }
           },
           {
-            "id": "think-invalid",
+            "id": "unchanged",
             "type": "response",
             "command": "set_thinking_level",
             "success": true
@@ -1273,7 +1340,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "rpcseed",
+              "sessionId": "reopened",
               "autoCompactionEnabled": true,
               "messageCount": 3,
               "pendingMessageCount": 0
@@ -1435,7 +1502,7 @@
               },
               "options": {
                 "reasoning": "high",
-                "sessionId": "rpcseed"
+                "sessionId": "reopened"
               }
             }
           ],
@@ -1443,7 +1510,7 @@
             {
               "type": "session",
               "version": 3,
-              "id": "rpcseed",
+              "id": "reopened",
               "cwd": "$ROOT/work",
               "timestamp": "2026-01-02T03:04:05.678Z"
             },
@@ -1490,12 +1557,19 @@
               "id": "00000004",
               "parentId": "00000003",
               "timestamp": "2026-01-02T03:04:05.678Z",
+              "thinkingLevel": "minimal"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "00000005",
+              "parentId": "00000004",
+              "timestamp": "2026-01-02T03:04:05.678Z",
               "thinkingLevel": "high"
             },
             {
               "type": "message",
-              "id": "00000005",
-              "parentId": "00000004",
+              "id": "00000006",
+              "parentId": "00000005",
               "timestamp": "2026-01-02T03:04:05.678Z",
               "message": {
                 "role": "system",
@@ -1634,8 +1708,8 @@
             },
             {
               "type": "message",
-              "id": "00000006",
-              "parentId": "00000005",
+              "id": "00000007",
+              "parentId": "00000006",
               "timestamp": "2026-01-02T03:04:05.678Z",
               "message": {
                 "role": "user",
@@ -1650,8 +1724,8 @@
             },
             {
               "type": "message",
-              "id": "00000007",
-              "parentId": "00000006",
+              "id": "00000008",
+              "parentId": "00000007",
               "timestamp": "2026-01-02T03:04:05.678Z",
               "message": {
                 "role": "assistant",
@@ -1686,37 +1760,37 @@
             },
             {
               "type": "thinking_level_change",
-              "id": "00000008",
-              "parentId": "00000007",
+              "id": "00000009",
+              "parentId": "00000008",
               "timestamp": "2026-01-02T03:04:05.678Z",
               "thinkingLevel": "off"
             },
             {
               "type": "thinking_level_change",
-              "id": "00000009",
-              "parentId": "00000008",
+              "id": "0000000a",
+              "parentId": "00000009",
               "timestamp": "2026-01-02T03:04:05.678Z",
               "thinkingLevel": "high"
             },
             {
               "type": "model_change",
-              "id": "0000000a",
-              "parentId": "00000009",
+              "id": "0000000b",
+              "parentId": "0000000a",
               "timestamp": "2026-01-02T03:04:05.678Z",
               "provider": "faux",
               "modelId": "faux-1"
             },
             {
               "type": "thinking_level_change",
-              "id": "0000000b",
-              "parentId": "0000000a",
+              "id": "0000000c",
+              "parentId": "0000000b",
               "timestamp": "2026-01-02T03:04:05.678Z",
               "thinkingLevel": "off"
             },
             {
               "type": "model_change",
-              "id": "0000000c",
-              "parentId": "0000000b",
+              "id": "0000000d",
+              "parentId": "0000000c",
               "timestamp": "2026-01-02T03:04:05.678Z",
               "provider": "faux",
               "modelId": "faux-1"
@@ -1746,14 +1820,16 @@
             },
             {
               "id": "faux-2",
-              "reasoning": true
+              "reasoning": true,
+              "contextWindow": 64000
             }
           ],
           "responses": []
         },
         "t0": 1767323045678,
         "files": {
-          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n"
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"reopened\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n",
+          "agent/settings.json": "{\n  \"modelThinkingLevels\": {\n    \"faux/faux-2\": \"minimal\"\n  }\n}\n"
         },
         "steps": [
           {
@@ -1826,7 +1902,7 @@
                   "cacheRead": 0,
                   "cacheWrite": 0
                 },
-                "contextWindow": 128000,
+                "contextWindow": 64000,
                 "maxTokens": 16384,
                 "api": "faux-cli",
                 "provider": "faux",
@@ -1856,7 +1932,7 @@
                   "cacheRead": 0,
                   "cacheWrite": 0
                 },
-                "contextWindow": 128000,
+                "contextWindow": 64000,
                 "maxTokens": 16384,
                 "api": "faux-cli",
                 "provider": "faux",
@@ -1868,7 +1944,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "rpcseed",
+              "sessionId": "reopened",
               "autoCompactionEnabled": true,
               "messageCount": 0,
               "pendingMessageCount": 0
@@ -1932,7 +2008,7 @@
                   "cacheRead": 0,
                   "cacheWrite": 0
                 },
-                "contextWindow": 128000,
+                "contextWindow": 64000,
                 "maxTokens": 16384,
                 "api": "faux-cli",
                 "provider": "faux",
@@ -1950,7 +2026,7 @@
             {
               "type": "session",
               "version": 3,
-              "id": "rpcseed",
+              "id": "reopened",
               "cwd": "$ROOT/work",
               "timestamp": "2026-01-02T03:04:05.678Z"
             },
@@ -2045,7 +2121,7 @@
           "--session",
           "./history.jsonl",
           "--models",
-          "faux/faux-2"
+          "faux/faux-2:off"
         ],
         "script": {
           "models": [
@@ -2054,14 +2130,16 @@
             },
             {
               "id": "faux-2",
-              "reasoning": true
+              "reasoning": true,
+              "contextWindow": 64000
             }
           ],
           "responses": []
         },
         "t0": 1767323045678,
         "files": {
-          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n"
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"reopened\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n",
+          "agent/settings.json": "{\n  \"defaultThinkingLevel\": \"high\"\n}\n"
         },
         "steps": [
           {
@@ -2112,7 +2190,7 @@
                   "cacheRead": 0,
                   "cacheWrite": 0
                 },
-                "contextWindow": 128000,
+                "contextWindow": 64000,
                 "maxTokens": 16384,
                 "api": "faux-cli",
                 "provider": "faux",
@@ -2137,7 +2215,7 @@
             {
               "type": "session",
               "version": 3,
-              "id": "rpcseed",
+              "id": "reopened",
               "cwd": "$ROOT/work",
               "timestamp": "2026-01-02T03:04:05.678Z"
             },
@@ -2202,14 +2280,16 @@
             },
             {
               "id": "faux-2",
-              "reasoning": true
+              "reasoning": true,
+              "contextWindow": 64000
             }
           ],
           "responses": []
         },
         "t0": 1767323045678,
         "files": {
-          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n"
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"reopened\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n",
+          "agent/settings.json": "{\n  \"defaultThinkingLevel\": \"low\"\n}\n"
         },
         "steps": [
           {
@@ -2241,6 +2321,10 @@
       "expected": {
         "stdout": [
           {
+            "type": "thinking_level_changed",
+            "level": "low"
+          },
+          {
             "id": "unscoped-next",
             "type": "response",
             "command": "cycle_model",
@@ -2260,15 +2344,19 @@
                   "cacheRead": 0,
                   "cacheWrite": 0
                 },
-                "contextWindow": 128000,
+                "contextWindow": 64000,
                 "maxTokens": 16384,
                 "api": "faux-cli",
                 "provider": "faux",
                 "baseUrl": "http://localhost:0"
               },
-              "thinkingLevel": "off",
+              "thinkingLevel": "low",
               "isScoped": false
             }
+          },
+          {
+            "type": "thinking_level_changed",
+            "level": "off"
           },
           {
             "id": "unscoped-wrap",
@@ -2308,7 +2396,7 @@
             {
               "type": "session",
               "version": 3,
-              "id": "rpcseed",
+              "id": "reopened",
               "cwd": "$ROOT/work",
               "timestamp": "2026-01-02T03:04:05.678Z"
             },
@@ -2351,12 +2439,26 @@
               "modelId": "faux-2"
             },
             {
-              "type": "model_change",
+              "type": "thinking_level_change",
               "id": "00000004",
               "parentId": "00000003",
               "timestamp": "2026-01-02T03:04:05.678Z",
+              "thinkingLevel": "low"
+            },
+            {
+              "type": "model_change",
+              "id": "00000005",
+              "parentId": "00000004",
+              "timestamp": "2026-01-02T03:04:05.678Z",
               "provider": "faux",
               "modelId": "faux-1"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "00000006",
+              "parentId": "00000005",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "thinkingLevel": "off"
             }
           ]
         }
@@ -2469,7 +2571,7 @@
         },
         "t0": 1767323045678,
         "files": {
-          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n",
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"reopened\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n",
           "agent/settings.json": "{\"compaction\":{\"reserveTokens\":8,\"keepRecentTokens\":8}}"
         },
         "steps": [
@@ -2507,7 +2609,7 @@
           },
           {
             "send": [
-              "{\"type\":\"compact\",\"id\":\"compact\"}"
+              "{\"type\":\"compact\",\"id\":\"compact\",\"customInstructions\":\"Preserve both answers\"}"
             ],
             "waitFor": {
               "kind": "response",
@@ -3506,11 +3608,11 @@
               "tokensBefore": 1346,
               "estimatedTokensAfter": 1332,
               "usage": {
-                "input": 322,
+                "input": 332,
                 "output": 9,
                 "cacheRead": 0,
                 "cacheWrite": 0,
-                "totalTokens": 331,
+                "totalTokens": 341,
                 "cost": {
                   "input": 0,
                   "output": 0,
@@ -3538,11 +3640,11 @@
               "tokensBefore": 1346,
               "estimatedTokensAfter": 1332,
               "usage": {
-                "input": 322,
+                "input": 332,
                 "output": 9,
                 "cacheRead": 0,
                 "cacheWrite": 0,
-                "totalTokens": 331,
+                "totalTokens": 341,
                 "cost": {
                   "input": 0,
                   "output": 0,
@@ -3589,7 +3691,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "rpcseed",
+              "sessionId": "reopened",
               "autoCompactionEnabled": true,
               "messageCount": 4,
               "pendingMessageCount": 0
@@ -3657,7 +3759,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "rpcseed",
+              "sessionId": "reopened",
               "autoCompactionEnabled": false,
               "messageCount": 4,
               "pendingMessageCount": 0
@@ -3830,7 +3932,7 @@
                 ]
               },
               "options": {
-                "sessionId": "rpcseed"
+                "sessionId": "reopened"
               }
             },
             {
@@ -4023,7 +4125,7 @@
                 ]
               },
               "options": {
-                "sessionId": "rpcseed"
+                "sessionId": "reopened"
               }
             },
             {
@@ -4039,7 +4141,7 @@
                     "content": [
                       {
                         "type": "text",
-                        "text": "<conversation>\n[User]: First exchange\n\n[Assistant]: First answer\n</conversation>\n\nThe messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.\n\nUse this EXACT format:\n\n## Goal\n[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]\n\n## Constraints & Preferences\n- [Any constraints, preferences, or requirements mentioned by user]\n- [Or \"(none)\" if none were mentioned]\n\n## Progress\n### Done\n- [x] [Completed tasks/changes]\n\n### In Progress\n- [ ] [Current work]\n\n### Blocked\n- [Issues preventing progress, if any]\n\n## Key Decisions\n- **[Decision]**: [Brief rationale]\n\n## Next Steps\n1. [Ordered list of what should happen next]\n\n## Critical Context\n- [Any data, examples, or references needed to continue]\n- [Or \"(none)\" if not applicable]\n\nKeep each section concise. Preserve exact file paths, function names, and error messages."
+                        "text": "<conversation>\n[User]: First exchange\n\n[Assistant]: First answer\n</conversation>\n\nThe messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.\n\nUse this EXACT format:\n\n## Goal\n[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]\n\n## Constraints & Preferences\n- [Any constraints, preferences, or requirements mentioned by user]\n- [Or \"(none)\" if none were mentioned]\n\n## Progress\n### Done\n- [x] [Completed tasks/changes]\n\n### In Progress\n- [ ] [Current work]\n\n### Blocked\n- [Issues preventing progress, if any]\n\n## Key Decisions\n- **[Decision]**: [Brief rationale]\n\n## Next Steps\n1. [Ordered list of what should happen next]\n\n## Critical Context\n- [Any data, examples, or references needed to continue]\n- [Or \"(none)\" if not applicable]\n\nKeep each section concise. Preserve exact file paths, function names, and error messages.\n\nAdditional focus: Preserve both answers"
                       }
                     ],
                     "timestamp": 1767323045678
@@ -4055,7 +4157,7 @@
             {
               "type": "session",
               "version": 3,
-              "id": "rpcseed",
+              "id": "reopened",
               "cwd": "$ROOT/work",
               "timestamp": "2026-01-02T03:04:05.678Z"
             },
@@ -4346,11 +4448,11 @@
                 "modifiedFiles": []
               },
               "usage": {
-                "input": 322,
+                "input": 332,
                 "output": 9,
                 "cacheRead": 0,
                 "cacheWrite": 0,
-                "totalTokens": 331,
+                "totalTokens": 341,
                 "cost": {
                   "input": 0,
                   "output": 0,
@@ -4570,7 +4672,7 @@
         },
         "t0": 1767323045678,
         "files": {
-          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n",
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"reopened\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n",
           "agent/settings.json": "{\"retry\":{\"baseDelayMs\":30000}}"
         },
         "steps": [
@@ -5293,7 +5395,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "rpcseed",
+              "sessionId": "reopened",
               "autoCompactionEnabled": true,
               "messageCount": 2,
               "pendingMessageCount": 0
@@ -5633,7 +5735,7 @@
                 ]
               },
               "options": {
-                "sessionId": "rpcseed"
+                "sessionId": "reopened"
               }
             },
             {
@@ -5796,7 +5898,7 @@
                 ]
               },
               "options": {
-                "sessionId": "rpcseed"
+                "sessionId": "reopened"
               }
             }
           ],
@@ -5804,7 +5906,7 @@
             {
               "type": "session",
               "version": 3,
-              "id": "rpcseed",
+              "id": "reopened",
               "cwd": "$ROOT/work",
               "timestamp": "2026-01-02T03:04:05.678Z"
             },

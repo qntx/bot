@@ -43,7 +43,6 @@ pub use agent_session::{
     PromptOutcome, PromptRun, ReloadError, SessionEvents, SessionStats, StreamingBehavior,
     TokenTotals, TreeNavigation,
 };
-pub use agent_session::tree::RetryCancellation;
 pub use runtime::{
     AgentSessionRuntime, CreatedSession, FactoryError, ForkPosition, RebindSession, RuntimeError,
     SessionFactory, SessionRequest,

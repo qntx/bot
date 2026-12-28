@@ -7,7 +7,8 @@ use serde_json::Value;
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevelMap, ThinkingLevelMapValue};
 use crate::types::usage::{Usage, UsageCost};
 
-const EXTENDED_THINKING_LEVELS: &[ModelThinkingLevel] = &[
+/// All thinking levels in forward cycling order, before model-specific filtering.
+pub const EXTENDED_THINKING_LEVELS: &[ModelThinkingLevel] = &[
     ModelThinkingLevel::Off,
     ModelThinkingLevel::Minimal,
     ModelThinkingLevel::Low,

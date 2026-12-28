@@ -122,7 +122,7 @@ pub(crate) struct Args {
     pub no_prompt_templates: bool,
     /// `--no-context-files` / `-nc`.
     pub no_context_files: bool,
-    /// `--offline` — no network access beyond the offline catalog restore.
+    /// `--offline` skips the background RPC catalog refresh.
     pub offline: bool,
     /// `--approve` / `--no-approve` — the project-trust override.
     pub project_trust_override: Option<bool>,

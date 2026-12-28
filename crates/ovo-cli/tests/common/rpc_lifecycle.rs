@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
+#[path = "rpc_commands.rs"]
+mod commands;
+
 #[path = "rpc_repairs.rs"]
 mod repairs;
 
@@ -111,7 +114,10 @@ impl Host {
     async fn run(self, input: impl AsyncRead + Unpin, output: Output, expected: u8) -> Vec<String> {
         let mut errors = Vec::new();
         let code = Box::pin(run_rpc_mode(
-            std::future::ready(Startup::Session(self.runtime)),
+            std::future::ready(Startup::Session(
+                self.runtime,
+                ovo_rpc::rpc::CatalogRefresh::Offline,
+            )),
             self.executor,
             tokio::runtime::Handle::current(),
             input,
@@ -495,25 +501,29 @@ async fn check_barrier(success: bool, mut parked: tokio::sync::watch::Receiver<(
 }
 
 fn hold_model(faux: &FauxProvider) -> oneshot::Receiver<()> {
+    let (step, entry) = held_step();
+    faux.set_responses(vec![step]);
+    entry
+}
+
+fn held_step() -> (FauxResponseStep, oneshot::Receiver<()>) {
     let (entered, entry) = oneshot::channel();
     let notify = std::sync::Mutex::new(Some(entered));
-    faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
-        move |_, options, _, _| {
-            notify
-                .lock()
-                .expect("notify")
-                .take()
-                .expect("one call")
-                .send(())
-                .expect("entry");
-            let signal = options.base.signal.clone().expect("cancellation");
-            Box::pin(async move {
-                signal.cancelled().await;
-                Err("cancelled".into())
-            })
-        },
-    ))]);
-    entry
+    let step = FauxResponseStep::Factory(Box::new(move |_, options, _, _| {
+        notify
+            .lock()
+            .expect("notify")
+            .take()
+            .expect("one call")
+            .send(())
+            .expect("entry");
+        let signal = options.base.signal.clone().expect("cancellation");
+        Box::pin(async move {
+            signal.cancelled().await;
+            Err("cancelled".into())
+        })
+    }));
+    (step, entry)
 }
 
 #[tokio::test]

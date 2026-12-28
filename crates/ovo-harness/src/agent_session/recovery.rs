@@ -438,10 +438,7 @@ async fn post_run_step(
 
     let assistant = shared.lock().run_last_assistant.take();
     let retry = shared.retry_config();
-    // The window of the live selection (`this.model`): a model change
-    // mid-run takes effect on the recovery decision of the interrupted
-    // turn, exactly like upstream's `this.model.contextWindow` read.
-    let context_window = compaction::current_model(shared).map_or(0, |model| model.context_window);
+    let context_window = shared.context_window();
     let retryable = retry.enabled
         && assistant.as_ref().is_some_and(|assistant| {
             !is_context_overflow(assistant, Some(context_window))
@@ -555,15 +552,18 @@ async fn retry_backoff(
     let delay_ms = retry_delay(attempt, retry);
     let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
     tokio::pin!(sleep);
-    let mut cancelled = pre_aborted
+    let cancelled = pre_aborted
         || tokio::select! {
             () = &mut sleep => false,
             () = cancel.notified() => true,
         };
-    shared.lock().retry_cancel = None;
-    // An abort that lands after the backoff completes must still cancel
-    // the retry rather than continue the run.
-    cancelled = cancelled || shared.lock().run_token.is_cancelled();
+    // A cancellation can take the handle as the timer fires. Retire it
+    // under the same lock so either the timer or the abort wins, never both.
+    let cancelled = {
+        let mut state = shared.lock();
+        let claimed = state.retry_cancel.take().is_none();
+        cancelled || claimed || state.run_token.is_cancelled()
+    };
     if cancelled {
         {
             let mut state = shared.lock();
@@ -574,28 +574,6 @@ async fn retry_backoff(
             attempt,
             final_error: Some("Retry cancelled".to_owned()),
         });
-        // Wake `abort_retry` callers after the events, then hold the run
-        // driver until each submitted its response: upstream's microtask
-        // order writes the `abort_retry` response after the cancellation
-        // events but before settlement resumes.
-        shared.retry_finished.notify_waiters();
-        while shared
-            .retry_waiters
-            .load(std::sync::atomic::Ordering::Acquire)
-            > 0
-        {
-            let notified = shared.retry_replied.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if shared
-                .retry_waiters
-                .load(std::sync::atomic::Ordering::Acquire)
-                == 0
-            {
-                break;
-            }
-            notified.await;
-        }
     }
     cancelled
 }
