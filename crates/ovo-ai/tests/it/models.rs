@@ -274,10 +274,10 @@ async fn enumerates_credential_metadata_without_exposing_secrets() {
             "api-provider",
             Box::new(|_| {
                 Box::pin(async {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(String::from("secret"))),
                         env: None,
-                    }))
+                    })))
                 })
             }),
         )
@@ -1538,10 +1538,10 @@ async fn resolves_auth_stored_credential_owns_the_provider() {
             "p1",
             Box::new(|_| {
                 Box::pin(async {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(String::from("stored-key"))),
                         env: None,
-                    }))
+                    })))
                 })
             }),
         )
@@ -1608,13 +1608,13 @@ async fn checks_provider_auth_without_oauth_and_filters_available_models() {
             "oauth",
             Box::new(|_| {
                 Box::pin(async {
-                    Some(Credential::OAuth(OAuthCredential {
+                    Ok(Some(Credential::OAuth(OAuthCredential {
                         access: secrecy::SecretString::from(String::from("expired")),
                         refresh: secrecy::SecretString::from(String::from("refresh")),
                         expires: 0.0,
                         extra: Map::new(),
                         key_order: Vec::new(),
-                    }))
+                    })))
                 })
             }),
         )
@@ -1736,13 +1736,13 @@ async fn a_stored_credential_without_a_matching_handler_blocks_ambient_fallback(
             "p1",
             Box::new(|_| {
                 Box::pin(async {
-                    Some(Credential::OAuth(OAuthCredential {
+                    Ok(Some(Credential::OAuth(OAuthCredential {
                         access: secrecy::SecretString::from(String::from("a")),
                         refresh: secrecy::SecretString::from(String::from("r")),
                         expires: 0.0,
                         extra: Map::new(),
                         key_order: Vec::new(),
-                    }))
+                    })))
                 })
             }),
         )
@@ -1971,7 +1971,7 @@ async fn store_api_key_account(
             provider_id,
             Box::new(move |_| {
                 Box::pin(async move {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(key)),
                         env: Some(
                             json!({"ACCOUNT_ID": account})
@@ -1979,7 +1979,7 @@ async fn store_api_key_account(
                                 .cloned()
                                 .unwrap_or_default(),
                         ),
-                    }))
+                    })))
                 })
             }),
         )

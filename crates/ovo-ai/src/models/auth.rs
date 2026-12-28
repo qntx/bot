@@ -412,7 +412,7 @@ impl Models {
             .credentials
             .modify(
                 provider_id,
-                Box::new(move |_existing| Box::pin(async move { Some(credential.clone()) })),
+                Box::new(move |_existing| Box::pin(async move { Ok(Some(credential.clone())) })),
             )
             .await
             .map_err(Self::auth_wrap)?;

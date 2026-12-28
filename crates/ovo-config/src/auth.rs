@@ -310,21 +310,26 @@ impl AuthStore {
         Ok(self.read(provider)?.is_some())
     }
 
-    /// Modifies one credential. `None` from `f` writes nothing.
+    /// Modifies one credential under the file lock. `f` runs with the
+    /// lock held, so it is the only write serialization point shared
+    /// with every process using this file. `None` writes nothing and
+    /// resolves with the unchanged credential. An error from `f`
+    /// propagates and nothing is written.
     ///
     /// # Errors
-    /// Returns an error when the file or credential is invalid or cannot be accessed.
+    /// Returns an error when the file or credential is invalid or
+    /// cannot be accessed, or when `f` rejects.
     pub fn modify(
         &self,
         provider: &str,
-        f: impl FnOnce(Option<Credential>) -> Option<Credential>,
+        f: impl FnOnce(Option<Credential>) -> Result<Option<Credential>, AuthStoreError>,
     ) -> Result<Option<Credential>, AuthStoreError> {
         let (mut document, lock) = self.load_locked()?;
         let current = document
             .get(provider)
             .map(|value| credential(provider, value))
             .transpose()?;
-        let Some(next) = f(current.clone()) else {
+        let Some(next) = f(current.clone())? else {
             return Ok(current);
         };
         insert_credential(&mut document, provider, &next).map_err(|error| {
@@ -339,7 +344,7 @@ impl AuthStore {
     /// # Errors
     /// Returns an error when the file cannot be written.
     pub fn set(&self, provider: &str, credential: Credential) -> Result<(), AuthStoreError> {
-        self.modify(provider, |_| Some(credential))?;
+        self.modify(provider, |_| Ok(Some(credential)))?;
         Ok(())
     }
 
@@ -907,7 +912,7 @@ mod tests {
             let publish = move |_| {
                 ready_tx.send(()).unwrap();
                 release_rx.recv_timeout(WAIT).unwrap();
-                Some(key("$SECOND"))
+                Ok(Some(key("$SECOND")))
             };
             let writer = scope.spawn(move || store.modify("second", publish));
             if let Err(error) = ready_rx.recv_timeout(WAIT) {
@@ -928,7 +933,7 @@ mod tests {
                 ResumeOrder::BeforeBRelease => paused = Some(pause_b(store_b, lock)),
             }
             snapshot = std::fs::read(&path).unwrap();
-            Some(key("$FIRST"))
+            Ok(Some(key("$FIRST")))
         });
 
         assert_eq!(

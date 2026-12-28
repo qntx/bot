@@ -5,14 +5,17 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use crate::auth::types::{AuthError, Credential, CredentialInfo};
+use crate::provider::BoxFuture;
 
 /// `ModifyFn`: the `modify` callback — sees the current credential,
-/// returns the next (`None` leaves it unchanged).
+/// returns the next (`None` leaves it unchanged). A rejection
+/// propagates out of `modify` without writing, so a failed OAuth
+/// rotation or a cancelled caller never replaces the stored entry.
 pub type ModifyFn<'a> = Box<
-    dyn FnOnce(Option<Credential>) -> Pin<Box<dyn Future<Output = Option<Credential>> + Send>>
+    dyn FnOnce(Option<Credential>) -> BoxFuture<'static, Result<Option<Credential>, AuthError>>
         + Send
         + 'a,
 >;
@@ -38,7 +41,8 @@ pub trait CredentialStore: Send + Sync {
 
     /// `modify`: serialized write — `fn` sees the current credential,
     /// returns the new one or `None` to leave it unchanged; resolves
-    /// with the post-write credential.
+    /// with the post-write credential. A rejection from `fn`
+    /// propagates and nothing is written.
     fn modify<'a>(
         &'a self,
         provider_id: &'a str,
@@ -113,19 +117,13 @@ impl CredentialStore for InMemoryCredentialStore {
     fn modify<'a>(
         &'a self,
         provider_id: &'a str,
-        f: Box<
-            dyn FnOnce(
-                    Option<Credential>,
-                ) -> Pin<Box<dyn Future<Output = Option<Credential>> + Send>>
-                + Send
-                + 'a,
-        >,
+        f: ModifyFn<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async move {
             let lock = self.provider_lock(provider_id).await;
             let _guard = lock.lock().await;
             let current = self.credentials.lock().await.get(provider_id).cloned();
-            let next = f(current.clone()).await;
+            let next = f(current.clone()).await?;
             match next {
                 Some(credential) => {
                     self.credentials
@@ -152,11 +150,50 @@ impl CredentialStore for InMemoryCredentialStore {
     }
 }
 
+/// Counts modifications whose writes are still outstanding. The
+/// count drops when the guard drops; the notify wakes `settled`.
+struct Pending {
+    count: std::sync::Mutex<usize>,
+    empty: Notify,
+}
+
+impl Pending {
+    fn begin(self: &Arc<Self>) -> PendingGuard {
+        *self
+            .count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        PendingGuard {
+            pending: Arc::clone(self),
+        }
+    }
+}
+
+struct PendingGuard {
+    pending: Arc<Pending>,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        let mut count = self
+            .pending
+            .count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            drop(count);
+            self.pending.empty.notify_waiters();
+        }
+    }
+}
+
 /// `RuntimeCredentials` (`runtime-credentials.ts`): non-persistent
 /// per-run api-key overlay over any store.
 pub struct RuntimeCredentials {
     store: Box<dyn CredentialStore>,
     overrides: Mutex<HashMap<String, String>>,
+    pending: Arc<Pending>,
 }
 
 impl std::fmt::Debug for RuntimeCredentials {
@@ -172,6 +209,10 @@ impl RuntimeCredentials {
         Self {
             store,
             overrides: Mutex::new(HashMap::new()),
+            pending: Arc::new(Pending {
+                count: std::sync::Mutex::new(0),
+                empty: Notify::new(),
+            }),
         }
     }
 
@@ -191,6 +232,38 @@ impl RuntimeCredentials {
     /// `hasRuntimeApiKey`.
     pub async fn has_runtime_api_key(&self, provider_id: &str) -> bool {
         self.overrides.lock().await.contains_key(provider_id)
+    }
+
+    /// Resolves when every modification started so far is written or
+    /// failed. An OAuth refresh may already have spent the single-use
+    /// refresh token, so exiting before its result is written would
+    /// leave only the spent token in auth.json (upstream `settled`,
+    /// #11692).
+    ///
+    /// The modification must be driven to completion for this to
+    /// observe it: the OAuth rotation dispatch owns its `modify`
+    /// future inside a spawned task, exactly so a cancelled requester
+    /// cannot end the write early.
+    ///
+    /// # Errors
+    /// Never fails; the `Result` reserves the failure channel for
+    /// callers that must distinguish drain errors.
+    pub async fn settled(&self) -> Result<(), AuthError> {
+        loop {
+            let notified = self.pending.empty.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if *self
+                .pending
+                .count
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                == 0
+            {
+                return Ok(());
+            }
+            notified.await;
+        }
     }
 }
 
@@ -240,15 +313,12 @@ impl CredentialStore for RuntimeCredentials {
     fn modify<'a>(
         &'a self,
         provider_id: &'a str,
-        f: Box<
-            dyn FnOnce(
-                    Option<Credential>,
-                ) -> Pin<Box<dyn Future<Output = Option<Credential>> + Send>>
-                + Send
-                + 'a,
-        >,
+        f: ModifyFn<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
-        self.store.modify(provider_id, f)
+        Box::pin(async move {
+            let _pending = self.pending.begin();
+            self.store.modify(provider_id, f).await
+        })
     }
 
     fn delete<'a>(

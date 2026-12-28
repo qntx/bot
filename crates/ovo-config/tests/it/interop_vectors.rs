@@ -142,17 +142,17 @@ fn pi_written(case: &Value) {
 
     let auth = AuthStore::new(&agent_path.join("auth.json"));
     auth.modify("anthropic", |_| {
-        Some(Credential::ApiKey(ApiKeyCredential {
+        Ok(Some(Credential::ApiKey(ApiKeyCredential {
             key: Some(SecretString::from("sk-fixture-anthropic".to_owned())),
             env: None,
-        }))
+        })))
     })
     .unwrap_or_else(|e| panic!("modify anthropic: {e}"));
     let codex: Credential = ovo_ai::json::from_str(
         r#"{"type":"oauth","refresh":"refresh-fixture","access":"access-fixture","expires":1730000000000,"futureOauthField":"kept"}"#,
     )
     .unwrap_or_else(|e| panic!("codex credential: {e}"));
-    auth.modify("openai-codex", |_| Some(codex))
+    auth.modify("openai-codex", |_| Ok(Some(codex)))
         .unwrap_or_else(|e| panic!("modify codex: {e}"));
 
     let trust = TrustStore::new(&agent);

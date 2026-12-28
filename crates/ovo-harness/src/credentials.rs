@@ -28,7 +28,6 @@ pub struct AuthStoreCredentials {
     env: Arc<dyn Env>,
     runner: Arc<dyn CommandRunner>,
     cache: Arc<CommandCache>,
-    locks: tokio::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for AuthStoreCredentials {
@@ -53,7 +52,6 @@ impl AuthStoreCredentials {
             env,
             runner,
             cache,
-            locks: tokio::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -136,30 +134,64 @@ impl CredentialStore for AuthStoreCredentials {
         f: ModifyFn<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async move {
-            // `AuthStore.modify` is synchronous and cannot run the async
-            // write callback, so the adapter serializes per provider
-            // itself (the `InMemoryCredentialStore` pattern): blocking
-            // read, async callback, blocking write.
-            let lock = Arc::clone(
-                self.locks
-                    .lock()
-                    .await
-                    .entry(provider_id.to_owned())
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            );
-            let _guard = lock.lock().await;
-            let current = self.read_blocking(provider_id).await?;
-            let Some(next) = f(current).await else {
-                return self.read_blocking(provider_id).await;
-            };
+            // One blocking transaction: the file lock is taken before
+            // the credential is read and stays held through the write,
+            // so the callback's decision is the only write
+            // serialization point shared with every process using this
+            // file. The callback itself runs on the async side — no
+            // async mutex is held across the network exchange and no
+            // blocking call happens on an async thread; the blocking
+            // worker rendezvouses the lock-held credential over and
+            // waits for the write decision. Dropping this future drops
+            // the decision sender, so the worker writes nothing and
+            // releases the lock instead of waiting forever.
             let store = Arc::clone(&self.store);
             let provider = provider_id.to_owned();
-            let write = next.clone();
-            tokio::task::spawn_blocking(move || store.set(&provider, write))
+            let (current_tx, current_rx) =
+                tokio::sync::oneshot::channel::<Option<Credential>>();
+            let (decision_tx, decision_rx) = std::sync::mpsc::channel::<Option<Credential>>();
+            let task = tokio::task::spawn_blocking(move || {
+                store.modify(&provider, move |current| {
+                    if current_tx.send(current).is_err() {
+                        return Ok(None);
+                    }
+                    Ok(match decision_rx.recv() {
+                        Ok(next) => next,
+                        Err(_) => None,
+                    })
+                })
+            });
+            let current = match current_rx.await {
+                Ok(current) => current,
+                Err(_) => {
+                    // The transaction ended before the callback stage:
+                    // a store failure, never a credential decision.
+                    return task
+                        .await
+                        .map_err(|error| Self::join_error(&error))?
+                        .map_err(|error| Self::auth_error(provider_id, &error));
+                }
+            };
+            let result = f(current).await;
+            let decision = match &result {
+                Ok(Some(next)) => Some(next.clone()),
+                _ => None,
+            };
+            // The write decision is lossy by design: when the worker
+            // already failed, the join below surfaces the store error.
+            drop(decision_tx.send(decision));
+            let outcome = task
                 .await
                 .map_err(|error| Self::join_error(&error))?
-                .map_err(|error| Self::auth_error(provider_id, &error))?;
-            Ok(Some(next))
+                .map_err(|error| Self::auth_error(provider_id, &error));
+            // A rejected callback is the modify rejection exactly like
+            // upstream: its error propagates and nothing was written.
+            // The store error can only matter when the callback
+            // accepted the write.
+            match result {
+                Err(error) => Err(error),
+                Ok(_) => outcome,
+            }
         })
     }
 
@@ -330,7 +362,7 @@ mod tests {
             .credentials
             .modify(
                 "newprov",
-                Box::new(move |_current| Box::pin(async move { Some(written) })),
+                Box::new(move |_current| Box::pin(async move { Ok(Some(written)) })),
             )
             .await
             .expect("modify");
