@@ -512,6 +512,25 @@ async fn settings_errors_are_safe_before_and_after_start() {
     }
 }
 
+// Even integers above the JS safe range still round-trip through f64 here.
+fn numeric_marker() -> i64 {
+    (1_i64 << 53) + 2 * i64::from(std::process::id())
+}
+
+#[tokio::test]
+async fn numeric_compaction_errors_are_safe_between_turns() {
+    let number = numeric_marker();
+    let marker = number.to_string();
+    for value in [json!(number), json!(marker)] {
+        check_settings(
+            &marker,
+            json!({"compaction":{"reserveTokens":value}}),
+            SettingsCase::AfterTool,
+        )
+        .await;
+    }
+}
+
 #[tokio::test]
 async fn compaction_settings_are_safe_between_turns() {
     let marker = format!("invalid-{}", std::process::id());
@@ -536,9 +555,17 @@ async fn websocket_connect_timeout_errors_stay_in_band() {
 async fn check_timeout(field: &str) {
     let marker = format!("invalid-{}", std::process::id());
     let expected = format!("Invalid {field} setting");
-    for value in [json!([marker]), json!(marker), json!({"nested":marker})] {
+    let number = -numeric_marker();
+    let decimal = number.to_string();
+    for (key, value) in [
+        (&decimal, json!(number)),
+        (&decimal, json!(decimal)),
+        (&marker, json!([marker])),
+        (&marker, json!(marker)),
+        (&marker, json!({"nested":marker})),
+    ] {
         check_settings(
-            &marker,
+            key,
             json!({(field):value}),
             SettingsCase::Timeout(&expected),
         )
@@ -554,6 +581,16 @@ async fn check_timeout(field: &str) {
         .await;
     }
     check_settings(&marker, json!({(field):30000}), SettingsCase::Valid).await;
+}
+
+fn assert_public_chain(mut error: &dyn std::error::Error, marker: &str) {
+    loop {
+        assert!(!format!("{error} {error:?}").contains(marker));
+        let Some(source) = error.source() else {
+            return;
+        };
+        error = source;
+    }
 }
 
 enum SettingsCase<'a> {
@@ -602,12 +639,12 @@ async fn check_settings(marker: &str, mut settings: Value, case: SettingsCase<'_
                 .await
                 .expect_err("invalid compaction");
             history.extend(client.until("compaction_end").await);
-            assert!(!format!("{failure} {failure:?}").contains(marker));
+            assert_public_chain(&failure, marker);
             let rejected =
                 Box::pin(session.prompt("again".into(), ovo_harness::PromptOptions::default()))
                     .await
                     .expect_err("invalid preflight");
-            assert!(!format!("{rejected} {rejected:?}").contains(marker));
+            assert_public_chain(&rejected, marker);
         }
         history.extend(client.close().await);
         history

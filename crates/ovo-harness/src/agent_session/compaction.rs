@@ -18,14 +18,13 @@ use ovo_ai::retry::RetryCallbacks;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::Model;
-use ovo_config::settings::SettingsValueError;
 use ovo_session::{Entry, LeafSelector, NewEntry, build_session_projection};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::events::CompactionReason;
-use super::{Route, SessionEvent, SessionEvents, Shared, last_assistant};
+use super::{Route, SessionEvent, SessionEvents, SessionSettingsError, Shared, last_assistant};
 use crate::compaction::{
     CompactionResult, CompactionSettings, SummarizationError, SummarizationRequest,
     estimate_context_tokens, estimate_projected_context_tokens, estimate_tokens,
@@ -377,7 +376,7 @@ pub(crate) async fn run_auto_compaction(
     shared: &Arc<Shared>,
     reason: CompactionReason,
     will_retry: bool,
-) -> Result<bool, SettingsValueError> {
+) -> Result<bool, SessionSettingsError> {
     let Some(model) = current_model(shared) else {
         return Ok(false);
     };
@@ -432,7 +431,7 @@ impl Hooks {
 async fn threshold_exceeded(
     shared: &Arc<Shared>,
     model: &Model,
-) -> Result<bool, SettingsValueError> {
+) -> Result<bool, SessionSettingsError> {
     if model.context_window == 0 {
         return Ok(false);
     }
@@ -529,16 +528,10 @@ impl AgentHooks for Hooks {
     ) -> BoxFuture<'a, Result<Option<AgentLoopTurnUpdate>, RunFailure>> {
         Box::pin(async move {
             let shared = Arc::clone(&self.shared);
-            let settings_failure =
-                |error: SettingsValueError| RunFailure(error.public_message().to_owned());
             if let Some(model) = current_model(&shared)
-                && threshold_exceeded(&shared, &model)
-                    .await
-                    .map_err(settings_failure)?
+                && threshold_exceeded(&shared, &model).await?
             {
-                run_auto_compaction(&shared, CompactionReason::Threshold, false)
-                    .await
-                    .map_err(settings_failure)?;
+                run_auto_compaction(&shared, CompactionReason::Threshold, false).await?;
             }
             Ok(Some(projected_turn_update(&shared, &turn).await))
         })
@@ -574,8 +567,8 @@ pub enum CompactError {
     #[error("{0}")]
     Summarization(#[from] SummarizationError),
     /// A compaction setting is invalid.
-    #[error("{}", .0.public_message())]
-    Settings(#[from] SettingsValueError),
+    #[error("{0}")]
+    Settings(#[from] SessionSettingsError),
     /// Persisting the compaction entry failed.
     #[error("{0}")]
     Persist(#[from] crate::writer::WriteError),

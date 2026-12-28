@@ -188,6 +188,24 @@ pub enum CreateError {
     Model(#[from] crate::model::ModelError),
 }
 
+/// A rejected request or compaction setting. Keep only the public text:
+/// retaining the accessor error as a source would expose the original value.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct SessionSettingsError(String);
+
+impl From<ovo_config::settings::SettingsValueError> for SessionSettingsError {
+    fn from(error: ovo_config::settings::SettingsValueError) -> Self {
+        Self(error.public_message().to_owned())
+    }
+}
+
+impl From<SessionSettingsError> for ovo_agent::RunFailure {
+    fn from(error: SessionSettingsError) -> Self {
+        Self(error.0)
+    }
+}
+
 /// Prompt preflight failure.
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -226,8 +244,8 @@ pub enum PromptError {
     #[error("{0}")]
     Persist(crate::writer::WriteError),
     /// A compaction setting is invalid at a compaction decision.
-    #[error("{}", .0.public_message())]
-    Settings(#[from] ovo_config::settings::SettingsValueError),
+    #[error("{0}")]
+    Settings(#[from] SessionSettingsError),
     /// The agent rejected prompt startup or continuation.
     #[error("agent prompt failed")]
     Agent,
@@ -500,8 +518,7 @@ impl Shared {
     pub(crate) fn compaction_settings(
         &self,
         model: Option<&Model>,
-    ) -> Result<crate::compaction::CompactionSettings, ovo_config::settings::SettingsValueError>
-    {
+    ) -> Result<crate::compaction::CompactionSettings, SessionSettingsError> {
         let key = model.map(|model| (model.provider.as_str(), model.id.as_str()));
         let resolved = self.settings().compaction_settings(key)?;
         Ok(crate::compaction::CompactionSettings {
@@ -1423,7 +1440,7 @@ async fn persist_initial_state(
 /// setting carries one, and the retry-delay ceiling.
 fn stream_retry_values(
     settings: &ovo_config::SettingsManager,
-) -> Result<(u64, Option<u32>, f64), ovo_config::settings::SettingsValueError> {
+) -> Result<(u64, Option<u32>, f64), SessionSettingsError> {
     let provider_retry = settings.provider_retry_settings();
     let idle_ms = ovo_config::settings::json_number_as_u64(settings.http_idle_timeout_ms()?);
     settings.websocket_connect_timeout_ms()?;
@@ -1460,9 +1477,7 @@ fn build_stream_fn(
                     &settings
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
-                )
-                // Run failures become persisted assistant messages, not just diagnostics.
-                .map_err(|error| ovo_agent::RunFailure(error.public_message().to_owned()))?;
+                )?;
                 per_call_options.base.timeout_ms.get_or_insert(timeout_ms);
                 if per_call_options.base.max_retries.is_none() {
                     per_call_options.base.max_retries = max_retries;

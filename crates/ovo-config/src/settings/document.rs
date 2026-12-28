@@ -148,7 +148,7 @@ pub struct SettingsValueError {
 }
 
 impl SettingsValueError {
-    pub(super) fn new(message: impl Into<String>) -> Self {
+    pub(super) fn fixed(message: &'static str) -> Self {
         Self {
             message: message.into(),
             public: None,
@@ -158,17 +158,18 @@ impl SettingsValueError {
     pub(super) fn invalid(name: &str, value: &Value, suffix: &str) -> Self {
         let prefix = format!("Invalid {name} setting");
         let message = format!("{prefix}: {}{suffix}", super::js_string(value));
-        // The formatted text cannot distinguish a number from a numeric
-        // string or an array containing either. Use the original JSON type.
+        // Only fixed literals are public. Print mode requires the exact -1
+        // diagnostic; other numbers can carry credentials just like strings.
         let public = match value {
-            Value::Null | Value::Bool(_) | Value::Number(_) => None,
-            Value::String(_) | Value::Array(_) | Value::Object(_) => Some(prefix),
+            Value::Null | Value::Bool(_) => None,
+            Value::Number(number) if number.as_f64() == Some(-1.0) => None,
+            _ => Some(prefix),
         };
         Self { message, public }
     }
 
-    /// Text for session messages, diagnostics and persisted records. Only
-    /// null, booleans and numbers may appear as rejected values.
+    /// Text for session messages, diagnostics and persisted records.
+    /// Rejected values are omitted except for null, booleans and numeric -1.
     #[must_use]
     pub fn public_message(&self) -> &str {
         self.public.as_deref().unwrap_or(&self.message)
