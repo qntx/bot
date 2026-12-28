@@ -3,16 +3,17 @@
 use std::io::Write;
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
+use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, Stream, StreamExt as _};
-use ovo_harness::{AgentSessionRuntime, SessionEvent, SessionEvents};
+use ovo_harness::{AgentSession, AgentSessionRuntime, SessionEvent, SessionEvents};
 use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
-use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::jsonl::{JsonlEncoder, JsonlLines};
 use crate::output::{StdoutWriteError, StdoutWriter};
-use crate::protocol::{Output, Replies, dispatch};
+use crate::protocol::{Decoded, Output, Replies, Request};
 
 /// Signals that initiate RPC shutdown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,8 +54,6 @@ pub fn shutdown_signals() -> std::io::Result<impl Stream<Item = ShutdownSignal> 
 enum RpcError {
     #[error("stdin read failed: {0}")]
     Read(#[from] std::io::Error),
-    #[error("RPC task failed: {0}")]
-    Task(#[from] tokio::task::JoinError),
     #[error(transparent)]
     Encode(#[from] ovo_ai::json::JsonError),
     #[error(transparent)]
@@ -65,27 +64,46 @@ enum RpcError {
     Closed,
 }
 
+const MAX_IN_FLIGHT: usize = 256;
+
 struct Dispatcher {
-    runtime: AgentSessionRuntime,
-    handle: tokio::runtime::Handle,
-    pending: JoinSet<Result<(), ovo_ai::json::JsonError>>,
+    session: Arc<AgentSession>,
+    pending: FuturesUnordered<BoxFuture<'static, Result<(), ovo_ai::json::JsonError>>>,
 }
 
 impl Dispatcher {
     async fn start(&mut self, line: String, replies: &Replies) -> Result<(), RpcError> {
-        const MAX_IN_FLIGHT: usize = 256;
-        if self.pending.len() == MAX_IN_FLIGHT
-            && let Some(result) = self.pending.join_next().await
-        {
-            result??;
+        // Reserve independent admission for cancellation, never wait for
+        // the very operation that the next record might cancel.
+        let record = match Request::decode(&line)? {
+            Decoded::Ignore => return Ok(()),
+            Decoded::Run(request) if self.has_capacity(&request) => {
+                self.pending.push(
+                    request
+                        .dispatch(Arc::clone(&self.session), replies.clone())
+                        .boxed(),
+                );
+                return Ok(());
+            }
+            Decoded::Run(request) => request.busy()?,
+            Decoded::Reject(record) => record,
+        };
+        let mut send = std::pin::pin!(replies.output.send(Output::Reply(record)));
+        loop {
+            tokio::select! {
+                _ = &mut send => return Ok(()),
+                Some(result) = self.pending.next() => result?,
+            }
         }
-        let session = Arc::clone(self.runtime.session());
-        let replies = replies.clone();
-        self.pending.spawn_on(
-            async move { dispatch(&session, &line, replies).await },
-            &self.handle,
-        );
-        Ok(())
+    }
+
+    fn has_capacity(&self, request: &Request) -> bool {
+        let limit = if request.is_control() {
+            MAX_IN_FLIGHT + 2
+        } else {
+            MAX_IN_FLIGHT
+        };
+        self.pending.len() < limit
     }
 
     async fn serve(
@@ -97,8 +115,9 @@ impl Dispatcher {
         let mut bytes = [0; 8192];
         loop {
             let count = tokio::select! {
+                biased;
                 result = input.read(&mut bytes) => result?,
-                Some(result) = self.pending.join_next() => { result??; continue; }
+                Some(result) = self.pending.next() => { result?; continue; }
             };
             if count == 0 {
                 return Ok(lines.finish());
@@ -116,87 +135,128 @@ impl Dispatcher {
         shutdown: &mut watch::Receiver<Option<ShutdownSignal>>,
         report: &mut impl FnMut(&str),
     ) -> Result<bool, RpcError> {
-        let (output, requests) = mpsc::channel(1);
+        let (output, requests) = mpsc::channel(MAX_IN_FLIGHT);
         let (stop, closing) = watch::channel(());
         let replies = Replies { output, closing };
-        let events = self.runtime.session().subscribe();
-        let mut forwarder = std::pin::pin!(forward(events, requests, stop, writer, report));
-        let tail = tokio::select! {
+        let mut forward = Forwarder {
+            events: self.session.subscribe(),
+            requests,
+            reply: None,
+            backlog: 0,
+            acknowledgement: None,
+            session: Arc::clone(&self.session),
+            stop: Some(stop),
+        };
+        // Poll handlers and admission under one owner. Closing the route
+        // cannot race a queue insertion, even on a multi-worker runtime.
+        let stopped = tokio::select! {
             biased;
-            _ = shutdown.changed() => return Ok(false),
-            result = &mut forwarder => return result.map(|()| true),
-            result = self.serve(input, &replies) => result?,
+            _ = shutdown.changed() => Ok(None),
+            result = forward.run(writer, report) => result.and(Err(RpcError::Closed)),
+            result = self.serve(input, &replies) => result.map(Some),
+        };
+        forward.events.close();
+        forward.stop = None;
+        self.session.abort_bash();
+        let Some(tail) = stopped? else {
+            return Ok(false);
         };
         let finish = async move {
             if let Some(line) = tail {
                 self.start(line, &replies).await?;
             }
-            drop(replies.output.send(Output::Eof).await);
             drop(replies);
-            while let Some(result) = self.pending.join_next().await {
-                result??;
-            }
-            Ok(())
+            self.settle().await
         };
-        tokio::try_join!(finish, forwarder)?;
+        tokio::try_join!(finish, forward.run(writer, report))?;
         Ok(true)
     }
-}
 
-async fn emit(writer: &mut StdoutWriter, record: String) -> Result<(), RpcError> {
-    writer.write(record).await?;
-    writer.drain().await?;
-    Ok(())
-}
-
-async fn event(writer: &mut StdoutWriter, event: &SessionEvent) -> Result<(), RpcError> {
-    emit(writer, JsonlEncoder::encode(&crate::to_json_event(event)?)?).await
-}
-
-async fn forward(
-    stream: SessionEvents,
-    mut requests: mpsc::Receiver<Output>,
-    stop: watch::Sender<()>,
-    writer: &mut StdoutWriter,
-    report: &mut impl FnMut(&str),
-) -> Result<(), RpcError> {
-    let mut subscription = Some((stream, stop));
-    loop {
-        let request = if let Some((events, _)) = &mut subscription {
-            tokio::select! {
-                biased;
-                request = requests.recv() => request,
-                item = events.next() => {
-                    event(writer, &item.ok_or(RpcError::Closed)?).await?;
-                    continue;
-                }
-            }
-        } else {
-            requests.recv().await
-        };
-        let Some(request) = request else {
-            return Ok(());
-        };
-        if let Some((events, _)) = &mut subscription
-            && matches!(request, Output::Reply(_) | Output::Start(..))
-        {
-            // A fixed prefix orders prior emissions without waiting for a busy producer to go idle.
-            for _ in 0..events.size_hint().0 {
-                event(writer, &events.next().await.ok_or(RpcError::Closed)?).await?;
-            }
+    async fn settle(&mut self) -> Result<(), RpcError> {
+        while let Some(result) = self.pending.next().await {
+            result?;
         }
-        match request {
-            Output::Reply(record) => emit(writer, record).await?,
-            Output::Start(record, ready) if subscription.is_some() => {
-                emit(writer, record).await?;
+        Ok(())
+    }
+}
+
+// EOF may interrupt any await. Keep both the fixed event prefix and the
+// acknowledgement of the already-submitted record across that boundary.
+struct Forwarder {
+    session: Arc<AgentSession>,
+    events: SessionEvents,
+    requests: mpsc::Receiver<Output>,
+    reply: Option<Output>,
+    backlog: usize,
+    acknowledgement: Option<oneshot::Sender<()>>,
+    stop: Option<watch::Sender<()>>,
+}
+
+impl Forwarder {
+    async fn run(
+        &mut self,
+        writer: &mut StdoutWriter,
+        report: &mut impl FnMut(&str),
+    ) -> Result<(), RpcError> {
+        loop {
+            writer.drain().await?;
+            if let Some(ready) = self.acknowledgement.take()
+                && self.stop.is_some()
+            {
                 ready.send(()).map_err(|()| RpcError::Closed)?;
             }
-            Output::Diagnostic(message) => report(&message),
-            Output::Start(..) => {}
-            // Release the subscriber before waking handlers to cancel active work.
-            Output::Eof => subscription = None,
+            if self.backlog > 0 {
+                let event = self.events.next().await.ok_or(RpcError::Closed)?;
+                self.backlog -= 1;
+                submit_event(writer, &event)?;
+            } else if let Some(reply) = self.reply.take() {
+                self.submit(reply, writer, report)?;
+            } else {
+                tokio::select! {
+                    biased;
+                    request = self.requests.recv() => {
+                        self.reply = request;
+                        self.backlog = self.events.size_hint().0;
+                        if self.reply.is_none() && self.backlog == 0 { return Ok(()); }
+                    }
+                    Some(event) = self.events.next() => {
+                        if matches!(event, SessionEvent::AgentSettled { .. }) { report_history_failure(&self.session, report); }
+                        submit_event(writer, &event)?;
+                    }
+                }
+            }
         }
     }
+
+    fn submit(
+        &mut self,
+        reply: Output,
+        writer: &mut StdoutWriter,
+        report: &mut impl FnMut(&str),
+    ) -> Result<(), RpcError> {
+        report_history_failure(&self.session, report);
+        match reply {
+            Output::Reply(record) => writer.submit_drained(record)?,
+            Output::Start(id, ready) => {
+                let live = self.stop.is_some();
+                writer.submit_drained(crate::protocol::start_response(id.as_deref(), live)?)?;
+                self.acknowledgement = live.then_some(ready);
+            }
+            Output::Diagnostic(message) => report(&message),
+        }
+        Ok(())
+    }
+}
+
+fn report_history_failure(session: &AgentSession, report: &mut impl FnMut(&str)) {
+    if session.take_bash_recording_error().is_some() {
+        report("Shell completed but session persistence failed");
+    }
+}
+
+fn submit_event(writer: &mut StdoutWriter, event: &SessionEvent) -> Result<(), RpcError> {
+    writer.submit_drained(JsonlEncoder::encode(&crate::to_json_event(event)?)?)?;
+    Ok(())
 }
 
 /// A prepared host result. Only a session transfers disposal to the RPC loop.
@@ -273,16 +333,20 @@ pub async fn run_rpc_mode(
             Startup::Failure | Startup::Listing(_) => None,
             Startup::Session(runtime) => {
                 let mut live = Dispatcher {
-                    runtime,
-                    handle,
-                    pending: JoinSet::new(),
+                    session: Arc::clone(runtime.session()),
+                    pending: FuturesUnordered::new(),
                 };
                 let stopped = live
                     .drive(&mut input, &mut writer, &mut shutdown, &mut report)
                     .await;
-                live.pending.shutdown().await;
-                live.runtime.dispose().await;
-                stopped.map(|eof| eof.then_some(())).transpose()
+                // On signal or pipe failure drive dropped both receivers.
+                // A shell still owns its cancellation, recording and token cleanup.
+                let settled = live.settle().await;
+                runtime.dispose().await;
+                report_history_failure(&live.session, &mut report);
+                stopped
+                    .and_then(|eof| settled.map(|()| eof.then_some(())))
+                    .transpose()
             }
         };
         drop(input);

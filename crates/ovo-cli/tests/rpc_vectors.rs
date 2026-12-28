@@ -2,6 +2,9 @@
 #![cfg(unix)]
 mod common;
 #[cfg(test)]
+#[path = "common/rpc_lifecycle.rs"]
+mod lifecycle;
+#[cfg(test)]
 #[path = "common/rpc.rs"]
 mod rpc;
 
@@ -443,7 +446,7 @@ mod tests {
         );
     }
 
-    struct FailedRead;
+    pub(super) struct FailedRead;
 
     impl tokio::io::AsyncRead for FailedRead {
         fn poll_read(

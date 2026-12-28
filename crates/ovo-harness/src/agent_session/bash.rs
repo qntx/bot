@@ -108,7 +108,9 @@ pub(super) async fn flush_bash_messages(shared: &Arc<Shared>, messages: Vec<Agen
 
 pub(super) async fn append_bash_messages(shared: &Arc<Shared>, messages: Vec<AgentMessage>) {
     for message in messages {
-        drop(shared.append(message_entry(&message)).await);
+        if let Err(error) = shared.append(message_entry(&message)).await {
+            shared.lock().bash_recording_error = Some(error);
+        }
     }
 }
 

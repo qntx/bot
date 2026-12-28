@@ -268,6 +268,7 @@ pub(crate) struct MutableState {
     normalized_messages: Vec<(AgentMessage, AgentMessage)>,
     /// Deferred bash records (`_pendingBashMessages`).
     pending_bash_messages: Vec<AgentMessage>,
+    bash_recording_error: Option<crate::writer::WriteError>,
     /// Cancellation of each running user shell execution
     /// (`_bashAbortControllers`), keyed by a sequence number because
     /// tokens carry no identity.
@@ -787,6 +788,11 @@ pub struct PromptOptions {
     /// Where the prompt goes when a run is active; without it a mid-run
     /// prompt fails with the upstream already-processing error.
     pub streaming_behavior: Option<StreamingBehavior>,
+    /// Receive a skill diagnostic during preparation, even if the prompt
+    /// is subsequently rejected. Consumes the error instead of returning it.
+    pub on_expansion_error: Option<
+        Box<dyn FnOnce(crate::resources::expand::ExpansionError) -> BoxFuture<'static, ()> + Send>,
+    >,
     /// Awaited once after preparation and before the first agent request.
     /// A failed acknowledgement cancels startup.
     pub on_started: Option<BoxFuture<'static, Result<(), PromptError>>>,
@@ -915,6 +921,7 @@ pub struct AgentSession {
     active_tools: Arc<Mutex<Vec<String>>>,
     system_base: Mutex<SystemPromptOptions>,
     resource_loader: Mutex<crate::resources::ResourceLoader>,
+    resource_reads: tokio_util::task::TaskTracker,
     tools_option: ToolsOption,
     session_id: String,
     session_file: Option<PathBuf>,
@@ -1629,6 +1636,7 @@ impl AgentSession {
             activity_lock: tokio::sync::RwLock::new(()),
             exclude_tools: options.exclude_tools.clone(),
             resource_loader: Mutex::new(options.resource_loader),
+            resource_reads: tokio_util::task::TaskTracker::new(),
             tools_option: options.tools.clone(),
             models: options.models,
             spawner: options.spawner,
@@ -1762,19 +1770,27 @@ impl AgentSession {
 
     /// `/skill:…` and `/template` expansion over the currently loaded
     /// resources, in upstream order.
-    fn expand_command_text(
+    async fn expand_command_text(
         &self,
         text: &str,
     ) -> (String, Option<crate::resources::expand::ExpansionError>) {
-        let loader = self
-            .resource_loader
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let resources = loader.resources();
-        let (text, error) = crate::resources::expand::expand_skill_command(text, &resources.skills);
-        let text = crate::resources::templates::expand_prompt_template(&text, &resources.templates);
-        drop(loader);
-        (text, error)
+        use crate::resources::{expand, templates::expand_prompt_template};
+
+        let (skill, templates) = {
+            let loader = self
+                .resource_loader
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let resources = loader.resources();
+            let Some(skill) = expand::skill_command(text, &resources.skills) else {
+                return (expand_prompt_template(text, &resources.templates), None);
+            };
+            let templates = resources.templates.clone();
+            drop(loader);
+            (skill, templates)
+        };
+        let (text, error) = skill.expand(text, &self.resource_reads).await;
+        (expand_prompt_template(&text, &templates), error)
     }
 
     fn prompt_options(&self) -> SystemPromptOptions {
@@ -1876,7 +1892,7 @@ impl AgentSession {
     pub async fn prompt(
         &self,
         text: String,
-        options: PromptOptions,
+        mut options: PromptOptions,
     ) -> Result<PromptOutcome, PromptError> {
         let activity = self.activity_lock.read().await;
         let preflight = {
@@ -1895,7 +1911,12 @@ impl AgentSession {
         // read/parse failure keeps the original text and surfaces as an
         // expansion error the caller prints (print mode writes it like an
         // extension error).
-        let (text, expansion_error) = self.expand_command_text(&text);
+        let (text, mut expansion_error) = self.expand_command_text(&text).await;
+        if let Some(report) = options.on_expansion_error.take()
+            && let Some(error) = expansion_error.take()
+        {
+            report(error).await;
+        }
 
         {
             let mut state = self.shared.lock();
@@ -2054,11 +2075,6 @@ impl AgentSession {
     }
 }
 
-#[expect(
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "queue commands must keep their public future API and take effect on first poll"
-)]
 impl AgentSession {
     /// Queue a steering message, retaining it when idle until cleared or polled
     /// (`steer`, agent-session.ts L2450-L2462). Delivered after the current
@@ -2071,16 +2087,16 @@ impl AgentSession {
     /// (agent-session.ts L2401-L2408) is the return value; the text enters
     /// the queue unexpanded either way.
     ///
-    /// The returned expansion error is the only report of the failure —
-    /// RPC turns it into an `extension_error` record — so it must not be
-    /// dropped silently.
+    /// Skill reads run on a blocking worker. Cancelling during the read
+    /// leaves the queue unchanged. RPC reports the returned diagnostic
+    /// on stderr, separately from the queue update.
     #[must_use]
     pub async fn steer(
         &self,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
-        let (text, expansion_error) = self.expand_command_text(&text);
+        let (text, expansion_error) = self.expand_command_text(&text).await;
         let user = self.queued_user_message(text, images);
         self.enqueue(&mut self.shared.lock(), StreamingBehavior::Steer, user);
         expansion_error
@@ -2097,7 +2113,7 @@ impl AgentSession {
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
-        let (text, expansion_error) = self.expand_command_text(&text);
+        let (text, expansion_error) = self.expand_command_text(&text).await;
         let user = self.queued_user_message(text, images);
         self.enqueue(&mut self.shared.lock(), StreamingBehavior::FollowUp, user);
         expansion_error
@@ -2105,6 +2121,11 @@ impl AgentSession {
 
     /// Clear and return pending inputs in FIFO order. Inputs already
     /// claimed by the driver stay visible until their message starts.
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "clear_queue takes effect on first poll like the other queue operations without skill reads"
+    )]
     pub async fn clear_queue(&self) -> ClearedQueues {
         let mut state = self.shared.lock();
         let (steering, follow_up) = self.agent.clear_all_queues();
@@ -2305,6 +2326,12 @@ impl AgentSession {
         !self.shared.lock().bash_tokens.is_empty()
     }
 
+    /// Take the last unreported failure to append shell history, including
+    /// deferred results. Execution itself is complete and must not be retried.
+    pub fn take_bash_recording_error(&self) -> Option<crate::writer::WriteError> {
+        self.shared.lock().bash_recording_error.take()
+    }
+
     /// Whether deferred bash records wait for the next flush
     /// (`hasPendingBashMessages`).
     #[must_use]
@@ -2410,6 +2437,8 @@ impl AgentSession {
         if let Some(settled) = settled {
             settled.wait().await;
         }
+        self.resource_reads.close();
+        self.resource_reads.wait().await;
         self.shared.writer.close().await
     }
 }

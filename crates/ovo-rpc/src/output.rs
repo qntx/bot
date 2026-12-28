@@ -126,6 +126,16 @@ impl StdoutWriter {
         Ok(())
     }
 
+    /// RPC drains before taking a record. Commit it without a cancellation
+    /// point between removing it from the stream and handing it to the writer.
+    pub(crate) fn submit_drained(&mut self, record: String) -> Result<(), StdoutWriteError> {
+        self.sender
+            .try_send(Request::Record(record))
+            .map_err(|_| StdoutWriteError::Closed)?;
+        self.submitted += 1;
+        Ok(())
+    }
+
     pub(crate) async fn drain(&mut self) -> Result<(), StdoutWriteError> {
         while self.progress.borrow_and_update().clone()? < self.submitted {
             self.progress

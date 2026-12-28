@@ -58,6 +58,8 @@ and match it in the response. Failures carry `success: false` and `error`. Malfo
 JSON, missing or non-string command types and non-string ids use command
 `parse` without an id. A malformed command payload preserves its id. The
 server ignores unmatched `extension_ui_response` records. Diagnostics go to stderr.
+At 256 in-flight commands, new ordinary requests fail with `Too many in-flight commands`.
+The server reserves additional capacity for `abort` and `abort_bash`.
 
 | Query                     | Response data                                                                                                                                                                                                                 |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -82,11 +84,14 @@ The prompt can run tools with the permissions of the local process.
 ```
 
 A rejected prompt returns one error. A successful prompt replies once with
-`data.disposition` set to `started` before the first model request or `queued`
-after the queue update. Read the same [session events as JSON mode](#json-mode)
+`data.disposition` set to `started` after preparation and before the new agent
+turn, or `queued` after the queue update. Automatic compaction during preparation
+can itself call a model. Read the same [session events as JSON mode](#json-mode)
 through `agent_settled` for the outcome, including model failures. Session events
 carry no prompt id. Skill and prompt template expansion apply to all three
-input commands. Each accepts optional `images`, an array of objects with
+input commands. A failed skill read keeps the original text and reports one
+diagnostic on stderr, even if the command is rejected. Each accepts optional
+`images`, an array of objects with
 `type` set to `image`, base64 `data` and `mimeType`.
 
 - During a run, include `streamingBehavior` of `steer` or `followUp` on a
@@ -109,13 +114,19 @@ carries an output `delta` and the optional request id. The final response
 includes output, cancellation and truncation flags, plus the exit code when
 available. Use `abort_bash` to cancel running user shells independently of
 `abort`. A cancelled shell returns its output so far with `cancelled: true`.
+If recording the result fails, stderr reports the history failure separately.
+The command has already run; do not retry it to restore history.
 
 ### Shutdown
 
-Closing stdin dispatches any final unterminated record, cancels active runs
-and shells, waits for active queries, disposes the session,
-flushes stdout and exits 0. On Unix, SIGHUP exits 129 and SIGTERM skips the
-final flush and exits 143. One signal during EOF cleanup leaves the EOF result
+Closing stdin cancels active runs and shells without waiting for stdout.
+The server parses a final unterminated record like a terminated one. Prompts,
+shells and queue operations that cannot start receive a cancellation error.
+Keep reading stdout for pending events, query replies and shell results. The
+server waits for settlement, disposes the session, flushes stdout and exits 0.
+Pending inputs and replies do not carry over to a new connection.
+
+On Unix, SIGHUP exits 129 and SIGTERM skips the final flush and exits 143. One signal during EOF cleanup leaves the EOF result
 intact. A second signal forces exit with its own status. Permanent pipe errors
 exit 1.
 
