@@ -226,7 +226,7 @@ pub enum PromptError {
     #[error("{0}")]
     Persist(crate::writer::WriteError),
     /// A compaction setting is invalid at a compaction decision.
-    #[error("{0}")]
+    #[error("{}", .0.public_message())]
     Settings(#[from] ovo_config::settings::SettingsValueError),
     /// The agent rejected prompt startup or continuation.
     #[error("agent prompt failed")]
@@ -1461,7 +1461,8 @@ fn build_stream_fn(
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                 )
-                .map_err(|error| ovo_agent::RunFailure(error.to_string()))?;
+                // Run failures become persisted assistant messages, not just diagnostics.
+                .map_err(|error| ovo_agent::RunFailure(error.public_message().to_owned()))?;
                 per_call_options.base.timeout_ms.get_or_insert(timeout_ms);
                 if per_call_options.base.max_retries.is_none() {
                     per_call_options.base.max_retries = max_retries;

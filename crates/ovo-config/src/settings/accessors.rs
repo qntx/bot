@@ -11,7 +11,7 @@ use super::{
     BranchSummarySettings, CacheWarmingMode, CompactionSettings, DefaultProjectTrust,
     PackageSource, ProviderRetrySettings, QuietStartup, RetrySettings, SessionShareDestination,
     SettingsManager, SettingsValueError, SettingsWriteError, SteeringMode, Transport, bool_value,
-    js_string, nested, number_value, object, strings,
+    nested, number_value, object, strings,
 };
 use crate::paths;
 
@@ -100,10 +100,7 @@ fn timeout_error(
         return Ok(Some(parsed));
     }
     if let Some(value) = value {
-        return Err(SettingsValueError::new(format!(
-            "Invalid {name} setting: {}",
-            js_string(value)
-        )));
+        return Err(SettingsValueError::invalid(name, value, ""));
     }
     Ok(default)
 }
@@ -126,13 +123,15 @@ fn compaction_token(
     field: &str,
     model: Option<(&str, &str)>,
 ) -> Result<u64, SettingsValueError> {
+    const EXPECT_INTEGER: &str = ". Expected a non-negative safe integer.";
     let compaction = object(document, "compaction");
     let ordinary = compaction.and_then(|object| object.get(field));
     if let Some(value) = ordinary.filter(|value| non_negative_safe_integer(value).is_none()) {
-        return Err(SettingsValueError::new(format!(
-            "Invalid compaction.{field} setting: {}. Expected a non-negative safe integer.",
-            js_string(value)
-        )));
+        return Err(SettingsValueError::invalid(
+            &format!("compaction.{field}"),
+            value,
+            EXPECT_INTEGER,
+        ));
     }
     let mut override_value = None;
     if let Some((provider, model_id)) = model {
@@ -143,19 +142,21 @@ fn compaction_token(
             .and_then(|overrides| overrides.get(&key));
         if let Some(entry) = entry {
             let Some(entry_object) = entry.as_object() else {
-                return Err(SettingsValueError::new(format!(
-                    "Invalid compaction.modelOverrides[\"{key}\"] setting: {}. Expected an object.",
-                    js_string(entry)
-                )));
+                return Err(SettingsValueError::invalid(
+                    &format!("compaction.modelOverrides[\"{key}\"]"),
+                    entry,
+                    ". Expected an object.",
+                ));
             };
             override_value = entry_object.get(field);
             if let Some(value) =
                 override_value.filter(|value| non_negative_safe_integer(value).is_none())
             {
-                return Err(SettingsValueError::new(format!(
-                    "Invalid compaction.modelOverrides[\"{key}\"].{field} setting: {}. Expected a non-negative safe integer.",
-                    js_string(value)
-                )));
+                return Err(SettingsValueError::invalid(
+                    &format!("compaction.modelOverrides[\"{key}\"].{field}"),
+                    value,
+                    EXPECT_INTEGER,
+                ));
             }
         }
     }

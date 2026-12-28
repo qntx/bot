@@ -10,7 +10,7 @@ use ovo_host::{HostOptions, SessionMode};
 use ovo_rpc::rpc::{Startup, run_rpc_mode};
 use ovo_testkit::faux::{
     FauxOptions, FauxProvider, FauxResponseStep, faux_assistant_message, faux_provider,
-    faux_provider_with_auth, faux_text,
+    faux_provider_with_auth, faux_text, faux_tool_call,
 };
 use ovo_tools::LocalExecutor;
 use serde_json::{Value, json};
@@ -26,7 +26,7 @@ struct Host {
 }
 
 impl Host {
-    async fn start(root: &Path, account: &str, mode: SessionMode) -> Self {
+    async fn start(root: &Path, account: &str, mode: SessionMode, key: Option<&str>) -> Self {
         let mut options = HostOptions::new(
             root.to_owned(),
             ovo_config::AgentDir::new(root.join(account)),
@@ -34,6 +34,7 @@ impl Host {
         );
         options.session.mode = mode;
         options.model.pattern = Some("faux/faux-1".into());
+        options.model.api_key = key.map(Into::into);
         let hold = Arc::new(AtomicBool::new(false));
         let probes = Arc::new(Semaphore::new(0));
         let mut auth = faux_provider(FauxOptions::default())
@@ -61,9 +62,18 @@ impl Host {
             Ok(())
         }));
         let executor = Arc::new(LocalExecutor::new());
-        let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
-            .await
-            .expect("host");
+        let marker = key.map(str::to_owned);
+        let runtime = ovo_host::start(
+            options,
+            Arc::<LocalExecutor>::clone(&executor),
+            move |diagnostic| {
+                if let Some(marker) = &marker {
+                    assert!(!diagnostic.message.contains(marker));
+                }
+            },
+        )
+        .await
+        .expect("host");
         Self {
             runtime,
             executor,
@@ -74,7 +84,7 @@ impl Host {
     }
 
     async fn memory(root: &Path) -> Self {
-        Self::start(root, "agent", SessionMode::InMemory).await
+        Self::start(root, "agent", SessionMode::InMemory, None).await
     }
 
     async fn run(self, input: impl AsyncRead + Unpin, output: Output, expected: u8) -> Vec<String> {
@@ -487,52 +497,181 @@ fn hold_model(faux: &FauxProvider) -> oneshot::Receiver<()> {
 
 #[tokio::test]
 async fn settings_errors_are_safe_before_and_after_start() {
-    let dir = tempfile::tempdir().expect("temp");
-    let marker = format!(
-        "invalid-{}",
-        dir.path().file_name().expect("basename").to_string_lossy()
-    );
-    std::fs::create_dir(dir.path().join("agent")).expect("agent");
+    let marker = format!("invalid-{}", std::process::id());
     for invalid in [
         json!({"reserveTokens":marker}),
         json!({"modelOverrides":{"faux/faux-1":marker}}),
         json!({"modelOverrides":{"faux/faux-1":{"keepRecentTokens":marker}}}),
     ] {
-        check_invalid_compaction(dir.path(), &marker, invalid).await;
+        check_settings(
+            &marker,
+            json!({"compaction":invalid}),
+            SettingsCase::Compaction,
+        )
+        .await;
     }
 }
 
-async fn check_invalid_compaction(root: &Path, marker: &str, invalid: Value) {
-    std::fs::write(
-        root.join("agent/settings.json"),
-        json!({"compaction":invalid}).to_string(),
+#[tokio::test]
+async fn compaction_settings_are_safe_between_turns() {
+    let marker = format!("invalid-{}", std::process::id());
+    check_settings(
+        &marker,
+        json!({"compaction":{"reserveTokens":[marker]}}),
+        SettingsCase::AfterTool,
     )
-    .expect("settings");
-    let host = Host::memory(root).await;
+    .await;
+}
+
+#[tokio::test]
+async fn http_idle_timeout_errors_stay_in_band() {
+    check_timeout("httpIdleTimeoutMs").await;
+}
+
+#[tokio::test]
+async fn websocket_connect_timeout_errors_stay_in_band() {
+    check_timeout("websocketConnectTimeoutMs").await;
+}
+
+async fn check_timeout(field: &str) {
+    let marker = format!("invalid-{}", std::process::id());
+    let expected = format!("Invalid {field} setting");
+    for value in [json!([marker]), json!(marker), json!({"nested":marker})] {
+        check_settings(
+            &marker,
+            json!({(field):value}),
+            SettingsCase::Timeout(&expected),
+        )
+        .await;
+    }
+    for value in [json!(-1), Value::Null, json!(false)] {
+        let scalar = format!("{expected}: {value}");
+        check_settings(
+            &marker,
+            json!({(field):value}),
+            SettingsCase::Timeout(&scalar),
+        )
+        .await;
+    }
+    check_settings(&marker, json!({(field):30000}), SettingsCase::Valid).await;
+}
+
+enum SettingsCase<'a> {
+    Valid,
+    Timeout(&'a str),
+    Compaction,
+    AfterTool,
+}
+
+async fn check_settings(marker: &str, mut settings: Value, case: SettingsCase<'_>) {
+    let dir = tempfile::tempdir().expect("temp");
+    std::fs::create_dir(dir.path().join("agent")).expect("agent");
+    let compaction = matches!(case, SettingsCase::Compaction | SettingsCase::AfterTool);
+    settings["retry"] = json!({"enabled":false});
+    std::fs::write(dir.path().join("agent/settings.json"), settings.to_string()).expect("settings");
+    let host = Host::start(dir.path(), "agent", SessionMode::Create, Some(marker)).await;
+    if matches!(case, SettingsCase::AfterTool) {
+        // A tool call forces the agent's prepare_next_turn compaction check.
+        std::fs::write(dir.path().join("input"), "ok").expect("tool input");
+        let args = std::iter::once(("path".to_owned(), json!("input"))).collect();
+        let mut answer = faux_assistant_message(vec![faux_tool_call("read", args, Some("read"))]);
+        answer.stop_reason = ovo_ai::types::content::StopReason::ToolUse;
+        host.faux
+            .set_responses(vec![FauxResponseStep::Message(Box::new(answer))]);
+    }
+    let session = Arc::clone(host.runtime.session());
+    let file = session.session_file().expect("session");
+    let state = Arc::clone(&host.faux.state);
     let (mut client, input, output) = pipes();
     let exercise = async move {
         client
             .send(json!({"type":"prompt","id":"one","message":"start"}))
             .await;
         let mut history = client.until("agent_settled").await;
-        client
-            .send(json!({"type":"prompt","id":"two","message":"again"}))
-            .await;
-        history.push(client.next().await);
+        client.send(json!({"type":"get_messages"})).await;
+        history.extend(client.until("response").await);
+        if compaction {
+            client
+                .send(json!({"type":"prompt","id":"two","message":"again"}))
+                .await;
+            history.push(client.next().await);
+            let failure = session
+                .compact(None)
+                .await
+                .outcome()
+                .await
+                .expect_err("invalid compaction");
+            history.extend(client.until("compaction_end").await);
+            assert!(!format!("{failure} {failure:?}").contains(marker));
+            let rejected =
+                Box::pin(session.prompt("again".into(), ovo_harness::PromptOptions::default()))
+                    .await
+                    .expect_err("invalid preflight");
+            assert!(!format!("{rejected} {rejected:?}").contains(marker));
+        }
         history.extend(client.close().await);
         history
     };
     let (errors, records) =
         bounded(async { tokio::join!(host.run(input, output, 0), exercise) }).await;
-    assert!(!format!("{errors:?}{records:?}").contains(marker));
-    let responses: Vec<_> = records.iter().filter(|r| r["type"] == "response").collect();
-    assert_eq!(responses.len(), 2);
-    assert_eq!(responses[0]["data"]["disposition"], "started");
-    assert_eq!(responses[1]["error"], "Invalid compaction settings");
-    assert_eq!(
-        errors,
-        ["Prompt failed after startup: Invalid compaction settings"]
+    let stored = std::fs::read_to_string(file).expect("persisted session");
+    assert!(!stored.contains(marker));
+    assert!(errors.iter().all(|error| !error.contains(marker)));
+    assert!(
+        records
+            .iter()
+            .all(|record| !record.to_string().contains(marker))
     );
+    let responses: Vec<_> = records.iter().filter(|r| r["type"] == "response").collect();
+    assert_eq!(responses.len(), 2 + usize::from(compaction));
+    assert_eq!(responses[0]["data"]["disposition"], "started");
+    assert_eq!(responses[1]["command"], "get_messages");
+    assert_eq!(
+        state.lock().expect("state").call_count,
+        usize::from(!matches!(case, SettingsCase::Timeout(_)))
+    );
+    if compaction {
+        assert_eq!(responses[2]["error"], "Invalid compaction settings");
+        assert_eq!(
+            errors,
+            ["Prompt failed after startup: Invalid compaction settings"]
+        );
+    } else {
+        assert_eq!(errors, Vec::<String>::new());
+    }
+    let messages = responses[1]["data"]["messages"]
+        .as_array()
+        .expect("messages");
+    check_assistant(
+        &case,
+        messages.last().expect("assistant"),
+        &records,
+        &stored,
+    );
+}
+
+fn check_assistant(case: &SettingsCase<'_>, assistant: &Value, records: &[Value], stored: &str) {
+    assert_eq!(assistant["role"], "assistant");
+    let failure = match case {
+        SettingsCase::Timeout(message) => Some(*message),
+        SettingsCase::AfterTool => Some("Invalid compaction.reserveTokens setting"),
+        SettingsCase::Valid | SettingsCase::Compaction => None,
+    };
+    if let Some(message) = failure {
+        assert_eq!(assistant["stopReason"], "error");
+        assert_eq!(assistant["errorMessage"], message);
+        assert!(stored.contains(message));
+        for kind in ["message_start", "message_end", "turn_end", "agent_end"] {
+            assert!(
+                records
+                    .iter()
+                    .any(|r| r["type"] == kind && r.to_string().contains(message)),
+                "{kind}"
+            );
+        }
+    } else {
+        assert_eq!(assistant["content"][0]["text"], "answer");
+    }
 }
 
 #[tokio::test]
@@ -718,7 +857,7 @@ async fn check_skill_snapshots() {
 #[tokio::test]
 async fn deferred_shell_history_counts_every_failed_append() {
     let dir = tempfile::tempdir().expect("temp");
-    let host = Host::start(dir.path(), "agent", SessionMode::Create).await;
+    let host = Host::start(dir.path(), "agent", SessionMode::Create, None).await;
     let file = host.runtime.session().session_file().expect("session");
     let entered = hold_model(&host.faux);
     let (mut client, input, output) = pipes();
@@ -760,7 +899,7 @@ async fn deferred_shell_history_counts_every_failed_append() {
 #[tokio::test]
 async fn shell_history_failure_preserves_completed_result() {
     let dir = tempfile::tempdir().expect("temp");
-    let host = Host::start(dir.path(), "agent", SessionMode::Create).await;
+    let host = Host::start(dir.path(), "agent", SessionMode::Create, None).await;
     let file = host.runtime.session().session_file().expect("session");
     let (mut client, input, output) = pipes();
     let exercise = async move {
@@ -788,7 +927,7 @@ async fn shell_history_failure_preserves_completed_result() {
 #[tokio::test]
 async fn restart_discards_queues_and_held_preflight() {
     let dir = tempfile::tempdir().expect("temp");
-    let host = Host::start(dir.path(), "agent", SessionMode::Create).await;
+    let host = Host::start(dir.path(), "agent", SessionMode::Create, None).await;
     let file = host.runtime.session().session_file().expect("session");
     let hold = Arc::clone(&host.hold);
     let probes = Arc::clone(&host.probes);
@@ -832,7 +971,7 @@ async fn restart_discards_queues_and_held_preflight() {
 }
 
 async fn check_reopened(root: &Path, account: &str, mode: SessionMode) {
-    let fresh = Host::start(root, account, mode).await;
+    let fresh = Host::start(root, account, mode, None).await;
     let (tx, mut requests) = mpsc::unbounded_channel();
     fresh
         .faux

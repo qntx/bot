@@ -529,14 +529,16 @@ impl AgentHooks for Hooks {
     ) -> BoxFuture<'a, Result<Option<AgentLoopTurnUpdate>, RunFailure>> {
         Box::pin(async move {
             let shared = Arc::clone(&self.shared);
+            let settings_failure =
+                |error: SettingsValueError| RunFailure(error.public_message().to_owned());
             if let Some(model) = current_model(&shared)
                 && threshold_exceeded(&shared, &model)
                     .await
-                    .map_err(|error| RunFailure(error.to_string()))?
+                    .map_err(settings_failure)?
             {
                 run_auto_compaction(&shared, CompactionReason::Threshold, false)
                     .await
-                    .map_err(|error| RunFailure(error.to_string()))?;
+                    .map_err(settings_failure)?;
             }
             Ok(Some(projected_turn_update(&shared, &turn).await))
         })
@@ -548,8 +550,8 @@ pub(crate) fn run_last_assistant(shared: &Shared) -> Option<AssistantMessage> {
     agent(shared).and_then(|agent| last_assistant(&agent.state().messages))
 }
 
-/// Manual compaction failure. The display text is the raw upstream error;
-/// `compaction_end` adds the `Compaction failed: ` prefix separately.
+/// Manual compaction failure. `compaction_end` adds the `Compaction failed: `
+/// prefix to the same public error text.
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CompactError {
@@ -572,7 +574,7 @@ pub enum CompactError {
     #[error("{0}")]
     Summarization(#[from] SummarizationError),
     /// A compaction setting is invalid.
-    #[error("{0}")]
+    #[error("{}", .0.public_message())]
     Settings(#[from] SettingsValueError),
     /// Persisting the compaction entry failed.
     #[error("{0}")]

@@ -237,7 +237,7 @@ impl Executor for SessionExecutor {
     fn exec(&self, mut request: ExecRequest) -> ExecRun {
         let error = match self {
             _ if request.signal.is_cancelled() => ExecError::Aborted,
-            Self::Invalid(error) => ExecError::Backend(error.to_string()),
+            Self::Invalid(error) => ExecError::Backend(error.public_message().to_owned()),
             Self::Unavailable => ExecError::SandboxUnavailable,
             Self::Sandboxed { inner, policy } => {
                 request.policy.sandbox = Some(policy.clone());
