@@ -16,7 +16,7 @@ use crate::api::constrained_sampling::GrammarToolInputJsonBuffer;
 use crate::api::openai_sdk::{SdkError, SdkRecord, read_record};
 use crate::api::stream_support::{closed, send};
 use crate::cost::calculate_cost;
-use crate::http::error_body::format_provider_error;
+use crate::http::error_body::{NormalizedProviderError, format_provider_error};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::json::is_truthy;
 use crate::json::streaming::ToolCallArgumentsStream;
@@ -46,12 +46,13 @@ pub(crate) async fn process(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        let event =
-            match read_record(&sse).map_err(|error| catch_message(&error, state.model, sender))? {
-                SdkRecord::Done => break,
-                SdkRecord::Skip => continue,
-                SdkRecord::Data(event) => event,
-            };
+        let event = match read_record(&sse)
+            .map_err(|error| catch_message(&error, state.model, sender.redactor()))?
+        {
+            SdkRecord::Done => break,
+            SdkRecord::Skip => continue,
+            SdkRecord::Data(event) => event,
+        };
         crate::api::stream_support::on_provider_stream_event(base, &event, state.model).await;
         state.apply(&event, sender).await?;
     }
@@ -77,8 +78,15 @@ pub(crate) async fn process(
 pub(crate) fn catch_message(
     error: &SdkError,
     model: &Model,
-    sender: &mut AssistantStreamSender,
+    redactor: &crate::auth::redact::CredentialRedactor,
 ) -> String {
+    match error.normalized(redactor) {
+        Ok(value) => format_error(&value, model),
+        Err(error) => error.to_string(),
+    }
+}
+
+pub(crate) fn format_error(error: &NormalizedProviderError, model: &Model) -> String {
     let provider = model.provider.as_str();
     let name = if provider == "openai" {
         "OpenAI"
@@ -87,10 +95,7 @@ pub(crate) fn catch_message(
     } else {
         provider
     };
-    let prefix = format!("{name} API error");
-    error.render(sender, |normalized| {
-        format_provider_error(normalized, Some(&prefix))
-    })
+    format_provider_error(error, Some(&format!("{name} API error")))
 }
 
 /// The stream state of a tool call, kept off the content block.

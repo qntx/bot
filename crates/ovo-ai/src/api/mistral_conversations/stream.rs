@@ -13,10 +13,9 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
     on_provider_stream_event, send,
 };
-use crate::auth::redact::redact_api_key_and_bearer_header_values;
 use crate::cost::calculate_cost;
-use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError, read_capped_body};
-use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, truncate_error_text};
+use crate::http::client::SendError;
+use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, display_body, truncate_error_text};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
@@ -102,12 +101,14 @@ impl MistralConversationsApi {
     ) -> Result<DoneReason, String> {
         let request = self.prepare(model, context, options).await?;
         let timeout = options.base.timeout_ms.unwrap_or(60_000);
+        sender.set_request_headers(&request.headers);
         let mut response = self
             .http
             .send_single(
                 &request.url,
                 &request.body.into(),
                 &header_pairs(&request.headers),
+                sender.redactor_mut(),
                 Duration::from_millis(timeout),
                 signal,
             )
@@ -122,17 +123,19 @@ impl MistralConversationsApi {
         notify_response(&options.base, &response, model).await;
         let status = response.status();
         if !status.is_success() {
-            let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
+            let body = self
+                .http
+                .read_error_body(&mut response, signal)
                 .await
                 .map_err(|error| error.to_string())?;
-            let prefix = format!("Mistral API error ({}): ", status.as_u16());
-            let body = js_trim(&body);
-            if !body.is_empty() {
-                let detail = truncate_error_text(body, MAX_PROVIDER_ERROR_BODY_CHARS);
-                sender.classify_terminal(&format!("{prefix}{detail}"));
-            }
-            let detail = error_detail(&response, body, &request.headers);
-            return Err(format!("{prefix}{detail}"));
+            let render = |text: &str| {
+                let detail = error_detail(&response, js_trim(text));
+                format!("Mistral API error ({}): {detail}", status.as_u16())
+            };
+            sender.classify_terminal(&render(&body));
+            let body = display_body(sender.redactor(), &Value::String(body))
+                .map_err(|error| error.to_string())?;
+            return Err(render(&body));
         }
         if matches!(status.as_u16(), 204 | 205) {
             return Err(String::from("Mistral response has no body"));
@@ -158,7 +161,7 @@ impl MistralConversationsApi {
     }
 }
 
-fn error_detail(response: &reqwest::Response, body: &str, headers: &Map<String, Value>) -> String {
+fn error_detail(response: &reqwest::Response, body: &str) -> String {
     let status = response.status();
     if body.is_empty() {
         // Hyper stores only noncanonical HTTP/1 reason phrases. Fetch
@@ -179,8 +182,7 @@ fn error_detail(response: &reqwest::Response, body: &str, headers: &Map<String, 
             Some(text) => text.to_owned(),
         }
     } else {
-        let clean = redact_api_key_and_bearer_header_values(body, headers);
-        truncate_error_text(&clean, MAX_PROVIDER_ERROR_BODY_CHARS)
+        truncate_error_text(body, MAX_PROVIDER_ERROR_BODY_CHARS)
     }
 }
 
@@ -259,16 +261,13 @@ impl State {
         };
         let choice: Choice = serde_json::from_value(choice.take()).map_err(|_| invalid_event())?;
         if let Some(reason) = choice.finish_reason.filter(|reason| !reason.is_empty()) {
-            let (raw, outcome) = match reason.as_str() {
-                "stop" => (reason, Ok(DoneReason::Stop)),
-                "length" | "model_length" => (reason, Ok(DoneReason::Length)),
-                "tool_calls" => (reason, Ok(DoneReason::ToolUse)),
-                other => {
-                    let message = format!("Provider stopped with: {other}");
-                    (reason, Err(message))
-                }
+            let outcome = match reason.as_str() {
+                "stop" => Ok(DoneReason::Stop),
+                "length" | "model_length" => Ok(DoneReason::Length),
+                "tool_calls" => Ok(DoneReason::ToolUse),
+                other => Err(format!("Provider stopped with: {other}")),
             };
-            send(sender, Metadata::RawStopReason(raw)).await?;
+            send(sender, Metadata::RawStopReason(reason)).await?;
             self.outcome = Some(outcome);
         }
         match choice.delta.content {

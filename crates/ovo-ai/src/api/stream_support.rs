@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use crate::http::client::{ErrorResponseObserver, HttpClient, RequestPolicy, SendError};
+use crate::http::client::{
+    ErrorResponseObserver, HttpClient, PostHeaders, RequestPolicy, SendError,
+};
 use crate::http::retry::jitter;
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
@@ -89,21 +91,22 @@ pub(super) async fn post_json(
     http: &HttpClient,
     url: &str,
     body: &bytes::Bytes,
-    headers: &Map<String, Value>,
+    headers: PostHeaders<'_>,
     options: &StreamOptions,
     signal: &tokio_util::sync::CancellationToken,
     model: &Model,
 ) -> Result<reqwest::Response, SendError> {
     let observer = error_response_observer(options, model);
-    let headers = header_pairs(headers);
-    let policy = request_policy(options);
-    if let Some(observer) = &observer {
-        http.post_json_with_error_observer(url, body, &headers, &policy, signal, &jitter, observer)
-            .await
-    } else {
-        http.post_json(url, body, &headers, &policy, signal, &jitter)
-            .await
-    }
+    http.post_json_inner(
+        url,
+        body,
+        headers,
+        &request_policy(options),
+        signal,
+        &jitter,
+        observer.as_ref(),
+    )
+    .await
 }
 
 /// `headersToRecord`: response headers with lowercase names.
@@ -139,6 +142,17 @@ pub(super) async fn finish(
     };
     // A closed stream means the consumer dropped it; nothing is left to notify.
     sent.ok();
+}
+
+/// Publish the requested effort after binding any available request headers.
+pub(super) async fn publish_effort(
+    sender: &mut AssistantStreamSender,
+    effort: Option<String>,
+) -> Result<(), String> {
+    if let Some(level) = effort {
+        send(sender, Metadata::ProviderThinkingLevel(level)).await?;
+    }
+    Ok(())
 }
 
 /// Publish one metadata update.

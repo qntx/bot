@@ -2012,14 +2012,19 @@ pub(crate) mod stream {
             variant,
             tool_counter,
         } = input;
+        sender.set_request_headers(headers);
         let sent = http
-            .post_json(
+            .post_json_inner(
                 url,
                 &Bytes::from(body),
-                &header_pairs(headers),
+                crate::http::client::PostHeaders {
+                    pairs: &header_pairs(headers),
+                    redactor: Some(sender.redactor_mut()),
+                },
                 &request_policy(base),
                 signal,
                 &jitter,
+                None,
             )
             .await;
         let response = match sent {
