@@ -577,9 +577,11 @@ fn now_ms() -> f64 {
         .map_or_default(|elapsed| elapsed.as_millis() as f64)
 }
 
-/// An HTTP error body must reach EOF within 65,536 bytes. A read failure
-/// is a transport error. At byte 65,537 the entire body is withheld and
-/// replaced with `response body exceeded 65536 bytes`.
+/// An HTTP error body must reach EOF within 65,536 bytes.
+///
+/// A read failure is a transport error. At byte 65,537 the entire body is withheld and
+/// replaced with `response body exceeded 65536 bytes`. A peer that stalls
+/// at the limit for one second without closing yields `<truncated>`.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// Wait for EOF even at the limit. An incomplete prefix can expose part
@@ -594,6 +596,11 @@ pub(crate) async fn read_error_body(
             biased;
             () = token.cancelled() => return Err(SendError::Aborted),
             next = response.chunk() => next.map_err(SendError::Request)?,
+            // A proxy can hold a full buffer open even with idle timeouts disabled.
+            () = tokio::time::sleep(Duration::from_secs(1)), if out.len() == MAX_ERROR_BODY_BYTES => {
+                response.headers_mut().remove(CONTENT_TYPE);
+                return Ok(String::from("<truncated>"));
+            }
         };
         let Some(chunk) = next else {
             return Ok(String::from_utf8_lossy(&out).into_owned());
