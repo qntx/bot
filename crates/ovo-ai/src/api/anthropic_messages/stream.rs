@@ -239,7 +239,7 @@ async fn run(
 /// The Anthropic SDK's `APIError` message (`makeMessage`): status plus the
 /// body's `message`, else the re-serialized JSON body, else the raw text.
 fn sdk_error_message(error: &HttpError) -> String {
-    let Some(body) = error.body.as_deref() else {
+    let Some(body) = error.protocol_body() else {
         return error.message.clone();
     };
     let message = crate::json::from_str::<Value>(body).map_or_else(
@@ -280,7 +280,7 @@ fn has_request_auth(options: &StreamOptions) -> bool {
 
 /// A 400 `invalid_request_error` saying the strict tools exceed Claude's limits.
 fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
-    let Some(body) = error.body.as_deref() else {
+    let Some(body) = error.protocol_body() else {
         return false;
     };
     let kind = crate::json::from_str::<Value>(body).ok().and_then(|body| {

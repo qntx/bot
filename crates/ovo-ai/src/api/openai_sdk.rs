@@ -360,7 +360,7 @@ mod stream {
         let Some(status) = error.status.filter(|status| *status != 0) else {
             return SdkError::plain("Connection error.");
         };
-        let text = error.body.as_deref().unwrap_or_default();
+        let text = error.protocol_body().unwrap_or_default();
         crate::json::from_str::<Value>(text)
             .ok()
             .filter(is_truthy)

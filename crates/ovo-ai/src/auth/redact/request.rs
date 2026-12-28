@@ -34,16 +34,8 @@ pub(crate) struct Credentials(pub(super) Arc<[String]>);
 impl Credentials {
     pub(crate) fn capture(headers: &HeaderMap, proxy: Option<&Url>) -> Self {
         let mut secrets = Vec::new();
-        for name in [
-            "authorization",
-            "proxy-authorization",
-            "api-key",
-            "x-api-key",
-            "x-goog-api-key",
-            "cf-aig-authorization",
-            "x-amz-security-token",
-        ] {
-            if let Some(value) = headers.get(name) {
+        for (name, value) in headers {
+            if crate::auth::is_credential_header(name.as_str()) {
                 push_header_value_variants(
                     &String::from_utf8_lossy(value.as_bytes()),
                     &mut secrets,

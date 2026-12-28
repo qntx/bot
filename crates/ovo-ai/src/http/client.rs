@@ -116,14 +116,25 @@ pub struct HttpError {
     pub message: String,
     /// HTTP status when a response arrived.
     pub status: Option<u16>,
-    /// The credential-redacted response body for SDK-specific error rendering.
+    /// The credential-redacted response body, for display only.
     pub body: Option<String>,
-    /// The response's `content-type` — SDK error rendering branches on it
-    /// (`@google/genai`'s `throwErrorIfNotOK`).
+    /// The credential-redacted response content type.
     pub content_type: Option<String>,
+    /// Protocol selection must not depend on the redacted display text.
+    protocol_body: Option<secrecy::SecretString>,
+    pub(crate) json_content: bool,
     /// Set when this response failed because its requested retry delay
     /// exceeded the cap; adapters render the plain upstream failover error.
     pub retry_delay_cap: Option<RetryDelayCap>,
+}
+
+impl HttpError {
+    /// Bounded wire data for adapter classification only, never for display.
+    pub(crate) fn protocol_body(&self) -> Option<&str> {
+        self.protocol_body
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret)
+    }
 }
 
 impl std::fmt::Display for HttpError {
@@ -584,10 +595,7 @@ pub(crate) async fn read_capped_body(
             Ok(None) => break,
         }
     }
-    Ok(response_text(
-        response,
-        String::from_utf8_lossy(&out).into_owned(),
-    ))
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn response_text(response: &reqwest::Response, text: String) -> String {
@@ -640,16 +648,20 @@ async fn finish_error(
             status: None,
             body: None,
             content_type: None,
+            protocol_body: None,
+            json_content: false,
             retry_delay_cap: None,
         });
     };
     let status = response.status().as_u16();
-    let content_type = response
+    let wire = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
+    let mime = response
         .headers()
         .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(|value| response_text(&response, value.to_owned()));
-    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
+        .and_then(|value| value.to_str().ok());
+    let json_content = mime.is_some_and(|value| value.contains("application/json"));
+    let content_type = mime.map(|value| response_text(&response, value.to_owned()));
+    let body = response_text(&response, wire.clone());
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));
     Ok(HttpError {
@@ -657,6 +669,8 @@ async fn finish_error(
         status: Some(status),
         body: Some(body),
         content_type,
+        protocol_body: Some(wire.into()),
+        json_content,
         retry_delay_cap: None,
     })
 }

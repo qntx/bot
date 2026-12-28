@@ -82,58 +82,64 @@ async fn strict_fallback_and_stream_failure_hide_the_effective_key() {
         .expect("strict tools");
     let context: Context = serde_json::from_value(case["context"].clone()).expect("context");
     let mut model: Model = serde_json::from_value(case["model"].clone()).expect("model");
-    let server = MockServer::start().await;
-    model.base_url = server.uri();
-    let key = format!("OvoEffective{}", std::process::id());
-    let mut options = ovo_ai::api::anthropic_messages::AnthropicOptions::default();
-    options.base.api_key = Some(secrecy::SecretString::from("replaced"));
-    options.base.headers =
-        Some(std::iter::once(("x-api-key".to_owned(), Value::from(key.clone()))).collect());
-    let rejection = serde_json::json!({"error":{"type":"invalid_request_error", "message":format!("Too many strict tools (21) {key}")}});
-    Mock::given(method("POST"))
-        .and(wiremock::matchers::header("x-api-key", key.as_str()))
-        .respond_with(ResponseTemplate::new(400).set_body_json(rejection))
-        .up_to_n_times(1)
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(wiremock::matchers::header("x-api-key", key.as_str()))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_string(format!("event: error\ndata: denied {key}\n\n")),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
-    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
-    let mut stream = api.stream_with(&model, normalize_context(&context), options);
-    while let Some(event) = stream.next().await {
-        let partial = stream.partial();
-        assert!(!format!("{event:?} {partial:?}").contains(&key));
+    let marker = format!("OvoEffective{}", std::process::id());
+    let escaped = marker.replacen('O', r"\u004f", 1);
+    for (key, echo, expected) in [
+        (marker.as_str(), marker.as_str(), "<redacted>"),
+        (marker.as_str(), escaped.as_str(), "<redacted>"),
+        ("type", "clean", "clean"),
+    ] {
+        let server = MockServer::start().await;
+        model.base_url = server.uri();
+        let mut options = ovo_ai::api::anthropic_messages::AnthropicOptions::default();
+        options.base.api_key = Some(secrecy::SecretString::from("replaced"));
+        options.base.headers =
+            Some(std::iter::once(("x-api-key".to_owned(), Value::from(key))).collect());
+        let rejection = format!(
+            r#"{{"error":{{"type":"invalid_request_error","message":"Too many strict tools (21) {echo}"}}}}"#
+        );
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::header("x-api-key", key))
+            .respond_with(ResponseTemplate::new(400).set_body_raw(rejection, "application/json"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::header("x-api-key", key))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(format!("event: error\ndata: denied {key}\n\n")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+        let mut stream = api.stream_with(&model, normalize_context(&context), options);
+        while let Some(event) = stream.next().await {
+            let partial = stream.partial();
+            assert!(!format!("{event:?} {partial:?}").contains(key));
+            let encoded = ovo_ai::json::to_string(partial).expect("partial");
+            // `type` is also the diagnostic's serialized discriminator.
+            assert!(!encoded.contains(&marker));
+            assert!(!encoded.contains(&format!("denied {key}")));
+        }
+        let result = stream.result().await;
+        assert_eq!(server.received_requests().await.expect("requests").len(), 2);
+        assert_eq!(result.error_message.as_deref(), Some("denied <redacted>"));
+        let diagnostics = result.diagnostics.expect("fallback");
+        assert_eq!(diagnostics.len(), 1);
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic.kind, "anthropic_strict_tools_fallback");
         assert!(
-            !ovo_ai::json::to_string(partial)
-                .expect("partial")
-                .contains(&key)
+            diagnostic
+                .error
+                .as_ref()
+                .expect("rejection")
+                .message
+                .contains(&format!("Too many strict tools (21) {expected}"))
         );
     }
-    let result = stream.result().await;
-    assert_eq!(result.error_message.as_deref(), Some("denied <redacted>"));
-    let diagnostic = result
-        .diagnostics
-        .iter()
-        .flatten()
-        .next()
-        .expect("fallback");
-    assert_eq!(diagnostic.kind, "anthropic_strict_tools_fallback");
-    assert!(
-        diagnostic
-            .error
-            .as_ref()
-            .expect("rejection")
-            .message
-            .contains("Too many strict tools (21) <redacted>")
-    );
 }
 
 /// parity: AI-API-ANTHROPIC

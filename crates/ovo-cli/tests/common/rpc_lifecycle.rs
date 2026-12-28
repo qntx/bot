@@ -724,6 +724,7 @@ fn proxy_prompt(proxy: &str, (provider, api): (&str, &str)) -> Value {
     let models = json!({"providers":{(provider):{
         "baseUrl":"http://127.0.0.1:0",
         "apiKey":format!("!printf OvoProbe{}", std::process::id()),
+        "headers":{"X-Auth-Token":format!("!printf OvoToken{}", std::process::id()), "X-Trace":"ordinary"},
         "models":[{"id":"probe","api":api}]
     }}});
     super::rpc::run_case(&json!({
@@ -777,9 +778,7 @@ fn proxy_result<'a>(result: &'a Value, markers: &[&str]) -> (&'a [Value], &'a Va
     assert_eq!(replies[0]["data"]["disposition"], "started");
     assert_eq!(replies[1]["command"], "get_messages");
     let messages = replies[1]["data"]["messages"].as_array().expect("messages");
-    let assistant = messages.last().expect("assistant");
-    assert_eq!(assistant["stopReason"], "error");
-    (records, assistant)
+    (records, messages.last().expect("assistant"))
 }
 
 async fn proxy_request(proxy: &tokio::net::TcpListener) -> (tokio::net::TcpStream, String) {
@@ -876,37 +875,63 @@ async fn proxy_unknown_stops_are_private_before_the_first_delta() {
     }
 }
 
-const SAFE_DETAIL: &str = "denied: <redacted> / <redacted> / <redacted>";
+const SAFE_DETAIL: &str = "ordinary: <redacted> / <redacted> / <redacted> / <redacted>";
 
-async fn proxy_echo(
+#[tokio::test]
+async fn proxy_success_redacts_nested_diagnostic_details() {
+    let key = format!("OvoProbe{}", std::process::id());
+    let start = json!({"type":"message_start","message":{
+        "id":"msg_1", "role":"assistant", "model":"probe", "content":[],
+        "usage":{"input_tokens":10,"output_tokens":1},
+        "input_transformations":[{"type":"cache_control","path":"messages[0]","reason":key},
+            {"type":"thinking","reason":[{(&key):format!("safe {key}")}]}]
+    }});
+    let delta = json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}});
+    let body = format!(
+        "event: message_start\ndata: {start}\n\nevent: message_delta\ndata: {delta}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+    );
+    let result = proxy_exchange(ANTHROPIC, "200 OK", "text/event-stream", &body).await;
+    let (records, assistant) = proxy_result(&result, &[&key]);
+    assert_eq!(assistant["stopReason"], "stop");
+    let diagnostic = &assistant["diagnostics"][0];
+    assert_eq!(diagnostic["type"], "anthropic_input_transformations");
+    assert_eq!(
+        diagnostic["details"]["transformations"],
+        json!([
+            {"type":"cache_control","path":"messages[0]","reason":"<redacted>"},
+            {"type":"thinking","reason":[{"<redacted>":"safe <redacted>"}]}
+        ])
+    );
+    for kind in ["message_end", "turn_end", "agent_end"] {
+        assert!(
+            records
+                .iter()
+                .any(|r| r["type"] == kind && r.to_string().contains("safe <redacted>"))
+        );
+    }
+    assert!(result["files"].to_string().contains("safe <redacted>"));
+}
+
+async fn proxy_exchange(
     route: (&'static str, &'static str),
-    event: Option<fn(&str) -> Value>,
+    status: &str,
+    mime: &str,
+    body: &str,
 ) -> Value {
-    use base64::Engine as _;
-
     let proxy = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("proxy");
     let addr = proxy.local_addr().expect("address");
     let id = std::process::id();
     let url = format!("http://us%65r:Ovo%2BProxy{id}@{addr}");
-    let password = format!("Ovo+Proxy{id}");
-    let basic = base64::engine::general_purpose::STANDARD.encode(format!("user:{password}"));
-    let key = format!("OvoProbe{id}");
     let prompt = tokio::task::spawn_blocking(move || proxy_prompt(&url, route));
-    let result = bounded(async {
+    bounded(async {
         let (mut socket, headers) = proxy_request(&proxy).await;
+        let [_, basic, key, token] = proxy_markers();
         assert!(headers.contains(&format!("proxy-authorization: Basic {basic}\r\n")));
         assert!(headers.contains(&format!("authorization: Bearer {key}\r\n")) || headers.contains(&format!("x-api-key: {key}\r\n")));
-        let detail = format!("denied: {password} / {basic} / {key}");
-        let (status, mime, body) = match event {
-            None => ("407 Proxy Authentication Required", "text/plain", detail),
-            Some(make) => {
-                let data = make(&detail);
-                let name = if data["type"] == "error" { "event: error\n" } else { "" };
-                ("200 OK", "text/event-stream", format!("{name}data: {data}\n\n"))
-            }
-        };
+        assert!(headers.contains(&format!("x-auth-token: {token}\r\n")));
+        assert!(headers.contains("x-trace: ordinary\r\n"));
         let reply = format!("HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         socket.write_all(reply.as_bytes()).await.expect("reply");
         drop(socket);
@@ -914,8 +939,47 @@ async fn proxy_echo(
             result = prompt => Some(result.expect("prompt")),
             _ = proxy.accept() => None,
         }.expect("unexpected retry")
-    }).await;
-    let (records, assistant) = proxy_result(&result, &[&password, &basic, &key]);
+    }).await
+}
+
+fn proxy_markers() -> [String; 4] {
+    use base64::Engine as _;
+    let id = std::process::id();
+    let password = format!("Ovo+Proxy{id}");
+    let basic = base64::engine::general_purpose::STANDARD.encode(format!("user:{password}"));
+    [
+        password,
+        basic,
+        format!("OvoProbe{id}"),
+        format!("OvoToken{id}"),
+    ]
+}
+
+async fn proxy_echo(
+    route: (&'static str, &'static str),
+    event: Option<fn(&str) -> Value>,
+) -> Value {
+    let markers = proxy_markers();
+    let detail = format!("ordinary: {}", markers.join(" / "));
+    let (status, mime, body) = match event {
+        None => ("407 Proxy Authentication Required", "text/plain", detail),
+        Some(make) => {
+            let data = make(&detail);
+            let name = if data["type"] == "error" {
+                "event: error\n"
+            } else {
+                ""
+            };
+            (
+                "200 OK",
+                "text/event-stream",
+                format!("{name}data: {data}\n\n"),
+            )
+        }
+    };
+    let result = proxy_exchange(route, status, mime, &body).await;
+    let (records, assistant) = proxy_result(&result, &markers.each_ref().map(String::as_str));
+    assert_eq!(assistant["stopReason"], "error");
     assert!(
         assistant["errorMessage"]
             .as_str()

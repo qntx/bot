@@ -140,6 +140,26 @@ fn replace_secrets(mut text: String, secrets: &[String]) -> String {
     }
 }
 
+/// Walk only display data: protocol keys must be selected before this pass.
+#[cfg(feature = "http")]
+pub(crate) fn redact_json(value: &mut Value, redact: &impl Fn(String) -> String) {
+    match value {
+        Value::String(text) => *text = redact(std::mem::take(text)),
+        Value::Array(entries) => {
+            for entry in entries {
+                redact_json(entry, redact);
+            }
+        }
+        Value::Object(entries) => {
+            for (key, mut entry) in std::mem::take(entries) {
+                redact_json(&mut entry, redact);
+                entries.insert(redact(key), entry);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 /// Undo one level of JSON string escapes over the whole text, wherever they
 /// stand: `\uXXXX` (surrogate pairs combined, lone surrogates as U+FFFD),
 /// the simple escapes, and `\/`; any other backslash is left as it is.

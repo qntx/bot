@@ -460,20 +460,27 @@ fn provider_error_redacts_before_both_truncation_limits() {
         .enable_all()
         .build()
         .expect("runtime");
-    proptest::proptest!(proptest::test_runner::Config::with_cases(12), |(marker in "[A-Za-z0-9]{8,32}")| {
+    proptest::proptest!(proptest::test_runner::Config::with_cases(12), |(
+        marker in "[A-Za-z0-9]{8,32}",
+        name in "x-[a-z]{1,12}-(ApiKey|API-Key|Authorization|Cookie|Token-Id|Secret-Id)"
+    )| {
         runtime.block_on(async {
             let key = format!("{marker}-suffix");
+            let token = format!("OvoDynamic{}", std::process::id());
             let server = MockServer::start().await;
             for cap in [4000, ovo_ai::http::client::MAX_ERROR_BODY_BYTES] {
-                let body = format!("{}{}", "-".repeat(cap - marker.len()), key);
+                let body = format!("{token}{}{key}", "-".repeat(cap - marker.len() - token.len()));
                 let route = format!("/{cap}");
                 Mock::given(path(route.clone())).and(header("authorization", format!("Bearer {key}")))
+                    .and(header(name.as_str(), token.as_str()))
                     .respond_with(ResponseTemplate::new(407).set_body_string(body))
                     .expect(1).mount(&server).await;
                 let err = client().post_json(&format!("{}{route}", server.uri()), &json_body(),
-                    &[("Authorization", &format!("Bearer {key}"))], &policy(0, None),
+                    &[("Authorization", &format!("Bearer {key}")), (&name, &token)], &policy(0, None),
                     &CancellationToken::new(), &|| 0.5).await.expect_err("rejection");
-                assert!(!format!("{err:?}").contains(&marker));
+                let debug = format!("{err:?}");
+                assert!(!debug.contains(&marker));
+                assert!(!debug.contains(&token));
                 let SendError::Provider(error) = err else { panic!("expected provider rejection"); };
                 assert_eq!(error.status, Some(407));
                 assert!(error.message.starts_with("407:"));
@@ -627,14 +634,16 @@ fn sse_stream_error_display_is_human() {
 }
 
 // D15: HttpError status is a u16.
-#[test]
-fn http_error_status_is_u16() {
-    let error = ovo_ai::http::client::HttpError {
-        message: String::from("x"),
-        status: Some(429u16),
-        body: None,
-        content_type: None,
-        retry_delay_cap: None,
+#[tokio::test]
+async fn http_error_status_is_u16() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let Err(SendError::Provider(error)) = post_keyed(&client(), &server.uri()).await else {
+        panic!("expected HTTP rejection");
     };
-    assert_eq!(error.status, Some(429));
+    assert_eq!(error.status, Some(429u16));
 }
