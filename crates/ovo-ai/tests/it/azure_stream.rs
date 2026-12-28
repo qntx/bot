@@ -560,6 +560,33 @@ async fn azure_diagnostics_redact_sensitive_url_components() {
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
     .unwrap_or_else(|e| panic!("context: {e}"));
+    let server = MockServer::start().await;
+    let marker = format!("synthetic-azure-{}", std::process::id());
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .append_header("x-detail", marker.as_str())
+                .append_header("x-detail", "clean"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut options = ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesOptions::default();
+    options.azure_base_url = Some(format!("{}/openai/v1", server.uri()));
+    options.base.api_key = Some(marker.into());
+    options.base.max_retries = Some(0);
+    let calls = super::provider_retry::capture_callbacks(&mut options.base);
+    let _result = api
+        .stream_with(model, normalize_context(&context), options)
+        .result()
+        .await;
+    let captured = calls.lock().unwrap().clone();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0]["status"], 429);
+    assert!(
+        captured[0]["headers"]["x-detail"] == "clean",
+        "default observer must see only the final value"
+    );
     for input in &inputs[..2] {
         let mut invalid_options =
             ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesOptions::default();

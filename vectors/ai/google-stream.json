@@ -2283,6 +2283,61 @@
       }
     },
     {
+      "name": "http-429-cancel-on-success",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {},
+          "body": "{\"error\":{\"code\":429,\"message\":\"busy\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "sse": ""
+        }
+      ],
+      "maxRetries": 1,
+      "abort": "on-success",
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "aborted"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "errorMessage": "Request was aborted"
+      }
+    },
+    {
       "name": "abort-before",
       "abort": "before",
       "events": [

@@ -153,7 +153,7 @@ type Case = ScriptedResponse & {
   context?: unknown;
   responses?: ScriptedResponse[];
   maxRetries?: number;
-  abort?: "before" | "on-response";
+  abort?: "before" | "on-response" | "on-success";
 };
 
 const limited = (headers: Record<string, string | string[]>) => ({
@@ -320,6 +320,10 @@ const CASES: Case[] = [
     responses: [limited({ "retry-after": String(seconds), "x-detail": ["first", "second"] })],
     maxRetries: 1,
   })),
+  {
+    name: "http-429-repeated-headers",
+    ...limited({ "x-detail": ["a", "b"], "set-cookie": ["first=1", "last=2"] }),
+  },
   { name: "http-429-no-retries", ...limited({ "retry-after": "61" }) },
   {
     name: "http-429-cancel-on-response",
@@ -334,6 +338,12 @@ const CASES: Case[] = [
       { sse: [start(), ...text(0, ["recovered"]), messageDelta("end_turn"), stop].join("") },
     ],
     maxRetries: 1,
+  },
+  {
+    name: "http-429-cancel-on-success",
+    responses: [limited({}), { sse: [start(), messageDelta("end_turn"), stop].join("") }],
+    maxRetries: 1,
+    abort: "on-success",
   },
   { name: "truncated", sse: [start(), ...text(0, ["half"])].join("") },
   {
@@ -539,7 +549,10 @@ for (const testCase of CASES) {
         : { claudeCodeToolNames: testCase.claudeCodeToolNames }),
       onResponse: (response: Record<string, unknown>) => {
         responseCalls.push(response);
-        if (testCase.abort === "on-response") {
+        if (
+          testCase.abort === "on-response" ||
+          (testCase.abort === "on-success" && response["status"] === 200)
+        ) {
           controller.abort();
         }
       },

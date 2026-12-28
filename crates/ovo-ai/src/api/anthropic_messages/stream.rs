@@ -19,11 +19,11 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    post_json, publish_effort, send,
+    PayloadMerge, PostRequest, STREAM_CAPACITY, closed, finish, header_pairs, initial_message,
+    notify_stream_event, post_json, publish_effort, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
-use crate::http::client::{HttpClient, HttpError, SendError};
+use crate::http::client::{ErrorHeaders, HttpClient, HttpError, SendError};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -171,9 +171,10 @@ async fn run(
             http,
             &request.url,
             &Bytes::from(body),
-            crate::http::client::PostHeaders {
+            PostRequest::Stream {
                 pairs: &header_pairs(&request.headers),
-                redactor: Some(sender.redactor_mut()),
+                redactor: sender.redactor_mut(),
+                errors: ErrorHeaders::Fetch,
             },
             base,
             signal,
@@ -200,14 +201,15 @@ async fn run(
             }
             Err(SendError::Provider(error)) => {
                 let message = sdk_error_message(&error);
-                return Err(crate::http::client::retry_delay_cap_error_message(&error, &message)
-                    .unwrap_or(message));
+                return Err(
+                    crate::http::client::retry_delay_cap_error_message(&error, &message)
+                        .unwrap_or(message),
+                );
             }
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }
     };
-    notify_response(base, &response, model).await;
     sender.start().await.map_err(|_| closed())?;
 
     let tools = get_current_tools(context.messages());
@@ -224,9 +226,7 @@ async fn run(
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
         if let Some(event) = gate.admit(&sse)? {
-            if let Some(hook) = &base.on_provider_stream_event {
-                hook(&event, model).await;
-            }
+            notify_stream_event(base, &event, model, sender.redactor()).await?;
             state.apply(&event, sender).await?;
         }
     }

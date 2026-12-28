@@ -101,7 +101,7 @@ type Case = ScriptedResponse & {
   context?: unknown;
   responses?: ScriptedResponse[];
   maxRetries?: number;
-  abort?: "before" | "on-response";
+  abort?: "before" | "on-response" | "on-success";
 };
 
 const limited = (headers: Record<string, string>, message = "busy") => ({
@@ -264,6 +264,12 @@ const CASES: Case[] = [
     ],
     maxRetries: 1,
   })),
+  {
+    name: "http-429-cancel-on-success",
+    responses: [limited({}), { sse: "" }],
+    maxRetries: 1,
+    abort: "on-success",
+  },
   { name: "abort-before", abort: "before" },
   {
     name: "empty-candidates",
@@ -343,7 +349,13 @@ for (const testCase of CASES) {
     if (!script) {
       throw new Error(`Unexpected fetch for ${testCase.name}`);
     }
-    return respond(script);
+    const response = respond(script);
+    // The Google SDK doesn't forward successful responses to onResponse.
+    // Cancel at the fetch boundary, before any stream bytes arrive.
+    if (testCase.abort === "on-success" && response.ok) {
+      controller.abort();
+    }
+    return response;
   };
   const controller = new AbortController();
   if (testCase.abort === "before") {

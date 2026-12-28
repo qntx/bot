@@ -2624,6 +2624,62 @@
       }
     },
     {
+      "name": "http-429-repeated-headers",
+      "status": 429,
+      "headers": {
+        "x-detail": [
+          "a",
+          "b"
+        ],
+        "set-cookie": [
+          "first=1",
+          "last=2"
+        ]
+      },
+      "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}",
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "set-cookie": "last=2",
+            "x-detail": "a, b"
+          }
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}"
+      }
+    },
+    {
       "name": "http-429-no-retries",
       "status": 429,
       "headers": {
@@ -2848,6 +2904,69 @@
         "stopReason": "stop",
         "responseId": "msg_1",
         "rawStopReason": "end_turn"
+      }
+    },
+    {
+      "name": "http-429-cancel-on-success",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {},
+          "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}"
+        },
+        {
+          "sse": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":5}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        }
+      ],
+      "maxRetries": 1,
+      "abort": "on-success",
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "aborted"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json"
+          }
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          }
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "errorMessage": "Request was aborted"
       }
     },
     {

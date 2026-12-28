@@ -156,21 +156,11 @@ async fn google_stream_replays_upstream_events() {
             )));
             value
         };
-        let calls = super::provider_retry::observe(case, &mut options);
-        let provider_events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-        {
-            let captured = Arc::clone(&provider_events);
-            options.on_provider_stream_event = Some(Arc::new(move |data, _model| {
-                let captured = Arc::clone(&captured);
-                let data = data.clone();
-                Box::pin(async move {
-                    captured
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(data);
-                })
-            }));
+        if case["abort"] == "on-success" {
+            super::provider_retry::pending_response(&api, &model, &context).await;
         }
+        let calls = super::provider_retry::observe(case, &mut options);
+        let provider_events = super::provider_retry::capture_events(&mut options);
         let case_context = if let Some(value) = case.get("context") {
             serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{name}: context: {e}"))
         } else {
@@ -377,6 +367,10 @@ async fn google_error(
 
 #[tokio::test]
 async fn google_retry_error_redacts_effective_key() {
+    let mut config = HttpClientConfig::default();
+    config.idle_timeout = None;
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::new(config)));
+    super::provider_retry::boundary_errors(&api, &vector("vectors/ai/google-stream.json")).await;
     let key = format!("synthetic-key-{}", std::process::id());
     let bearer = format!("synthetic-bearer-{}", std::process::id());
     let response = ResponseTemplate::new(429)
@@ -418,7 +412,12 @@ async fn google_retry_error_redacts_effective_key_at_cut() {
         for body in super::provider_retry::cut_echoes(marker) {
             let response = ResponseTemplate::new(400).set_body_raw(body, "text/plain");
             let result = google_error(response, &key, &bearer, 1).await;
-            assert!(result.error_message.unwrap().contains("<redacted>"));
+            assert_eq!(
+                result.error_message.as_deref(),
+                Some(
+                    r#"{"error":{"message":"response body exceeded 65536 bytes","code":400,"status":""}}"#
+                )
+            );
         }
     }
 }

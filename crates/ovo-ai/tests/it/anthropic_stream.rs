@@ -131,6 +131,10 @@ async fn anthropic_error(
 
 #[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key() {
+    let mut config = HttpClientConfig::default();
+    config.idle_timeout = None;
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::new(config)));
+    super::provider_retry::boundary_errors(&api, &vector("vectors/ai/anthropic-stream.json")).await;
     let marker = format!("synthetic-override-{}", std::process::id());
     let response = ResponseTemplate::new(429)
         .insert_header("retry-after", "61")
@@ -169,7 +173,10 @@ async fn anthropic_retry_error_redacts_effective_key_at_cut() {
     for body in super::provider_retry::cut_echoes(&marker) {
         let response = ResponseTemplate::new(400).set_body_string(body);
         let result = anthropic_error(response, &marker, false).await;
-        assert_eq!(result.error_message.as_deref(), Some("400 <redacted>"));
+        assert_eq!(
+            result.error_message.as_deref(),
+            Some("400 response body exceeded 65536 bytes")
+        );
     }
 }
 
@@ -332,21 +339,11 @@ async fn anthropic_stream_replays_upstream_events() {
             )));
             value
         };
-        let calls = super::provider_retry::observe(case, &mut options);
-        let provider_events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-        {
-            let captured = Arc::clone(&provider_events);
-            options.on_provider_stream_event = Some(Arc::new(move |data, _model| {
-                let captured = Arc::clone(&captured);
-                let data = data.clone();
-                Box::pin(async move {
-                    captured
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(data);
-                })
-            }));
+        if case["abort"] == "on-success" {
+            super::provider_retry::pending_response(&api, &model, &context).await;
         }
+        let calls = super::provider_retry::observe(case, &mut options);
+        let provider_events = super::provider_retry::capture_events(&mut options);
         let case_context = if let Some(value) = case.get("context") {
             serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{name}: context: {e}"))
         } else {
