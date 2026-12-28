@@ -171,7 +171,7 @@ impl Client {
         }
     }
     async fn live_shell(&mut self) {
-        self.send(json!({"type":"bash","command":"printf ready; exec sleep 60"}))
+        self.send(json!({"type":"bash","command":super::LIVE_SHELL}))
             .await;
         assert_eq!(
             self.next().await,
@@ -1588,7 +1588,7 @@ async fn eof_cancels_before_stdout_resumes() {
         client.send(json!({"type":"prompt","message":"hold"})).await;
         entered.await.expect("model");
         client
-            .send(json!({"type":"bash","command":"printf ready; exec sleep 60"}))
+            .send(json!({"type":"bash","command":super::LIVE_SHELL}))
             .await;
         client.until("bash_execution_update").await;
         client.input.shutdown().await.expect("EOF");

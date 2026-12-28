@@ -8,6 +8,9 @@ mod lifecycle;
 #[path = "common/rpc.rs"]
 mod rpc;
 
+// The first update is the readiness barrier. The child outlives the test deadline.
+const LIVE_SHELL: &str = "printf ready; exec sleep 60";
+
 #[cfg(test)]
 mod tests {
     #![expect(
@@ -80,6 +83,32 @@ mod tests {
             .write_all(format!("{command}\n").as_bytes())
             .await
             .expect("request");
+    }
+
+    async fn abort_shell_while_streaming(
+        input: &mut tokio::io::DuplexStream,
+        rx: &mut mpsc::Receiver<Vec<u8>>,
+    ) {
+        request(
+            input,
+            json!({"type":"bash","id":"shell","command":super::LIVE_SHELL}),
+        )
+        .await;
+        assert_eq!(
+            record(rx).await,
+            json!({"type":"bash_execution_update","id":"shell","delta":"ready"})
+        );
+        request(input, json!({"type":"abort_bash","id":"cancel"})).await;
+        let mut replies = [record(rx).await, record(rx).await];
+        replies.sort_by_key(|r| r["command"] == "bash");
+        assert_eq!(
+            replies,
+            [
+                json!({"type":"response","id":"cancel","command":"abort_bash","success":true}),
+                json!({"type":"response","id":"shell","command":"bash","success":true,
+                "data":{"output":"ready","cancelled":true,"truncated":false}}),
+            ]
+        );
     }
 
     async fn queue_while_streaming(
@@ -332,6 +361,7 @@ mod tests {
         gate.wait().await;
         armed.store(false, Ordering::SeqCst);
         assert_started(&mut client, &mut rx, &session, &entered).await;
+        abort_shell_while_streaming(&mut client, &mut rx).await;
         queue_while_streaming(&mut client, &mut rx).await;
         request(&mut client, json!({"type":"abort"})).await;
         let mut settled = 0;
