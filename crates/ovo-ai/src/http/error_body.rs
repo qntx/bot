@@ -31,6 +31,14 @@ pub struct NormalizedProviderError {
 /// `error`, `$metadata`, `$response`).
 #[must_use]
 pub fn normalize_provider_error(message: &str, fields: Option<&Value>) -> NormalizedProviderError {
+    normalize_with(message, fields, std::convert::identity)
+}
+
+pub(crate) fn normalize_with(
+    message: &str,
+    fields: Option<&Value>,
+    prepare_body: impl FnOnce(String) -> String,
+) -> NormalizedProviderError {
     let Some(f) = fields.and_then(Value::as_object) else {
         return NormalizedProviderError {
             status: None,
@@ -40,7 +48,10 @@ pub fn normalize_provider_error(message: &str, fields: Option<&Value>) -> Normal
         };
     };
     let status = extract_status(f);
-    let body = extract_body(f);
+    let body = pick_body_text(f).map(prepare_body).and_then(|body| {
+        let trimmed = body.trim();
+        (!trimmed.is_empty()).then(|| truncate_error_text(trimmed, MAX_PROVIDER_ERROR_BODY_CHARS))
+    });
     let message_carries_body = body.as_ref().is_none_or(|b| message.contains(b.as_str()));
     NormalizedProviderError {
         status,
@@ -67,15 +78,6 @@ fn extract_status(f: &serde_json::Map<String, Value>) -> Option<f64> {
                 .and_then(|m| m.get("statusCode"))
                 .and_then(Value::as_f64)
         })
-}
-
-fn extract_body(f: &serde_json::Map<String, Value>) -> Option<String> {
-    let body_text = pick_body_text(f)?;
-    let trimmed = body_text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(truncate_error_text(trimmed, MAX_PROVIDER_ERROR_BODY_CHARS))
 }
 
 fn pick_body_text(f: &serde_json::Map<String, Value>) -> Option<String> {

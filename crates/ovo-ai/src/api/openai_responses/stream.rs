@@ -135,7 +135,7 @@ async fn run(
             {
                 return Err(message);
             }
-            return Err(catch_message(&sdk_error, model));
+            return Err(catch_message(&sdk_error, model, sender));
         }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
         Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),

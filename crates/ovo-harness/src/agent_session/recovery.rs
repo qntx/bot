@@ -43,7 +43,6 @@ use ovo_ai::retry::is_retryable_assistant_error;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::Model;
-use ovo_config::settings::SettingsValueError;
 use ovo_session::{
     Entry, LeafSelector, NewEntry, build_session_projection, entry_context_messages,
     latest_compaction,
@@ -51,7 +50,9 @@ use ovo_session::{
 use serde_json::Value;
 
 use super::events::CompactionReason;
-use super::{PromptError, SessionEvent, Shared, bash, compaction};
+use super::{
+    AppendSource, PromptError, SessionEvent, SessionSettingsError, Shared, bash, compaction,
+};
 use crate::compaction::CompactionSettings;
 
 /// `retry` settings snapshot (agent-session.ts L1294/L4013): the automatic
@@ -338,6 +339,9 @@ fn advance(
         BashProjection::Ready(messages) => agent.replace_messages(std::mem::take(messages)),
         BashProjection::Unchanged => {}
     }
+    if let Some(error) = state.persist_error.clone() {
+        *decision = Err(PromptError::Persist(error));
+    }
     state.active = false;
     state.settled = None;
     state.push(&SessionEvent::AgentSettled { aborted }, std::iter::empty());
@@ -390,7 +394,7 @@ pub(super) async fn post_run_loop(
 async fn after_compaction(
     shared: &Arc<Shared>,
     assistant: Option<&AssistantMessage>,
-) -> Result<PostRun, SettingsValueError> {
+) -> Result<PostRun, SessionSettingsError> {
     if let Some(assistant) = assistant {
         if check_compaction(shared, assistant, true).await? {
             return Ok(PostRun::Continue);
@@ -410,8 +414,11 @@ async fn post_run_step(
     shared: &Arc<Shared>,
     handle: &mut ovo_agent::RunHandle,
     context_window: u64,
-) -> Result<PostRun, SettingsValueError> {
+) -> Result<PostRun, SessionSettingsError> {
     handle.await;
+    if shared.lock().persist_error.is_some() {
+        return Ok(PostRun::Stop);
+    }
     let aborted = shared.lock().run_token.is_cancelled();
     if aborted {
         let cancelled_attempt = {
@@ -656,19 +663,21 @@ async fn omit_recovery_attempt(
     // Cancellation can still win during either read. The first enqueue
     // consumes the overflow attempt and commits the whole omission batch.
     let reply = match reason {
-        Omission::Retry => shared.append(first),
+        Omission::Retry => shared.append(AppendSource::Prompt, first),
         Omission::Overflow => {
             let mut state = shared.lock();
             if state.run_token.is_cancelled() {
                 return;
             }
             state.overflow_recovery_attempted = true;
-            let reply = shared.append(first);
+            let reply = shared.append(AppendSource::Prompt, first);
             drop(state);
             reply
         }
     };
-    for pending in std::iter::once(reply).chain(edits.map(|entry| shared.append(entry))) {
+    for pending in
+        std::iter::once(reply).chain(edits.map(|entry| shared.append(AppendSource::Prompt, entry)))
+    {
         let Ok(appended) = pending.await else {
             break;
         };
@@ -688,7 +697,7 @@ pub(crate) async fn check_compaction(
     shared: &Arc<Shared>,
     assistant: &AssistantMessage,
     skip_aborted: bool,
-) -> Result<bool, SettingsValueError> {
+) -> Result<bool, SessionSettingsError> {
     // `_checkCompaction` resolves `getCompactionSettings` first: an invalid
     // value fails even when automatic compaction is off or nothing would
     // compact (agent-session.ts L3194).

@@ -26,3 +26,15 @@ pub use resolve::*;
 #[cfg(feature = "runtime")]
 pub use store::*;
 pub use types::*;
+
+/// Credential-bearing headers must stay out of public catalogs and provider diagnostics.
+#[must_use]
+pub fn is_credential_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with("authorization")
+        || lower.ends_with("cookie")
+        || lower.ends_with("api-key")
+        || lower.ends_with("apikey")
+        || lower.contains("token")
+        || lower.contains("secret")
+}

@@ -23,60 +23,64 @@ pub struct ExpansionError {
     pub message: String,
 }
 
-/// `_expandSkillCommand`: `/skill:<name> args` expands to the skill block.
-///
-/// The name ends at the first U+0020, the args are JS-trimmed. The skill
-/// file is re-read (capped at the resource size limit like every resource
-/// read) and its frontmatter stripped; a read failure returns the original
-/// text and the error the runtime surfaces as an extension error.
-#[must_use]
-pub fn expand_skill_command(text: &str, skills: &[Skill]) -> (String, Option<ExpansionError>) {
-    if !text.starts_with("/skill:") {
-        return (text.to_owned(), None);
+pub(crate) struct SkillCommand {
+    skill: Skill,
+    args: String,
+}
+
+/// Snapshot the match before leaving the loader lock. The name ends at
+/// the first U+0020, while the arguments are JS-trimmed.
+pub(crate) fn skill_command(text: &str, skills: &[Skill]) -> Option<SkillCommand> {
+    let rest = text.strip_prefix("/skill:")?;
+    let (name, args) = rest.split_once(' ').unwrap_or((rest, ""));
+    let skill = skills.iter().find(|skill| skill.name == name)?.clone();
+    Some(SkillCommand {
+        skill,
+        args: js_trim(args).to_owned(),
+    })
+}
+
+impl SkillCommand {
+    pub(crate) async fn expand(
+        self,
+        text: &str,
+        reads: &tokio_util::task::TaskTracker,
+    ) -> (String, Option<ExpansionError>) {
+        let skill_file = self.skill.file_path.clone();
+        let result = reads
+            .spawn_blocking(move || self.render())
+            .await
+            .unwrap_or_else(|_| Err("Skill reader failed".to_owned()));
+        match result {
+            Ok(expanded) => (expanded, None),
+            Err(message) => (
+                text.to_owned(),
+                Some(ExpansionError {
+                    skill_file,
+                    message,
+                }),
+            ),
+        }
     }
-    let rest = &text["/skill:".len()..];
-    let space_index = rest.find(' ');
-    let name = space_index.map_or(rest, |index| &rest[..index]);
-    let args = space_index.map_or("", |index| js_trim(&rest[index + 1..]));
-    let Some(skill) = skills.iter().find(|skill| skill.name == name) else {
-        return (text.to_owned(), None);
-    };
-    let content = match read_resource(&skill.file_path) {
-        Ok(content) => content,
-        Err(error) => {
-            return (
-                text.to_owned(),
-                Some(ExpansionError {
-                    skill_file: skill.file_path.clone(),
-                    message: error,
-                }),
-            );
-        }
-    };
-    let body = match strip_frontmatter(&content) {
-        Ok(body) => js_trim(&body).to_owned(),
-        Err(error) => {
-            return (
-                text.to_owned(),
-                Some(ExpansionError {
-                    skill_file: skill.file_path.clone(),
-                    message: error.to_string(),
-                }),
-            );
-        }
-    };
-    let block = format!(
-        "<skill name=\"{}\" location=\"{}\">\nReferences are relative to {}.\n\n{body}\n</skill>",
-        skill.name,
-        skill.file_path.display(),
-        skill.base_dir.display()
-    );
-    let expanded = if args.is_empty() {
-        block
-    } else {
-        format!("{block}\n\n{args}")
-    };
-    (expanded, None)
+
+    fn render(self) -> Result<String, String> {
+        let Self { skill, args } = self;
+        let content = read_resource(&skill.file_path)?;
+        let body = strip_frontmatter(&content).map_err(|error| error.to_string())?;
+        let body = js_trim(&body);
+        let block = format!(
+            "<skill name=\"{}\" location=\"{}\">\nReferences are relative to {}.\n\n{body}\n</skill>",
+            skill.name,
+            skill.file_path.display(),
+            skill.base_dir.display()
+        );
+        let expanded = if args.is_empty() {
+            block
+        } else {
+            format!("{block}\n\n{args}")
+        };
+        Ok(expanded)
+    }
 }
 
 #[cfg(test)]
@@ -101,13 +105,23 @@ mod tests {
         )
     }
 
-    #[test]
-    fn oversize_skill_file_is_an_expansion_error() {
+    async fn expand_skill_command(
+        text: &str,
+        skills: &[Skill],
+    ) -> (String, Option<ExpansionError>) {
+        skill_command(text, skills)
+            .expect("skill")
+            .expand(text, &tokio_util::task::TaskTracker::new())
+            .await
+    }
+
+    #[tokio::test]
+    async fn oversize_skill_file_is_an_expansion_error() {
         let root = tempfile::tempdir().expect("tempdir");
         let file = root.path().join("SKILL.md");
         let created = std::fs::File::create(&file).expect("create");
         created.set_len(MAX_RESOURCE_BYTES + 1).expect("set_len");
-        let (text, error) = expand_skill_command("/skill:demo", &[skill(&file)]);
+        let (text, error) = expand_skill_command("/skill:demo", &[skill(&file)]).await;
         assert_eq!(text, "/skill:demo");
         let error = error.expect("expansion error");
         assert_eq!(error.skill_file, file);
@@ -119,8 +133,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn fifo_skill_file_is_an_expansion_error_without_blocking() {
+    #[tokio::test]
+    async fn fifo_skill_file_is_an_expansion_error_without_blocking() {
         let root = tempfile::tempdir().expect("tempdir");
         let fifo = root.path().join("fifo");
         let status = std::process::Command::new("mkfifo")
@@ -130,7 +144,7 @@ mod tests {
         assert!(status.success());
         let file = root.path().join("SKILL.md");
         std::os::unix::fs::symlink(&fifo, &file).expect("symlink");
-        let (text, error) = expand_skill_command("/skill:demo", &[skill(&file)]);
+        let (text, error) = expand_skill_command("/skill:demo", &[skill(&file)]).await;
         assert_eq!(text, "/skill:demo");
         assert_eq!(
             error.expect("expansion error").message,

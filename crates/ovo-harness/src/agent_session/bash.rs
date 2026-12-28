@@ -8,7 +8,7 @@ use ovo_session::{BashExecutionMessage, SessionMessage};
 use ovo_tools::{ExecCommand, ExecEnv, ExecPolicy, ExecRequest, Shell, UserBashResult};
 use tokio_util::sync::CancellationToken;
 
-use super::Shared;
+use super::{AppendSource, Shared};
 use crate::writer::message_entry;
 
 /// Options of one `execute_bash` call (agent-session.ts L4095-L4099).
@@ -18,8 +18,7 @@ pub struct BashExecutionOptions {
     /// Exclude the command output from the model context (`!!` prefix).
     /// `Some(false)` serializes explicitly, like upstream's object literal.
     pub exclude_from_context: Option<bool>,
-    /// Identifier carried by the update events; extension-facing in
-    /// upstream and never set by ovo's own callers yet.
+    /// Optional request identifier echoed on shell output updates, not stored in history.
     pub id: Option<String>,
 }
 
@@ -108,7 +107,11 @@ pub(super) async fn flush_bash_messages(shared: &Arc<Shared>, messages: Vec<Agen
 
 pub(super) async fn append_bash_messages(shared: &Arc<Shared>, messages: Vec<AgentMessage>) {
     for message in messages {
-        drop(shared.append(message_entry(&message)).await);
+        drop(
+            shared
+                .append(AppendSource::Shell, message_entry(&message))
+                .await,
+        );
     }
 }
 

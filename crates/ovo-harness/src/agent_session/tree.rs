@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentSession, Route, SessionEvent, SessionEvents, Settled, Shared};
+use super::{AgentSession, AppendSource, Route, SessionEvent, SessionEvents, Settled, Shared};
 use crate::compaction::{BranchSummaryOptions, collect_entries_for_branch_summary};
 use crate::tools::{create_tool_name_matcher, restored_tool_names};
 use crate::writer::WriteError;
@@ -397,7 +397,8 @@ async fn mutate_navigation(
                 from_hook: Some(false),
                 usage,
             };
-            let Some(reply) = context.admit(|| context.shared.append(entry)) else {
+            let Some(reply) = context.admit(|| context.shared.append(AppendSource::Session, entry))
+            else {
                 return Ok(TreeNavigation::cancelled());
             };
             // The writer skips distinct IDs over retained entries. Only the last
@@ -461,10 +462,13 @@ async fn label_navigation(
         };
         context
             .shared
-            .append(NewEntry::Label {
-                target_id,
-                label: Some(label.clone()),
-            })
+            .append(
+                AppendSource::Session,
+                NewEntry::Label {
+                    target_id,
+                    label: Some(label.clone()),
+                },
+            )
             .await?;
     }
     Ok(())
@@ -672,9 +676,12 @@ impl AgentSession {
     /// Returns the session persistence failure.
     pub async fn set_session_name(&self, name: &str) -> Result<(), WriteError> {
         self.shared
-            .append(NewEntry::SessionInfo {
-                name: name.to_owned(),
-            })
+            .append(
+                AppendSource::Session,
+                NewEntry::SessionInfo {
+                    name: name.to_owned(),
+                },
+            )
             .await?;
         let session_name = self.session_name().await?;
         self.shared
@@ -899,9 +906,12 @@ mod tests {
 
         runtime
             .shared
-            .append(NewEntry::ThinkingLevelChange {
-                thinking_level: "high".to_owned(),
-            })
+            .append(
+                AppendSource::Session,
+                NewEntry::ThinkingLevelChange {
+                    thinking_level: "high".to_owned(),
+                },
+            )
             .await
             .expect("append");
         let leaf = runtime

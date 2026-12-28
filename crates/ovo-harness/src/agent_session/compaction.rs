@@ -18,14 +18,15 @@ use ovo_ai::retry::RetryCallbacks;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::Model;
-use ovo_config::settings::SettingsValueError;
 use ovo_session::{Entry, LeafSelector, NewEntry, build_session_projection};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::events::CompactionReason;
-use super::{Route, SessionEvent, SessionEvents, Shared, last_assistant};
+use super::{
+    AppendSource, Route, SessionEvent, SessionEvents, SessionSettingsError, Shared, last_assistant,
+};
 use crate::compaction::{
     CompactionResult, CompactionSettings, SummarizationError, SummarizationRequest,
     estimate_context_tokens, estimate_projected_context_tokens, estimate_tokens,
@@ -292,6 +293,7 @@ async fn persist_compaction_result(
     agent: &Arc<ovo_agent::Agent>,
     token: &CancellationToken,
     mut result: CompactionResult,
+    source: AppendSource,
 ) -> Result<Option<CompactionResult>, crate::writer::WriteError> {
     let entry = NewEntry::Compaction {
         summary: result.summary.clone(),
@@ -301,7 +303,7 @@ async fn persist_compaction_result(
         from_hook: Some(false),
         usage: result.usage,
     };
-    let Some(reply) = shared.dispatch(token, || shared.append(entry)) else {
+    let Some(reply) = shared.dispatch(token, || shared.append(source, entry)) else {
         return Ok(None);
     };
     reply.await?;
@@ -325,7 +327,7 @@ async fn execute_auto_compaction(
         return Err(AutoCompactionError::Cancelled);
     }
     let result = summarize_with_retry_events(preparation, request, None, shared, reason).await?;
-    persist_compaction_result(shared, agent, token, result)
+    persist_compaction_result(shared, agent, token, result, AppendSource::Prompt)
         .await?
         .ok_or(AutoCompactionError::Cancelled)
 }
@@ -377,7 +379,7 @@ pub(crate) async fn run_auto_compaction(
     shared: &Arc<Shared>,
     reason: CompactionReason,
     will_retry: bool,
-) -> Result<bool, SettingsValueError> {
+) -> Result<bool, SessionSettingsError> {
     let Some(model) = current_model(shared) else {
         return Ok(false);
     };
@@ -432,7 +434,7 @@ impl Hooks {
 async fn threshold_exceeded(
     shared: &Arc<Shared>,
     model: &Model,
-) -> Result<bool, SettingsValueError> {
+) -> Result<bool, SessionSettingsError> {
     if model.context_window == 0 {
         return Ok(false);
     }
@@ -530,13 +532,9 @@ impl AgentHooks for Hooks {
         Box::pin(async move {
             let shared = Arc::clone(&self.shared);
             if let Some(model) = current_model(&shared)
-                && threshold_exceeded(&shared, &model)
-                    .await
-                    .map_err(|error| RunFailure(error.to_string()))?
+                && threshold_exceeded(&shared, &model).await?
             {
-                run_auto_compaction(&shared, CompactionReason::Threshold, false)
-                    .await
-                    .map_err(|error| RunFailure(error.to_string()))?;
+                run_auto_compaction(&shared, CompactionReason::Threshold, false).await?;
             }
             Ok(Some(projected_turn_update(&shared, &turn).await))
         })
@@ -548,8 +546,8 @@ pub(crate) fn run_last_assistant(shared: &Shared) -> Option<AssistantMessage> {
     agent(shared).and_then(|agent| last_assistant(&agent.state().messages))
 }
 
-/// Manual compaction failure. The display text is the raw upstream error;
-/// `compaction_end` adds the `Compaction failed: ` prefix separately.
+/// Manual compaction failure. `compaction_end` adds the `Compaction failed: `
+/// prefix to the same public error text.
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CompactError {
@@ -573,7 +571,7 @@ pub enum CompactError {
     Summarization(#[from] SummarizationError),
     /// A compaction setting is invalid.
     #[error("{0}")]
-    Settings(#[from] SettingsValueError),
+    Settings(#[from] SessionSettingsError),
     /// Persisting the compaction entry failed.
     #[error("{0}")]
     Persist(#[from] crate::writer::WriteError),
@@ -715,7 +713,7 @@ pub(crate) async fn run_manual_compaction(
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }
-        persist_compaction_result(&shared, &agent, &token, result?)
+        persist_compaction_result(&shared, &agent, &token, result?, AppendSource::Session)
             .await?
             .ok_or(CompactError::Cancelled)
     }

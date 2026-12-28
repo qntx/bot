@@ -294,7 +294,9 @@ mod stream {
     use serde_json::Value;
 
     use crate::http::client::HttpError;
-    use crate::http::error_body::{NormalizedProviderError, normalize_provider_error};
+    use crate::http::error_body::{
+        NormalizedProviderError, normalize_provider_error, normalize_with,
+    };
     use crate::http::sse::SseEvent;
     use crate::json::is_truthy;
 
@@ -329,14 +331,23 @@ mod stream {
             }
         }
 
-        /// `normalizeProviderError` of this error.
-        #[must_use]
-        pub(crate) fn normalized(&self) -> NormalizedProviderError {
+        /// Classify the SDK rendering, then sanitize the display body before
+        /// the UTF-16 cutoff can split a credential. This also covers SSE errors.
+        pub(crate) fn render(
+            &self,
+            sender: &mut crate::stream::AssistantStreamSender,
+            format: impl Fn(&NormalizedProviderError) -> String,
+        ) -> String {
             let fields = serde_json::json!({
                 "status": self.status,
                 "error": self.error.clone().unwrap_or(Value::Null),
             });
-            normalize_provider_error(&self.message, Some(&fields))
+            let original = format(&normalize_provider_error(&self.message, Some(&fields)));
+            sender.classify_terminal(&original);
+            let credentials = crate::auth::redact::request::current();
+            format(&normalize_with(&self.message, Some(&fields), |body| {
+                credentials.redact(body)
+            }))
         }
 
         /// `String(error.error.metadata.raw)` when it is truthy: extra detail
@@ -360,7 +371,7 @@ mod stream {
         let Some(status) = error.status.filter(|status| *status != 0) else {
             return SdkError::plain("Connection error.");
         };
-        let text = error.body.as_deref().unwrap_or_default();
+        let text = error.protocol_body().unwrap_or_default();
         crate::json::from_str::<Value>(text)
             .ok()
             .filter(is_truthy)

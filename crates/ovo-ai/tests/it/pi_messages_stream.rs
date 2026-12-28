@@ -427,6 +427,39 @@ async fn pi_messages_redacts_before_diagnostics_and_truncation() {
 }
 
 #[tokio::test]
+async fn sanitized_failures_keep_live_recovery_decisions_only() {
+    for (text, key, retry, overflow) in [
+        ("billing: overloaded", "billing", false, false),
+        ("overloaded", "overloaded", true, false),
+        ("prompt is too long", "prompt is too long", false, true),
+        ("rate limit: prompt is too long", "rate limit", true, false),
+    ] {
+        let response = ResponseTemplate::new(400).set_body_json(json!({"error":{"message":text}}));
+        let server = serve(response).await;
+        let (api, model, context, mut options) = fixture(server.uri());
+        options.api_key = Some(secrecy::SecretString::from(key.to_owned()));
+        let message = api
+            .stream(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        assert_eq!(ovo_ai::retry::is_retryable_assistant_error(&message), retry);
+        assert_eq!(
+            ovo_ai::overflow::is_context_overflow(&message, None),
+            overflow
+        );
+        let wire = json!(message);
+        assert!(!wire.to_string().contains(key));
+        assert!(wire.get("errorClassification").is_none());
+        assert!(
+            serde_json::from_value::<AssistantMessage>(wire)
+                .expect("message")
+                .error_classification
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
 async fn pi_error_selection_precedes_redaction() {
     for key in ["error", "message", "code"] {
         let response = ResponseTemplate::new(401).set_body_string(
@@ -579,6 +612,25 @@ async fn pi_messages_error_body_redacts_before_diagnostic_utf16_cut() {
     let serialized = json!(message).to_string();
     assert!(!serialized.contains("synthetic"), "{serialized}");
     assert!(response_body_detail(&message).ends_with('…'));
+}
+
+#[tokio::test]
+async fn proxy_password_is_removed_before_the_diagnostic_cut() {
+    let marker = format!("OvoProxy{}", std::process::id());
+    let body = format!("{}{marker}-suffix", "a".repeat(8192 - marker.len()));
+    let proxy = serve(ResponseTemplate::new(407).set_body_string(body)).await;
+    let (_, model, context, options) = fixture("http://127.0.0.1:0".to_owned());
+    let mut config = HttpClientConfig::default();
+    let url = format!("http://user:{marker}-suffix@{}", proxy.address());
+    config.env = Some(std::iter::once(("HTTP_PROXY".to_owned(), Value::from(url))).collect());
+    let api = PiMessagesApi::new(Arc::new(HttpClient::new(config)), Arc::new(MapEnv::new([])));
+    let message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(proxy.received_requests().await.unwrap_or_default().len(), 1);
+    assert!(!json!(message).to_string().contains(&marker));
+    assert!(response_body_detail(&message).ends_with("<redacted>"));
 }
 
 #[tokio::test]
@@ -1097,6 +1149,26 @@ fn secret_and_escapes() -> impl Strategy<Value = (String, Vec<bool>)> {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
+    #[test]
+    fn numeric_echoes_in_provider_diagnostics_stay_private(offset in any::<u32>()) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        // The odd integer is stored exactly but rounds down on the JS wire.
+        let wire = (1_u64 << 53) + 4 * u64::from(offset);
+        let exact = wire + 1;
+        for marker in [wire, exact] {
+            let response = ResponseTemplate::new(401).set_body_json(json!({
+                "error": {"message":"denied", "details":[exact, 42, false]}
+            }));
+            let message = runtime.block_on(message_with_secret_response(&marker.to_string(), response));
+            let diagnostic = &json!(message)["diagnostics"][0]["details"];
+            prop_assert_eq!(&diagnostic["error"]["details"], &json!(["<redacted>", 42, false]));
+            prop_assert_eq!(&diagnostic["status"], 401);
+        }
+    }
+
     #[test]
     fn pi_messages_server_text_never_reconstitutes_request_credentials(
         (secret, escapes) in secret_and_escapes()

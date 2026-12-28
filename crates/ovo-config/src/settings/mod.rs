@@ -16,13 +16,13 @@ pub use document::{
     SettingsError, SettingsErrorKind, SettingsScope, SettingsValueError, SettingsWriteError,
 };
 pub(crate) use document::{mark, mark_nested, persist_merge};
-use ovo_ai::json::{from_str, to_string_pretty};
+use ovo_ai::json::{from_str, to_string_pretty_exact};
 use serde_json::{Map, Value};
 pub use types::*;
 
 use crate::dir::{AgentDir, CONFIG_DIR_NAME};
 use crate::storage::{
-    Create, DirMode, FileLock, ensure_dir, read_text, settings_lock_options, write_atomic,
+    Create, DirMode, FileLock, ensure_dir, read_text_strict, settings_lock_options, write_atomic,
 };
 
 /// Tools enabled at startup when `defaultTools` does not change them.
@@ -165,7 +165,7 @@ impl SettingsManager {
     /// Creates an in-memory manager whose global document is `settings`.
     #[must_use]
     pub fn in_memory(settings: Map<String, Value>) -> Self {
-        let text = to_string_pretty(&Value::Object(settings)).unwrap_or_default();
+        let text = to_string_pretty_exact(&Value::Object(settings)).unwrap_or_default();
         let backend = Backend::Memory {
             global: Some(text),
             project: None,
@@ -425,7 +425,7 @@ impl SettingsManager {
                     })?
                     .unwrap_or_default();
                 let merged = persist_merge(&current, snapshot, fields, nested);
-                *slot = Some(to_string_pretty(&Value::Object(merged)).unwrap_or_default());
+                *slot = Some(to_string_pretty_exact(&Value::Object(merged)).unwrap_or_default());
                 Ok(())
             }
             Backend::Files { global, project } => {
@@ -622,7 +622,7 @@ fn load_scope(
                 SettingsScope::Global => global,
                 SettingsScope::Project => project,
             };
-            match read_text(file) {
+            match read_text_strict(file) {
                 Ok(text) => text,
                 Err(source) => {
                     return LoadOutcome {
@@ -679,52 +679,39 @@ fn persist_file(
     fields: &[String],
     nested: &[(String, Vec<String>)],
 ) -> Result<(), SettingsWriteError> {
-    let exists = path.exists();
-    let lock = if exists {
-        Some(FileLock::acquire(path, &settings_lock_options()).map_err(SettingsWriteError::Lock)?)
-    } else {
-        None
-    };
-    let current = if exists {
-        let text = read_text(path).map_err(|source| SettingsWriteError::Read {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        match text.as_deref() {
-            None | Some("") => Map::new(),
-            Some(text) => parse_object_text(text).map_err(|kind| match kind {
-                SettingsErrorKind::Parse(source) => SettingsWriteError::Parse {
-                    path: path.to_path_buf(),
-                    source,
-                },
-                _ => SettingsWriteError::NotAnObject {
-                    path: path.to_path_buf(),
-                },
-            })?,
-        }
-    } else {
-        Map::new()
-    };
-    let merged = persist_merge(&current, snapshot, fields, nested);
-    let text =
-        to_string_pretty(&Value::Object(merged)).map_err(|error| SettingsWriteError::Write {
-            path: path.to_path_buf(),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
-        })?;
     if let Some(parent) = path.parent() {
-        ensure_dir(parent, DirMode::Default).map_err(|source| SettingsWriteError::Write {
+        ensure_dir(parent, DirMode::Private).map_err(|source| SettingsWriteError::Write {
             path: path.to_path_buf(),
             source,
         })?;
     }
-    let lock = match lock {
-        Some(lock) => lock,
-        None => {
-            FileLock::acquire(path, &settings_lock_options()).map_err(SettingsWriteError::Lock)?
-        }
+    let lock =
+        FileLock::acquire(path, &settings_lock_options()).map_err(SettingsWriteError::Lock)?;
+    let existing = read_text_strict(path).map_err(|source| SettingsWriteError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let current = match existing.as_deref() {
+        None | Some("") => Map::new(),
+        Some(text) => parse_object_text(text).map_err(|kind| match kind {
+            SettingsErrorKind::Parse(source) => SettingsWriteError::Parse {
+                path: path.to_path_buf(),
+                source,
+            },
+            _ => SettingsWriteError::NotAnObject {
+                path: path.to_path_buf(),
+            },
+        })?,
     };
+    let merged = persist_merge(&current, snapshot, fields, nested);
+    let text = to_string_pretty_exact(&Value::Object(merged)).map_err(|error| {
+        SettingsWriteError::Write {
+            path: path.to_path_buf(),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+        }
+    })?;
     lock.verify().map_err(SettingsWriteError::Lock)?;
-    write_atomic(path, &text, Create::Default).map_err(|source| SettingsWriteError::Write {
+    write_atomic(path, &text, Create::OwnerOnly).map_err(|source| SettingsWriteError::Write {
         path: path.to_path_buf(),
         source,
     })?;
@@ -891,6 +878,8 @@ mod tests {
             prop_oneof![
                 any::<bool>().prop_map(Value::Bool),
                 (0i64..1000).prop_map(Value::from),
+                any::<u64>().prop_map(Value::from),
+                any::<i64>().prop_map(Value::from),
                 "[a-z]{0,10}".prop_map(Value::String),
             ],
             0..8,
@@ -906,7 +895,7 @@ mod tests {
             let input = Value::Object(document.clone());
             fs::write(
                 temp.path().join("agent/settings.json"),
-                to_string_pretty(&input).unwrap(),
+                to_string_pretty_exact(&input).unwrap(),
             )
             .unwrap();
             let mut manager = manager(temp.path());

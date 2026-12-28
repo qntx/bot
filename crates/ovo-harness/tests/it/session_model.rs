@@ -3685,8 +3685,10 @@ async fn clear_claimed(command: Command, mode: ovo_agent::QueueMode) {
     let scenario = Scenario::new().await;
     let session = &scenario.session;
     let (run, post_run) = scenario.held().await;
-    session.set_steering_mode(mode);
-    session.set_follow_up_mode(mode);
+    session.set_steering_mode(mode).expect("save steering mode");
+    session
+        .set_follow_up_mode(mode)
+        .expect("save follow-up mode");
     let duplicate = "queued-image";
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     direct(session, command, duplicate.to_owned(), vec![image("AQ==")]).await;

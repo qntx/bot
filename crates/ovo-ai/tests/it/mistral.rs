@@ -232,6 +232,13 @@ async fn mistral_request() {
         let prepared = api.prepare(&model, &transcript, &options).await;
         assert_hook_seen(&case, &hook_seen);
         if let Some(expected_error) = case["request"]["error"].as_str() {
+            // header-error-values: retain the operation, not Node's quoted input.
+            let expected_error = match expected_error {
+                "Headers.set: \"Bad Name\" is an invalid header name." => {
+                    "Headers.set: invalid header name."
+                }
+                other => other,
+            };
             assert_eq!(
                 prepared.err().as_deref(),
                 Some(expected_error),
@@ -290,6 +297,20 @@ async fn mistral_header_errors_do_not_echo_secret_values() {
         .unwrap_or_else(|| panic!("invalid authorization header prepared successfully"));
     assert_eq!(error, "Headers.set: invalid header value.");
     assert!(!error.contains("sk-secret"), "secret in error: {error}");
+
+    let api = MistralConversationsApi::new(http());
+    proptest::proptest!(|(marker in "[A-Za-z0-9]{1,64}")| {
+        let mut request = mistral_options(&case["options"]);
+        for (value, expected) in [
+            (json!("ok"), "Headers.set: invalid header name."),
+            (Value::Null, "Headers.delete: invalid header name."),
+        ] {
+            let header = (format!("X-Private: {marker}"), value);
+            request.base.headers = Some(std::iter::once(header).collect());
+            let failure = futures::executor::block_on(api.prepare(&model, &transcript, &request)).err();
+            proptest::prop_assert_eq!(failure.as_deref(), Some(expected));
+        }
+    });
 }
 
 fn collision_context(tool_call_id: &str) -> ovo_ai::types::context::Context {

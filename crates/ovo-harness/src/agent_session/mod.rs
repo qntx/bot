@@ -188,6 +188,24 @@ pub enum CreateError {
     Model(#[from] crate::model::ModelError),
 }
 
+/// A rejected request or compaction setting. Keep only the public text:
+/// retaining the accessor error as a source would expose the original value.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct SessionSettingsError(String);
+
+impl From<ovo_config::settings::SettingsValueError> for SessionSettingsError {
+    fn from(error: ovo_config::settings::SettingsValueError) -> Self {
+        Self(error.public_message().to_owned())
+    }
+}
+
+impl From<SessionSettingsError> for ovo_agent::RunFailure {
+    fn from(error: SessionSettingsError) -> Self {
+        Self(error.0)
+    }
+}
+
 /// Prompt preflight failure.
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -227,7 +245,7 @@ pub enum PromptError {
     Persist(crate::writer::WriteError),
     /// A compaction setting is invalid at a compaction decision.
     #[error("{0}")]
-    Settings(#[from] ovo_config::settings::SettingsValueError),
+    Settings(#[from] SessionSettingsError),
     /// The agent rejected prompt startup or continuation.
     #[error("agent prompt failed")]
     Agent,
@@ -247,6 +265,7 @@ pub(crate) struct MutableState {
     retry_cancel: Option<Arc<tokio::sync::Notify>>,
     settled: Option<Settled>,
     persist_error: Option<crate::writer::WriteError>,
+    prompt_recording_failure: Option<crate::writer::WriteError>,
     overflow_recovery_attempted: bool,
     run_last_assistant: Option<AssistantMessage>,
     compaction_token: Option<CancellationToken>,
@@ -268,6 +287,7 @@ pub(crate) struct MutableState {
     normalized_messages: Vec<(AgentMessage, AgentMessage)>,
     /// Deferred bash records (`_pendingBashMessages`).
     pending_bash_messages: Vec<AgentMessage>,
+    bash_recording_failures: u64,
     /// Cancellation of each running user shell execution
     /// (`_bashAbortControllers`), keyed by a sequence number because
     /// tokens carry no identity.
@@ -320,7 +340,9 @@ impl PromptStartup<'_> {
             return;
         };
         self.complete(|shared| async move {
-            if let Some(reply) = shared.dispatch(&token, || shared.append(change)) {
+            if let Some(reply) =
+                shared.dispatch(&token, || shared.append(AppendSource::Prompt, change))
+            {
                 // Shared::append records any failure for the next preflight.
                 drop(reply.await);
             }
@@ -392,13 +414,8 @@ pub(crate) struct Shared {
     state: Arc<Mutex<MutableState>>,
     agent: Mutex<Option<Arc<Agent>>>,
     context_window: u64,
-    /// The one settings owner of the session. Runtime readers lock it at
-    /// the moment upstream reads `this.settingsManager`, so a reload is
-    /// visible to the next decision rather than to copies baked at creation.
-    /// The handle is shared of its own right: the stream closure captures
-    /// exactly this Arc, never the enclosing `Shared`, because `Shared`
-    /// stores the closure and a strong reference would keep both alive
-    /// forever.
+    /// Published effective settings. Runtime readers and the stream closure
+    /// share this snapshot, not the lock used for storage and reload.
     settings: Arc<Mutex<ovo_config::SettingsManager>>,
     current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
@@ -463,6 +480,12 @@ impl MutableState {
     }
 }
 
+enum AppendSource {
+    Prompt,
+    Shell,
+    Session,
+}
+
 impl Shared {
     fn lock(&self) -> std::sync::MutexGuard<'_, MutableState> {
         self.state
@@ -504,8 +527,7 @@ impl Shared {
     pub(crate) fn compaction_settings(
         &self,
         model: Option<&Model>,
-    ) -> Result<crate::compaction::CompactionSettings, ovo_config::settings::SettingsValueError>
-    {
+    ) -> Result<crate::compaction::CompactionSettings, SessionSettingsError> {
         let key = model.map(|model| (model.provider.as_str(), model.id.as_str()));
         let resolved = self.settings().compaction_settings(key)?;
         Ok(crate::compaction::CompactionSettings {
@@ -543,10 +565,22 @@ impl Shared {
 
     fn append(
         &self,
+        source: AppendSource,
         entry: NewEntry,
     ) -> impl Future<Output = Result<Vec<Map<String, Value>>, crate::writer::WriteError>> {
-        self.writer.append(entry).inspect_err(|error| {
-            self.lock().persist_error = Some(error.clone());
+        self.writer.append(entry).inspect_err(move |error| {
+            let mut state = self.lock();
+            state.persist_error = Some(error.clone());
+            // A poisoned writer can lose both a turn and every deferred shell.
+            // Attribute each failed append before settlement drains the batch.
+            match source {
+                AppendSource::Prompt => state.prompt_recording_failure = Some(error.clone()),
+                AppendSource::Shell => {
+                    state.bash_recording_failures = state.bash_recording_failures.saturating_add(1);
+                }
+                AppendSource::Session => {}
+            }
+            drop(state);
             if let Some(agent) = compaction::agent(self) {
                 agent.abort();
             }
@@ -713,7 +747,7 @@ impl Listener {
                 let mut state = self.shared.lock();
                 (
                     state.retry_attempt,
-                    state.run_token.is_cancelled(),
+                    state.run_token.is_cancelled() || state.persist_error.is_some(),
                     std::mem::take(&mut state.normalized_messages),
                 )
             };
@@ -753,7 +787,11 @@ impl Listener {
         {
             self.shared.lock().overflow_recovery_attempted = false;
         }
-        drop(self.shared.append(message_entry(message)).await);
+        drop(
+            self.shared
+                .append(AppendSource::Prompt, message_entry(message))
+                .await,
+        );
         if let AgentMessage::Assistant(assistant) = message {
             self.shared.lock().run_last_assistant = Some(assistant.as_ref().clone());
             let retry_success = self.complete_retry(assistant);
@@ -779,7 +817,7 @@ impl AgentListener for Listener {
 ///
 /// Templates always expand: the upstream `expandPromptTemplates` opt-out only
 /// serves `sendUserMessage`, which is M5 surface.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 #[non_exhaustive]
 pub struct PromptOptions {
     /// Image attachments.
@@ -787,6 +825,24 @@ pub struct PromptOptions {
     /// Where the prompt goes when a run is active; without it a mid-run
     /// prompt fails with the upstream already-processing error.
     pub streaming_behavior: Option<StreamingBehavior>,
+    /// Receive a skill diagnostic during preparation, even if the prompt
+    /// is subsequently rejected. Consumes the error instead of returning it.
+    pub on_expansion_error: Option<
+        Box<dyn FnOnce(crate::resources::expand::ExpansionError) -> BoxFuture<'static, ()> + Send>,
+    >,
+    /// Awaited once after preparation and before the first agent request.
+    /// A failed acknowledgement cancels startup.
+    pub on_started: Option<BoxFuture<'static, Result<(), PromptError>>>,
+}
+
+impl std::fmt::Debug for PromptOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PromptOptions")
+            .field("streaming_behavior", &self.streaming_behavior)
+            .field("on_started", &self.on_started.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What became of one `prompt` call (the upstream preflight disposition,
@@ -886,6 +942,7 @@ impl Executor for ToolExecutor {
 /// concurrently.
 pub struct AgentSession {
     agent: Arc<Agent>,
+    settings_writer: Mutex<ovo_config::SettingsManager>,
     shared: Arc<Shared>,
     models: Arc<ovo_ai::models::Models>,
     spawner: Arc<dyn Spawn>,
@@ -902,6 +959,7 @@ pub struct AgentSession {
     active_tools: Arc<Mutex<Vec<String>>>,
     system_base: Mutex<SystemPromptOptions>,
     resource_loader: Mutex<crate::resources::ResourceLoader>,
+    resource_reads: tokio_util::task::TaskTracker,
     tools_option: ToolsOption,
     session_id: String,
     session_file: Option<PathBuf>,
@@ -1407,7 +1465,7 @@ async fn persist_initial_state(
 /// setting carries one, and the retry-delay ceiling.
 fn stream_retry_values(
     settings: &ovo_config::SettingsManager,
-) -> Result<(u64, Option<u32>, f64), ovo_config::settings::SettingsValueError> {
+) -> Result<(u64, Option<u32>, f64), SessionSettingsError> {
     let provider_retry = settings.provider_retry_settings();
     let idle_ms = ovo_config::settings::json_number_as_u64(settings.http_idle_timeout_ms()?);
     settings.websocket_connect_timeout_ms()?;
@@ -1444,8 +1502,7 @@ fn build_stream_fn(
                     &settings
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
-                )
-                .map_err(|error| ovo_agent::RunFailure(error.to_string()))?;
+                )?;
                 per_call_options.base.timeout_ms.get_or_insert(timeout_ms);
                 if per_call_options.base.max_retries.is_none() {
                     per_call_options.base.max_retries = max_retries;
@@ -1556,7 +1613,28 @@ fn build_system_prompt_base(
     prompt_options
 }
 
+// Use the typed accessors on a value snapshot, without serializing or
+// reloading the document. Only the writer owns the two source scopes.
+fn effective_settings(source: &ovo_config::SettingsManager) -> ovo_config::SettingsManager {
+    let mut view = ovo_config::SettingsManager::in_memory(Map::new());
+    view.apply_overrides(source.settings());
+    view
+}
+
 impl AgentSession {
+    fn edit_settings<T>(&self, edit: impl FnOnce(&mut ovo_config::SettingsManager) -> T) -> T {
+        let mut writer = self
+            .settings_writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = edit(&mut writer);
+        let updated = effective_settings(&writer);
+        let previous = std::mem::replace(&mut *self.shared.settings(), updated);
+        drop(writer);
+        drop(previous);
+        result
+    }
+
     /// Construct a runtime over a session manager.
     ///
     /// # Errors
@@ -1581,20 +1659,12 @@ impl AgentSession {
         let (registry, active_tools_vec, active_names, shell_environment) =
             build_tool_loadout(&options, &snapshot)?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
-        // Creation has finished reading the manager. Move that same owner
-        // into the shared runtime state; the in-memory placeholder left in
-        // `options` is never read and drops with the rest of the inputs.
-        let settings = std::mem::replace(
-            &mut options.settings,
-            ovo_config::SettingsManager::in_memory(Map::new()),
-        );
-
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
             state,
             agent: Mutex::new(None),
             context_window: model.as_ref().map_or(0, |model| model.context_window),
-            settings: Arc::new(Mutex::new(settings)),
+            settings: Arc::new(Mutex::new(effective_settings(&options.settings))),
             current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
@@ -1612,10 +1682,12 @@ impl AgentSession {
         Ok(Self {
             agent,
             shared,
+            settings_writer: Mutex::new(options.settings),
             registry: Mutex::new(registry),
             activity_lock: tokio::sync::RwLock::new(()),
             exclude_tools: options.exclude_tools.clone(),
             resource_loader: Mutex::new(options.resource_loader),
+            resource_reads: tokio_util::task::TaskTracker::new(),
             tools_option: options.tools.clone(),
             models: options.models,
             spawner: options.spawner,
@@ -1749,19 +1821,32 @@ impl AgentSession {
 
     /// `/skill:…` and `/template` expansion over the currently loaded
     /// resources, in upstream order.
-    fn expand_command_text(
+    async fn expand_command_text(
         &self,
         text: &str,
     ) -> (String, Option<crate::resources::expand::ExpansionError>) {
-        let loader = self
-            .resource_loader
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let resources = loader.resources();
-        let (text, error) = crate::resources::expand::expand_skill_command(text, &resources.skills);
-        let text = crate::resources::templates::expand_prompt_template(&text, &resources.templates);
-        drop(loader);
-        (text, error)
+        use crate::resources::{expand, templates::expand_prompt_template};
+
+        let (skill, templates) = {
+            let loader = self
+                .resource_loader
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let resources = loader.resources();
+            let Some(skill) = expand::skill_command(text, &resources.skills) else {
+                return (expand_prompt_template(text, &resources.templates), None);
+            };
+            let templates = Arc::clone(&resources.templates);
+            drop(loader);
+            (skill, templates)
+        };
+        let (text, error) = skill.expand(text, &self.resource_reads).await;
+        // A rendered skill starts with '<'. Only the original slash input
+        // returned on failure can still name a prompt template.
+        match error {
+            None => (text, None),
+            Some(error) => (expand_prompt_template(&text, &templates), Some(error)),
+        }
     }
 
     fn prompt_options(&self) -> SystemPromptOptions {
@@ -1863,7 +1948,7 @@ impl AgentSession {
     pub async fn prompt(
         &self,
         text: String,
-        options: PromptOptions,
+        mut options: PromptOptions,
     ) -> Result<PromptOutcome, PromptError> {
         let activity = self.activity_lock.read().await;
         let preflight = {
@@ -1882,7 +1967,12 @@ impl AgentSession {
         // read/parse failure keeps the original text and surfaces as an
         // expansion error the caller prints (print mode writes it like an
         // extension error).
-        let (text, expansion_error) = self.expand_command_text(&text);
+        let (text, mut expansion_error) = self.expand_command_text(&text).await;
+        if let Some(report) = options.on_expansion_error.take()
+            && let Some(error) = expansion_error.take()
+        {
+            report(error).await;
+        }
 
         {
             let mut state = self.shared.lock();
@@ -1957,6 +2047,9 @@ impl AgentSession {
         startup
             .complete(|shared| async move { bash::flush_pending_bash_messages(&shared).await })
             .await;
+        if let Some(on_started) = options.on_started {
+            on_started.await?;
+        }
         let admission = {
             let state = self.shared.lock();
             if state.run_token.is_cancelled() {
@@ -2038,11 +2131,6 @@ impl AgentSession {
     }
 }
 
-#[expect(
-    clippy::unused_async,
-    clippy::unused_async_trait_impl,
-    reason = "queue commands must keep their public future API and take effect on first poll"
-)]
 impl AgentSession {
     /// Queue a steering message, retaining it when idle until cleared or polled
     /// (`steer`, agent-session.ts L2450-L2462). Delivered after the current
@@ -2055,16 +2143,16 @@ impl AgentSession {
     /// (agent-session.ts L2401-L2408) is the return value; the text enters
     /// the queue unexpanded either way.
     ///
-    /// The returned expansion error is the only report of the failure —
-    /// RPC turns it into an `extension_error` record — so it must not be
-    /// dropped silently.
+    /// Skill reads run on a blocking worker. Cancelling during the read
+    /// leaves the queue unchanged. RPC reports the returned diagnostic
+    /// on stderr, separately from the queue update.
     #[must_use]
     pub async fn steer(
         &self,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
-        let (text, expansion_error) = self.expand_command_text(&text);
+        let (text, expansion_error) = self.expand_command_text(&text).await;
         let user = self.queued_user_message(text, images);
         self.enqueue(&mut self.shared.lock(), StreamingBehavior::Steer, user);
         expansion_error
@@ -2081,7 +2169,7 @@ impl AgentSession {
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
-        let (text, expansion_error) = self.expand_command_text(&text);
+        let (text, expansion_error) = self.expand_command_text(&text).await;
         let user = self.queued_user_message(text, images);
         self.enqueue(&mut self.shared.lock(), StreamingBehavior::FollowUp, user);
         expansion_error
@@ -2089,6 +2177,11 @@ impl AgentSession {
 
     /// Clear and return pending inputs in FIFO order. Inputs already
     /// claimed by the driver stay visible until their message starts.
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "clear_queue takes effect on first poll like the other queue operations without skill reads"
+    )]
     pub async fn clear_queue(&self) -> ClearedQueues {
         let mut state = self.shared.lock();
         let (steering, follow_up) = self.agent.clear_all_queues();
@@ -2145,19 +2238,32 @@ impl AgentSession {
     }
 
     /// `setSteeringMode` (agent-session.ts L2942-L2946): apply to the agent
-    /// and save to settings. Upstream's setter is fire-and-forget `void`,
-    /// so a write failure is dropped here as there.
-    pub fn set_steering_mode(&self, mode: QueueMode) {
-        self.agent.set_steering_mode(mode);
-        let mut settings = self.shared.settings();
-        drop(settings.set_steering_mode(settings_queue_mode(mode)));
+    /// and save to settings.
+    ///
+    /// # Errors
+    /// Returns the save failure if the live edit could not be persisted.
+    pub fn set_steering_mode(
+        &self,
+        mode: QueueMode,
+    ) -> Result<(), ovo_config::settings::SettingsWriteError> {
+        self.edit_settings(|settings| {
+            self.agent.set_steering_mode(mode);
+            settings.set_steering_mode(settings_queue_mode(mode))
+        })
     }
 
     /// `setFollowUpMode` (agent-session.ts L2952-L2956).
-    pub fn set_follow_up_mode(&self, mode: QueueMode) {
-        self.agent.set_follow_up_mode(mode);
-        let mut settings = self.shared.settings();
-        drop(settings.set_follow_up_mode(settings_queue_mode(mode)));
+    ///
+    /// # Errors
+    /// Returns the save failure if the live edit could not be persisted.
+    pub fn set_follow_up_mode(
+        &self,
+        mode: QueueMode,
+    ) -> Result<(), ovo_config::settings::SettingsWriteError> {
+        self.edit_settings(|settings| {
+            self.agent.set_follow_up_mode(mode);
+            settings.set_follow_up_mode(settings_queue_mode(mode))
+        })
     }
 
     /// Execute one user shell command (`executeBash`, agent-session.ts
@@ -2289,6 +2395,20 @@ impl AgentSession {
         !self.shared.lock().bash_tokens.is_empty()
     }
 
+    /// Take the settled prompt failure and number of lost shell results once.
+    /// The writer remains failed: neither operation should be repeated.
+    #[must_use]
+    pub fn take_history_failures(&self) -> (Option<crate::writer::WriteError>, u64) {
+        let mut state = self.shared.lock();
+        if state.active {
+            return (None, 0);
+        }
+        (
+            state.prompt_recording_failure.take(),
+            std::mem::take(&mut state.bash_recording_failures),
+        )
+    }
+
     /// Whether deferred bash records wait for the next flush
     /// (`hasPendingBashMessages`).
     #[must_use]
@@ -2360,9 +2480,12 @@ impl AgentSession {
         self.agent.set_thinking_level(level);
         if self
             .shared
-            .append(NewEntry::ThinkingLevelChange {
-                thinking_level: thinking_wire(level).to_owned(),
-            })
+            .append(
+                AppendSource::Session,
+                NewEntry::ThinkingLevelChange {
+                    thinking_level: thinking_wire(level).to_owned(),
+                },
+            )
             .await
             .is_ok()
         {
@@ -2394,6 +2517,8 @@ impl AgentSession {
         if let Some(settled) = settled {
             settled.wait().await;
         }
+        self.resource_reads.close();
+        self.resource_reads.wait().await;
         self.shared.writer.close().await
     }
 }

@@ -78,9 +78,10 @@ impl AssistantStream {
     {
         let handle = tokio::runtime::Handle::try_current().map_err(SpawnError)?;
         let (sender, mut stream) = Self::channel(base, capacity);
-        stream.producer = Some(tokio_util::task::AbortOnDropHandle::new(
-            handle.spawn(producer(sender)),
-        ));
+        let work = producer(sender);
+        #[cfg(feature = "http")]
+        let work = crate::auth::redact::request::scope(work);
+        stream.producer = Some(tokio_util::task::AbortOnDropHandle::new(handle.spawn(work)));
         Ok(stream)
     }
 
@@ -90,10 +91,13 @@ impl AssistantStream {
     #[must_use]
     pub fn failed(base: AssistantMessage, error_message: impl Into<String>) -> Self {
         let (sender, stream) = Self::channel(base, 16);
-        sender.try_send_item(Item::Event(AssistantMessageEvent::Error {
-            reason: ErrorReason::Error,
-            error_message: error_message.into(),
-        }));
+        sender.try_send_item(Item::Event(
+            AssistantMessageEvent::Error {
+                reason: ErrorReason::Error,
+                error_message: error_message.into(),
+            },
+            None,
+        ));
         drop(sender);
         stream
     }
@@ -198,8 +202,11 @@ impl AssistantStream {
                 self.acc.replace(*message);
                 Some(event)
             }
-            Item::Event(event) => {
+            Item::Event(event, classification) => {
                 self.acc.apply(&event);
+                if classification.is_some() {
+                    self.acc.message_mut().error_classification = classification;
+                }
                 Some(event)
             }
         }
@@ -305,6 +312,7 @@ mod tests {
             response_id: None,
             response_model: None,
             raw_stop_reason: None,
+            error_classification: None,
             error_message: None,
             diagnostics: None,
             deferred: None,

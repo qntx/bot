@@ -741,17 +741,12 @@ impl Session {
         generate_id(&self.sources, &|id| self.index.contains_key(id))
     }
 
-    fn finish_append(&mut self, map: Map<String, Value>) -> String {
-        let id = map
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+    fn finish_append(&mut self, entry: Entry) -> String {
+        let id = entry.id().unwrap_or_default().to_owned();
         if !self.index.contains_key(&id) {
             self.order.push(id.clone());
         }
         self.index.insert(id.clone(), self.lines.len());
-        let entry = Entry::from_map(map);
         if entry.entry_type() == Some("session_info") {
             self.last_info = Some(self.lines.len());
         }
@@ -776,20 +771,24 @@ impl Session {
                 )
                 .map_err(AppendError::Serialize)?;
                 map.insert("message".to_owned(), value);
-                Ok(self.finish_append(map))
+                let mut record = Entry::from_map(map);
+                if let AgentMessage::Assistant(assistant) = message {
+                    record.error_classification = assistant.error_classification;
+                }
+                Ok(self.finish_append(record))
             }
             NewEntry::ThinkingLevelChange { thinking_level } => {
                 let id = self.mint_id();
                 let mut map = self.base_object("thinking_level_change", &id);
                 map.insert("thinkingLevel".to_owned(), Value::String(thinking_level));
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::ModelChange { provider, model_id } => {
                 let id = self.mint_id();
                 let mut map = self.base_object("model_change", &id);
                 map.insert("provider".to_owned(), Value::String(provider));
                 map.insert("modelId".to_owned(), Value::String(model_id));
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::Usage {
                 kind,
@@ -813,7 +812,7 @@ impl Session {
                         map.insert("note".to_owned(), Value::String(note));
                     }
                 }
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::Compaction {
                 summary,
@@ -849,7 +848,7 @@ impl Session {
                     "timestamp".to_owned(),
                     Value::String(js::to_iso_string(self.sources.now_ms())),
                 );
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::SessionInfo { name } => {
                 let mut sanitized = String::new();
@@ -869,7 +868,7 @@ impl Session {
                 let id = self.mint_id();
                 let mut map = self.base_object("session_info", &id);
                 map.insert("name".to_owned(), Value::String(sanitized));
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::CustomMessage {
                 custom_type,
@@ -903,7 +902,7 @@ impl Session {
                     "timestamp".to_owned(),
                     Value::String(js::to_iso_string(self.sources.now_ms())),
                 );
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::ContextEdit {
                 target_id,
@@ -954,7 +953,7 @@ impl Session {
                 if let Some(from_hook) = from_hook {
                     map.insert("fromHook".to_owned(), Value::Bool(from_hook));
                 }
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
         }
     }
@@ -1017,7 +1016,7 @@ impl Session {
             }
             map.insert("systemMessage".to_owned(), Value::Object(system_message));
         }
-        Ok(self.finish_append(map))
+        Ok(self.finish_append(Entry::from_map(map)))
     }
 
     fn append_context_edit(
@@ -1086,7 +1085,7 @@ impl Session {
             None => Value::Null,
         };
         map.insert("replacement".to_owned(), replacement_value);
-        Ok(self.finish_append(map))
+        Ok(self.finish_append(Entry::from_map(map)))
     }
 
     fn append_label(
@@ -1107,7 +1106,7 @@ impl Session {
             .get("timestamp")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let result = self.finish_append(map);
+        let result = self.finish_append(Entry::from_map(map));
         match label {
             Some(text) if !text.is_empty() => {
                 self.labels.set(target_id, (text, timestamp));

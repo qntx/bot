@@ -5116,12 +5116,13 @@ async function runRpcScenario(
   name: string,
   steps: RpcStep[],
   files: Record<string, string> = {},
+  responses: JsonObject[] = [],
 ): Promise<Case> {
   const root = scenarioRoot("ovo-rpc-");
   const session =
     files["work/history.jsonl"] === undefined ? ["--no-session"] : ["--session", "./history.jsonl"];
   const argv = ["--mode", "rpc", "--model", "faux/faux-1", ...session];
-  const script = { models: [{ id: "faux-1" }], responses: [] };
+  const script = { models: [{ id: "faux-1" }], responses };
   for (const dir of ["work", "home", "tmp", "agent"]) {
     mkdirSync(join(root, dir));
   }
@@ -5204,6 +5205,10 @@ function query(type: string, since?: string): RpcStep {
   const id = since ?? type;
   return { send: [JSON.stringify({ type, id, since })], waitFor: { kind: "response", id } };
 }
+function command(type: string, fields: JsonObject, id = type): RpcStep {
+  return { send: [JSON.stringify({ type, id, ...fields })], waitFor: { kind: "response", id } };
+}
+const settled: RpcStep = { send: [], waitFor: { kind: "event", type: "agent_settled" } };
 const queries = [
   "get_state",
   "get_messages",
@@ -5281,6 +5286,51 @@ writeVectors("vectors/harness/rpc.json", [
     },
     quiet,
   ]),
+  await runRpcScenario(
+    "dispositions",
+    [
+      command("steer", { message: "/hello world" }),
+      command("follow_up", { message: "later" }),
+      query("get_state"),
+      query("clear_queue"),
+      query("get_state"),
+      command("prompt", { message: "/hello pi" }),
+      settled,
+      command("prompt", { message: "offline" }, "failure"),
+      settled,
+      query("abort"),
+      quiet,
+    ],
+    { "agent/prompts/hello.md": "Hello $1" },
+    [reply([text("Hello!")]), reply([], { stopReason: "error", errorMessage: "offline" })],
+  ),
+  await runRpcScenario(
+    "queue-and-bash",
+    [
+      command("set_steering_mode", { mode: "all" }),
+      query("get_state"),
+      command("set_follow_up_mode", { mode: "all" }),
+      query("get_state"),
+      command("set_steering_mode", { mode: "one-at-a-time" }),
+      query("get_state"),
+      command("bash", { command: "printf excluded", excludeFromContext: true }, "shell"),
+      command("bash", { command: "printf included", excludeFromContext: false }, ""),
+      {
+        send: [JSON.stringify({ type: "bash", command: "printf anonymous" })],
+        waitFor: { kind: "responseSuccess" },
+      },
+      query("get_messages"),
+      command("prompt", {
+        message: "Check context.",
+        images: [{ type: "image", mimeType: "image/png", data: PNG_1X1 }],
+      }),
+      settled,
+      query("abort_bash"),
+      quiet,
+    ],
+    {},
+    [reply([text("Checked.")])],
+  ),
   await runRpcScenario("memory", [...queries, quiet]),
   await runRpcScenario(
     "persistent",

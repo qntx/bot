@@ -485,7 +485,14 @@ pub async fn run_print_mode(input: PrintModeInput) -> PrintOutcome {
         force_exit,
     } = input;
     let stderr = Arc::new(Mutex::new(streams.stderr));
-    let mut writer = StdoutWriter::spawn(streams.stdout, &task_handle);
+    let mut writer = match StdoutWriter::spawn(streams.stdout, &task_handle) {
+        Ok(writer) => writer,
+        Err(error) => {
+            stderr_line(&stderr, &error.to_string());
+            runtime.dispose().await;
+            return PrintOutcome { exit_code: 1 };
+        }
+    };
     let (mut signal, listener) = match listen(&task_handle, force_exit) {
         Ok(listener) => listener,
         Err(error) => {
@@ -636,7 +643,8 @@ mod tests {
             let mut writer = StdoutWriter::spawn(
                 Box::new(std::io::sink()),
                 &tokio::runtime::Handle::current(),
-            );
+            )
+            .expect("writer");
             let mut receiver = futures::stream::iter([SessionEvent::MessageUpdate {
                 message: user_message(),
                 assistant_message_event: ovo_ai::stream::AssistantMessageEvent::Start,
@@ -658,7 +666,8 @@ mod tests {
             .expect("runtime");
         runtime.block_on(async {
             let mut writer =
-                StdoutWriter::spawn(Box::new(BrokenStdout), &tokio::runtime::Handle::current());
+                StdoutWriter::spawn(Box::new(BrokenStdout), &tokio::runtime::Handle::current())
+                    .expect("writer");
             let mut receiver = futures::stream::iter([SessionEvent::AgentStart]);
             let result = drain_subscription(&mut receiver, &mut writer).await;
             assert!(matches!(

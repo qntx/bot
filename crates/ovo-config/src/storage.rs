@@ -34,6 +34,8 @@ pub(crate) fn read_text_strict(path: &Path) -> io::Result<Option<String>> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Create {
+    /// Restrict replacements as well as new files to the owner.
+    OwnerOnly,
     Private,
     Default,
 }
@@ -42,6 +44,15 @@ pub(crate) enum Create {
 pub(crate) enum DirMode {
     Private,
     Default,
+}
+
+impl Create {
+    const fn dir_mode(self) -> DirMode {
+        match self {
+            Self::Default => DirMode::Default,
+            Self::Private | Self::OwnerOnly => DirMode::Private,
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -162,14 +173,7 @@ pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Resul
             "file path has no parent directory",
         ));
     };
-    ensure_dir(
-        parent,
-        if create == Create::Private {
-            DirMode::Private
-        } else {
-            DirMode::Default
-        },
-    )?;
+    ensure_dir(parent, create.dir_mode())?;
 
     let exists = fs::metadata(&target).is_ok();
     if exists {
@@ -179,16 +183,15 @@ pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Resul
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    {
+    let mode = match create {
+        Create::OwnerOnly => Some(existing_mode(&target).unwrap_or(0o600) & 0o600),
+        Create::Private => existing_mode(&target).or(Some(0o600)),
+        Create::Default => existing_mode(&target),
+    };
+    #[cfg(unix)]
+    if let Some(mode) = mode {
         use std::os::unix::fs::OpenOptionsExt;
-
-        let mode = existing_mode(&target).or(match create {
-            Create::Private => Some(0o600),
-            Create::Default => None,
-        });
-        if let Some(mode) = mode {
-            options.mode(mode);
-        }
+        options.mode(mode);
     }
 
     let mut collision = None;
@@ -205,10 +208,7 @@ pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Resul
         let result = (|| {
             let mut file = file;
             #[cfg(unix)]
-            if let Some(mode) = existing_mode(&target).or(match create {
-                Create::Private => Some(0o600),
-                Create::Default => None,
-            }) {
+            if let Some(mode) = mode {
                 use std::os::unix::fs::PermissionsExt;
                 file.set_permissions(fs::Permissions::from_mode(mode))?;
             }
@@ -237,19 +237,12 @@ pub(crate) fn create_file_if_missing(path: &Path, text: &str, create: Create) ->
             "file path has no parent directory",
         ));
     };
-    ensure_dir(
-        parent,
-        if create == Create::Private {
-            DirMode::Private
-        } else {
-            DirMode::Default
-        },
-    )?;
+    ensure_dir(parent, create.dir_mode())?;
 
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    if create == Create::Private {
+    if create != Create::Default {
         use std::os::unix::fs::OpenOptionsExt;
 
         options.mode(0o600);

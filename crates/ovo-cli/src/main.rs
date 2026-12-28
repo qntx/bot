@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 //! `ovo` — the non-interactive coding-agent binary.
 //!
-//! RPC mode serves local session state queries over stdin and stdout.
+//! RPC mode reads session queries, prompts, queue controls and shell commands
+//! from stdin and streams events and replies on stdout.
 //! In print mode, `ovo` reads a
 //! prompt from the command line, piped stdin, and `@file` arguments, drives
 //! the configured model with the read/bash/edit/write tools, prints the

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use ovo_ai::auth::is_credential_header;
 use ovo_ai::json::{from_str, to_string_pretty_exact};
 use ovo_ai::types::model::ModelsStoreEntry;
 use serde_json::{Map, Value};
@@ -117,16 +118,6 @@ fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
-fn credential_header(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with("authorization")
-        || lower.ends_with("cookie")
-        || lower.ends_with("api-key")
-        || lower.ends_with("apikey")
-        || lower.contains("token")
-        || lower.contains("secret")
-}
-
 fn reject_credential_headers(provider: &str, entry: &Value) -> Result<(), CatalogJsonError> {
     let Some(models) = entry.get("models").and_then(Value::as_array) else {
         return Ok(());
@@ -135,7 +126,11 @@ fn reject_credential_headers(provider: &str, entry: &Value) -> Result<(), Catalo
         let Some(headers) = model.get("headers").and_then(Value::as_object) else {
             continue;
         };
-        if let Some(header) = headers.keys().find(|name| credential_header(name)).cloned() {
+        if let Some(header) = headers
+            .keys()
+            .find(|name| is_credential_header(name))
+            .cloned()
+        {
             let id = model
                 .get("id")
                 .and_then(Value::as_str)

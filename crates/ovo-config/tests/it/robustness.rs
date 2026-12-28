@@ -140,7 +140,7 @@ fn killed_writers_never_leave_torn_settings_or_auth_files() {
 
 #[cfg(unix)]
 #[test]
-fn settings_and_trust_preserve_existing_modes() {
+fn settings_tighten_existing_modes_and_trust_preserves_them() {
     use std::os::unix::fs::PermissionsExt;
 
     let temp = tempfile::tempdir().unwrap();
@@ -158,10 +158,10 @@ fn settings_and_trust_preserve_existing_modes() {
     let mut settings = SettingsManager::load(&agent, &cwd, true);
     settings.set_theme("mode-test").unwrap();
     TrustStore::new(&agent).set(&cwd, Some(true)).unwrap();
-    for path in [&settings_path, &trust_path] {
+    for (path, expected) in [(&settings_path, 0o600), (&trust_path, 0o640)] {
         assert_eq!(
             std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
-            0o640
+            expected
         );
     }
 }

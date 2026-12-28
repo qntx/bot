@@ -7,8 +7,9 @@ pub struct JsonlLines {
 }
 
 impl JsonlLines {
-    /// Emit every terminated record, including empty records.
-    pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+    /// Decode each terminated record independently, including empty records.
+    /// Invalid UTF-8 must not change a command into another executable string.
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<Result<String, std::str::Utf8Error>> {
         let mut lines = Vec::new();
         for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
             if let Some(end) = chunk.strip_suffix(b"\n") {
@@ -24,12 +25,12 @@ impl JsonlLines {
 
     /// Emit a final record only if bytes remain before CR stripping.
     #[must_use]
-    pub fn finish(self) -> Option<String> {
+    pub fn finish(self) -> Option<Result<String, std::str::Utf8Error>> {
         (!self.tail.is_empty()).then(|| self.line())
     }
 
-    fn line(&self) -> String {
-        String::from_utf8_lossy(self.tail.strip_suffix(b"\r").unwrap_or(&self.tail)).into_owned()
+    fn line(&self) -> Result<String, std::str::Utf8Error> {
+        std::str::from_utf8(self.tail.strip_suffix(b"\r").unwrap_or(&self.tail)).map(str::to_owned)
     }
 }
 

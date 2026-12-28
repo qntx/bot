@@ -2,6 +2,9 @@
 #![cfg(unix)]
 mod common;
 #[cfg(test)]
+#[path = "common/rpc_lifecycle.rs"]
+mod lifecycle;
+#[cfg(test)]
 #[path = "common/rpc.rs"]
 mod rpc;
 
@@ -11,6 +14,7 @@ mod tests {
         clippy::indexing_slicing,
         reason = "wire assertions require these JSON fields"
     )]
+    #![expect(clippy::panic, reason = "unexpected server diagnostics fail the test")]
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -49,6 +53,325 @@ mod tests {
         super::rpc::replay(&case("responses"));
     }
 
+    /// parity: RPC-DISPOSITION
+    #[test]
+    fn prompt_dispositions_match_pi() {
+        let mut input = case("memory")["input"].take();
+        input["steps"] = json!([
+            {"send":[r#"{"type":"prompt","id":"bad","message":"hello","images":[{"type":"text","data":"private","mimeType":"image/png"}]}"#], "waitFor":{"kind":"response","id":"bad"}},
+            {"send":[], "waitFor":{"kind":"quiet"}}
+        ]);
+        assert_eq!(
+            super::rpc::run_case(&input)["stdout"],
+            json!([
+                {"type":"response","id":"bad","command":"prompt","success":false,"error":"Invalid command: prompt"}
+            ])
+        );
+        super::rpc::replay(&case("dispositions"));
+    }
+
+    async fn record(rx: &mut mpsc::Receiver<Vec<u8>>) -> Value {
+        serde_json::from_slice(&rx.recv().await.expect("output")).expect("JSON")
+    }
+
+    async fn request(input: &mut tokio::io::DuplexStream, command: Value) {
+        use tokio::io::AsyncWriteExt as _;
+        input
+            .write_all(format!("{command}\n").as_bytes())
+            .await
+            .expect("request");
+    }
+
+    async fn queue_while_streaming(
+        input: &mut tokio::io::DuplexStream,
+        rx: &mut mpsc::Receiver<Vec<u8>>,
+    ) {
+        let mut steering = Vec::new();
+        let mut follow = Vec::new();
+        for (name, behavior, message) in [
+            ("prompt", Some("steer"), "a"),
+            ("follow_up", None, "b"),
+            ("steer", None, "c"),
+            ("prompt", Some("followUp"), "d"),
+            ("clear_queue", None, ""),
+        ] {
+            queue_step(
+                input,
+                rx,
+                &mut steering,
+                &mut follow,
+                name,
+                behavior,
+                message,
+            )
+            .await;
+        }
+    }
+
+    async fn queue_step<'a>(
+        input: &mut tokio::io::DuplexStream,
+        rx: &mut mpsc::Receiver<Vec<u8>>,
+        steering: &mut Vec<&'a str>,
+        follow: &mut Vec<&'a str>,
+        name: &str,
+        behavior: Option<&str>,
+        message: &'a str,
+    ) {
+        let mut line = json!({"id":message, "type":name, "message":message});
+        if let Some(mode) = behavior {
+            line["streamingBehavior"] = json!(mode);
+        }
+        request(input, line).await;
+        let data = if name == "clear_queue" {
+            json!({"steering":std::mem::take(steering),"followUp":std::mem::take(follow)})
+        } else {
+            if name == "steer" || behavior == Some("steer") {
+                steering.push(message);
+            } else {
+                follow.push(message);
+            }
+            json!({"disposition":"queued"})
+        };
+        assert_eq!(
+            record(rx).await,
+            json!({"type":"queue_update","steering":steering,"followUp":follow})
+        );
+        assert_eq!(
+            record(rx).await,
+            json!({"type":"response","success":true,"command":name,"id":message,"data":data})
+        );
+        request(input, json!({"type":"get_state"})).await;
+        let state = record(rx).await;
+        assert_eq!(
+            state["data"]["pendingMessageCount"],
+            steering.len() + follow.len()
+        );
+        assert_eq!(state["data"]["isStreaming"], true);
+    }
+
+    async fn assert_started(
+        client: &mut tokio::io::DuplexStream,
+        rx: &mut mpsc::Receiver<Vec<u8>>,
+        session: &ovo_harness::AgentSession,
+        entered: &tokio::sync::Notify,
+    ) {
+        let mut replies = Vec::new();
+        let mut starts = 0;
+        while replies.len() < 2 || starts == 0 {
+            let line = record(rx).await;
+            if line["type"] == "response" {
+                replies.push(line);
+            } else if line["type"] == "agent_start" {
+                assert!(
+                    replies
+                        .iter()
+                        .any(|r| r["data"]["disposition"] == "started")
+                );
+                starts += 1;
+            }
+        }
+        assert_ne!(replies[0]["id"], replies[1]["id"]);
+        replies.sort_by_key(|r| r["success"] == true);
+        assert_eq!(
+            replies[0]["error"],
+            "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."
+        );
+        assert_eq!(replies[1]["data"]["disposition"], "started");
+        entered.notified().await;
+        assert!(matches!(
+            session.reload(),
+            Err(ovo_harness::ReloadError::Streaming)
+        ));
+        request(client, json!({"type":"get_state"})).await;
+        loop {
+            let line = record(rx).await;
+            if line["type"] == "response" {
+                assert_eq!(line["command"], "get_state");
+                break;
+            }
+            assert_ne!(line["type"], "agent_start");
+        }
+        assert_eq!(starts, 1);
+    }
+
+    async fn reject_during_compaction(
+        client: &mut tokio::io::DuplexStream,
+        rx: &mut mpsc::Receiver<Vec<u8>>,
+        session: &Arc<ovo_harness::AgentSession>,
+    ) {
+        let (release, read) = super::common::block_writer(Arc::clone(session)).await;
+        let run = session.compact(None).await;
+        assert_eq!(record(rx).await["type"], "compaction_start");
+        request(client, json!({"type":"prompt","id":"blocked","message":"during compact","streamingBehavior":"steer"})).await;
+        assert_eq!(
+            record(rx).await,
+            json!({
+                "type":"response", "command":"prompt", "id":"blocked", "success":false,
+                "error":"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry."
+            })
+        );
+        assert_eq!(session.pending_message_count(), 0);
+        drop(run);
+        release.send(()).expect("release");
+        read.await.expect("read");
+        assert_eq!(record(rx).await["type"], "compaction_end");
+    }
+
+    fn probe_once_then_fail(
+        count: &std::sync::atomic::AtomicUsize,
+    ) -> Result<Option<String>, String> {
+        if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            Ok(Some("faux".into()))
+        } else {
+            Err("marker ovo-probe-secret".into())
+        }
+    }
+
+    async fn probe(
+        probes: Arc<tokio::sync::Barrier>,
+        wait: bool,
+    ) -> Result<Option<String>, String> {
+        if wait {
+            probes.wait().await;
+        }
+        Ok(Some("faux".into()))
+    }
+
+    async fn refuse_after_cancel(
+        signal: tokio_util::sync::CancellationToken,
+    ) -> Result<ovo_ai::types::message::AssistantMessage, String> {
+        signal.cancelled().await;
+        Err("cancelled".into())
+    }
+
+    #[tokio::test]
+    async fn concurrent_preflight_admits_one_prompt() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use ovo_testkit::faux::{FauxOptions, FauxResponseStep, faux_provider_with_auth};
+        use tokio::sync::{Barrier, Notify};
+
+        let dir = tempfile::tempdir().expect("temp");
+        let mut options = ovo_host::HostOptions::new(
+            dir.path().to_owned(),
+            ovo_config::AgentDir::new(dir.path().join("agent")),
+            Arc::new(ovo_session::SystemSources),
+        );
+        options.session.mode = ovo_host::SessionMode::InMemory;
+        options.model.pattern = Some("faux/faux-1".into());
+        let mut auth = ovo_testkit::faux::faux_provider(FauxOptions::default())
+            .expect("provider")
+            .provider
+            .auth()
+            .clone();
+        let gate = Arc::new(Barrier::new(3));
+        let armed = Arc::new(AtomicBool::new(false));
+        let probes = Arc::clone(&gate);
+        let hold = Arc::clone(&armed);
+        auth.api_key.as_mut().expect("api").check = Some(Arc::new(move |_| {
+            let probes = Arc::clone(&probes);
+            let wait = hold.load(Ordering::SeqCst);
+            Box::pin(probe(probes, wait))
+        }));
+        let faux = faux_provider_with_auth(FauxOptions::default(), auth).expect("faux");
+        let entered = Arc::new(Notify::new());
+        let notify = Arc::clone(&entered);
+        let await_cancel = move |stream: &ovo_ai::options::SimpleStreamOptions| {
+            let signal = stream.base.signal.clone().expect("signal");
+            notify.notify_one();
+            refuse_after_cancel(signal)
+        };
+        faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+            move |_, stream, _, _| Box::pin(await_cancel(stream)),
+        ))]);
+        let provider = Arc::clone(&faux.provider);
+        options.providers.push(Arc::new(move |models| {
+            models.set_provider(Arc::clone(&provider));
+            Ok(())
+        }));
+        let executor = Arc::new(LocalExecutor::new());
+        let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
+            .await
+            .expect("host");
+        let session = Arc::clone(runtime.session());
+        armed.store(true, Ordering::SeqCst);
+        let (client, input) = tokio::io::duplex(256);
+        let (tx, rx) = mpsc::channel(8);
+        let server = Box::pin(run_rpc_mode(
+            std::future::ready(Startup::Session(runtime)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input,
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |e| panic!("{e}"),
+        ));
+        let exercise = Box::pin(exercise(client, rx, session, gate, armed, entered));
+        let (code, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(server, exercise)
+        })
+        .await
+        .expect("preflight or settlement blocked");
+        assert_eq!(code, 0);
+        assert_eq!(faux.state.lock().expect("state").call_count, 1);
+    }
+
+    async fn exercise(
+        mut client: tokio::io::DuplexStream,
+        mut rx: mpsc::Receiver<Vec<u8>>,
+        session: Arc<ovo_harness::AgentSession>,
+        gate: Arc<tokio::sync::Barrier>,
+        armed: Arc<std::sync::atomic::AtomicBool>,
+        entered: Arc<tokio::sync::Notify>,
+    ) {
+        use std::sync::atomic::Ordering;
+
+        for id in ["one", "two"] {
+            request(&mut client, json!({"type":"prompt","message":id,"id":id})).await;
+        }
+        gate.wait().await;
+        armed.store(false, Ordering::SeqCst);
+        assert_started(&mut client, &mut rx, &session, &entered).await;
+        queue_while_streaming(&mut client, &mut rx).await;
+        request(&mut client, json!({"type":"abort"})).await;
+        let mut settled = 0;
+        loop {
+            let line = record(&mut rx).await;
+            if line["type"] == "response" {
+                assert_eq!(line["command"], "abort");
+                assert_eq!(line["success"], true);
+                break;
+            }
+            if line["type"] == "agent_settled" {
+                assert_eq!(line["aborted"], true);
+                settled += 1;
+            }
+        }
+        assert_eq!(settled, 1);
+        assert!(!session.is_streaming());
+        reject_during_compaction(&mut client, &mut rx, &session).await;
+        drop(client);
+        assert!(rx.recv().await.is_none());
+    }
+
+    /// parity: RPC-COMMANDS
+    #[test]
+    fn queue_and_bash_match_pi() {
+        let mut input = case("memory")["input"].take();
+        input["steps"] = json!([
+            {"send":[r#"{"type":"bash","id":"bad","command":"private\u0000argument"}"#],"waitFor":{"kind":"response","id":"bad"}},
+            {"send":[], "waitFor":{"kind":"quiet"}}
+        ]);
+        assert_eq!(
+            super::rpc::run_case(&input),
+            json!({
+                "stdout":[{"type":"response","id":"bad","command":"bash","success":false,"error":"Shell execution failed"}],
+                "stderr":"", "files":{}, "exitCode":0
+            })
+        );
+        super::rpc::replay(&case("queue-and-bash"));
+    }
+
     /// parity: RPC-STATE
     #[test]
     fn state_matches_pi() {
@@ -82,6 +405,23 @@ mod tests {
                 }),
             );
         }
+        for payload in [
+            json!({"type":"set_steering_mode","mode":"invalid"}),
+            json!({"type":"set_follow_up_mode","mode":null}),
+            json!({"type":"bash","command":"private","excludeFromContext":"no"}),
+            json!({"type":"bash","command":false}),
+            json!({"type":"prompt","message":"private","streamingBehavior":"invalid"}),
+            json!({"type":"follow_up","message":"private","images":null}),
+            json!({"type":"steer","images":[]}),
+        ] {
+            let name = payload["type"].as_str().expect("command");
+            check(
+                &payload.to_string(),
+                json!({
+                    "type":"response","command":name,"success":false,"error":format!("Invalid command: {name}")
+                }),
+            );
+        }
         for since in [Value::Null, json!(5)] {
             let line = json!({"type":"get_entries", "id":"", "since":since});
             check(
@@ -104,6 +444,110 @@ mod tests {
             super::rpc::run_case(&input),
             json!({"stdout":expected,"exitCode":0,"stderr":"","files":{}})
         );
+    }
+
+    pub(super) struct FailedRead;
+
+    impl tokio::io::AsyncRead for FailedRead {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn read_failure_disposes_the_session() {
+        use tokio::io::AsyncReadExt as _;
+
+        let dir = tempfile::tempdir().expect("temp");
+        let (runtime, executor) = in_memory(dir.path()).await;
+        let session = Arc::clone(runtime.session());
+        let (mut client, input) = tokio::io::duplex(128);
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut errors = Vec::new();
+        let server = run_rpc_mode(
+            std::future::ready(Startup::Session(runtime)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input.chain(FailedRead),
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |error| errors.push(error.to_owned()),
+        );
+        let exercise = async move {
+            request(&mut client, json!({"type":"steer","message":"unsubmitted"})).await;
+            assert_eq!(record(&mut rx).await["type"], "queue_update");
+            assert_eq!(record(&mut rx).await["data"]["disposition"], "queued");
+            drop(client);
+            assert!(rx.recv().await.is_none());
+        };
+        assert_eq!(tokio::join!(server, exercise).0, 1);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].starts_with("stdin read failed: "));
+        assert!(session.read_session(|_| ()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn auth_probe_failure_echoes_no_probe_text() {
+        use ovo_testkit::faux::{FauxOptions, faux_provider, faux_provider_with_auth};
+
+        let dir = tempfile::tempdir().expect("temp");
+        let mut options = ovo_host::HostOptions::new(
+            dir.path().to_owned(),
+            ovo_config::AgentDir::new(dir.path().join("agent")),
+            Arc::new(ovo_session::SystemSources),
+        );
+        options.session.mode = ovo_host::SessionMode::InMemory;
+        options.model.pattern = Some("faux/faux-1".into());
+        let mut auth = faux_provider(FauxOptions::default())
+            .expect("provider")
+            .provider
+            .auth()
+            .clone();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        auth.api_key.as_mut().expect("api").check = Some(Arc::new(move |_| {
+            Box::pin(std::future::ready(probe_once_then_fail(&count)))
+        }));
+        let faux = faux_provider_with_auth(FauxOptions::default(), auth).expect("faux");
+        let provider = Arc::clone(&faux.provider);
+        options.providers.push(Arc::new(move |models| {
+            models.set_provider(Arc::clone(&provider));
+            Ok(())
+        }));
+        let executor = Arc::new(LocalExecutor::new());
+        let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
+            .await
+            .expect("host");
+        let (mut client, input) = tokio::io::duplex(256);
+        let (tx, mut rx) = mpsc::channel(8);
+        let server = run_rpc_mode(
+            std::future::ready(Startup::Session(runtime)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input,
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |e| panic!("{e}"),
+        );
+        let exercise = async move {
+            request(
+                &mut client,
+                json!({"type":"prompt","id":"p","message":"hi"}),
+            )
+            .await;
+            let reply = record(&mut rx).await;
+            assert_eq!(
+                reply,
+                json!({"type":"response","id":"p","command":"prompt","success":false,"error":"Authentication check failed"})
+            );
+            assert!(!reply.to_string().contains("ovo-probe-secret"));
+            drop(client);
+            assert!(rx.recv().await.is_none());
+        };
+        assert_eq!(tokio::join!(server, exercise).0, 0);
     }
 
     async fn in_memory(

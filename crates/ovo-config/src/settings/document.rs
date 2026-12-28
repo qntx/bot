@@ -139,19 +139,48 @@ pub enum SettingsWriteError {
 }
 
 /// An invalid value passed to or read through a settings accessor.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+/// `Display` preserves the upstream text, which can include private input.
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub struct SettingsValueError {
     message: String,
+    public: Option<String>,
 }
 
 impl SettingsValueError {
-    /// Creates an accessor error with the upstream message.
-    #[must_use]
-    pub fn new(message: impl Into<String>) -> Self {
+    pub(super) fn fixed(message: &'static str) -> Self {
         Self {
             message: message.into(),
+            public: None,
         }
+    }
+
+    pub(super) fn invalid(name: &str, value: &Value, suffix: &str) -> Self {
+        let prefix = format!("Invalid {name} setting");
+        let message = format!("{prefix}: {}{suffix}", super::js_string(value));
+        // Only fixed literals are public. Print mode requires the exact -1
+        // diagnostic; other numbers can carry credentials just like strings.
+        let public = match value {
+            Value::Null | Value::Bool(_) => None,
+            Value::Number(number) if number.as_f64() == Some(-1.0) => None,
+            _ => Some(prefix),
+        };
+        Self { message, public }
+    }
+
+    /// Text for session messages, diagnostics and persisted records.
+    /// Rejected values are omitted except for null, booleans and numeric -1.
+    #[must_use]
+    pub fn public_message(&self) -> &str {
+        self.public.as_deref().unwrap_or(&self.message)
+    }
+}
+
+impl std::fmt::Debug for SettingsValueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SettingsValueError")
+            .field(&self.public_message())
+            .finish()
     }
 }
 

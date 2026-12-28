@@ -10,7 +10,7 @@ use crate::types::content::{
 };
 use crate::types::deferred::DeferredHandle;
 use crate::types::diagnostic::AssistantMessageDiagnostic;
-use crate::types::message::AssistantMessage;
+use crate::types::message::{AssistantMessage, ErrorClassification};
 use crate::types::usage::Usage;
 
 #[derive(Debug)]
@@ -47,7 +47,7 @@ pub struct StreamClosed;
 /// live `output` object (fields set between events are visible on it).
 #[derive(Debug)]
 pub(crate) enum Item {
-    Event(AssistantMessageEvent),
+    Event(AssistantMessageEvent, Option<ErrorClassification>),
     DeferredTerminal {
         message: Box<AssistantMessage>,
         timing: Arc<OnceLock<Option<u64>>>,
@@ -95,6 +95,98 @@ pub(crate) enum Item {
     },
 }
 
+/// Metadata can be observed on a partial before the terminal error arrives.
+#[cfg(feature = "http")]
+fn redact_item(mut item: Item) -> Item {
+    match &mut item {
+        Item::Event(AssistantMessageEvent::Error { error_message, .. }, classification) => {
+            redact_error(error_message, classification);
+        }
+        Item::Meta(
+            Metadata::RawStopReason(text)
+            | Metadata::ResponseId(text)
+            | Metadata::ResponseModel(text)
+            | Metadata::ProviderThinkingLevel(text),
+        ) => redact_text(text),
+        Item::Meta(Metadata::Diagnostic(diagnostic)) => redact_diagnostic(diagnostic),
+        Item::Replace(message) => redact_message(message),
+        Item::DeferredTerminal { message, event, .. } => {
+            redact_message(message);
+            if let AssistantMessageEvent::Error { error_message, .. } = event {
+                redact_text(error_message);
+            }
+        }
+        _ => {}
+    }
+    item
+}
+
+#[cfg(feature = "http")]
+fn redact_text(text: &mut String) {
+    *text = crate::auth::redact::request::current().redact(std::mem::take(text));
+}
+
+#[cfg(feature = "http")]
+fn classify(text: &str) -> ErrorClassification {
+    ErrorClassification {
+        retryable: crate::retry::retryable_error(text),
+        overflow: crate::overflow::overflow_match(text),
+    }
+}
+
+#[cfg(feature = "http")]
+fn redact_error(text: &mut String, class: &mut Option<ErrorClassification>) {
+    let clean = crate::auth::redact::request::current().redact(text.clone());
+    if clean != *text {
+        class.get_or_insert_with(|| classify(text));
+        *text = clean;
+    }
+}
+
+#[cfg(feature = "http")]
+fn redact_message(message: &mut AssistantMessage) {
+    if let Some(error) = &mut message.error_message {
+        redact_error(error, &mut message.error_classification);
+    }
+    for text in [
+        &mut message.raw_stop_reason,
+        &mut message.response_id,
+        &mut message.response_model,
+        &mut message.provider_thinking_level,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        redact_text(text);
+    }
+    for diagnostic in message.diagnostics.iter_mut().flatten() {
+        redact_diagnostic(diagnostic);
+    }
+}
+
+#[cfg(feature = "http")]
+fn redact_diagnostic(diagnostic: &mut AssistantMessageDiagnostic) {
+    use crate::types::diagnostic::DiagnosticCode;
+
+    if let Some(error) = &mut diagnostic.error {
+        redact_text(&mut error.message);
+        for text in [&mut error.name, &mut error.stack].into_iter().flatten() {
+            redact_text(text);
+        }
+        if let Some(DiagnosticCode::Text(code)) = &mut error.code {
+            redact_text(code);
+        }
+    }
+    if let Some(details) = &mut diagnostic.details {
+        let credentials = crate::auth::redact::request::current();
+        // Adapters own the field names (e.g. `error`); providers can supply
+        // both keys and values inside each field.
+        for value in details.values_mut() {
+            crate::auth::redact::redact_json(value, &|text| credentials.redact(text));
+        }
+    }
+}
+
 /// The producer half of `AssistantStream::channel`.
 ///
 /// Adapter code calls its methods and they emit the wire events. Ordering
@@ -112,6 +204,7 @@ pub struct AssistantStreamSender {
     kinds: Vec<BlockKind>,
     open: Vec<(usize, BlockKind)>,
     violation: Option<String>,
+    terminal_class: Option<ErrorClassification>,
     /// Debug builds `debug_assert!` on protocol violations; tests disable
     /// the assertion to exercise the release path.
     assert_violations: bool,
@@ -135,6 +228,7 @@ impl AssistantStreamSender {
             kinds: Vec::new(),
             open: Vec::new(),
             violation: None,
+            terminal_class: None,
             assert_violations: cfg!(debug_assertions),
         }
     }
@@ -157,20 +251,38 @@ impl AssistantStreamSender {
         }
         if let Some(violation) = self.violation.take() {
             self.sender
-                .send(Item::Event(AssistantMessageEvent::Error {
-                    reason: ErrorReason::Error,
-                    error_message: violation,
-                }))
+                .send(Item::Event(
+                    AssistantMessageEvent::Error {
+                        reason: ErrorReason::Error,
+                        error_message: violation,
+                    },
+                    None,
+                ))
                 .await
                 .ok();
             self.terminated = true;
             return Ok(());
         }
+        #[cfg(feature = "http")]
+        let item = redact_item(item);
         self.sender.send(item).await.map_err(|_| StreamClosed)
     }
 
+    /// Adapters that must sanitize before truncating or assembling a
+    /// diagnostic supply the original terminal error here, never its bytes
+    /// to the channel. Ordinary errors are classified by `redact_item`.
+    #[cfg(feature = "http")]
+    pub(crate) fn classify_terminal(&mut self, original: &str) {
+        self.terminal_class = Some(classify(original));
+    }
+
     async fn emit(&mut self, event: AssistantMessageEvent) -> Result<(), StreamClosed> {
-        self.send(Item::Event(event)).await
+        let class = if matches!(event, AssistantMessageEvent::Error { .. }) {
+            self.terminal_class.take()
+        } else {
+            None
+        };
+        self.send(Item::Event(event, class)).await
     }
 
     /// Record an ordering violation: `debug_assert!` in debug builds, and in

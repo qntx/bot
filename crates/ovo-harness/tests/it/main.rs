@@ -993,8 +993,12 @@ async fn queue_modes_and_auto_resize_construct_end_to_end() {
     let runtime = AgentSession::new(options, session).await.expect("runtime");
     assert_eq!(runtime.steering_mode(), ovo_agent::QueueMode::All);
     assert_eq!(runtime.follow_up_mode(), ovo_agent::QueueMode::All);
-    runtime.set_steering_mode(ovo_agent::QueueMode::OneAtATime);
-    runtime.set_follow_up_mode(ovo_agent::QueueMode::OneAtATime);
+    runtime
+        .set_steering_mode(ovo_agent::QueueMode::OneAtATime)
+        .expect("save steering mode");
+    runtime
+        .set_follow_up_mode(ovo_agent::QueueMode::OneAtATime)
+        .expect("save follow-up mode");
     assert_eq!(runtime.steering_mode(), ovo_agent::QueueMode::OneAtATime);
     assert_eq!(runtime.follow_up_mode(), ovo_agent::QueueMode::OneAtATime);
     let mut run = support::prompt_run(&runtime, "hi".to_owned(), Vec::new()).await;

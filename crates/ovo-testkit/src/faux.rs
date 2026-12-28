@@ -443,6 +443,7 @@ pub fn faux_assistant_message_with(
         response_id: options.response_id.clone(),
         response_model: None,
         raw_stop_reason: None,
+        error_classification: None,
         error_message: options.error_message.clone(),
         diagnostics: None,
         deferred: None,
