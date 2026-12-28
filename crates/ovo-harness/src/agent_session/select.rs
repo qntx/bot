@@ -78,9 +78,7 @@ impl AgentSession {
     ///
     /// # Errors
     /// Returns the credential-store failure of the availability lookup.
-    pub async fn available_models(
-        &self,
-    ) -> Result<Vec<Model>, ovo_ai::models_error::ModelsError> {
+    pub async fn available_models(&self) -> Result<Vec<Model>, ovo_ai::models_error::ModelsError> {
         self.models.get_available(None).await
     }
 
@@ -132,7 +130,8 @@ impl AgentSession {
         let effective = if available.contains(&level) {
             level
         } else {
-            self.model().map_or(level, |model| clamp_thinking_level(&model, level))
+            self.model()
+                .map_or(level, |model| clamp_thinking_level(&model, level))
         };
         if self.thinking_level() == effective {
             return;
@@ -234,7 +233,8 @@ impl AgentSession {
         let is_scoped = !self.scoped_models.is_empty();
         let current = self.model();
         let current_index = current.as_ref().and_then(|current| {
-            pool.iter().position(|(model, _)| same_model(model, current))
+            pool.iter()
+                .position(|(model, _)| same_model(model, current))
         });
         let Some(next) = next_cycle_index(current_index, pool.len()) else {
             return Ok(None);
@@ -323,4 +323,3 @@ pub fn public_model(model: &Model) -> Model {
     public.extra.clear();
     public
 }
-

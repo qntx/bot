@@ -122,6 +122,8 @@ pub(crate) struct Args {
     pub no_prompt_templates: bool,
     /// `--no-context-files` / `-nc`.
     pub no_context_files: bool,
+    /// `--offline` — no network access beyond the offline catalog restore.
+    pub offline: bool,
     /// `--approve` / `--no-approve` — the project-trust override.
     pub project_trust_override: Option<bool>,
     /// `--version` / `-v`.
@@ -402,9 +404,10 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         "--no-prompt-templates" | "-np" => result.no_prompt_templates = true,
         "--no-context-files" | "-nc" => result.no_context_files = true,
         "--resume" | "-r" | "--no-builtin-tools" | "-nbt" | "--no-extensions" | "-ne"
-        | "--no-mcp" | "--no-themes" | "--verbose" | "--offline" => {
+        | "--no-mcp" | "--no-themes" | "--verbose" => {
             unsupported(result, arg);
         }
+        "--offline" => result.offline = true,
         "--approve" | "-a" => result.project_trust_override = Some(true),
         "--no-approve" | "-na" => result.project_trust_override = Some(false),
         _ => {

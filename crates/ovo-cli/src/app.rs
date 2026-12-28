@@ -115,6 +115,38 @@ fn fatal(message: impl Into<String>) -> RunError {
     RunError::Message(message.into())
 }
 
+/// `isTruthyEnvFlag` (main.ts L74-L78): `"1"`, or case-insensitive
+/// `"true"`/`"yes"`.
+fn truthy_env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| {
+        value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
+    })
+}
+
+/// `modelRuntime.refresh({ signal })` in the background (main.ts
+/// L854-L861): the returned token cancels the refresh on shutdown; a
+/// timer task cancels it at 15 seconds, exactly like upstream's
+/// `setTimeout`/`clearTimeout` pair.
+fn schedule_catalog_refresh(
+    models: &Arc<ovo_ai::models::Models>,
+) -> tokio_util::sync::CancellationToken {
+    let token = tokio_util::sync::CancellationToken::new();
+    let models = Arc::clone(models);
+    let refresh = token.clone();
+    tokio::spawn(async move {
+        let timer_token = refresh.clone();
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            timer_token.cancel();
+        });
+        let mut options = ovo_ai::models::ModelsRefreshOptions::default();
+        options.signal = Some(refresh);
+        drop(models.refresh(options).await);
+        timer.abort();
+    });
+    token
+}
+
 /// `formatTokenCount` (list-models.ts): 200000 → `200K`, 16384 → `16.4K`.
 fn format_token_count(count: u64) -> String {
     if count >= 1_000_000 {
@@ -380,6 +412,7 @@ async fn run_session(
     #[cfg(not(feature = "test-faux"))]
     let frozen_ms: Option<i64> = None;
     let executor = Arc::new(ovo_tools::LocalExecutor::new());
+    let offline = args.offline || truthy_env_flag("OVO_OFFLINE");
     let host = host_options(args, cwd, agent, build_sources(frozen_ms), frozen_ms);
     let host_executor: Arc<dyn ovo_tools::Executor> =
         Arc::<ovo_tools::LocalExecutor>::clone(&executor);
@@ -401,18 +434,29 @@ async fn run_session(
             let task = tokio::task::spawn_blocking(move || {
                 tokio::runtime::Handle::current().block_on(startup)
             });
+            let mut cancel_refresh = None;
             let ready = async {
                 #[cfg(feature = "test-faux")]
                 if std::env::var_os("OVO_TEST_RPC_HOLD_HANDOFF").is_some() {
                     std::future::pending::<()>().await;
                 }
-                match task.await {
+                let started = match task.await {
                     Ok(result) => result,
                     Err(error) => {
                         stderr_line(&format!("Error: RPC startup task failed: {error}"));
                         Startup::Failure
                     }
+                };
+                // main.ts L853-L861: RPC mode refreshes the model catalogs
+                // in the background, cancelled at 15 seconds. The refresh
+                // handle merges results into the live registry; failures
+                // keep the offline-restored catalogs, and static
+                // providers carry no refresh hook at all. Cancellation on
+                // shutdown comes from the token owner below.
+                if !offline && let Startup::Session(runtime) = &started {
+                    cancel_refresh = Some(schedule_catalog_refresh(runtime.session().models()));
                 }
+                started
             };
             let outcome = ovo_rpc::rpc::run_rpc_mode(
                 ready,
@@ -424,6 +468,9 @@ async fn run_session(
                 stderr_line,
             )
             .await;
+            if let Some(token) = cancel_refresh {
+                token.cancel();
+            }
             force_exit(outcome);
         }
     };
