@@ -82,6 +82,9 @@ impl AgentSession {
             .model()
             .map_or(requested, |model| clamp_thinking_level(&model, requested));
         let write = (self.thinking_level() != level).then(|| {
+            // A startup branch read may still show the old level. This append
+            // supersedes its pending restore without cancelling the prompt.
+            state.thinking_restore.cancel();
             self.agent.set_thinking_level(level);
             let level = thinking_wire(level).to_owned();
             let write = self.shared.append(

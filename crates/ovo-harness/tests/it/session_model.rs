@@ -1605,6 +1605,48 @@ async fn block_append(path: &std::path::Path) {
     tokio::fs::create_dir(path).await.expect("block appends");
 }
 
+#[tokio::test]
+async fn thinking_change_during_prompt_lookup_is_recorded_once() {
+    use ovo_ai::types::model::ModelThinkingLevel;
+    use ovo_testkit::faux::FauxModelDefinition;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = faux_provider(FauxOptions {
+        models: vec![FauxModelDefinition {
+            id: "reasoning".into(),
+            name: None,
+            reasoning: true,
+            context_window: 128_000,
+            max_tokens: 16_384,
+            input: None,
+            rank: None,
+            label: None,
+        }],
+        ..FauxOptions::default()
+    })
+    .expect("provider");
+    faux.set_responses(vec![text_message("answer")]);
+    let session = runtime(temp.path(), &faux).await;
+    let release = hold_writer(&session).await;
+    let mut prompt = Box::pin(session.prompt("start".into(), PromptOptions::default()));
+    assert!(prompt.as_mut().now_or_never().is_none() && session.is_streaming());
+    let mut change = Box::pin(session.set_thinking_level(ModelThinkingLevel::High));
+    assert!(change.as_mut().now_or_never().is_none());
+    release.send(()).expect("resume lookup");
+    change.await.expect("level recorded");
+    let PromptOutcome::Started(run) = prompt.await.expect("prompt") else {
+        panic!("expected start");
+    };
+    run.outcome().await.expect("outcome");
+    session.close().await;
+    let entries = super::session_lines(temp.path());
+    let levels = entries
+        .iter()
+        .filter_map(|entry| entry.get("thinkingLevel"))
+        .collect::<Vec<_>>();
+    assert_eq!(levels, ["medium", "high"]);
+}
+
 async fn thinking_startup(cut: ThinkingCut) {
     use ovo_ai::types::model::ModelThinkingLevel;
     let temp = tempfile::tempdir().expect("tempdir");

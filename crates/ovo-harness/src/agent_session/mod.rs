@@ -262,6 +262,7 @@ pub(crate) struct MutableState {
     active_sender: Option<Route>,
     active: bool,
     run_token: CancellationToken,
+    thinking_restore: CancellationToken,
     retry_attempt: u32,
     retry_cancel: Option<Arc<tokio::sync::Notify>>,
     settled: Option<Settled>,
@@ -1985,7 +1986,7 @@ impl AgentSession {
         let (sender, receiver) = Route::channel();
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         let (settled_sender, settled) = Settled::new();
-        let token = {
+        let thinking_restore = {
             let mut state = self.shared.lock();
             state.check_prompt(&preflight.token)?;
             if auth
@@ -2007,7 +2008,8 @@ impl AgentSession {
             state.run_last_assistant = None;
             state.settled = Some(settled.clone());
             state.active_sender = Some(sender);
-            state.run_token.clone()
+            state.thinking_restore = state.run_token.child_token();
+            state.thinking_restore.clone()
         };
         let mut startup = PromptStartup {
             session: self,
@@ -2030,7 +2032,7 @@ impl AgentSession {
         }
 
         let starting = self.starting_messages(text, options.images, &model);
-        startup.record_thinking_selection(token).await;
+        startup.record_thinking_selection(thinking_restore).await;
         // agent-session.ts L2019: bash output recorded while idle or while
         // an earlier run streamed lands ahead of this run's messages.
         startup
