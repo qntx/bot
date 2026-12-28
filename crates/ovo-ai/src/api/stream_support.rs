@@ -144,13 +144,11 @@ pub(super) async fn finish(
     sent.ok();
 }
 
-/// Request effort can reach the partial even if the payload hook or POST fails.
-pub(super) async fn begin_request(
+/// Publish the requested effort after binding any available request headers.
+pub(super) async fn publish_effort(
     sender: &mut AssistantStreamSender,
-    headers: &crate::http::headers::ProviderHeaders,
     effort: Option<String>,
 ) -> Result<(), String> {
-    sender.set_request_headers(headers);
     if let Some(level) = effort {
         send(sender, Metadata::ProviderThinkingLevel(level)).await?;
     }

@@ -10,7 +10,7 @@ use super::shared::{ResponsesState, catch_message, format_error, process};
 use super::{OpenAiResponsesOptions, configuration_update_effort, prepare_request};
 use crate::api::openai_sdk::status_error;
 use crate::api::stream_support::{
-    STREAM_CAPACITY, begin_request, closed, finish, initial_message, notify_response, post_json,
+    STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json, publish_effort,
 };
 use crate::http::client::{HttpClient, SendError};
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -101,10 +101,14 @@ async fn run(
     sender: &mut AssistantStreamSender,
 ) -> Result<DoneReason, String> {
     let base = &options.base;
-    let setup = prepare_request(model, context, options)?;
     let effort = configuration_update_effort(model, options);
-    begin_request(sender, &setup.headers, effort).await?;
-    let request = setup.build(model, options)?;
+    let setup = prepare_request(model, context, options);
+    if let Ok(request) = &setup {
+        sender.set_request_headers(&request.headers);
+    }
+    // Upstream records the effort even when authentication fails before POST.
+    publish_effort(sender, effort).await?;
+    let request = setup?.build(model, options)?;
     let body = crate::api::stream_support::on_payload_body(
         base,
         &serde_json::Value::Object(request.params.clone()),

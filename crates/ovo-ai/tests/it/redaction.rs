@@ -454,19 +454,50 @@ mod echoes {
 
     #[tokio::test]
     async fn responses_effort_on_invalid_url() {
+        use ovo_ai::api::openai_responses::{OpenAiResponsesApi, OpenAiResponsesOptions};
+        use ovo_ai::types::model::ThinkingLevel;
+
         let server = MockServer::start().await;
         let fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
+        let (mut model, context) = local_fixture(&server, fixture);
+        model
+            .compat
+            .get_or_insert_default()
+            .insert("supportsMidConvoEffort".into(), true.into());
+        let api = OpenAiResponsesApi::new(Arc::new(HttpClient::default()));
+        let mut options = OpenAiResponsesOptions::default();
+        options.reasoning_effort = Some(ThinkingLevel::High);
+        let mut stream = api.stream_with(&model, normalize_context(&context), options);
+        assert!(
+            matches!(
+                stream.next().await,
+                Some(AssistantMessageEvent::Error { .. })
+            ),
+            "missing key must fail before start"
+        );
+        assert_eq!(
+            stream.partial().provider_thinking_level.as_deref(),
+            Some("high"),
+            "effort on error partial"
+        );
+        let message = stream.result().await;
+        assert_eq!(
+            message.error_message.as_deref(),
+            Some("No API key for provider: openai"),
+            "missing key error"
+        );
+        assert_eq!(
+            message.provider_thinking_level.as_deref(),
+            Some("high"),
+            "effort on result"
+        );
+
+        model.base_url = "invalid".into();
         for (key, expected) in [("unrelatedKey", EFFORT), (EFFORT, "<redacted>")] {
-            let (mut model, context) = local_fixture(&server, fixture);
-            model
-                .compat
-                .get_or_insert_default()
-                .insert("supportsMidConvoEffort".into(), true.into());
-            model.base_url = "invalid".into();
             let mut base = StreamOptions::default();
             base.api_key = Some(key.into());
-            let stream = responses_effort(model, normalize_context(&context), base);
-            let result = observe(stream, key, StopReason::Error).await;
+            let invalid_url = responses_effort(model.clone(), normalize_context(&context), base);
+            let result = observe(invalid_url, key, StopReason::Error).await;
             assert_eq!(result.error_message.as_deref(), Some("Invalid URL"));
             assert_eq!(result.provider_thinking_level.as_deref(), Some(expected));
         }
