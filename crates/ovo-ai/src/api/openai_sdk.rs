@@ -295,7 +295,7 @@ mod stream {
 
     use crate::http::client::HttpError;
     use crate::http::error_body::{
-        NormalizedProviderError, normalize_provider_error, normalize_with,
+        NormalizedProviderError, display_body, is_plain_non_empty_object, normalize_provider_error,
     };
     use crate::http::sse::SseEvent;
     use crate::json::is_truthy;
@@ -331,23 +331,26 @@ mod stream {
             }
         }
 
-        /// Classify the SDK rendering, then sanitize the display body before
-        /// the UTF-16 cutoff can split a credential. This also covers SSE errors.
-        pub(crate) fn render(
+        /// `normalizeProviderError` of this error.
+        pub(crate) fn normalized(
             &self,
-            sender: &mut crate::stream::AssistantStreamSender,
-            format: impl Fn(&NormalizedProviderError) -> String,
-        ) -> String {
-            let fields = serde_json::json!({
-                "status": self.status,
-                "error": self.error.clone().unwrap_or(Value::Null),
-            });
-            let original = format(&normalize_provider_error(&self.message, Some(&fields)));
-            sender.classify_terminal(&original);
-            let credentials = crate::auth::redact::request::current();
-            format(&normalize_with(&self.message, Some(&fields), |body| {
-                credentials.redact(body)
-            }))
+            redactor: &crate::auth::redact::CredentialRedactor,
+        ) -> Result<NormalizedProviderError, crate::json::JsonError> {
+            // Without a status only the original SDK message is displayed.
+            // Leave it available for stream classification until enqueue.
+            if self.status.is_none() {
+                return Ok(normalize_provider_error(&self.message, None));
+            }
+            let body = self
+                .error
+                .as_ref()
+                .filter(|value| is_plain_non_empty_object(value))
+                .map(|value| display_body(redactor, value))
+                .transpose()?;
+            let fields = serde_json::json!({"status":self.status,"body":body});
+            let mut message = self.message.clone();
+            redactor.redact_field(&mut message);
+            Ok(normalize_provider_error(&message, Some(&fields)))
         }
 
         /// `String(error.error.metadata.raw)` when it is truthy: extra detail

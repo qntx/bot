@@ -116,25 +116,15 @@ async fn run(
     )
     .await?;
     let body = Bytes::from(body);
-    send_and_fold(http, model, options, &request, &body, signal, sender).await
-}
-
-/// Send the prepared request and fold the chunks.
-async fn send_and_fold(
-    http: &HttpClient,
-    model: &Model,
-    options: &OpenAiCompletionsOptions,
-    request: &super::OpenAiCompletionsRequest,
-    body: &Bytes,
-    signal: &CancellationToken,
-    sender: &mut AssistantStreamSender,
-) -> Result<DoneReason, String> {
-    let base = &options.base;
+    sender.set_request_headers(&request.headers);
     let sent = post_json(
         http,
         &request.url,
-        body,
-        &request.headers,
+        &body,
+        crate::http::client::PostHeaders {
+            pairs: &crate::api::stream_support::header_pairs(&request.headers),
+            redactor: Some(sender.redactor_mut()),
+        },
         base,
         signal,
         model,
@@ -151,7 +141,7 @@ async fn send_and_fold(
             {
                 return Err(message);
             }
-            return Err(catch_message(&sdk_error, sender));
+            return Err(catch_message(&sdk_error, sender.redactor()));
         }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
         Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
@@ -187,11 +177,12 @@ async fn fold(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        let data = match read_record(&sse).map_err(|error| catch_message(&error, sender))? {
-            SdkRecord::Done => break,
-            SdkRecord::Skip => continue,
-            SdkRecord::Data(data) => data,
-        };
+        let data =
+            match read_record(&sse).map_err(|error| catch_message(&error, sender.redactor()))? {
+                SdkRecord::Done => break,
+                SdkRecord::Skip => continue,
+                SdkRecord::Data(data) => data,
+            };
         crate::api::stream_support::on_provider_stream_event(base, &data, state.model).await;
         state.apply(&data, sender).await?;
     }
@@ -226,18 +217,26 @@ async fn fold(
 
 /// pi's `catch` for an SDK error: `formatProviderError(normalizeProviderError(error))`,
 /// then `error.error.metadata.raw` unless the message already shows it.
-fn catch_message(error: &SdkError, sender: &mut AssistantStreamSender) -> String {
-    error.render(sender, |normalized| {
-        let mut rendered = format_provider_error(normalized, None);
-        if let Some(raw) = error
-            .raw_metadata()
-            .filter(|raw| !rendered.contains(raw.as_str()))
-        {
-            rendered.push('\n');
-            rendered.push_str(&raw);
-        }
-        rendered
-    })
+fn catch_message(error: &SdkError, redactor: &crate::auth::redact::CredentialRedactor) -> String {
+    let normalized = match error.normalized(redactor) {
+        Ok(value) => value,
+        Err(error) => return error.to_string(),
+    };
+    let mut rendered = format_provider_error(&normalized, None);
+    if let Some(raw) = error
+        .raw_metadata()
+        .map(|mut raw| {
+            if error.status.is_some() {
+                redactor.redact_field(&mut raw);
+            }
+            raw
+        })
+        .filter(|raw| !rendered.contains(raw.as_str()))
+    {
+        rendered.push('\n');
+        rendered.push_str(&raw);
+    }
+    rendered
 }
 
 /// The reasoning fields a delta may carry, in upstream's lookup order.

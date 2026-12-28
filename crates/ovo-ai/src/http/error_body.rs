@@ -4,9 +4,43 @@
 
 use serde_json::Value;
 
+#[cfg(feature = "http")]
+use crate::auth::redact::CredentialRedactor;
 use crate::text::{js_len, owned_slice};
 
-/// `MAX_PROVIDER_ERROR_BODY_CHARS`.
+/// Render before applying any UTF-16 limit. Retain raw formatting unless
+/// decoded escapes require replacing keys or string values.
+#[cfg(feature = "http")]
+pub(crate) fn display_body(
+    redactor: &CredentialRedactor,
+    body: &Value,
+) -> Result<String, crate::json::JsonError> {
+    let mut text = if let Value::String(text) = body {
+        let mut rendered = text.clone();
+        if text.contains('\\')
+            && let Ok(parsed) = crate::json::from_str::<Value>(text)
+        {
+            let mut masked = parsed.clone();
+            redactor.redact_json(&mut masked);
+            if masked != parsed {
+                rendered = crate::json::to_string(&masked)?;
+            }
+        }
+        rendered
+    } else {
+        let mut masked = body.clone();
+        redactor.prepare_display(&mut masked);
+        crate::json::to_string(&masked)?
+    };
+    // JSON or Debug escaping can restore a credential even in plain text.
+    redactor.redact_field(&mut text);
+    Ok(text)
+}
+
+/// Normalized error body limit in UTF-16 units, excluding the truncation notice.
+///
+/// HTTP adapters mask credentials before cutting the display text. They
+/// compact escaped JSON when masking changes decoded keys or values.
 pub const MAX_PROVIDER_ERROR_BODY_CHARS: usize = 4000;
 
 /// `NormalizedProviderError`: the struct each provider composes into
@@ -31,14 +65,6 @@ pub struct NormalizedProviderError {
 /// `error`, `$metadata`, `$response`).
 #[must_use]
 pub fn normalize_provider_error(message: &str, fields: Option<&Value>) -> NormalizedProviderError {
-    normalize_with(message, fields, std::convert::identity)
-}
-
-pub(crate) fn normalize_with(
-    message: &str,
-    fields: Option<&Value>,
-    prepare_body: impl FnOnce(String) -> String,
-) -> NormalizedProviderError {
     let Some(f) = fields.and_then(Value::as_object) else {
         return NormalizedProviderError {
             status: None,
@@ -48,10 +74,7 @@ pub(crate) fn normalize_with(
         };
     };
     let status = extract_status(f);
-    let body = pick_body_text(f).map(prepare_body).and_then(|body| {
-        let trimmed = body.trim();
-        (!trimmed.is_empty()).then(|| truncate_error_text(trimmed, MAX_PROVIDER_ERROR_BODY_CHARS))
-    });
+    let body = extract_body(f);
     let message_carries_body = body.as_ref().is_none_or(|b| message.contains(b.as_str()));
     NormalizedProviderError {
         status,
@@ -80,6 +103,15 @@ fn extract_status(f: &serde_json::Map<String, Value>) -> Option<f64> {
         })
 }
 
+fn extract_body(f: &serde_json::Map<String, Value>) -> Option<String> {
+    let body_text = pick_body_text(f)?;
+    let trimmed = body_text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(truncate_error_text(trimmed, MAX_PROVIDER_ERROR_BODY_CHARS))
+}
+
 fn pick_body_text(f: &serde_json::Map<String, Value>) -> Option<String> {
     if let Some(body) = f.get("body").and_then(Value::as_str) {
         return Some(body.to_owned());
@@ -101,7 +133,7 @@ fn pick_body_text(f: &serde_json::Map<String, Value>) -> Option<String> {
     None
 }
 
-fn is_plain_non_empty_object(value: &Value) -> bool {
+pub(crate) fn is_plain_non_empty_object(value: &Value) -> bool {
     value.as_object().is_some_and(|m| !m.is_empty())
 }
 
