@@ -24,9 +24,9 @@ pub const OPENAI_CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 /// `https://auth.openai.com/oauth/token`.
 pub const OPENAI_CODEX_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 
-/// Token responses above this size are rejected unread: upstream's
-/// `maxBuffer` shape for provider payloads. One MiB accepts valid
-/// responses; one byte over does not.
+/// Token responses above this size are rejected unread — the
+/// exchange's one-MiB response ceiling. Exactly one MiB accepts a
+/// valid response; one byte over does not.
 pub const MAX_TOKEN_RESPONSE_BYTES: usize = 1024 * 1024;
 
 const JWT_CLAIM_PATH: &str = "https://api.openai.com/auth";
@@ -35,9 +35,13 @@ fn exchange_error(message: impl Into<String>) -> ModelsError {
     ModelsError::new(ModelsErrorCode::Oauth, message.into())
 }
 
-/// `decodeJwt` — the payload segment, base64url without padding.
-/// Upstream's `atob` failure reads as `null`, so malformed segments
-/// and malformed JSON both lose the account id the same way.
+/// `decodeJwt` — exactly three segments, the payload decoded with
+/// upstream's `atob`: the standard base64 alphabet rejects the
+/// base64url `-`/`_` a JWT may carry, and the bytes read as latin1
+/// before `JSON.parse`. Both failure shapes — undecodable segment and
+/// invalid JSON — read as `null` upstream, and a payload whose
+/// base64url needs the url-safe alphabet loses the account id the
+/// same way.
 fn decode_jwt_payload(token: &str) -> Option<Value> {
     use base64::Engine as _;
     let mut parts = token.split('.');
@@ -49,11 +53,11 @@ fn decode_jwt_payload(token: &str) -> Option<Value> {
     if parts.next().is_some() {
         return None;
     }
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload)
+    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(payload.trim_end_matches('='))
         .ok()?;
-    let text = std::str::from_utf8(&bytes).ok()?;
-    crate::json::from_str(text).ok()
+    let latin1: String = bytes.iter().map(|byte| char::from(*byte)).collect();
+    crate::json::from_str(&latin1).ok()
 }
 
 /// `getAccountId` — `chatgpt_account_id` below the auth claim path,
@@ -137,7 +141,11 @@ pub async fn refresh_access_token_for_url(
             clippy::cast_precision_loss,
             reason = "millisecond epoch arithmetic stays below 2^53 for real expiry windows"
         )]
-        expires: f64::mul_add(expires_in, 1000.0, crate::stream::accumulator::wall_ms() as f64),
+        expires: f64::mul_add(
+            expires_in,
+            1000.0,
+            crate::stream::accumulator::wall_ms() as f64,
+        ),
         extra,
         key_order: Vec::new(),
     })
@@ -156,7 +164,9 @@ async fn read_bounded_body(response: reqwest::Response) -> Result<bytes::Bytes, 
             exchange_error(format!("OpenAI Codex token refresh read error: {error}"))
         })?;
         if body.len().saturating_add(chunk.len()) > MAX_TOKEN_RESPONSE_BYTES {
-            return Err(exchange_error("OpenAI Codex token refresh response too large"));
+            return Err(exchange_error(
+                "OpenAI Codex token refresh response too large",
+            ));
         }
         body.extend_from_slice(&chunk);
     }
@@ -171,7 +181,12 @@ mod tests {
 
     fn jwt(payload: &str) -> String {
         let encode = |part: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(part);
-        format!("{}.{}.{}", encode("{\"alg\":\"none\"}"), encode(payload), encode("sig"))
+        format!(
+            "{}.{}.{}",
+            encode("{\"alg\":\"none\"}"),
+            encode(payload),
+            encode("sig")
+        )
     }
 
     #[test]
@@ -189,5 +204,34 @@ mod tests {
         assert_eq!(account_id("not-a-jwt"), None);
         assert_eq!(account_id("a.b"), None);
         assert_eq!(account_id("a.b.c.d"), None);
+    }
+
+    #[test]
+    fn jwt_decoding_matches_atobs_standard_alphabet() {
+        // A payload whose base64 encoding differs between the standard
+        // and url-safe alphabets: bytes [251, 255] encode `+/` in
+        // standard and `-_` in base64url. Upstream's `atob` parses the
+        // standard spelling and rejects the url-safe one, so the same
+        // JSON payload yields the account id only in its standard
+        // spelling. The bytes are invalid UTF-8 either way, but
+        // upstream's latin1 string parses fine.
+        let standard = "header.-w.c2ln";
+        assert_eq!(account_id(standard), None, "not object json");
+        // JSON {"a":1} never spells url-safe characters, so real
+        // account payloads round-trip; the alphabet only decides the
+        // failure mode for byte sequences that need it.
+        let url_safe_only = format!(
+            "header.{}.c2ln",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0xfb, 0xff])
+        );
+        assert!(
+            url_safe_only.contains(['-', '_']),
+            "the fixture exercises the url-safe alphabet: {url_safe_only}"
+        );
+        assert_eq!(
+            decode_jwt_payload(&url_safe_only),
+            None,
+            "atob rejects base64url characters"
+        );
     }
 }

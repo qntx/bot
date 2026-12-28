@@ -102,7 +102,8 @@ impl AuthStoreCredentials {
     }
 }
 
-type ModifyTask = tokio::task::JoinHandle<Result<Option<Credential>, ovo_config::auth::AuthStoreError>>;
+type ModifyTask =
+    tokio::task::JoinHandle<Result<Option<Credential>, ovo_config::auth::AuthStoreError>>;
 
 /// Spawn the blocking half of a `modify` transaction. The file lock is
 /// taken before the credential is read and stays held through the

@@ -90,25 +90,32 @@ async fn failed_changes_preserve_the_file() {
         "a no-op callback writes nothing"
     );
 
-    let write = |credentials: Arc<AuthStoreCredentials>, provider: &'static str, key: &'static str| {
-        tokio::task::spawn(async move {
-            credentials
-                .modify(
-                    provider,
-                    Box::new(move |_current| {
-                        Box::pin(async move { Ok(Some(api_key_credential(key))) })
-                    }),
-                )
-                .await
-        })
-    };
+    let write =
+        |credentials: Arc<AuthStoreCredentials>, provider: &'static str, key: &'static str| {
+            tokio::task::spawn(async move {
+                credentials
+                    .modify(
+                        provider,
+                        Box::new(move |_current| {
+                            Box::pin(async move { Ok(Some(api_key_credential(key))) })
+                        }),
+                    )
+                    .await
+            })
+        };
     let first = write(Arc::clone(&credentials), "first", "one");
     let second = write(Arc::clone(&credentials), "second", "two");
     first.await.expect("first task").expect("first write");
     second.await.expect("second task").expect("second write");
     assert_eq!(store.list().expect("list").len(), 3, "both writes land");
-    assert!(store.read("first").expect("first").is_some(), "first present");
-    assert!(store.read("second").expect("second").is_some(), "second present");
+    assert!(
+        store.read("first").expect("first").is_some(),
+        "first present"
+    );
+    assert!(
+        store.read("second").expect("second").is_some(),
+        "second present"
+    );
 }
 
 // ————— The cross-process rotation race —————
@@ -212,7 +219,10 @@ fn race_models_with(
     models
 }
 
-fn race_models(credentials: Arc<dyn CredentialStore>, token_url: &str) -> Arc<ovo_ai::models::Models> {
+fn race_models(
+    credentials: Arc<dyn CredentialStore>,
+    token_url: &str,
+) -> Arc<ovo_ai::models::Models> {
     race_models_with(credentials, endpoint_refresh(token_url))
 }
 
@@ -398,10 +408,8 @@ async fn wait_child(child: &mut std::process::Child) -> String {
 }
 
 fn read_auth_file(dir: &std::path::Path) -> serde_json::Value {
-    ovo_ai::json::from_str(
-        &std::fs::read_to_string(dir.join("auth.json")).expect("auth.json"),
-    )
-    .expect("auth json")
+    ovo_ai::json::from_str(&std::fs::read_to_string(dir.join("auth.json")).expect("auth.json"))
+        .expect("auth json")
 }
 
 fn wall_ms() -> f64 {

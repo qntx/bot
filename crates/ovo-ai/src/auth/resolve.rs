@@ -12,7 +12,8 @@ use std::sync::{Mutex, MutexGuard};
 use rustix::process::Pid;
 
 use crate::auth::env::{Env, env_get};
-use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth, OAuthCredential};
+use crate::auth::types::{ApiKeyCredential, AuthError, AuthResult, ModelAuth, OAuthCredential};
+use crate::models_error::{ModelsError, ModelsErrorCode};
 
 /// `ProcessCommandRunner` for `!command` values: `sh -c` on unix,
 /// `cmd /C` on Windows, 10 s timeout like upstream.
@@ -483,9 +484,6 @@ pub const OAUTH_MINIMUM_VALIDITY_MS: u64 = 5 * 60 * 1000;
 /// deadline.
 pub const OAUTH_REFRESH_TIMEOUT_MS: u64 = 15_000;
 
-use crate::auth::types::AuthError;
-use crate::models_error::{ModelsError, ModelsErrorCode};
-
 fn aborted_error() -> AuthError {
     AuthError::models(ModelsErrorCode::Auth, "This operation was aborted")
 }
@@ -621,14 +619,9 @@ pub(crate) async fn resolve_stored_oauth(
     };
     let mut credential = stored.clone();
     if (expires_soon)(&credential) {
-        let Some(post) = refresh_stored_oauth_credential(
-            credentials,
-            provider_id,
-            oauth,
-            expires_soon,
-            signal,
-        )
-        .await?
+        let Some(post) =
+            refresh_stored_oauth_credential(credentials, provider_id, oauth, expires_soon, signal)
+                .await?
         else {
             return Ok(None);
         };

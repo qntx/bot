@@ -4692,7 +4692,6 @@ mod oauth_rotation_support {
         };
         provider
     }
-
 }
 
 /// parity: AI-AUTH-OAUTH — shared scenario harness.
@@ -4702,11 +4701,13 @@ mod oauth_rotation_rig {
     use ovo_ai::auth::resolve::AuthResolutionOverrides;
     use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore};
     use ovo_ai::auth::types::{AuthResult, Credential};
-    use ovo_ai::models::{CreateModelsOptions, Models, create_models};
     use ovo_ai::models::ProviderOrModel;
+    use ovo_ai::models::{CreateModelsOptions, Models, create_models};
     use secrecy::ExposeSecret;
 
-    use super::oauth_rotation_support::{Exchange, ScriptedRefresh, frozen_clock, oauth_credential, oauth_provider};
+    use super::oauth_rotation_support::{
+        Exchange, ScriptedRefresh, frozen_clock, oauth_credential, oauth_provider,
+    };
 
     pub(crate) const PROVIDER: &str = "rotating";
 
@@ -4730,7 +4731,11 @@ mod oauth_rotation_rig {
             options.clock = Some(frozen_clock());
             let models = create_models(options);
             oauth_provider(PROVIDER, scripted.handler()).set(&models);
-            Self { models, store, scripted }
+            Self {
+                models,
+                store,
+                scripted,
+            }
         }
 
         /// Seed the stored credential at `expires`.
@@ -4752,9 +4757,14 @@ mod oauth_rotation_rig {
                 .unwrap_or_else(|error| panic!("seed: {error}"));
         }
 
-        pub(crate) async fn resolve(&self) -> Result<Option<AuthResult>, ovo_ai::models_error::ModelsError> {
+        pub(crate) async fn resolve(
+            &self,
+        ) -> Result<Option<AuthResult>, ovo_ai::models_error::ModelsError> {
             self.models
-                .get_auth(ProviderOrModel::Id(PROVIDER), &AuthResolutionOverrides::default())
+                .get_auth(
+                    ProviderOrModel::Id(PROVIDER),
+                    &AuthResolutionOverrides::default(),
+                )
                 .await
         }
 
@@ -4798,7 +4808,11 @@ async fn oauth_rotation_boundary_row(remaining: f64, expect_rotation: bool) {
         usize::from(expect_rotation),
         "exchange count at {remaining} ms remaining"
     );
-    let expected = if expect_rotation { "rotated-access" } else { "stale-access" };
+    let expected = if expect_rotation {
+        "rotated-access"
+    } else {
+        "stale-access"
+    };
     assert_eq!(
         resolved_access(result).as_deref(),
         Some(expected),
@@ -4822,11 +4836,25 @@ async fn oauth_rotation_concurrent_rotate_once() {
     rig.seed(NOW).await;
     let first = {
         let models = Arc::clone(&rig.models);
-        tokio::spawn(async move { models.get_auth(ProviderOrModel::Id("rotating"), &AuthResolutionOverrides::default()).await })
+        tokio::spawn(async move {
+            models
+                .get_auth(
+                    ProviderOrModel::Id("rotating"),
+                    &AuthResolutionOverrides::default(),
+                )
+                .await
+        })
     };
     let second = {
         let models = Arc::clone(&rig.models);
-        tokio::spawn(async move { models.get_auth(ProviderOrModel::Id("rotating"), &AuthResolutionOverrides::default()).await })
+        tokio::spawn(async move {
+            models
+                .get_auth(
+                    ProviderOrModel::Id("rotating"),
+                    &AuthResolutionOverrides::default(),
+                )
+                .await
+        })
     };
     // Let both resolutions reach the exchange, then release it.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -4843,7 +4871,11 @@ async fn oauth_rotation_concurrent_rotate_once() {
         );
     }
     assert_eq!(rig.scripted.count(), 1, "exactly one exchange");
-    assert_eq!(rig.stored_access().await, "rotated-access", "stored rotation");
+    assert_eq!(
+        rig.stored_access().await,
+        "rotated-access",
+        "stored rotation"
+    );
 }
 
 /// Offline/rejected/malformed refresh yields the uniform OAuth error
@@ -5028,7 +5060,11 @@ async fn oauth_rotation_cancel_before_mutation() {
         .unwrap_or_else(|join_error| panic!("cancelled task join: {join_error}"));
     assert!(outcome.is_err(), "the cancelled resolution errors");
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-    assert_eq!(rig.scripted.count(), 0, "cancel before mutation: no exchange");
+    assert_eq!(
+        rig.scripted.count(),
+        0,
+        "cancel before mutation: no exchange"
+    );
     assert_eq!(
         rig.stored_access().await,
         "stale-access",
@@ -5073,7 +5109,11 @@ async fn oauth_rotation_cancel_after_dispatch() {
     assert!(outcome.is_err(), "the cancelled caller still errors");
     // The detached exchange completes after the caller is gone.
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    assert_eq!(rig.scripted.count(), 1, "cancel after dispatch: one exchange");
+    assert_eq!(
+        rig.scripted.count(),
+        1,
+        "cancel after dispatch: one exchange"
+    );
     assert_eq!(
         rig.stored_access().await,
         "rotated-access",
@@ -5090,7 +5130,11 @@ async fn oauth_rotation_cancel_after_dispatch() {
         Some("rotated-access"),
         "the repeat resolves the persisted rotation"
     );
-    assert_eq!(rig.scripted.count(), 1, "the repeat does not exchange again");
+    assert_eq!(
+        rig.scripted.count(),
+        1,
+        "the repeat does not exchange again"
+    );
 }
 
 /// `check_auth` never refreshes.
@@ -5138,7 +5182,11 @@ async fn oauth_rotation_explicit_minimum_rechecks() {
         "OAuth refresh returned a token that expires too soon for rotating",
         "too-soon text"
     );
-    assert_eq!(rig.scripted.count(), 1, "one exchange happened before the recheck");
+    assert_eq!(
+        rig.scripted.count(),
+        1,
+        "one exchange happened before the recheck"
+    );
 
     // The same rotation satisfies the implicit window: without an
     // explicit minimum the resolution accepts it.
@@ -5178,11 +5226,16 @@ async fn oauth_rotation_model_refresh_expiry_only() {
                     entries
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(context.credential.as_ref().map(|credential| match credential {
-                            Credential::OAuth(oauth) => access_of(oauth),
-                            Credential::ApiKey(_) => String::from("api-key"),
-                            _ => String::from("other"),
-                        }));
+                        .push(
+                            context
+                                .credential
+                                .as_ref()
+                                .map(|credential| match credential {
+                                    Credential::OAuth(oauth) => access_of(oauth),
+                                    Credential::ApiKey(_) => String::from("api-key"),
+                                    _ => String::from("other"),
+                                }),
+                        );
                 }
                 Ok(())
             })
@@ -5190,7 +5243,11 @@ async fn oauth_rotation_model_refresh_expiry_only() {
     }
     rig.models.set_provider(Arc::new(provider));
     let first_snapshot = rig.models.refresh(ModelsRefreshOptions::default()).await;
-    assert!(first_snapshot.errors.is_empty(), "{:?}", first_snapshot.errors);
+    assert!(
+        first_snapshot.errors.is_empty(),
+        "{:?}",
+        first_snapshot.errors
+    );
     assert_eq!(rig.scripted.count(), 0, "no rotation before true expiry");
     assert_eq!(
         *seen
@@ -5203,7 +5260,11 @@ async fn oauth_rotation_model_refresh_expiry_only() {
     // phase sees the rotated credential.
     rig.seed(NOW - 1.0).await;
     let second_snapshot = rig.models.refresh(ModelsRefreshOptions::default()).await;
-    assert!(second_snapshot.errors.is_empty(), "{:?}", second_snapshot.errors);
+    assert!(
+        second_snapshot.errors.is_empty(),
+        "{:?}",
+        second_snapshot.errors
+    );
     assert_eq!(rig.scripted.count(), 1, "one rotation at true expiry");
     assert_eq!(
         *seen
@@ -5256,7 +5317,10 @@ fn oauth_rotation_exchange_timeout() {
                 .unwrap_or_else(|error| panic!("seed: {error}"));
             let started = std::time::Instant::now();
             let resolution = match models
-                .get_auth(ProviderOrModel::Id("rotating"), &AuthResolutionOverrides::default())
+                .get_auth(
+                    ProviderOrModel::Id("rotating"),
+                    &AuthResolutionOverrides::default(),
+                )
                 .await
             {
                 Err(resolution_error) => resolution_error,
@@ -5267,7 +5331,10 @@ fn oauth_rotation_exchange_timeout() {
     })
     .join()
     .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
-    assert_eq!(outcome.0, "OAuth refresh failed for rotating", "timeout text");
+    assert_eq!(
+        outcome.0, "OAuth refresh failed for rotating",
+        "timeout text"
+    );
     assert_eq!(outcome.1, 1, "the exchange was entered once");
     assert!(
         outcome.2 < std::time::Duration::from_secs(5),
