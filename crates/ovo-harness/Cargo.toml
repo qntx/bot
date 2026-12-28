@@ -35,6 +35,9 @@ path = "tests/it/main.rs"
 
 [dev-dependencies]
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
+ovo-ai      = { path = "../ovo-ai", version = "=0.10.0" }
+wiremock    = { workspace = true }
+base64      = { workspace = true }
 proptest    = { workspace = true }
 tempfile    = { workspace = true }
 tokio       = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "test-util"] }

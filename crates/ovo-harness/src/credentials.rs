@@ -102,6 +102,38 @@ impl AuthStoreCredentials {
     }
 }
 
+type ModifyTask = tokio::task::JoinHandle<Result<Option<Credential>, ovo_config::auth::AuthStoreError>>;
+
+/// Spawn the blocking half of a `modify` transaction. The file lock is
+/// taken before the credential is read and stays held through the
+/// write, so the callback's decision is the only write serialization
+/// point shared with every process using this file. The worker sends
+/// the lock-held credential over the oneshot and waits on the channel
+/// for the write decision; a disconnected channel means nothing is
+/// written.
+fn begin_modify_transaction(
+    store: &Arc<ovo_config::AuthStore>,
+    provider_id: &str,
+) -> (
+    ModifyTask,
+    tokio::sync::oneshot::Receiver<Option<Credential>>,
+    std::sync::mpsc::Sender<Option<Credential>>,
+) {
+    let store = Arc::clone(store);
+    let provider = provider_id.to_owned();
+    let (current_tx, current_rx) = tokio::sync::oneshot::channel::<Option<Credential>>();
+    let (decision_tx, decision_rx) = std::sync::mpsc::channel::<Option<Credential>>();
+    let task = tokio::task::spawn_blocking(move || {
+        store.modify(&provider, move |current| {
+            if current_tx.send(current).is_err() {
+                return Ok(None);
+            }
+            Ok(decision_rx.recv().unwrap_or_default())
+        })
+    });
+    (task, current_rx, decision_tx)
+}
+
 impl CredentialStore for AuthStoreCredentials {
     fn read<'a>(
         &'a self,
@@ -134,43 +166,21 @@ impl CredentialStore for AuthStoreCredentials {
         f: ModifyFn<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async move {
-            // One blocking transaction: the file lock is taken before
-            // the credential is read and stays held through the write,
-            // so the callback's decision is the only write
-            // serialization point shared with every process using this
-            // file. The callback itself runs on the async side — no
-            // async mutex is held across the network exchange and no
-            // blocking call happens on an async thread; the blocking
-            // worker rendezvouses the lock-held credential over and
-            // waits for the write decision. Dropping this future drops
-            // the decision sender, so the worker writes nothing and
-            // releases the lock instead of waiting forever.
-            let store = Arc::clone(&self.store);
-            let provider = provider_id.to_owned();
-            let (current_tx, current_rx) =
-                tokio::sync::oneshot::channel::<Option<Credential>>();
-            let (decision_tx, decision_rx) = std::sync::mpsc::channel::<Option<Credential>>();
-            let task = tokio::task::spawn_blocking(move || {
-                store.modify(&provider, move |current| {
-                    if current_tx.send(current).is_err() {
-                        return Ok(None);
-                    }
-                    Ok(match decision_rx.recv() {
-                        Ok(next) => next,
-                        Err(_) => None,
-                    })
-                })
-            });
-            let current = match current_rx.await {
-                Ok(current) => current,
-                Err(_) => {
-                    // The transaction ended before the callback stage:
-                    // a store failure, never a credential decision.
-                    return task
-                        .await
-                        .map_err(|error| Self::join_error(&error))?
-                        .map_err(|error| Self::auth_error(provider_id, &error));
-                }
+            // One blocking transaction. The callback itself runs on
+            // the async side — no async mutex is held across the
+            // network exchange and no blocking call happens on an
+            // async thread. Dropping this future drops the decision
+            // sender, so the worker writes nothing and releases the
+            // lock instead of waiting forever.
+            let (task, current_rx, decision_tx) =
+                begin_modify_transaction(&self.store, provider_id);
+            let Ok(current) = current_rx.await else {
+                // The transaction ended before the callback stage: a
+                // store failure, never a credential decision.
+                return task
+                    .await
+                    .map_err(|error| Self::join_error(&error))?
+                    .map_err(|error| Self::auth_error(provider_id, &error));
             };
             let result = f(current).await;
             let decision = match &result {
