@@ -3,6 +3,7 @@
 //! `sleep` and the request loop live with the transport.
 
 use crate::http::headers::HeaderRecord;
+use crate::text::parse_date_digits;
 
 /// `DEFAULT_MAX_RETRY_DELAY_MS`: upstream's server-delay cap.
 pub const DEFAULT_MAX_RETRY_DELAY_MS: f64 = 60_000.0;
@@ -61,7 +62,7 @@ fn server_delay_ms(headers: &HeaderRecord, now_ms: f64) -> Option<f64> {
         if let Ok(n) = v.parse::<f64>() {
             return Some(n * 1000.0);
         }
-        let parsed = httpdate_ms(v);
+        let parsed = js_date_ms(v);
         if let Some(date) = parsed {
             return Some(date - now_ms);
         }
@@ -69,39 +70,74 @@ fn server_delay_ms(headers: &HeaderRecord, now_ms: f64) -> Option<f64> {
     None
 }
 
-/// `Date.parse` for an HTTP-date — RFC 1123 `day, DD mon YYYY HH:MM:SS GMT`.
-fn httpdate_ms(text: &str) -> Option<f64> {
-    let t = text.trim();
-    // RFC 1123: "Sun, 06 Nov 1994 08:49:37 GMT"
-    let after_comma = t.split_once(',')?.1.trim();
+/// Codex's `getRetryAfterDelayMs`: unlike pi's shared provider retry,
+/// numeric headers use `Number`, an empty `retry-after-ms` is still a value,
+/// and negative server delays clamp to zero before validation.
+#[cfg(feature = "http")]
+pub(crate) fn codex_retry_after_delay_ms(
+    retry_after_ms: Option<&str>,
+    retry_after: Option<&str>,
+    now_ms: f64,
+) -> Option<f64> {
+    if let Some(value) = retry_after_ms {
+        let millis = crate::text::js_number_from_str(value);
+        if millis.is_finite() {
+            return Some(millis.max(0.0));
+        }
+    }
+    let value = retry_after.filter(|value| !value.is_empty())?;
+    let seconds = crate::text::js_number_from_str(value);
+    if seconds.is_finite() {
+        return Some((seconds * 1000.0).max(0.0));
+    }
+    js_date_ms(value).map(|date| (date - now_ms).max(0.0))
+}
+
+/// `Date.parse` for the date forms a retry header can carry: RFC 1123
+/// `day, DD mon YYYY HH:MM:SS GMT` and ISO calendar date-times. Years are
+/// bounded to their written widths before calendar arithmetic, so malformed
+/// large years are invalid instead of overflowing.
+fn js_date_ms(text: &str) -> Option<f64> {
+    httpdate_ms(text)
+        .or_else(|| crate::text::js_iso_date_parse(text).map(|milliseconds| milliseconds as f64))
+}
+
+/// RFC 1123 `day, DD mon YYYY HH:MM:SS GMT`.
+fn httpdate_ms(header: &str) -> Option<f64> {
+    let after_comma = header.split_once(',')?.1;
     let mut parts = after_comma.split_whitespace();
-    let day: i64 = parts.next()?.parse().ok()?;
+    let field = |text: &str, width: std::ops::RangeInclusive<usize>| {
+        (width.contains(&text.len()) && text.as_bytes().iter().all(u8::is_ascii_digit))
+            .then(|| parse_date_digits(text.as_bytes()))
+    };
+    let day = field(parts.next()?, 1..=2)?;
     let month_name = parts.next()?;
     let month = i64::try_from(
         [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ]
         .iter()
-        .position(|m| *m == month_name)?,
+        .position(|month| *month == month_name)?,
     )
-    .ok()?;
-    let year: i64 = parts.next()?.parse().ok()?;
-    let mut hms = parts.next()?.split(':');
-    let h: i64 = hms.next()?.parse().ok()?;
-    let min: i64 = hms.next()?.parse().ok()?;
-    let s: i64 = hms.next()?.parse().ok()?;
-    let days = days_from_civil(year, month + 1, day);
-    Some(((days * 86_400) + h * 3600 + min * 60 + s) as f64 * 1000.0)
-}
-
-const fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    .ok()?
+        + 1;
+    let year = field(parts.next()?, 4..=4)?;
+    let mut clock = parts.next()?.split(':');
+    let hour = field(clock.next()?, 2..=2)?;
+    let minute = field(clock.next()?, 2..=2)?;
+    let second = field(clock.next()?, 2..=2)?;
+    if clock.next().is_some()
+        || parts.next() != Some("GMT")
+        || parts.next().is_some()
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+    let days = crate::text::js_days_from_civil(year, month, day);
+    Some((days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1_000) as f64)
 }
 
 /// Exponential backoff with jitter:

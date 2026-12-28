@@ -32,8 +32,8 @@
 //!   [`cost`], [`estimate`], [`hash`], [`identity`] and [`models_error`].
 //! - `http` (default, implies `runtime`) — the HTTP adapters and built-in providers
 //!   (`anthropic-messages`, `azure-openai-responses`, `openai-completions`,
-//!   `openai-responses`, `google-generative-ai`, `google-vertex`,
-//!   `mistral-conversations`). With `runtime` but without `http`, the crate
+//!   `openai-responses`, `openai-codex-responses`, `google-generative-ai`,
+//!   `google-vertex`, `mistral-conversations`). With `runtime` but without `http`, the crate
 //!   keeps the non-network models registry, auth, streaming fold, JSON and catalogs.
 //! - `host` (default, implies `runtime`) — the process implementations of the
 //!   host capabilities: `ProcessFileExists`/`FileRead` for credential files

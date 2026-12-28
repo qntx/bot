@@ -14,6 +14,7 @@ use crate::api::azure_openai_responses::AzureOpenAiResponsesApi;
 use crate::api::google_generative_ai::GoogleGenerativeAiApi;
 use crate::api::google_vertex::GoogleVertexApi;
 use crate::api::mistral_conversations::MistralConversationsApi;
+use crate::api::openai_codex_responses::OpenAiCodexResponsesApi;
 use crate::api::openai_completions::OpenAiCompletionsApi;
 use crate::api::openai_responses::OpenAiResponsesApi;
 use crate::auth::env::{Env, env_get};
@@ -67,6 +68,7 @@ pub fn builtin_providers(
         moonshotai_cn(http)?,
         nvidia(http)?,
         openai(http)?,
+        openai_codex(http)?,
         opencode(http)?,
         opencode_go(http)?,
         openrouter(http)?,
@@ -329,6 +331,32 @@ pub fn openai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
         ApiKeyAuth::env_api_key("OpenAI API key", &["OPENAI_API_KEY"]),
         responses(http),
     )
+}
+
+/// `openaiCodexProvider` — `ChatGPT` OAuth only; explicit request keys do not apply.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn openai_codex(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    create_provider(ProviderSpec {
+        id: String::from("openai-codex"),
+        name: Some(String::from("OpenAI Codex")),
+        base_url: Some(String::from("https://chatgpt.com/backend-api")),
+        headers: None,
+        auth: ProviderAuth {
+            api_key: None,
+            oauth: Some(crate::auth::resolve::openai_codex_oauth()),
+        },
+        models: crate::catalog::models("openai-codex", ModelType::Chat)?,
+        api: Some(ApiDispatch::Single(Arc::new(OpenAiCodexResponsesApi::new(
+            Arc::clone(http),
+        )))),
+        images: std::collections::BTreeMap::new(),
+        classifiers: std::collections::BTreeMap::new(),
+        fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
+    })
 }
 
 /// `openrouterProvider` (chat models over both protocols; images and

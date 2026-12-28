@@ -38,6 +38,8 @@ mod cache_warming;
 mod catalog;
 #[cfg(feature = "http")]
 mod codex;
+#[cfg(feature = "http")]
+mod codex_stream;
 mod constrained_sampling;
 mod construct;
 mod google;

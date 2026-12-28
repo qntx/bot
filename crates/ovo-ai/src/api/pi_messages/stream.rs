@@ -187,7 +187,7 @@ impl PiMessagesApi {
                 &request.body.clone().into(),
                 &headers,
                 sender.redactor_mut(),
-                Duration::from_millis(timeout),
+                Some(Duration::from_millis(timeout)),
                 signal,
             )
             .await

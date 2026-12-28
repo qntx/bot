@@ -97,6 +97,19 @@ impl CredentialRedactor {
         &mut self,
         headers: impl IntoIterator<Item = (&'a str, S)>,
     ) {
+        self.extend_confidential_headers(
+            headers
+                .into_iter()
+                .filter(|(name, _)| crate::auth::is_credential_header(name)),
+        );
+    }
+
+    /// Codex treats all final headers, including account routing and custom
+    /// values with arbitrary names, as confidential.
+    pub(crate) fn extend_confidential_headers<'a, S: AsRef<str>>(
+        &mut self,
+        headers: impl IntoIterator<Item = (&'a str, S)>,
+    ) {
         fn cookie_token(pair: &str) -> Option<&str> {
             let (_, token) = pair.split_once('=')?;
             Some(token.trim().trim_matches('"'))
@@ -104,9 +117,6 @@ impl CredentialRedactor {
 
         let mut values = Vec::new();
         for (id, (name, value)) in headers.into_iter().enumerate() {
-            if !crate::auth::is_credential_header(name) {
-                continue;
-            }
             let raw = value.as_ref();
             if name.eq_ignore_ascii_case("cookie") {
                 values.extend(

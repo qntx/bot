@@ -272,50 +272,301 @@ pub fn js_number_from_str(text: &str) -> f64 {
         "-Infinity" => return f64::NEG_INFINITY,
         _ => {}
     }
-    let (sign, digits) = trimmed.strip_prefix('-').map_or_else(
-        || {
-            trimmed
-                .strip_prefix('+')
-                .map_or((1f64, trimmed), |rest| (1f64, rest))
-        },
-        |rest| (-1f64, rest),
-    );
-    if let Some(hex) = digits
+    if let Some(hex) = trimmed
         .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
+        .or_else(|| trimmed.strip_prefix("0X"))
     {
-        if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return sign * u64::from_str_radix(hex, 16).map_or(f64::INFINITY, |v| v as f64);
-        }
-        return f64::NAN;
+        return radix_number(hex, Radix::Hexadecimal).unwrap_or(f64::NAN);
     }
-    if let Some(oct) = digits
+    if let Some(oct) = trimmed
         .strip_prefix("0o")
-        .or_else(|| digits.strip_prefix("0O"))
+        .or_else(|| trimmed.strip_prefix("0O"))
     {
-        if !oct.is_empty() && oct.chars().all(|c| c.is_digit(8)) {
-            return sign * u64::from_str_radix(oct, 8).map_or(f64::INFINITY, |v| v as f64);
-        }
-        return f64::NAN;
+        return radix_number(oct, Radix::Octal).unwrap_or(f64::NAN);
     }
-    if let Some(bin) = digits
+    if let Some(bin) = trimmed
         .strip_prefix("0b")
-        .or_else(|| digits.strip_prefix("0B"))
+        .or_else(|| trimmed.strip_prefix("0B"))
     {
-        if !bin.is_empty() && bin.chars().all(|c| c == '0' || c == '1') {
-            return sign * u64::from_str_radix(bin, 2).map_or(f64::INFINITY, |v| v as f64);
+        return radix_number(bin, Radix::Binary).unwrap_or(f64::NAN);
+    }
+    decimal_number(trimmed).unwrap_or(f64::NAN)
+}
+
+#[derive(Clone, Copy)]
+enum Radix {
+    Hexadecimal,
+    Octal,
+    Binary,
+}
+
+impl Radix {
+    const fn base(self) -> u32 {
+        match self {
+            Self::Hexadecimal => 16,
+            Self::Octal => 8,
+            Self::Binary => 2,
         }
-        return f64::NAN;
     }
-    // Decimal grammar: digits[.digits][e[+-]digits], .digits, or digits.
-    let decimal = r"^-?\d*\.?\d*(?:[eE][+-]?\d+)?$";
-    if let Ok(re) = regex::Regex::new(decimal)
-        && re.is_match(trimmed)
-        && trimmed.chars().any(|c| c.is_ascii_digit())
+
+    const fn bits(self) -> u32 {
+        match self {
+            Self::Hexadecimal => 4,
+            Self::Octal => 3,
+            Self::Binary => 1,
+        }
+    }
+}
+
+/// An unsigned power-of-two radix integer rounded once to the nearest
+/// `f64`, as ECMAScript's `Number` conversion does. Keeping the first 53
+/// bits plus round/sticky bits avoids the precision loss of repeated
+/// floating-point multiplication on very long literals.
+fn radix_number(digits: &str, radix: Radix) -> Option<f64> {
+    if digits.is_empty() {
+        return None;
+    }
+    let width = radix.bits();
+    let mut significand = 0u64;
+    let mut bits_seen = 0u16;
+    let mut round = false;
+    let mut sticky = false;
+    for digit in digits.chars() {
+        let digit = digit.to_digit(radix.base())?;
+        for bit_index in (0..width).rev() {
+            let bit = u64::from((digit >> bit_index) & 1);
+            if bits_seen == 0 && bit == 0 {
+                continue;
+            }
+            if bits_seen == 1024 {
+                return Some(f64::INFINITY);
+            }
+            bits_seen += 1;
+            if bits_seen <= 53 {
+                significand = (significand << 1) | bit;
+            } else if bits_seen == 54 {
+                round = bit != 0;
+            } else {
+                sticky |= bit != 0;
+            }
+        }
+    }
+    if bits_seen <= 53 {
+        return Some(significand as f64);
+    }
+    let mut exponent = bits_seen - 53;
+    if round && (sticky || significand & 1 == 1) {
+        significand += 1;
+        if significand == 1u64 << 53 {
+            significand >>= 1;
+            exponent += 1;
+        }
+    }
+    Some((significand as f64) * 2f64.powi(i32::from(exponent)))
+}
+
+/// One complete ECMAScript decimal literal. Rust's float parser owns the
+/// sign, fraction, exponent and trailing-input grammar; alphabetic tokens
+/// other than an exponent marker are JavaScript `NaN` inputs that Rust would
+/// otherwise accept as its case-insensitive `inf`/`infinity` spellings.
+fn decimal_number(text: &str) -> Option<f64> {
+    if text
+        .bytes()
+        .any(|byte| byte.is_ascii_alphabetic() && !matches!(byte, b'e' | b'E'))
     {
-        return trimmed.parse::<f64>().unwrap_or(f64::NAN);
+        return None;
     }
-    f64::NAN
+    text.parse::<f64>().ok()
+}
+
+/// Largest time value a JS `Date` can hold (`+275760-09-13T00:00:00.000Z`).
+const MAX_JS_TIME_MS: i64 = 8_640_000_000_000_000;
+const MS_PER_DAY: i64 = 86_400_000;
+
+fn take_two_digits(bytes: &[u8], pos: &mut usize) -> Option<i64> {
+    let pair = bytes.get(*pos..*pos + 2)?;
+    if !pair.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    *pos += 2;
+    Some(parse_date_digits(pair))
+}
+
+/// V8's ISO date-time parser (not the legacy parser).
+///
+/// Date-only and date-time forms without an offset read as UTC — a
+/// documented deviation from V8, which uses local time for offset-less
+/// date-times; vectors are generated with `TZ=UTC` where both agree. Forms
+/// outside the ISO grammar that V8's legacy parser accepts (`Jan 1 2025`,
+/// `2025/01/01`) are `None`.
+#[must_use]
+pub fn js_iso_date_parse(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+
+    let negative = match bytes.first() {
+        Some(b'+') => {
+            pos += 1;
+            false
+        }
+        Some(b'-') => {
+            pos += 1;
+            true
+        }
+        _ => false,
+    };
+    let signed = matches!(bytes.first(), Some(b'+' | b'-'));
+    let digits = if signed { 6 } else { 4 };
+    let year_text = bytes.get(pos..pos + digits)?;
+    if !year_text.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let magnitude = parse_date_digits(year_text);
+    pos += digits;
+    if negative && magnitude == 0 {
+        return None;
+    }
+    let year = if negative { -magnitude } else { magnitude };
+
+    let mut month = 1i64;
+    let mut day = 1i64;
+    let mut precision = 1;
+    if bytes.get(pos) == Some(&b'-') {
+        pos += 1;
+        month = take_two_digits(bytes, &mut pos)?;
+        precision = 2;
+        if bytes.get(pos) == Some(&b'-') {
+            pos += 1;
+            day = take_two_digits(bytes, &mut pos)?;
+            precision = 3;
+        }
+    }
+
+    let time = if matches!(bytes.get(pos), Some(b'T' | b't' | b' ')) {
+        if precision < 3 {
+            return None;
+        }
+        pos += 1;
+        iso_time_and_offset(bytes, &mut pos)?
+    } else {
+        IsoTime::default()
+    };
+
+    if pos != bytes.len() {
+        return None;
+    }
+
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    if !(0..=24).contains(&time.hour)
+        || !(0..=59).contains(&time.minute)
+        || !(0..=59).contains(&time.second)
+        || (time.hour == 24 && (time.minute != 0 || time.second != 0 || time.millis != 0))
+    {
+        return None;
+    }
+
+    let days = js_days_from_civil(year, month, 1) + (day - 1);
+    let time_ms = days * MS_PER_DAY
+        + time.hour * 3_600_000
+        + time.minute * 60_000
+        + time.second * 1000
+        + time.millis
+        - time.offset_ms;
+    if time_ms.abs() > MAX_JS_TIME_MS {
+        return None;
+    }
+    Some(time_ms)
+}
+
+#[derive(Default)]
+struct IsoTime {
+    hour: i64,
+    minute: i64,
+    second: i64,
+    millis: i64,
+    offset_ms: i64,
+}
+
+/// `HH:mm` with optional seconds, fraction and zone in an ISO date-time.
+/// `pos` ends at the first trailing byte.
+fn iso_time_and_offset(bytes: &[u8], pos: &mut usize) -> Option<IsoTime> {
+    let hour = take_two_digits(bytes, pos)?;
+    if bytes.get(*pos) != Some(&b':') {
+        return None;
+    }
+    *pos += 1;
+    let minute = take_two_digits(bytes, pos)?;
+    let mut second = 0;
+    let mut millis = 0;
+    if bytes.get(*pos) == Some(&b':') {
+        *pos += 1;
+        second = take_two_digits(bytes, pos)?;
+        if bytes.get(*pos) == Some(&b'.') {
+            *pos += 1;
+            let start = *pos;
+            while bytes.get(*pos).is_some_and(u8::is_ascii_digit) {
+                *pos += 1;
+            }
+            let count = (*pos - start).min(3);
+            let scale = match count {
+                0 => return None,
+                1 => 100,
+                2 => 10,
+                _ => 1,
+            };
+            millis = parse_date_digits(bytes.get(start..start + count)?) * scale;
+        }
+    }
+    let mut offset_ms = 0;
+    match bytes.get(*pos) {
+        Some(b'Z' | b'z') => *pos += 1,
+        Some(b'+' | b'-') => {
+            let sign = if bytes.get(*pos) == Some(&b'-') {
+                -1i64
+            } else {
+                1
+            };
+            *pos += 1;
+            let offset_hour = take_two_digits(bytes, pos)?;
+            if bytes.get(*pos) == Some(&b':') {
+                *pos += 1;
+            }
+            let offset_minute = take_two_digits(bytes, pos)?;
+            if !(0..=23).contains(&offset_hour) || !(0..=59).contains(&offset_minute) {
+                return None;
+            }
+            offset_ms = sign * (offset_hour * 3_600_000 + offset_minute * 60_000);
+        }
+        _ => {}
+    }
+    Some(IsoTime {
+        hour,
+        minute,
+        second,
+        millis,
+        offset_ms,
+    })
+}
+
+/// Days since the Unix epoch of the first of `month` (1-based) in `year`,
+/// using the proleptic Gregorian calendar (Howard Hinnant's algorithm).
+pub(crate) fn js_days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = adjusted_year.div_euclid(400);
+    let year_of_era = adjusted_year - era * 400;
+    let month_prime = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Callers have checked the field width (at most six) and ASCII digits.
+pub(crate) fn parse_date_digits(digits: &[u8]) -> i64 {
+    digits
+        .iter()
+        .fold(0, |value, digit| value * 10 + i64::from(digit - b'0'))
 }
 
 #[cfg(test)]
@@ -327,5 +578,38 @@ mod tests {
         assert_eq!(js_trim("\n\r\t x \r\n"), "x");
         assert!(is_js_whitespace('\n'));
         assert!(is_js_whitespace('\r'));
+    }
+
+    #[test]
+    fn js_number_from_str_matches_number_conversion() {
+        assert_eq!(js_number_from_str("+1"), 1.0);
+        assert_eq!(js_number_from_str(" 1e+2 "), 100.0);
+        assert_eq!(js_number_from_str("1."), 1.0);
+        assert_eq!(js_number_from_str(".5"), 0.5);
+        assert_eq!(js_number_from_str("0x10"), 16.0);
+        assert_eq!(js_number_from_str("0x10000000000000000"), 2f64.powi(64));
+        assert_eq!(
+            js_number_from_str("0xfffffffffffff400"),
+            2f64.powi(64) - 4096.0
+        );
+        assert_eq!(
+            js_number_from_str("0xfffffffffffff401"),
+            2f64.powi(64) - 2048.0
+        );
+        assert_eq!(js_number_from_str("0xfffffffffffffc00"), 2f64.powi(64));
+        assert_eq!(
+            js_number_from_str("0xfffffffffffffbff"),
+            2f64.powi(64) - 2048.0
+        );
+        assert_eq!(js_number_from_str("0o777777777777777777777"), 2f64.powi(63));
+        assert_eq!(
+            js_number_from_str(&format!("0b1{}", "0".repeat(100))),
+            2f64.powi(100)
+        );
+        assert_eq!(js_number_from_str(""), 0.0);
+        assert!(js_number_from_str("+0x10").is_nan());
+        assert!(js_number_from_str("-0x10").is_nan());
+        assert!(js_number_from_str("1e+").is_nan());
+        assert!(js_number_from_str("61junk").is_nan());
     }
 }

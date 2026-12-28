@@ -3992,6 +3992,39 @@
       }
     },
     {
+      "id": "openai-codex",
+      "name": "OpenAI Codex",
+      "baseUrl": "https://chatgpt.com/backend-api",
+      "headers": null,
+      "apiKeyAuth": null,
+      "oauth": "OpenAI (ChatGPT Plus/Pro)",
+      "resolutions": [],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "maxRetries": 0,
+          "transport": "sse"
+        },
+        "cases": [
+          {
+            "api": "openai-codex-responses",
+            "modelId": "gpt-5.6-luna",
+            "baseUrl": "https://chatgpt.com/backend-api",
+            "method": "POST",
+            "path": "/backend-api/codex/responses"
+          }
+        ]
+      }
+    },
+    {
       "id": "opencode",
       "name": "OpenCode Zen",
       "baseUrl": null,

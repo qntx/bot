@@ -249,7 +249,7 @@ impl HttpClient {
         }
     }
 
-    /// One POST without redirects or retries. The deadline covers headers only.
+    /// One POST without redirects or retries. An optional deadline covers headers only.
     /// All statuses leave the body unread for the adapter's response hook.
     pub(crate) async fn send_single(
         &self,
@@ -257,7 +257,7 @@ impl HttpClient {
         body: &Bytes,
         headers: &[(&str, impl AsRef<[u8]> + Sync)],
         redactor: &mut CredentialRedactor,
-        timeout: Duration,
+        timeout: Option<Duration>,
         token: &CancellationToken,
     ) -> Result<reqwest::Response, SendError> {
         let route = self.client_for(url, true)?;
@@ -376,7 +376,7 @@ impl HttpClient {
                 url,
                 body,
                 headers.clone(),
-                policy.timeout,
+                Some(policy.timeout),
                 token,
             )
             .await;
@@ -507,11 +507,16 @@ async fn send_once(
     url: &str,
     body: &Bytes,
     headers: HeaderMap,
-    timeout: Duration,
+    timeout: Option<Duration>,
     token: &CancellationToken,
 ) -> Result<reqwest::Response, SendError> {
     let builder = client.post(url).headers(headers).body(body.clone());
-    let send = tokio::time::timeout(timeout, builder.send());
+    let send = async {
+        match timeout {
+            Some(limit) => tokio::time::timeout(limit, builder.send()).await,
+            None => Ok(builder.send().await),
+        }
+    };
     let outcome = tokio::select! {
         outcome = send => outcome,
         () = token.cancelled() => return Err(SendError::Aborted),
@@ -572,7 +577,7 @@ fn header_record(headers: &HeaderMap) -> HeaderRecord {
     clippy::cast_precision_loss,
     reason = "milliseconds since the epoch stay below 2^53"
 )]
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or_default(|elapsed| elapsed.as_millis() as f64)
