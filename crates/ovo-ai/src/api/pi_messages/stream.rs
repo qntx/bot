@@ -12,7 +12,6 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, closed, header_pairs, initial_message, notify_response,
     on_provider_stream_event, send,
 };
-use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{SendError, read_error_body};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
@@ -173,13 +172,14 @@ impl PiMessagesApi {
         let headers = byte_string_headers(&request.headers);
         // A server can echo either the prepared value or the actual bytes
         // decoded by the same UTF-8 response reader as the error body.
-        let prepared = request.headers.iter().filter_map(|(name, value)| {
-            Some((name.as_str(), std::borrow::Cow::Borrowed(value.as_str()?)))
-        });
-        let wire = headers
-            .iter()
-            .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes)));
-        sender.set_request_headers(CredentialRedactor::from_headers(prepared.chain(wire)));
+        sender.set_request_headers(&request.headers);
+        if headers.iter().any(|(_, bytes)| !bytes.is_ascii()) {
+            sender.redactor_mut().extend_headers(
+                headers
+                    .iter()
+                    .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes))),
+            );
+        }
         let mut response = self
             .http
             .send_single(

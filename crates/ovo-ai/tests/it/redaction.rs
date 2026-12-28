@@ -1292,9 +1292,12 @@ mod echoes {
             panic!("expected status error")
         };
         assert_eq!(http.status, Some(400), "transport status");
-        let body = http.body.as_deref().expect("public display body");
+        let body = http
+            .body
+            .as_deref()
+            .unwrap_or_else(|| panic!("missing public display body"));
         assert!(!body.contains(absent), "public body exposed a prefix");
-        assert_eq!(http.message, format!("400: {body}"));
+        assert_eq!(http.message, format!("400: {body}"), "transport display");
         http.message
     }
 

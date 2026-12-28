@@ -55,7 +55,8 @@ where
 #[cfg(feature = "http")]
 #[derive(Debug)]
 pub(crate) struct CredentialRedactor {
-    // A request with no credentials still enforces the escape-depth limit.
+    // None is offline. The source index distinguishes a bearer containing
+    // its own token from two independent credentials that overlap.
     forms: Option<Vec<(SecretString, usize)>>,
 }
 
@@ -87,6 +88,20 @@ impl CredentialRedactor {
     pub(crate) fn from_headers<'a, S: AsRef<str>>(
         headers: impl IntoIterator<Item = (&'a str, S)>,
     ) -> Self {
+        let mut snapshot = Self::unconfigured();
+        snapshot.extend_headers(headers);
+        snapshot
+    }
+
+    pub(crate) fn extend_headers<'a, S: AsRef<str>>(
+        &mut self,
+        headers: impl IntoIterator<Item = (&'a str, S)>,
+    ) {
+        fn cookie_token(pair: &str) -> Option<&str> {
+            let (_, token) = pair.split_once('=')?;
+            Some(token.trim().trim_matches('"'))
+        }
+
         let mut values = Vec::new();
         for (id, (name, value)) in headers.into_iter().enumerate() {
             if !crate::auth::is_credential_header(name) {
@@ -94,10 +109,11 @@ impl CredentialRedactor {
             }
             let raw = value.as_ref();
             if name.eq_ignore_ascii_case("cookie") {
-                values.extend(raw.split(';').filter_map(|pair| {
-                    let (_, token) = pair.split_once('=')?;
-                    Some((id, token.trim().trim_matches('"').to_owned()))
-                }));
+                values.extend(
+                    raw.split(';')
+                        .filter_map(cookie_token)
+                        .map(|v| (id, v.to_owned())),
+                );
             }
             let trimmed = crate::http::headers::trim_http_whitespace(raw);
             values.extend([(id, raw.to_owned()), (id, trimmed.to_owned())]);
@@ -111,7 +127,7 @@ impl CredentialRedactor {
                 ));
             }
         }
-        Self::new(values)
+        self.extend(values);
     }
 
     /// Only the selected proxy's userinfo contributes to this request.
@@ -126,28 +142,31 @@ impl CredentialRedactor {
         let raw = url.password().unwrap_or_default();
         let password = percent_decode_str(raw).decode_utf8_lossy();
         let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
-        let forms = Self::new([
+        self.extend([
             (usize::MAX, raw),
             (usize::MAX, password.as_ref()),
             (usize::MAX, &token),
         ]);
-        let all = self.forms.get_or_insert_default();
-        all.extend(forms.forms.into_iter().flatten());
-        all.sort_unstable_by_key(|(form, _)| std::cmp::Reverse(form.expose_secret().len()));
     }
 
     fn new<S: AsRef<str>>(values: impl IntoIterator<Item = (usize, S)>) -> Self {
-        let mut forms = Vec::new();
+        let mut snapshot = Self::unconfigured();
+        snapshot.extend(values);
+        snapshot
+    }
+
+    fn extend<S: AsRef<str>>(&mut self, values: impl IntoIterator<Item = (usize, S)>) {
+        let forms = self.forms.get_or_insert_default();
         let mut add = |id, text: &str| {
             if text.is_empty() {
                 return;
             }
-            forms.push((text.to_owned(), id));
-            forms.push((form_encode(text), id));
+            forms.push((SecretString::from(text), id));
+            forms.push((SecretString::from(form_encode(text)), id));
             if let Ok(json) = crate::json::to_string(text)
                 && let Some(escaped) = quoted_payload(&json)
             {
-                forms.push((escaped.to_owned(), id));
+                forms.push((SecretString::from(escaped), id));
             }
         };
         for (id, value) in values {
@@ -158,16 +177,14 @@ impl CredentialRedactor {
                 add(id, trimmed);
             }
         }
-        forms.sort_unstable_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.cmp(b)));
-        forms.dedup_by(|a, b| a.0 == b.0);
-        Self {
-            forms: Some(
-                forms
-                    .into_iter()
-                    .map(|(s, id)| (SecretString::from(s), id))
-                    .collect(),
-            ),
-        }
+        forms.sort_unstable_by(|(a, i), (b, j)| {
+            let (a, b) = (a.expose_secret(), b.expose_secret());
+            b.len()
+                .cmp(&a.len())
+                .then_with(|| a.cmp(b))
+                .then_with(|| i.cmp(j))
+        });
+        forms.dedup_by(|a, b| a.0.expose_secret() == b.0.expose_secret());
     }
 
     /// Merge matches on the intact input. A bearer and its own token can

@@ -181,8 +181,9 @@ fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage)
 /// mask echoes in error messages, response metadata, raw stop reasons and
 /// diagnostics, including provider-supplied keys. Each request uses its
 /// final `authorization`, `api-key`, `x-api-key`, `x-goog-api-key` and
-/// `cf-aig-authorization` values. This covers trimmed values, bearer tokens,
-/// form encoding and JSON string escaping. For pi-messages it includes both
+/// `cf-aig-authorization` values, other [credential headers](crate::auth::is_credential_header)
+/// and selected proxy credentials. This covers trimmed values, bearer and Basic
+/// tokens, form encoding and JSON string escaping. For pi-messages it includes both
 /// the prepared value and the UTF-8 interpretation of the transmitted bytes.
 /// Generated content and raw hooks are unchanged.
 ///
@@ -234,7 +235,7 @@ impl AssistantStreamSender {
     }
 
     #[cfg(feature = "http")]
-    pub(crate) fn set_request_headers(&mut self, headers: impl Into<CredentialRedactor>) {
+    pub(crate) fn set_request_headers(&mut self, headers: &crate::http::headers::ProviderHeaders) {
         self.redactor = headers.into();
     }
 
@@ -751,6 +752,7 @@ impl AssistantStreamSender {
         self.open.retain(|(i, _)| *i != index);
     }
 }
+
 #[cfg(feature = "http")]
 pub(crate) const INPUT_TRANSFORMATIONS: &str = "anthropic_input_transformations";
 
