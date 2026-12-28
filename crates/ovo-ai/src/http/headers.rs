@@ -88,13 +88,11 @@ const fn is_token_byte(byte: u8) -> bool {
         )
 }
 
-/// Fetch `Headers` name validation (`Headers.set`/`Headers.delete`).
+/// Fetch `Headers` validation. A malformed name can contain a whole credential.
 #[cfg(feature = "http")]
 pub(crate) fn validate_header_name(operation: &str, name: &str) -> Result<(), String> {
     if name.is_empty() || !name.bytes().all(is_token_byte) {
-        return Err(format!(
-            "Headers.{operation}: \"{name}\" is an invalid header name."
-        ));
+        return Err(format!("Headers.{operation}: invalid header name."));
     }
     Ok(())
 }

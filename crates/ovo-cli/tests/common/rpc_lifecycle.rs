@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
+const FAUX_MODEL: &str = "faux/faux-1";
+
 struct Host {
     runtime: AgentSessionRuntime,
     executor: Arc<LocalExecutor>,
@@ -28,14 +30,20 @@ struct Host {
 }
 
 impl Host {
-    async fn start(root: &Path, account: &str, mode: SessionMode, key: Option<&str>) -> Self {
+    async fn start(
+        root: &Path,
+        account: &str,
+        mode: SessionMode,
+        model: &str,
+        key: Option<&str>,
+    ) -> Self {
         let mut options = HostOptions::new(
             root.to_owned(),
             ovo_config::AgentDir::new(root.join(account)),
             Arc::new(ovo_session::SystemSources),
         );
         options.session.mode = mode;
-        options.model.pattern = Some("faux/faux-1".into());
+        options.model.pattern = Some(model.into());
         options.model.api_key = key.map(Into::into);
         let hold = Arc::new(AtomicBool::new(false));
         let probes = Arc::new(Semaphore::new(0));
@@ -94,7 +102,7 @@ impl Host {
     }
 
     async fn memory(root: &Path) -> Self {
-        Self::start(root, "agent", SessionMode::InMemory, None).await
+        Self::start(root, "agent", SessionMode::InMemory, FAUX_MODEL, None).await
     }
 
     async fn run(self, input: impl AsyncRead + Unpin, output: Output, expected: u8) -> Vec<String> {
@@ -606,7 +614,8 @@ fn assert_public_chain(mut error: &dyn std::error::Error, marker: &str) {
 #[tokio::test]
 async fn failed_api_key_command_stays_private_after_start() {
     let marker = format!("private-key-{}", std::process::id());
-    check_provider_command(
+    check_provider(
+        FAUX_MODEL,
         &marker,
         json!({"apiKey":format!("!false {marker}")}),
         SettingsCase::RequestFailure("Failed to resolve API key from shell command"),
@@ -617,13 +626,15 @@ async fn failed_api_key_command_stays_private_after_start() {
 #[tokio::test]
 async fn failed_header_command_stays_private_after_start() {
     let marker = format!("private-header-{}", std::process::id());
-    check_provider_command(
+    check_provider(
+        FAUX_MODEL,
         &marker,
         json!({"apiKey":"!printf ok", "headers":{"X-Test":format!("!false {marker}")}}),
         SettingsCase::RequestFailure("Failed to resolve header from shell command"),
     )
     .await;
-    check_provider_command(
+    check_provider(
+        FAUX_MODEL,
         &marker,
         json!({"apiKey":format!("!printf %s {marker}"), "headers":{"X-Test":format!("!printf {marker}")}}),
         SettingsCase::Valid,
@@ -646,7 +657,8 @@ async fn missing_header_variables_stay_private_after_start() {
 async fn check_header_reference(suffix: &str) {
     let marker = format!("OvoHeaderRef{}", std::process::id());
     assert!(std::env::var_os(&marker).is_none());
-    check_provider_command(
+    check_provider(
+        FAUX_MODEL,
         &marker,
         json!({"apiKey":format!("!printf {marker}"),
                "headers":{"Authorization":format!("Bearer ${marker}{suffix}")}}),
@@ -658,7 +670,8 @@ async fn check_header_reference(suffix: &str) {
 #[tokio::test]
 async fn failed_header_name_stays_private_after_start() {
     let marker = format!("OvoHeaderName{}", std::process::id());
-    check_provider_command(
+    check_provider(
+        FAUX_MODEL,
         &marker,
         json!({"apiKey":format!("!printf {marker}"), "headers":{(&marker):"!false"}}),
         SettingsCase::RequestFailure("Failed to resolve header from shell command"),
@@ -666,13 +679,81 @@ async fn failed_header_name_stays_private_after_start() {
     .await;
 }
 
-async fn check_provider_command(marker: &str, config: Value, case: SettingsCase<'_>) {
+#[tokio::test]
+async fn mistral_invalid_request_header_name_stays_private() {
+    let marker = format!("OvoMistral{}", std::process::id());
+    check_http_header(
+        "mistral",
+        "mistral-conversations",
+        &marker,
+        json!({(format!("Authorization: Bearer {marker}")):"ok"}),
+        "Headers.set: invalid header name.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn openai_invalid_request_header_name_stays_private() {
+    let marker = format!("OvoOpenAI{}", std::process::id());
+    check_http_header(
+        "openai",
+        "openai-responses",
+        &marker,
+        json!({(format!("Authorization: Bearer {marker}")):"ok"}),
+        "invalid request header name",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn openai_invalid_request_header_value_stays_private() {
+    let marker = format!("OvoOpenAI{}", std::process::id());
+    check_http_header(
+        "openai",
+        "openai-responses",
+        &marker,
+        json!({(&marker):"first\nsecond"}),
+        "invalid request header value",
+    )
+    .await;
+}
+
+async fn check_http_header(
+    provider: &str,
+    api: &str,
+    marker: &str,
+    headers: Value,
+    expected: &str,
+) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let config = json!({
+        "baseUrl": format!("http://{}", listener.local_addr().expect("address")),
+        "apiKey": format!("!printf {marker}"),
+        "headers": headers,
+        "models": [{"id":"probe", "api":api}]
+    });
+    check_provider(
+        &format!("{provider}/probe"),
+        marker,
+        config,
+        SettingsCase::RequestFailure(expected),
+    )
+    .await;
+    assert_eq!(
+        listener.accept().expect_err("no HTTP connection").kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+async fn check_provider(model: &str, marker: &str, config: Value, case: SettingsCase<'_>) {
+    let (provider, _) = model.split_once('/').expect("provider/model");
     let dir = tempfile::tempdir().expect("temp");
     let agent = dir.path().join("agent");
     std::fs::create_dir(&agent).expect("agent");
     std::fs::write(
         agent.join("models.json"),
-        json!({"providers":{"faux":config}}).to_string(),
+        json!({"providers":{(provider):config}}).to_string(),
     )
     .expect("models");
     std::fs::write(
@@ -680,7 +761,7 @@ async fn check_provider_command(marker: &str, config: Value, case: SettingsCase<
         r#"{"retry":{"enabled":false}}"#,
     )
     .expect("settings");
-    let host = Host::start(dir.path(), "agent", SessionMode::Create, None).await;
+    let host = Host::start(dir.path(), "agent", SessionMode::Create, model, None).await;
     check_configured_session(host, marker, case).await;
 }
 
@@ -696,7 +777,14 @@ async fn check_settings(marker: &str, mut settings: Value, case: SettingsCase<'_
     std::fs::create_dir(dir.path().join("agent")).expect("agent");
     settings["retry"] = json!({"enabled":false});
     std::fs::write(dir.path().join("agent/settings.json"), settings.to_string()).expect("settings");
-    let host = Host::start(dir.path(), "agent", SessionMode::Create, Some(marker)).await;
+    let host = Host::start(
+        dir.path(),
+        "agent",
+        SessionMode::Create,
+        FAUX_MODEL,
+        Some(marker),
+    )
+    .await;
     if matches!(case, SettingsCase::AfterTool) {
         // A tool call forces the agent's prepare_next_turn compaction check.
         std::fs::write(dir.path().join("input"), "ok").expect("tool input");
@@ -990,7 +1078,7 @@ async fn check_skill_snapshots() {
 #[tokio::test]
 async fn deferred_shell_history_counts_every_failed_append() {
     let dir = tempfile::tempdir().expect("temp");
-    let host = Host::start(dir.path(), "agent", SessionMode::Create, None).await;
+    let host = Host::start(dir.path(), "agent", SessionMode::Create, FAUX_MODEL, None).await;
     let file = host.runtime.session().session_file().expect("session");
     let entered = hold_model(&host.faux);
     let (mut client, input, output) = pipes();
@@ -1032,7 +1120,7 @@ async fn deferred_shell_history_counts_every_failed_append() {
 #[tokio::test]
 async fn shell_history_failure_preserves_completed_result() {
     let dir = tempfile::tempdir().expect("temp");
-    let host = Host::start(dir.path(), "agent", SessionMode::Create, None).await;
+    let host = Host::start(dir.path(), "agent", SessionMode::Create, FAUX_MODEL, None).await;
     let file = host.runtime.session().session_file().expect("session");
     let (mut client, input, output) = pipes();
     let exercise = async move {
@@ -1060,7 +1148,7 @@ async fn shell_history_failure_preserves_completed_result() {
 #[tokio::test]
 async fn restart_discards_queues_and_held_preflight() {
     let dir = tempfile::tempdir().expect("temp");
-    let host = Host::start(dir.path(), "agent", SessionMode::Create, None).await;
+    let host = Host::start(dir.path(), "agent", SessionMode::Create, FAUX_MODEL, None).await;
     let file = host.runtime.session().session_file().expect("session");
     let hold = Arc::clone(&host.hold);
     let probes = Arc::clone(&host.probes);
@@ -1104,7 +1192,7 @@ async fn restart_discards_queues_and_held_preflight() {
 }
 
 async fn check_reopened(root: &Path, account: &str, mode: SessionMode) {
-    let fresh = Host::start(root, account, mode, None).await;
+    let fresh = Host::start(root, account, mode, FAUX_MODEL, None).await;
     let (tx, mut requests) = mpsc::unbounded_channel();
     fresh
         .faux

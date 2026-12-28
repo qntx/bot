@@ -91,8 +91,9 @@ can itself call a model. Read the same [session events as JSON mode](#json-mode)
 through `agent_settled` for the outcome, including model failures. Session events
 carry no prompt id. If a `models.json` lookup fails after `started`, the assistant
 error identifies the API key or header and whether to check a shell command or
-an environment variable. It omits the command and lookup names because the
-error is saved in session history.
+an environment variable. A resolved header can still fail HTTP validation.
+These errors omit commands, lookup names and header contents because they
+are saved in session history.
 
 Skill and prompt template expansion apply to all three input commands. A failed skill read keeps the original text and reports one
 diagnostic on stderr, even if the command is rejected. Each accepts optional

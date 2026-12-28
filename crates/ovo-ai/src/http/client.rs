@@ -11,9 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use reqwest::header::{
-    CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue,
-};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -168,24 +166,12 @@ pub enum SendError {
     /// A reqwest failure that is neither a timeout nor a connect failure.
     #[error("HTTP request failed")]
     Request(#[source] reqwest::Error),
-    /// A caller header name is not a valid header name.
-    #[error("invalid request header name {name:?}")]
-    InvalidHeaderName {
-        /// The offending name.
-        name: String,
-        /// The header parsing error.
-        #[source]
-        source: InvalidHeaderName,
-    },
-    /// A caller header value is not a valid header value.
-    #[error("invalid request header value for {name}")]
-    InvalidHeaderValue {
-        /// The header name.
-        name: String,
-        /// The header parsing error.
-        #[source]
-        source: InvalidHeaderValue,
-    },
+    /// Invalid request header name. Neither part of a rejected header is public.
+    #[error("invalid request header name")]
+    InvalidHeaderName,
+    /// Invalid request header value.
+    #[error("invalid request header value")]
+    InvalidHeaderValue,
     /// The configured proxy URL is invalid.
     #[error("invalid proxy url {url:?}")]
     InvalidProxy {
@@ -526,18 +512,10 @@ fn request(
 ) -> Result<reqwest::RequestBuilder, SendError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
-        let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|source| {
-            SendError::InvalidHeaderName {
-                name: (*name).to_owned(),
-                source,
-            }
-        })?;
-        let header_value = HeaderValue::from_bytes(value.as_ref()).map_err(|source| {
-            SendError::InvalidHeaderValue {
-                name: (*name).to_owned(),
-                source,
-            }
-        })?;
+        let header_name =
+            HeaderName::from_bytes(name.as_bytes()).map_err(|_| SendError::InvalidHeaderName)?;
+        let header_value =
+            HeaderValue::from_bytes(value.as_ref()).map_err(|_| SendError::InvalidHeaderValue)?;
         map.insert(header_name, header_value);
     }
     if !map.contains_key(CONTENT_TYPE) {

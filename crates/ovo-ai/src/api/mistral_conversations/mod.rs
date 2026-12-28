@@ -220,9 +220,9 @@ impl MistralConversationsApi {
     /// # Errors
     /// Returns upstream's exact request-preparation error text for a missing
     /// API key, malformed base URL, unsupported strict-tool requirement,
-    /// invalid hook-produced messages payload, invalid header name, or a header
-    /// value outside `ByteString`. Forbidden control bytes in a header value use
-    /// redacted text because values can carry credentials.
+    /// invalid hook-produced messages payload, or a header outside `ByteString`.
+    /// Invalid header names and values are never quoted because either can
+    /// carry credentials.
     pub async fn prepare(
         &self,
         model: &Model,

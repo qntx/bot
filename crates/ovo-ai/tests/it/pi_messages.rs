@@ -206,6 +206,13 @@ async fn pi_messages_request() {
         let prepared = api.prepare(&model, &transcript, &options).await;
         assert_hook_seen(&case, &hook_seen);
         if let Some(expected_error) = case["request"]["error"].as_str() {
+            // header-error-values: retain the operation, not Node's quoted input.
+            let expected_error = match expected_error {
+                "Headers.append: \"bad name\" is an invalid header name." => {
+                    "Headers.append: invalid header name."
+                }
+                other => other,
+            };
             assert_eq!(
                 prepared.err().as_deref(),
                 Some(expected_error),

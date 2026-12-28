@@ -330,8 +330,8 @@ async fn error_body_is_normalized() {
     assert_eq!(e.status, Some(400));
 }
 
-/// C5 — an invalid header value fails before any send and never
-/// leaks the value into the error.
+/// C5 — an invalid header value fails before any send. Neither component
+/// of the rejected header belongs in the error.
 #[tokio::test]
 async fn invalid_header_value_fails_before_sending() {
     let server = MockServer::start().await;
@@ -340,11 +340,12 @@ async fn invalid_header_value_fails_before_sending() {
         .mount(&server)
         .await;
     let client = HttpClient::new(HttpClientConfig::default());
+    let name = format!("OvoPrivate{}", std::process::id());
     let result = client
         .post_json(
             &format!("{}/v1", server.uri()),
             &bytes::Bytes::from_static(b"{}"),
-            &[("x-bad", "line1\nline2")],
+            &[(name.as_str(), "line1\nline2")],
             &RequestPolicy::default(),
             &CancellationToken::new(),
             &|| 0.5,
@@ -354,12 +355,10 @@ async fn invalid_header_value_fails_before_sending() {
         panic!("invalid header must fail");
     };
     let message = error.to_string();
+    assert!(!message.contains(&name));
+    assert_eq!(message, "invalid request header value");
     assert!(
-        message.contains("invalid request header value for x-bad"),
-        "{message}"
-    );
-    assert!(
-        matches!(error, SendError::InvalidHeaderValue { .. }),
+        matches!(error, SendError::InvalidHeaderValue),
         "typed variant: {error:?}"
     );
     assert!(!message.contains("line1"), "value must not leak: {message}");
