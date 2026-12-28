@@ -567,7 +567,7 @@ async fn check_timeout(field: &str) {
         check_settings(
             key,
             json!({(field):value}),
-            SettingsCase::Timeout(&expected),
+            SettingsCase::RequestFailure(&expected),
         )
         .await;
     }
@@ -576,7 +576,7 @@ async fn check_timeout(field: &str) {
         check_settings(
             &marker,
             json!({(field):value}),
-            SettingsCase::Timeout(&scalar),
+            SettingsCase::RequestFailure(&scalar),
         )
         .await;
     }
@@ -593,9 +593,59 @@ fn assert_public_chain(mut error: &dyn std::error::Error, marker: &str) {
     }
 }
 
+#[tokio::test]
+async fn failed_api_key_command_stays_private_after_start() {
+    let marker = format!("private-key-{}", std::process::id());
+    check_provider_command(
+        &marker,
+        json!({"apiKey":format!("!false {marker}")}),
+        SettingsCase::RequestFailure(
+            "Failed to resolve API key for provider \"faux\" from shell command",
+        ),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_header_command_stays_private_after_start() {
+    let marker = format!("private-header-{}", std::process::id());
+    check_provider_command(
+        &marker,
+        json!({"apiKey":"!printf ok", "headers":{"X-Test":format!("!false {marker}")}}),
+        SettingsCase::RequestFailure(
+            "Failed to resolve provider \"faux\" header \"X-Test\" from shell command",
+        ),
+    )
+    .await;
+    check_provider_command(
+        &marker,
+        json!({"apiKey":"!printf ok", "headers":{"X-Test":format!("!printf {marker}")}}),
+        SettingsCase::Valid,
+    )
+    .await;
+}
+
+async fn check_provider_command(marker: &str, config: Value, case: SettingsCase<'_>) {
+    let dir = tempfile::tempdir().expect("temp");
+    let agent = dir.path().join("agent");
+    std::fs::create_dir(&agent).expect("agent");
+    std::fs::write(
+        agent.join("models.json"),
+        json!({"providers":{"faux":config}}).to_string(),
+    )
+    .expect("models");
+    std::fs::write(
+        agent.join("settings.json"),
+        r#"{"retry":{"enabled":false}}"#,
+    )
+    .expect("settings");
+    let host = Host::start(dir.path(), "agent", SessionMode::Create, None).await;
+    check_configured_session(host, marker, case).await;
+}
+
 enum SettingsCase<'a> {
     Valid,
-    Timeout(&'a str),
+    RequestFailure(&'a str),
     Compaction,
     AfterTool,
 }
@@ -603,7 +653,6 @@ enum SettingsCase<'a> {
 async fn check_settings(marker: &str, mut settings: Value, case: SettingsCase<'_>) {
     let dir = tempfile::tempdir().expect("temp");
     std::fs::create_dir(dir.path().join("agent")).expect("agent");
-    let compaction = matches!(case, SettingsCase::Compaction | SettingsCase::AfterTool);
     settings["retry"] = json!({"enabled":false});
     std::fs::write(dir.path().join("agent/settings.json"), settings.to_string()).expect("settings");
     let host = Host::start(dir.path(), "agent", SessionMode::Create, Some(marker)).await;
@@ -616,6 +665,11 @@ async fn check_settings(marker: &str, mut settings: Value, case: SettingsCase<'_
         host.faux
             .set_responses(vec![FauxResponseStep::Message(Box::new(answer))]);
     }
+    check_configured_session(host, marker, case).await;
+}
+
+async fn check_configured_session(host: Host, marker: &str, case: SettingsCase<'_>) {
+    let compaction = matches!(case, SettingsCase::Compaction | SettingsCase::AfterTool);
     let session = Arc::clone(host.runtime.session());
     let file = session.session_file().expect("session");
     let state = Arc::clone(&host.faux.state);
@@ -665,7 +719,7 @@ async fn check_settings(marker: &str, mut settings: Value, case: SettingsCase<'_
     assert_eq!(responses[1]["command"], "get_messages");
     assert_eq!(
         state.lock().expect("state").call_count,
-        usize::from(!matches!(case, SettingsCase::Timeout(_)))
+        usize::from(!matches!(case, SettingsCase::RequestFailure(_)))
     );
     if compaction {
         assert_eq!(responses[2]["error"], "Invalid compaction settings");
@@ -690,19 +744,20 @@ async fn check_settings(marker: &str, mut settings: Value, case: SettingsCase<'_
 fn check_assistant(case: &SettingsCase<'_>, assistant: &Value, records: &[Value], stored: &str) {
     assert_eq!(assistant["role"], "assistant");
     let failure = match case {
-        SettingsCase::Timeout(message) => Some(*message),
+        SettingsCase::RequestFailure(message) => Some(*message),
         SettingsCase::AfterTool => Some("Invalid compaction.reserveTokens setting"),
         SettingsCase::Valid | SettingsCase::Compaction => None,
     };
     if let Some(message) = failure {
         assert_eq!(assistant["stopReason"], "error");
         assert_eq!(assistant["errorMessage"], message);
-        assert!(stored.contains(message));
+        let encoded = json!(message).to_string();
+        assert!(stored.contains(&encoded));
         for kind in ["message_start", "message_end", "turn_end", "agent_end"] {
             assert!(
                 records
                     .iter()
-                    .any(|r| r["type"] == kind && r.to_string().contains(message)),
+                    .any(|r| r["type"] == kind && r.to_string().contains(&encoded)),
                 "{kind}"
             );
         }

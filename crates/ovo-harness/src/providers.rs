@@ -132,8 +132,8 @@ impl ovo_ai::models::ModelsStore for FileModelsStore {
     }
 }
 
-/// `resolveConfigValueOrThrow` — the async form over ovo-ai's runner and
-/// cache, with upstream's exact error texts.
+/// `resolveConfigValueOrThrow` over ovo-ai's runner and cache. Resolution
+/// errors become persisted assistant messages, so never include command text.
 async fn resolve_or_throw(
     config: &str,
     description: &str,
@@ -146,8 +146,7 @@ async fn resolve_or_throw(
     }
     if is_command_config_value(config) {
         return Err(format!(
-            "Failed to resolve {description} from shell command: {}",
-            config.trim_prefix('!')
+            "Failed to resolve {description} from shell command"
         ));
     }
     let missing = get_missing_config_value_env_var_names(config, env);
