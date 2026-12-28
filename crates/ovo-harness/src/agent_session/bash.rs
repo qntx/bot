@@ -18,8 +18,7 @@ pub struct BashExecutionOptions {
     /// Exclude the command output from the model context (`!!` prefix).
     /// `Some(false)` serializes explicitly, like upstream's object literal.
     pub exclude_from_context: Option<bool>,
-    /// Identifier carried by the update events; extension-facing in
-    /// upstream and never set by ovo's own callers yet.
+    /// Optional request identifier echoed on shell output updates, not stored in history.
     pub id: Option<String>,
 }
 

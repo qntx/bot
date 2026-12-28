@@ -51,8 +51,9 @@ pub(crate) fn help_text() -> String {
          \n\
          JSON mode writes the session header, then every live session event as one JSON object\n\
          per line on stdout; provider errors and aborts stay in that stream. Diagnostics go to\n\
-         stderr. RPC mode accepts LF-delimited JSON on stdin and replies on stdout.\n\
-         Send {{\"type\":\"get_state\"}} to query the session. Close stdin to exit.\n\
+         stderr. RPC mode accepts LF-delimited JSON on stdin and streams events and replies\n\
+         on stdout. Use only trusted clients: prompts can run tools and bash runs shell commands.\n\
+         Send {{\"type\":\"get_state\"}} to query the session. Close stdin to cancel work and exit.\n\
          RPC ignores positional messages and rejects @file arguments.\n\
          \n\
          Not implemented yet: interactive mode, subcommands (install, remove, update,\n\
