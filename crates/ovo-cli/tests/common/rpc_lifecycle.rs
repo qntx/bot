@@ -724,7 +724,8 @@ fn proxy_prompt(proxy: &str, (provider, api): (&str, &str)) -> Value {
     let models = json!({"providers":{(provider):{
         "baseUrl":"http://127.0.0.1:0",
         "apiKey":format!("!printf OvoProbe{}", std::process::id()),
-        "headers":{"X-Auth-Token":format!("!printf OvoToken{}", std::process::id()), "X-Trace":"ordinary"},
+        "headers":{"X-Auth-Token":format!("!printf OvoToken{}", std::process::id()),
+                   "X-Api-Key-Token":format!("!printf {}", numeric_marker()), "X-Trace":"ordinary"},
         "models":[{"id":"probe","api":api}]
     }}});
     super::rpc::run_case(&json!({
@@ -884,14 +885,14 @@ async fn proxy_success_redacts_nested_diagnostic_details() {
         "id":"msg_1", "role":"assistant", "model":"probe", "content":[],
         "usage":{"input_tokens":10,"output_tokens":1},
         "input_transformations":[{"type":"cache_control","path":"messages[0]","reason":key},
-            {"type":"thinking","reason":[{(&key):format!("safe {key}")}]}]
+            {"type":"thinking","reason":[{(&key):format!("safe {key}")}, numeric_marker(), 42]}]
     }});
     let delta = json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}});
     let body = format!(
         "event: message_start\ndata: {start}\n\nevent: message_delta\ndata: {delta}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
     );
     let result = proxy_exchange(ANTHROPIC, "200 OK", "text/event-stream", &body).await;
-    let (records, assistant) = proxy_result(&result, &[&key]);
+    let (records, assistant) = proxy_result(&result, &[&key, &numeric_marker().to_string()]);
     assert_eq!(assistant["stopReason"], "stop");
     let diagnostic = &assistant["diagnostics"][0];
     assert_eq!(diagnostic["type"], "anthropic_input_transformations");
@@ -899,7 +900,7 @@ async fn proxy_success_redacts_nested_diagnostic_details() {
         diagnostic["details"]["transformations"],
         json!([
             {"type":"cache_control","path":"messages[0]","reason":"<redacted>"},
-            {"type":"thinking","reason":[{"<redacted>":"safe <redacted>"}]}
+            {"type":"thinking","reason":[{"<redacted>":"safe <redacted>"}, "<redacted>", 42]}
         ])
     );
     for kind in ["message_end", "turn_end", "agent_end"] {
@@ -931,6 +932,7 @@ async fn proxy_exchange(
         assert!(headers.contains(&format!("proxy-authorization: Basic {basic}\r\n")));
         assert!(headers.contains(&format!("authorization: Bearer {key}\r\n")) || headers.contains(&format!("x-api-key: {key}\r\n")));
         assert!(headers.contains(&format!("x-auth-token: {token}\r\n")));
+        assert!(headers.contains(&format!("x-api-key-token: {}\r\n", numeric_marker())));
         assert!(headers.contains("x-trace: ordinary\r\n"));
         let reply = format!("HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         socket.write_all(reply.as_bytes()).await.expect("reply");

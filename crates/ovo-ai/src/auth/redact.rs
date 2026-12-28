@@ -156,7 +156,21 @@ pub(crate) fn redact_json(value: &mut Value, redact: &impl Fn(String) -> String)
                 entries.insert(redact(key), entry);
             }
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        Value::Number(number) => {
+            // A provider can echo a decimal credential as a JSON number. Debug
+            // retains exact integers while the RPC and session writers use JS numbers.
+            let exact = number.to_string();
+            let matches = |text: &str| redact(text.to_owned()) != text;
+            if matches(&exact)
+                || number
+                    .as_f64()
+                    .map(crate::text::js_number_to_string)
+                    .is_some_and(|wire| wire != exact && matches(&wire))
+            {
+                *value = Value::String("<redacted>".into());
+            }
+        }
+        Value::Null | Value::Bool(_) => {}
     }
 }
 

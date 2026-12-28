@@ -1117,6 +1117,26 @@ fn secret_and_escapes() -> impl Strategy<Value = (String, Vec<bool>)> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
     #[test]
+    fn numeric_echoes_in_provider_diagnostics_stay_private(offset in any::<u32>()) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        // The odd integer is stored exactly but rounds down on the JS wire.
+        let wire = (1_u64 << 53) + 4 * u64::from(offset);
+        let exact = wire + 1;
+        for marker in [wire, exact] {
+            let response = ResponseTemplate::new(401).set_body_json(json!({
+                "error": {"message":"denied", "details":[exact, 42, false]}
+            }));
+            let message = runtime.block_on(message_with_secret_response(&marker.to_string(), response));
+            let diagnostic = &json!(message)["diagnostics"][0]["details"];
+            prop_assert_eq!(&diagnostic["error"]["details"], &json!(["<redacted>", 42, false]));
+            prop_assert_eq!(&diagnostic["status"], 401);
+        }
+    }
+
+    #[test]
     fn pi_messages_server_text_never_reconstitutes_request_credentials(
         (secret, escapes) in secret_and_escapes()
     ) {
