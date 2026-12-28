@@ -58,7 +58,9 @@
           ]
         },
         "t0": 1767323045678,
-        "files": {},
+        "files": {
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n"
+        },
         "steps": [
           {
             "send": [
@@ -367,7 +369,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "sessionId": "rpcseed",
               "autoCompactionEnabled": true,
               "messageCount": 0,
               "pendingMessageCount": 0
@@ -1078,7 +1080,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "sessionId": "rpcseed",
               "autoCompactionEnabled": true,
               "messageCount": 3,
               "pendingMessageCount": 0
@@ -1169,7 +1171,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "sessionId": "rpcseed",
               "autoCompactionEnabled": true,
               "messageCount": 3,
               "pendingMessageCount": 0
@@ -1271,7 +1273,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "sessionId": "rpcseed",
               "autoCompactionEnabled": true,
               "messageCount": 3,
               "pendingMessageCount": 0
@@ -1433,7 +1435,7 @@
               },
               "options": {
                 "reasoning": "high",
-                "sessionId": "019b7ca9-8f2e-7000-8000-000000000000"
+                "sessionId": "rpcseed"
               }
             }
           ],
@@ -1441,14 +1443,29 @@
             {
               "type": "session",
               "version": 3,
-              "id": "019b7ca9-8f2e-7000-8000-000000000000",
-              "timestamp": "2026-01-02T03:04:05.678Z",
-              "cwd": "$ROOT/work"
+              "id": "rpcseed",
+              "cwd": "$ROOT/work",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "model",
+              "parentId": null,
+              "provider": "faux",
+              "modelId": "faux-1",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "level",
+              "parentId": "model",
+              "thinkingLevel": "off",
+              "timestamp": "2026-01-02T03:04:05.678Z"
             },
             {
               "type": "model_change",
               "id": "00000001",
-              "parentId": null,
+              "parentId": "level",
               "timestamp": "2026-01-02T03:04:05.678Z",
               "provider": "faux",
               "modelId": "faux-1"
@@ -1735,7 +1752,9 @@
           "responses": []
         },
         "t0": 1767323045678,
-        "files": {},
+        "files": {
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n"
+        },
         "steps": [
           {
             "send": [
@@ -1849,7 +1868,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "sessionId": "rpcseed",
               "autoCompactionEnabled": true,
               "messageCount": 0,
               "pendingMessageCount": 0
@@ -1926,7 +1945,92 @@
         ],
         "stderr": "",
         "exitCode": 0,
-        "files": {}
+        "files": {
+          "work/history.jsonl": [
+            {
+              "type": "session",
+              "version": 3,
+              "id": "rpcseed",
+              "cwd": "$ROOT/work",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "model",
+              "parentId": null,
+              "provider": "faux",
+              "modelId": "faux-1",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "level",
+              "parentId": "model",
+              "thinkingLevel": "off",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "00000001",
+              "parentId": "level",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "provider": "faux",
+              "modelId": "faux-1"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "00000002",
+              "parentId": "00000001",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "thinkingLevel": "off"
+            },
+            {
+              "type": "model_change",
+              "id": "00000003",
+              "parentId": "00000002",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "provider": "faux",
+              "modelId": "faux-2"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "00000004",
+              "parentId": "00000003",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "thinkingLevel": "high"
+            },
+            {
+              "type": "model_change",
+              "id": "00000005",
+              "parentId": "00000004",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "provider": "faux",
+              "modelId": "faux-1"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "00000006",
+              "parentId": "00000005",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "thinkingLevel": "off"
+            },
+            {
+              "type": "model_change",
+              "id": "00000007",
+              "parentId": "00000006",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "provider": "faux",
+              "modelId": "faux-2"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "00000008",
+              "parentId": "00000007",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "thinkingLevel": "high"
+            }
+          ]
+        }
       },
       "classes": []
     },
@@ -1956,7 +2060,9 @@
           "responses": []
         },
         "t0": 1767323045678,
-        "files": {},
+        "files": {
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n"
+        },
         "steps": [
           {
             "send": [
@@ -2026,7 +2132,55 @@
         ],
         "stderr": "",
         "exitCode": 0,
-        "files": {}
+        "files": {
+          "work/history.jsonl": [
+            {
+              "type": "session",
+              "version": 3,
+              "id": "rpcseed",
+              "cwd": "$ROOT/work",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "model",
+              "parentId": null,
+              "provider": "faux",
+              "modelId": "faux-1",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "level",
+              "parentId": "model",
+              "thinkingLevel": "off",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "00000001",
+              "parentId": "level",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "provider": "faux",
+              "modelId": "faux-1"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "00000002",
+              "parentId": "00000001",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "thinkingLevel": "off"
+            },
+            {
+              "type": "model_change",
+              "id": "00000003",
+              "parentId": "00000002",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "provider": "faux",
+              "modelId": "faux-2"
+            }
+          ]
+        }
       },
       "classes": []
     },
@@ -2054,7 +2208,9 @@
           "responses": []
         },
         "t0": 1767323045678,
-        "files": {},
+        "files": {
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n"
+        },
         "steps": [
           {
             "send": [
@@ -2147,7 +2303,63 @@
         ],
         "stderr": "",
         "exitCode": 0,
-        "files": {}
+        "files": {
+          "work/history.jsonl": [
+            {
+              "type": "session",
+              "version": 3,
+              "id": "rpcseed",
+              "cwd": "$ROOT/work",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "model",
+              "parentId": null,
+              "provider": "faux",
+              "modelId": "faux-1",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "level",
+              "parentId": "model",
+              "thinkingLevel": "off",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "00000001",
+              "parentId": "level",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "provider": "faux",
+              "modelId": "faux-1"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "00000002",
+              "parentId": "00000001",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "thinkingLevel": "off"
+            },
+            {
+              "type": "model_change",
+              "id": "00000003",
+              "parentId": "00000002",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "provider": "faux",
+              "modelId": "faux-2"
+            },
+            {
+              "type": "model_change",
+              "id": "00000004",
+              "parentId": "00000003",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "provider": "faux",
+              "modelId": "faux-1"
+            }
+          ]
+        }
       },
       "classes": []
     },
@@ -2257,6 +2469,7 @@
         },
         "t0": 1767323045678,
         "files": {
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n",
           "agent/settings.json": "{\"compaction\":{\"reserveTokens\":8,\"keepRecentTokens\":8}}"
         },
         "steps": [
@@ -3376,7 +3589,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "sessionId": "rpcseed",
               "autoCompactionEnabled": true,
               "messageCount": 4,
               "pendingMessageCount": 0
@@ -3444,7 +3657,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "sessionId": "rpcseed",
               "autoCompactionEnabled": false,
               "messageCount": 4,
               "pendingMessageCount": 0
@@ -3617,7 +3830,7 @@
                 ]
               },
               "options": {
-                "sessionId": "019b7ca9-8f2e-7000-8000-000000000000"
+                "sessionId": "rpcseed"
               }
             },
             {
@@ -3810,7 +4023,7 @@
                 ]
               },
               "options": {
-                "sessionId": "019b7ca9-8f2e-7000-8000-000000000000"
+                "sessionId": "rpcseed"
               }
             },
             {
@@ -3834,7 +4047,7 @@
                 ]
               },
               "options": {
-                "sessionId": "019b7ca9-8f2e-7000-8000-000200000000"
+                "sessionId": "019b7ca9-8f2e-7000-8000-000000000000"
               }
             }
           ],
@@ -3842,14 +4055,29 @@
             {
               "type": "session",
               "version": 3,
-              "id": "019b7ca9-8f2e-7000-8000-000000000000",
-              "timestamp": "2026-01-02T03:04:05.678Z",
-              "cwd": "$ROOT/work"
+              "id": "rpcseed",
+              "cwd": "$ROOT/work",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "model",
+              "parentId": null,
+              "provider": "faux",
+              "modelId": "faux-1",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "level",
+              "parentId": "model",
+              "thinkingLevel": "off",
+              "timestamp": "2026-01-02T03:04:05.678Z"
             },
             {
               "type": "model_change",
               "id": "00000001",
-              "parentId": null,
+              "parentId": "level",
               "timestamp": "2026-01-02T03:04:05.678Z",
               "provider": "faux",
               "modelId": "faux-1"
@@ -4342,6 +4570,7 @@
         },
         "t0": 1767323045678,
         "files": {
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"rpcseed\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n",
           "agent/settings.json": "{\"retry\":{\"baseDelayMs\":30000}}"
         },
         "steps": [
@@ -5064,7 +5293,7 @@
               "steeringMode": "one-at-a-time",
               "followUpMode": "one-at-a-time",
               "sessionFile": "$ROOT/work/history.jsonl",
-              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "sessionId": "rpcseed",
               "autoCompactionEnabled": true,
               "messageCount": 2,
               "pendingMessageCount": 0
@@ -5404,7 +5633,7 @@
                 ]
               },
               "options": {
-                "sessionId": "019b7ca9-8f2e-7000-8000-000000000000"
+                "sessionId": "rpcseed"
               }
             },
             {
@@ -5567,7 +5796,7 @@
                 ]
               },
               "options": {
-                "sessionId": "019b7ca9-8f2e-7000-8000-000000000000"
+                "sessionId": "rpcseed"
               }
             }
           ],
@@ -5575,14 +5804,29 @@
             {
               "type": "session",
               "version": 3,
-              "id": "019b7ca9-8f2e-7000-8000-000000000000",
-              "timestamp": "2026-01-02T03:04:05.678Z",
-              "cwd": "$ROOT/work"
+              "id": "rpcseed",
+              "cwd": "$ROOT/work",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "model",
+              "parentId": null,
+              "provider": "faux",
+              "modelId": "faux-1",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "level",
+              "parentId": "model",
+              "thinkingLevel": "off",
+              "timestamp": "2026-01-02T03:04:05.678Z"
             },
             {
               "type": "model_change",
               "id": "00000001",
-              "parentId": null,
+              "parentId": "level",
               "timestamp": "2026-01-02T03:04:05.678Z",
               "provider": "faux",
               "modelId": "faux-1"
