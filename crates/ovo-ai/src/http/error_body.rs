@@ -10,8 +10,13 @@ use crate::text::{js_len, owned_slice};
 
 /// Decide on the intact body, before the UTF-16 display limit.
 #[cfg(feature = "http")]
-pub(crate) fn display_body(redactor: &CredentialRedactor, body: String) -> String {
-    redactor.record(&body).text(body)
+pub(crate) fn display_body(
+    redactor: &CredentialRedactor,
+    body: &str,
+) -> crate::auth::redact::Published<String> {
+    let decoded = crate::json::from_str::<Value>(body).unwrap_or_default();
+    let ([text], _) = redactor.publish([body], decoded);
+    text
 }
 
 /// Normalized error body limit in UTF-16 units, excluding the truncation notice.

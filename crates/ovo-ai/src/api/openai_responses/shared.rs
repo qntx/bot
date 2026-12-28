@@ -15,14 +15,14 @@ use super::ServiceTier;
 use crate::api::constrained_sampling::GrammarToolInputJsonBuffer;
 use crate::api::openai_sdk::{SdkError, SdkRecord, read_record};
 use crate::api::stream_support::{closed, send};
-use crate::auth::redact::Record;
+use crate::auth::redact::Published;
 use crate::cost::calculate_cost;
 use crate::http::error_body::{NormalizedProviderError, format_provider_error};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::json::is_truthy;
 use crate::json::streaming::ToolCallArgumentsStream;
 use crate::options::StreamOptions;
-use crate::stream::{AssistantStreamSender, Metadata};
+use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
 use crate::types::content::{
     AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
 };
@@ -31,12 +31,12 @@ use crate::types::usage::Usage;
 
 /// `processResponsesStream`: the event loop and its end-of-stream checks.
 pub(crate) async fn process(
-    state: &mut ResponsesState<'_>,
+    mut state: ResponsesState<'_>,
     response: reqwest::Response,
     signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
     base: &StreamOptions,
-) -> Result<(), String> {
+) -> Result<DoneReason, String> {
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     loop {
         // An abort ends the SDK's iteration quietly; the checks below report it.
@@ -48,17 +48,27 @@ pub(crate) async fn process(
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
         let model = state.model;
-        let record = sender.redactor().record(&sse.data);
-        let failure = |message| stream_failure(model, record, message);
-        let event = match read_record(&sse).map_err(|error| failure(error.message))? {
+        let event = match read_record(&sse).map_err(|error| {
+            let hint = stream_hint(model, &error.original().message);
+            error.normalized(sender.redactor()).0.message + hint
+        })? {
             SdkRecord::Done => break,
             SdkRecord::Skip => continue,
             SdkRecord::Data(event) => event,
         };
         crate::api::stream_support::on_provider_stream_event(base, &event, state.model).await;
-        state.apply(&event, record, sender).await.map_err(failure)?;
+        match event.get("type").and_then(Value::as_str) {
+            Some("error" | "response.failed") => return Err(state.failed(&event, sender).await?),
+            Some("response.created") => {
+                if let Some(id) = event.pointer("/response/id").and_then(Value::as_str) {
+                    let ([id], _) = sender.redactor().publish([id], Value::Null);
+                    send(sender, id.id()).await?;
+                }
+            }
+            _ => state.apply(&event, sender).await?,
+        }
     }
-    if !state.saw_terminal {
+    if state.stop_reason == StopReason::Pending {
         return Err(String::from(
             "OpenAI Responses stream ended before a terminal response event",
         ));
@@ -68,37 +78,45 @@ pub(crate) async fn process(
     if state.stop_reason == StopReason::ToolUse
         && let Some((name, id)) = state.unfinished.first()
     {
-        let record = sender.redactor().failure([name.as_str(), id]);
-        return Err(stream_failure(
-            state.model,
-            record,
+        let hint = stream_hint(state.model, &format!("{name} ({id})"));
+        let ([name, id], _) = sender.redactor().publish([name, id], Value::Null);
+        return Err(name.render(|name| {
             format!(
-                "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
-            ),
-        ));
+                "OpenAI Responses stream completed with an unfinished tool call: {name} ({})",
+                id.text()
+            )
+        }) + hint);
     }
-    Ok(())
+    if signal.is_cancelled() {
+        return Err("Request was aborted".into());
+    }
+    match state.stop_reason {
+        StopReason::Error | StopReason::Aborted => Err(state.error_message.map_or_else(
+            || "An unknown error occurred".into(),
+            |(msg, hint)| msg.text() + hint,
+        )),
+        StopReason::Length => Ok(DoneReason::Length),
+        StopReason::ToolUse => Ok(DoneReason::ToolUse),
+        _ => Ok(DoneReason::Stop),
+    }
 }
 
-fn stream_failure(model: &Model, record: Record, message: String) -> String {
-    let hint = if model.api.as_str() == "openai-responses" {
-        super::stream::usage_limit_hint(&message)
+fn stream_hint(model: &Model, message: &str) -> &'static str {
+    if model.api.as_str() == "openai-responses" {
+        super::stream::usage_limit_hint(message)
     } else {
         ""
-    };
-    let mut display = record.text(message);
-    display.push_str(hint);
-    display
+    }
 }
 
 /// pi's `catch` for an SDK error: `formatProviderError` with the provider's
 /// `API error` prefix.
 pub(crate) fn catch_message(
-    mut error: SdkError<'_>,
+    error: SdkError<'_>,
     model: &Model,
     redactor: &crate::auth::redact::CredentialRedactor,
 ) -> String {
-    format_error(&error.normalized(redactor), model)
+    format_error(&error.normalized(redactor).0, model)
 }
 
 pub(super) fn format_error(error: &NormalizedProviderError, model: &Model) -> String {
@@ -168,9 +186,8 @@ pub(crate) struct ResponsesState<'a> {
     unfinished: Vec<(String, String)>,
     reasoning_by_id: HashMap<String, Reasoning>,
     has_tool_calls: bool,
-    pub(crate) stop_reason: StopReason,
-    pub(crate) error_message: Option<String>,
-    saw_terminal: bool,
+    stop_reason: StopReason,
+    error_message: Option<(Published<String>, &'static str)>,
 }
 
 impl<'a> ResponsesState<'a> {
@@ -207,7 +224,6 @@ impl<'a> ResponsesState<'a> {
             has_tool_calls: false,
             stop_reason: StopReason::Pending,
             error_message: None,
-            saw_terminal: false,
         }
     }
 
@@ -215,17 +231,11 @@ impl<'a> ResponsesState<'a> {
     async fn apply(
         &mut self,
         event: &Value,
-        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         let key = event.get("output_index").and_then(Value::as_u64);
         let text = |name: &str| event.get(name).and_then(Value::as_str).unwrap_or_default();
         match event.get("type").and_then(Value::as_str) {
-            Some("response.created") => {
-                if let Some(id) = event.pointer("/response/id").and_then(Value::as_str) {
-                    send(sender, Metadata::ResponseId(record.text(id))).await?;
-                }
-            }
             Some("response.output_item.added") => {
                 if let Some(item) = event.get("item") {
                     self.create_slot(key, item, sender).await?;
@@ -292,16 +302,8 @@ impl<'a> ResponsesState<'a> {
             }
             Some("response.completed" | "response.incomplete") => {
                 let response = event.get("response").unwrap_or(&Value::Null);
-                self.finalize(response, record, sender).await?;
+                self.finalize(response, sender).await?;
             }
-            Some("error") => {
-                return Err(format!(
-                    "Error Code {}: {}",
-                    js_template(event.get("code")),
-                    js_template(event.get("message"))
-                ));
-            }
-            Some("response.failed") => return Err(self.failed(event, record, sender).await?),
             _ => {}
         }
         Ok(())
@@ -541,17 +543,28 @@ impl<'a> ResponsesState<'a> {
     async fn finalize(
         &mut self,
         response: &Value,
-        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
-        self.saw_terminal = true;
         self.backfill_reasoning_signatures(response, sender).await?;
-        if let Some(id) = response
+        let id = response
             .get("id")
             .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-        {
-            send(sender, Metadata::ResponseId(record.text(id))).await?;
+            .filter(|id| !id.is_empty());
+        let status = response.get("status").and_then(Value::as_str);
+        let reason = response
+            .pointer("/incomplete_details/reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty());
+        let hint_source = match status {
+            Some("incomplete") => reason,
+            _ => status,
+        };
+        let hint = stream_hint(self.model, hint_source.unwrap_or_default());
+        let fields = [id, status, reason].map(Option::unwrap_or_default);
+        let ([safe_id, safe_status, safe_reason], _) =
+            sender.redactor().publish(fields, Value::Null);
+        if id.is_some() {
+            send(sender, safe_id.id()).await?;
         }
         let mut usage = response
             .get("usage")
@@ -569,26 +582,40 @@ impl<'a> ResponsesState<'a> {
 
         // An incomplete response keeps the provider's reason, so output
         // truncation and content filtering stay distinct.
-        let status = response.get("status").and_then(Value::as_str);
-        let reason = response
-            .pointer("/incomplete_details/reason")
-            .and_then(Value::as_str)
-            .filter(|reason| !reason.is_empty());
-        let raw = match (status, reason) {
-            (_, Some(reason)) => Some(format!("{}.{reason}", status.unwrap_or("undefined"))),
-            (Some(status), None) => Some(status.to_owned()),
-            (None, None) => None,
-        };
-        if let Some(raw) = raw {
-            send(sender, Metadata::RawStopReason(record.text(raw))).await?;
+        if reason.is_some() {
+            let prefix =
+                status.map_or_else(|| "undefined".to_owned(), |_| safe_status.clone().text());
+            send(
+                sender,
+                safe_reason.clone().map(|s| format!("{prefix}.{s}")).stop(),
+            )
+            .await?;
+        } else if status.is_some() {
+            send(sender, safe_status.clone().stop()).await?;
         }
-        let (stop_reason, error_message) = map_stop_reason(status, reason)?;
-        self.stop_reason = if stop_reason == StopReason::Stop && self.has_tool_calls {
-            StopReason::ToolUse
-        } else {
-            stop_reason
+        self.error_message = None;
+        self.stop_reason = match status {
+            None | Some("completed" | "in_progress" | "queued") => {
+                if self.has_tool_calls {
+                    StopReason::ToolUse
+                } else {
+                    StopReason::Stop
+                }
+            }
+            Some("incomplete") if reason == Some("max_output_tokens") => StopReason::Length,
+            Some("incomplete") => {
+                self.error_message = Some((
+                    safe_reason.map(|s| match reason {
+                        Some(_) => format!("Response incomplete: {s}"),
+                        None => "Response incomplete without a provider reason".into(),
+                    }),
+                    hint,
+                ));
+                StopReason::Error
+            }
+            Some("failed" | "cancelled") => StopReason::Error,
+            _ => return Err(safe_status.render(|s| format!("Unhandled stop reason: {s}")) + hint),
         };
-        self.error_message = error_message.map(|text| stream_failure(self.model, record, text));
         Ok(())
     }
 
@@ -636,40 +663,50 @@ impl<'a> ResponsesState<'a> {
 
     /// `response.failed`: the raw status, then the provider's error text.
     async fn failed(
-        &mut self,
+        &self,
         event: &Value,
-        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<String, String> {
-        self.saw_terminal = true;
+        let direct = event.get("type").and_then(Value::as_str) == Some("error");
         let response = event.get("response").unwrap_or(&Value::Null);
-        if let Some(status) = response.get("status").and_then(Value::as_str) {
-            send(sender, Metadata::RawStopReason(record.text(status))).await?;
-        }
-        let truthy_text = |value: Option<&Value>, fallback: &str| {
-            value
-                .filter(|value| is_truthy(value))
-                .map_or_else(|| fallback.to_owned(), |value| js_template(Some(value)))
+        let status = response
+            .get("status")
+            .and_then(Value::as_str)
+            .filter(|_| !direct);
+        let error = if direct {
+            Some(event)
+        } else {
+            response.get("error").filter(|v| is_truthy(v))
         };
+        let field = |key| error?.get(key).filter(|v| direct || is_truthy(v));
+        let code = field("code");
+        let message = field("message");
         let reason = response
             .pointer("/incomplete_details/reason")
-            .filter(|reason| is_truthy(reason));
-        let unknown = || {
-            reason.map_or_else(
-                || String::from("Unknown error (no error details in response)"),
-                |reason| format!("incomplete: {}", js_template(Some(reason))),
-            )
+            .filter(|v| error.is_none() && is_truthy(v));
+        let fields = serde_json::json!([code, message, reason]);
+        let render = |v: &Value| match error {
+            Some(_) if direct => format!(
+                "Error Code {}: {}",
+                js_template(code.and_then(|_| v.get(0))),
+                js_template(message.and_then(|_| v.get(1)))
+            ),
+            Some(_) => format!(
+                "{}: {}",
+                code.map_or_else(|| "unknown".into(), |_| js_template(v.get(0))),
+                message.map_or_else(|| "no message".into(), |_| js_template(v.get(1)))
+            ),
+            None if reason.is_some() => format!("incomplete: {}", js_template(v.get(2))),
+            None => "Unknown error (no error details in response)".into(),
         };
-        Ok(response
-            .get("error")
-            .filter(|error| is_truthy(error))
-            .map_or_else(unknown, |error| {
-                format!(
-                    "{}: {}",
-                    truthy_text(error.get("code"), "unknown"),
-                    truthy_text(error.get("message"), "no message")
-                )
-            }))
+        let hint = stream_hint(self.model, &render(&fields));
+        let ([stop], safe) = sender
+            .redactor()
+            .publish([status.unwrap_or_default()], fields);
+        if status.is_some() {
+            send(sender, stop.stop()).await?;
+        }
+        Ok(safe.render(|v| render(&v)) + hint)
     }
 }
 
@@ -852,34 +889,6 @@ fn apply_service_tier_pricing(usage: &mut Usage, tier: Option<&str>, model: &Mod
     cost.cache_read *= multiplier;
     cost.cache_write *= multiplier;
     cost.total = cost.input + cost.output + cost.cache_read + cost.cache_write;
-}
-
-/// `mapStopReason`: a response status to pi's stop reason.
-///
-/// # Errors
-/// Returns upstream's message for a status it does not know.
-fn map_stop_reason(
-    status: Option<&str>,
-    incomplete_reason: Option<&str>,
-) -> Result<(StopReason, Option<String>), String> {
-    Ok(match status {
-        None | Some("completed" | "in_progress" | "queued") => (StopReason::Stop, None),
-        Some("incomplete") => match incomplete_reason {
-            Some("max_output_tokens") => (StopReason::Length, None),
-            Some(reason) => (
-                StopReason::Error,
-                Some(format!("Response incomplete: {reason}")),
-            ),
-            None => (
-                StopReason::Error,
-                Some(String::from(
-                    "Response incomplete without a provider reason",
-                )),
-            ),
-        },
-        Some("failed" | "cancelled") => (StopReason::Error, None),
-        Some(other) => return Err(format!("Unhandled stop reason: {other}")),
-    })
 }
 
 /// A JSON value as a JavaScript template literal renders it.

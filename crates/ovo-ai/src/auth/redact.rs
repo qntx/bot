@@ -30,6 +30,8 @@ pub(crate) fn form_encode(input: &str) -> String {
 
 #[cfg(feature = "http")]
 use secrecy::{ExposeSecret, SecretString};
+#[cfg(feature = "http")]
+use serde_json::Value;
 
 #[cfg(feature = "runtime")]
 use crate::http::headers::ProviderHeaders;
@@ -73,7 +75,7 @@ impl<'a> TryFrom<&'a [u8]> for Credential<'a> {
 }
 
 #[cfg(feature = "runtime")]
-fn credential_header(name: &str) -> bool {
+pub(crate) fn credential_header(name: &str) -> bool {
     [
         "authorization",
         "api-key",
@@ -150,45 +152,85 @@ impl CredentialRedactor {
         }
     }
 
-    /// Pass all contributing provider fields together, before cutting them
-    /// or adding trusted labels and guidance.
-    pub(crate) fn failure<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> Record {
-        for field in fields {
-            if self.0.iter().any(|key| field.contains(key.expose_secret())) {
-                return Record::Echo;
+    /// All fields in one publication share a disclosure decision. Pass decoded
+    /// scalars without their protocol labels; keys inside `details` are data.
+    pub(crate) fn publish<const N: usize>(
+        &self,
+        fields: [&str; N],
+        mut details: Value,
+    ) -> ([Published<String>; N], Published<Value>) {
+        let matches = |s: &str| self.0.iter().any(|key| s.contains(key.expose_secret()));
+        let mut pending = Vec::new();
+        if !details.is_null() {
+            pending.push(&details);
+        }
+        let mut echo = fields.into_iter().any(matches);
+        while !echo && let Some(value) = pending.pop() {
+            match value {
+                Value::String(text) => echo = matches(text),
+                Value::Array(items) => pending.extend(items),
+                Value::Object(map) => {
+                    echo = map.keys().any(|key| matches(key));
+                    pending.extend(map.values());
+                }
+                _ => {}
             }
         }
-        Record::Clean
-    }
-
-    pub(crate) fn record(&self, text: &str) -> Record {
-        self.failure([text])
-    }
-}
-
-#[cfg(feature = "http")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Record {
-    Clean,
-    Echo,
-}
-
-#[cfg(feature = "http")]
-impl Record {
-    pub(crate) fn text(self, value: impl Into<String>) -> String {
-        if self == Self::Echo {
-            return "<redacted>".into();
+        if echo {
+            return (fields.map(|_| Published(None)), Published(None));
         }
-        let mut text = value.into();
-        limit_depth(&mut text);
-        text
+        limit_json(&mut details);
+        let fields = fields.map(|s| {
+            let mut text = s.to_owned();
+            limit_depth(&mut text);
+            Published(Some(text))
+        });
+        (fields, Published(Some(details)))
+    }
+}
+
+/// Only the gate can construct publishable provider data. An absent value
+/// means the whole failure was withheld, not a missing wire field.
+#[cfg(feature = "http")]
+#[derive(Clone, Debug)]
+pub(crate) struct Published<T>(Option<T>);
+
+#[cfg(feature = "http")]
+impl<T> Published<T> {
+    pub(crate) fn into_inner(self) -> Option<T> {
+        self.0
+    }
+    pub(crate) fn map<U>(self, format: impl FnOnce(T) -> U) -> Published<U> {
+        Published(self.0.map(format))
+    }
+    pub(crate) fn render(self, format: impl FnOnce(T) -> String) -> String {
+        self.0.map_or_else(|| "<redacted>".into(), format)
+    }
+}
+
+#[cfg(feature = "http")]
+impl Published<Value> {
+    /// A decoder can quote arbitrary inputs in its error. Its preformatted
+    /// message is usable only if every quoted input survived unchanged.
+    pub(crate) fn quoted(self, source: &Value, message: String) -> String {
+        match self.0 {
+            Some(value) if &value == source => message,
+            _ => "<redacted>".into(),
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+impl Published<String> {
+    pub(crate) fn text(self) -> String {
+        self.render(std::convert::identity)
     }
 }
 
 /// #256 limits nesting independently of credentials. No intermediate
 /// spelling participates in matching.
 #[cfg(feature = "http")]
-pub(crate) fn exceeds_depth(text: &str) -> bool {
+fn exceeds_depth(text: &str) -> bool {
     let mut current = std::borrow::Cow::Borrowed(text);
     for _ in 0..=8 {
         if !current.contains('\\') {
@@ -229,15 +271,14 @@ pub(crate) fn exceeds_depth(text: &str) -> bool {
 }
 
 #[cfg(feature = "http")]
-pub(crate) fn limit_depth(text: &mut String) {
+fn limit_depth(text: &mut String) {
     if exceeds_depth(text) {
         *text = "<redacted>".into();
     }
 }
 
 #[cfg(feature = "http")]
-pub(crate) fn limit_json(value: &mut serde_json::Value) {
-    use serde_json::Value;
+fn limit_json(value: &mut Value) {
     match value {
         Value::String(s) => limit_depth(s),
         Value::Array(items) => items.iter_mut().for_each(limit_json),
@@ -256,14 +297,15 @@ pub(crate) fn limit_json(value: &mut serde_json::Value) {
 /// local-server placeholders, regardless of length.
 #[cfg(feature = "http")]
 pub(crate) fn redact_secret_values<'a>(
-    text: String,
+    text: &str,
     secrets: impl IntoIterator<Item = &'a str>,
 ) -> String {
     let mut snapshot = CredentialRedactor::default();
     for secret in secrets {
         snapshot.add(secret);
     }
-    snapshot.record(&text).text(text)
+    let ([safe], _) = snapshot.publish([text], Value::Null);
+    safe.text()
 }
 
 #[cfg(test)]

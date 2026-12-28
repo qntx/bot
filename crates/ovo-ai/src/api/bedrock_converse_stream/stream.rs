@@ -21,9 +21,9 @@ use crate::api::stream_support::{
     request_policy, send,
 };
 use crate::auth::env::{Env, env_value};
-use crate::auth::redact::{CredentialRedactor, Record};
+use crate::auth::redact::{CredentialRedactor, Published};
 use crate::cost::calculate_cost;
-use crate::http::client::{HttpClient, SendError, read_error_body};
+use crate::http::client::{ErrorBody, HttpClient, OVERFLOW, SendError, read_error_body};
 use crate::http::error_body::{format_provider_error, normalize_provider_error};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
@@ -192,10 +192,15 @@ impl BedrockConverseStreamApi {
             && error.diagnostic.is_none()
             && let Some(id) = request_id.as_deref()
         {
-            if sender.redactor().record(id) == Record::Echo {
-                return Err(withheld_error("<redacted>".into()).into());
+            let ([id], _) = sender.redactor().publish([id], Value::Null);
+            error.diagnostic = failure_diagnostic(None, None, id);
+            if error
+                .diagnostic
+                .as_ref()
+                .is_some_and(|d| d.details.is_none())
+            {
+                error.message = "<redacted>".into();
             }
-            error.diagnostic = failure_diagnostic(None, None, Some(id));
         }
         outcome
     }
@@ -305,17 +310,15 @@ async fn read_response_stream(
         let chunk = chunk.map_err(|error| BedrockStreamError::plain(error.to_string()))?;
         frames.push(&chunk);
         while let Some(frame) = frames.next_item()? {
-            let disclosure = || frame_failure(&frame, call.response_request_id, sender.redactor());
-            let event = match decode_message(&frame).map_err(|error| match disclosure() {
-                Record::Echo => withheld_error("<redacted>".into()),
-                Record::Clean => error,
+            let event = match decode_message(&frame).map_err(|error| {
+                frame_failure(error, &frame, call.response_request_id, sender.redactor())
             })? {
                 FrameItem::Skip => continue,
                 FrameItem::Exception(exception) => {
                     return Err(stream_exception_error(
                         exception,
                         call.response_request_id,
-                        disclosure(),
+                        sender.redactor(),
                     )
                     .into());
                 }
@@ -340,19 +343,28 @@ async fn read_response_stream(
 
 /// Decode failures can quote any field, even before an exception exists.
 fn frame_failure(
+    mut error: BedrockStreamError,
     frame: &Message,
     request_id: Option<&str>,
     redactor: &CredentialRedactor,
-) -> Record {
-    let headers = frame
-        .headers()
-        .iter()
-        .filter_map(|header| Some(header.value().as_string().ok()?.as_str()));
-    redactor.failure(
-        headers
-            .chain(std::str::from_utf8(frame.payload()).ok())
-            .chain(request_id),
-    )
+) -> BedrockStreamError {
+    let payload = std::str::from_utf8(frame.payload()).unwrap_or_default();
+    let data = crate::json::from_str(payload).unwrap_or_else(|_| Value::from(payload));
+    let source = match data {
+        Value::Object(fields) => Value::Array(fields.into_values().collect()),
+        other => Value::Array(
+            frame
+                .headers()
+                .iter()
+                .filter_map(|h| Some(Value::from(h.value().as_string().ok()?.as_str())))
+                .chain([other])
+                .collect(),
+        ),
+    };
+    let ([id], details) = redactor.publish([request_id.unwrap_or_default()], source.clone());
+    error.message = details.quoted(&source, error.message);
+    error.diagnostic = failure_diagnostic(None, None, id);
+    error
 }
 
 /// Resolve the bearer at the start of every attempt: explicit Bedrock token,
@@ -959,9 +971,18 @@ struct WireCacheDetail {
 }
 
 enum StreamException {
-    Modeled { code: String, message: String },
-    Unknown { error_type: String, payload: Value },
-    Error { code: String, message: String },
+    Modeled {
+        code: &'static str,
+        message: Option<String>,
+    },
+    Unknown {
+        error_type: String,
+        payload: Value,
+    },
+    Error {
+        code: String,
+        message: Option<String>,
+    },
 }
 
 fn malformed_wire(detail: impl Into<String>) -> BedrockStreamError {
@@ -988,10 +1009,9 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
     }
     if message_type.as_deref() == Some("error") {
         let code = error_code.ok_or_else(|| malformed_wire("error frame without :error-code"))?;
-        let text = error_message.unwrap_or_else(|| "UnknownError".to_owned());
         return Ok(FrameItem::Exception(StreamException::Error {
             code,
-            message: text,
+            message: error_message,
         }));
     }
     let parsed = aws_smithy_eventstream::smithy::parse_response_headers(message)
@@ -1090,16 +1110,12 @@ fn parse_exception(kind: &str, object: Map<String, Value>) -> StreamException {
             };
         }
     };
-    let text = object
+    let message = object
         .get("message")
         .or_else(|| object.get("Message"))
         .and_then(Value::as_str)
-        .unwrap_or("Unknown")
-        .to_owned();
-    StreamException::Modeled {
-        code: code.to_owned(),
-        message: text,
-    }
+        .map(str::to_owned);
+    StreamException::Modeled { code, message }
 }
 
 fn field<T: serde::de::DeserializeOwned>(
@@ -1714,18 +1730,16 @@ impl<'a> FoldState<'a> {
             _ => None,
         };
         let id = request_id.filter(|_| done.is_none());
-        let record = sender.redactor().failure(std::iter::once(reason).chain(id));
-        send(sender, Metadata::RawStopReason(record.text(reason)))
+        let ([stop, id], _) = sender
+            .redactor()
+            .publish([reason, id.unwrap_or_default()], Value::Null);
+        send(sender, stop.clone().stop())
             .await
             .map_err(BedrockStreamError::plain)?;
-        self.stop = Some(match done {
-            Some(mapped) => Ok(mapped),
-            None if record == Record::Echo => Err(withheld_error("<redacted>".into())),
-            None => Err(BedrockStreamError {
-                message: record.text(format!("Provider stopped with: {reason}")),
-                diagnostic: failure_diagnostic(None, None, id),
-            }),
-        });
+        self.stop = Some(done.ok_or_else(|| BedrockStreamError {
+            message: stop.render(|s| format!("Provider stopped with: {s}")),
+            diagnostic: failure_diagnostic(None, None, id),
+        }));
         Ok(())
     }
 
@@ -1825,27 +1839,33 @@ fn normalize_diagnostic_value(value: &str) -> Option<String> {
 
 fn failure_diagnostic(
     status: Option<u16>,
-    error_code: Option<&str>,
-    request_id: Option<&str>,
+    error_code: Option<Published<String>>,
+    request_id: Published<String>,
 ) -> Option<Box<AssistantMessageDiagnostic>> {
+    let request_id = request_id.into_inner();
     let mut details = Map::new();
     if let Some(status) = status {
         details.insert("status".into(), Value::from(status));
     }
-    if let Some(code) = error_code.and_then(normalize_diagnostic_value) {
+    if let Some(code) = error_code
+        .and_then(Published::into_inner)
+        .filter(|s| s.ends_with("Exception"))
+        .as_deref()
+        .and_then(normalize_diagnostic_value)
+    {
         details.insert("errorCode".into(), Value::from(code));
     }
-    if let Some(request_id) = request_id.and_then(normalize_diagnostic_value) {
-        details.insert("requestId".into(), Value::from(request_id));
+    if let Some(id) = request_id.as_deref().and_then(normalize_diagnostic_value) {
+        details.insert("requestId".into(), Value::from(id));
     }
-    if details.is_empty() {
+    if details.is_empty() && request_id.is_some() {
         return None;
     }
     Some(Box::new(AssistantMessageDiagnostic {
         kind: "bedrock_response_failure".into(),
         timestamp: crate::stream::accumulator::wall_ms(),
         error: None,
-        details: Some(details),
+        details: request_id.map(|_| details),
     }))
 }
 
@@ -1886,124 +1906,103 @@ fn exception_prefix(code: &str) -> Option<&'static str> {
 fn stream_exception_error(
     exception: StreamException,
     response_request_id: Option<&str>,
-    record: Record,
+    redactor: &CredentialRedactor,
 ) -> BedrockStreamError {
-    let (code, message, prefix, hint) = match exception {
+    let (kind, wire_code, data) = match exception {
         StreamException::Modeled { code, message } => {
-            let prefix = exception_prefix(&code);
-            let hint = retention_hint(&message);
-            (code, message, prefix, hint)
+            (Some(code), String::new(), Value::from(message))
         }
         StreamException::Unknown {
             error_type,
             payload,
-        } => {
-            let message = match crate::json::to_string(&payload) {
-                Ok(text) => text,
-                Err(error) => return malformed_wire(error.to_string()),
-            };
-            (error_type, message, None, "")
-        }
-        StreamException::Error { code, message } => (code, message, None, ""),
+        } => (None, error_type, payload),
+        StreamException::Error { code, message } => (None, code, Value::from(message)),
     };
-    if record == Record::Echo {
-        return withheld_error(format_bedrock_error("<redacted>", prefix, hint));
-    }
-    let message = format_bedrock_error(&message, prefix, hint);
-    let diagnostic = failure_diagnostic(
-        None,
-        code.ends_with("Exception").then_some(code.as_str()),
-        response_request_id,
-    );
+    let prefix = kind.and_then(exception_prefix);
+    let hint = kind.and_then(|_| data.as_str()).map_or("", retention_hint);
+    let ([wire, id], payload) =
+        redactor.publish([&wire_code, response_request_id.unwrap_or_default()], data);
+    let code = wire.map(|s| kind.map_or(s, str::to_owned));
+    let core = payload.render(|v| match v {
+        Value::Null if kind.is_some() => "Unknown".into(),
+        Value::Null => "UnknownError".into(),
+        Value::String(s) => s,
+        _ => crate::json::to_string(&v).unwrap_or_default(),
+    });
     BedrockStreamError {
-        message,
-        diagnostic,
-    }
-}
-
-fn withheld_error(message: String) -> BedrockStreamError {
-    BedrockStreamError {
-        message,
-        diagnostic: Some(Box::new(AssistantMessageDiagnostic {
-            kind: "bedrock_response_failure".into(),
-            timestamp: crate::stream::accumulator::wall_ms(),
-            error: None,
-            details: None,
-        })),
+        message: format_bedrock_error(&core, prefix, hint),
+        diagnostic: failure_diagnostic(None, Some(code), id),
     }
 }
 
 fn http_error(
     status: u16,
-    body: &str,
+    body: &ErrorBody,
     response_request_id: Option<&str>,
     response_error_type: Option<&str>,
     redactor: &CredentialRedactor,
 ) -> BedrockStreamError {
-    let parsed = crate::json::from_str::<Value>(body)
-        .ok()
-        .and_then(|value| value.as_object().cloned());
-    let parsed_json = parsed.is_some();
-    let core = parsed.as_ref().map_or_else(
-        || {
-            "expected JSON response body\n  Deserialization error: to see the raw response, inspect the hidden field {error}.$response on this object."
-                .to_owned()
-        },
-        |object| {
-            object
-                .get("message")
-                .or_else(|| object.get("Message"))
-                .and_then(Value::as_str)
-                .unwrap_or("UnknownError")
-                .to_owned()
-        },
-    );
-    let body_code = parsed.as_ref().and_then(|object| {
+    let raw = body.provider();
+    let json = crate::json::from_str::<Value>(raw).unwrap_or_default();
+    let parsed = json.as_object();
+    let core = parsed
+        .and_then(|o| o.get("message").or_else(|| o.get("Message")))
+        .and_then(Value::as_str);
+    let body_code = parsed.and_then(|object| {
         object
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case("code"))
             .and_then(|(_, value)| error_code_value(value))
             .or_else(|| object.get("__type").and_then(error_code_value))
     });
-    let raw_code = response_error_type
-        .map(str::to_owned)
-        .or(body_code)
-        .or_else(|| parsed_json.then(|| "Unknown".to_owned()));
-    let code = raw_code.as_deref().map(sanitize_error_code);
-    let known = code.and_then(exception_prefix);
-    let rendered = if parsed_json {
-        core
-    } else {
-        let fields = serde_json::json!({"status":status,"body":body});
-        format_provider_error(&normalize_provider_error(&core, Some(&fields)), None)
+    let raw_code = response_error_type.map(str::to_owned).or(body_code);
+    let known = raw_code
+        .as_deref()
+        .map(sanitize_error_code)
+        .and_then(exception_prefix);
+    let render = |text: &str| {
+        if parsed.is_some() {
+            return core.map_or_else(|| "UnknownError".into(), |_| text.to_owned());
+        }
+        let message = "expected JSON response body\n  Deserialization error: to see the raw response, inspect the hidden field {error}.$response on this object.";
+        let text = if matches!(body, ErrorBody::Overflow) {
+            OVERFLOW
+        } else {
+            text
+        };
+        let fields = serde_json::json!({"status":status,"body":text});
+        format_provider_error(&normalize_provider_error(message, Some(&fields)), None)
     };
-    let hint = retention_hint(&rendered);
-    let record = redactor.failure(
-        std::iter::once(body)
-            .chain(response_request_id)
-            .chain(response_error_type),
-    );
-    if record == Record::Echo {
-        return withheld_error(format_bedrock_error(
-            &format!("{status}: <redacted>"),
-            known,
-            hint,
-        ));
-    }
-    let display = if !parsed_json && crate::auth::redact::exceeds_depth(body) {
-        format!("{status}: <redacted>")
+    let source = if parsed.is_some() {
+        core.unwrap_or_default()
     } else {
-        rendered
+        raw
     };
-    let message = format_bedrock_error(&display, known.or(code), hint);
-    let diagnostic = failure_diagnostic(
-        Some(status),
-        code.filter(|s| s.ends_with("Exception")),
-        response_request_id,
+    let hint = retention_hint(&render(source));
+    let inputs =
+        [Some(source), raw_code.as_deref(), response_request_id].map(Option::unwrap_or_default);
+    let ([text, code, id], _) = redactor.publish(
+        inputs,
+        if parsed.is_some() {
+            Value::Null
+        } else {
+            json.clone()
+        },
     );
+    let code = code.map(|s| sanitize_error_code(&s).to_owned());
+    let display = text.into_inner().filter(|s| parsed.is_some() || s == raw);
+    let prefix = code.clone().into_inner().and_then(|s| {
+        raw_code
+            .map(|_| s)
+            .or_else(|| parsed.map(|_| "Unknown".into()))
+    });
     BedrockStreamError {
-        message,
-        diagnostic,
+        message: format_bedrock_error(
+            &display.map_or_else(|| format!("{status}: <redacted>"), |s| render(&s)),
+            known.or(prefix.as_deref()),
+            hint,
+        ),
+        diagnostic: failure_diagnostic(Some(status), Some(code), id),
     }
 }
 

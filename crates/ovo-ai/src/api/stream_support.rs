@@ -97,13 +97,16 @@ pub(super) async fn post_json(
     let observer = error_response_observer(options, model);
     let headers = header_pairs(headers);
     let policy = request_policy(options);
-    if let Some(observer) = &observer {
-        http.post_json_with_error_observer(url, body, &headers, &policy, signal, &jitter, observer)
-            .await
-    } else {
-        http.post_json(url, body, &headers, &policy, signal, &jitter)
-            .await
-    }
+    http.post_json_inner(
+        url,
+        body,
+        &headers,
+        &policy,
+        signal,
+        &jitter,
+        observer.as_ref(),
+    )
+    .await
 }
 
 /// `headersToRecord`: response headers with lowercase names.
@@ -139,6 +142,15 @@ pub(super) async fn finish(
     };
     // A closed stream means the consumer dropped it; nothing is left to notify.
     sent.ok();
+}
+
+impl crate::auth::redact::Published<String> {
+    pub(super) fn stop(self) -> Metadata {
+        Metadata::RawStopReason(self.text())
+    }
+    pub(super) fn id(self) -> Metadata {
+        Metadata::ResponseId(self.text())
+    }
 }
 
 /// Publish one metadata update.

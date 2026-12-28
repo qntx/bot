@@ -13,12 +13,10 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json, send,
 };
 use crate::http::client::{HttpClient, SendError};
-use crate::http::error_body::normalize_provider_error;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::transcript::TranscriptContext;
-use crate::types::content::StopReason;
 use crate::types::model::Model;
 
 /// Where Sign in with `ChatGPT` users check their usage.
@@ -145,34 +143,18 @@ async fn run(
     notify_response(base, &response, model).await;
     sender.start().await.map_err(|_| closed())?;
 
-    let mut state = ResponsesState::new(
+    let state = ResponsesState::new(
         model,
         &request.grammar_tool_input_properties,
         options.service_tier,
     );
-    process(&mut state, response, signal, sender, base).await?;
-    if signal.is_cancelled() {
-        return Err(String::from("Request was aborted"));
-    }
-    match state.stop_reason {
-        StopReason::Pending => Err(String::from(
-            "OpenAI Responses stream ended without a stop reason",
-        )),
-        StopReason::Aborted | StopReason::Error => Err(state
-            .error_message
-            .unwrap_or_else(|| String::from("An unknown error occurred"))),
-        StopReason::Length => Ok(DoneReason::Length),
-        StopReason::ToolUse => Ok(DoneReason::ToolUse),
-        StopReason::Stop | StopReason::Deferred => Ok(DoneReason::Stop),
-    }
+    process(state, response, signal, sender, base).await
 }
 
 // Even with unrelated credentials, withholding deep escapes can move a
 // usage code inside the display limit. Only the original rendering counts.
 fn status_usage_limit_hint(error: &SdkError<'_>, model: &Model) -> &'static str {
-    let fields = serde_json::json!({"status": error.status, "error": error.error});
-    let original = normalize_provider_error(&error.message, Some(&fields));
-    usage_limit_hint(&format_error(&original, model))
+    usage_limit_hint(&format_error(&error.original(), model))
 }
 
 /// The hint pi appends when Sign in with `ChatGPT` hits a usage limit

@@ -22,7 +22,6 @@ use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason};
 use crate::transcript::TranscriptContext;
-use crate::types::content::StopReason;
 use crate::types::model::Model;
 
 /// The `azure-openai-responses` chat API.
@@ -166,21 +165,7 @@ async fn run(
     notify_response(base, &response, model).await;
     sender.start().await.map_err(|_| closed())?;
 
-    let mut state =
+    let state =
         ResponsesState::without_service_tier_pricing(model, &request.grammar_tool_input_properties);
-    process(&mut state, response, signal, sender, base).await?;
-    if signal.is_cancelled() {
-        return Err(String::from("Request was aborted"));
-    }
-    match state.stop_reason {
-        StopReason::Pending => Err(String::from(
-            "Azure OpenAI Responses stream ended without a stop reason",
-        )),
-        StopReason::Aborted | StopReason::Error => Err(state
-            .error_message
-            .unwrap_or_else(|| String::from("An unknown error occurred"))),
-        StopReason::Length => Ok(DoneReason::Length),
-        StopReason::ToolUse => Ok(DoneReason::ToolUse),
-        StopReason::Stop | StopReason::Deferred => Ok(DoneReason::Stop),
-    }
+    process(state, response, signal, sender, base).await
 }

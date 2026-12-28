@@ -306,14 +306,11 @@ fn build_mistral_headers(
     defaults.insert("accept".into(), "text/event-stream".into());
     defaults.insert("authorization".into(), format!("Bearer {api_key}").into());
     defaults.insert("content-type".into(), "application/json".into());
-    let merged = crate::http::headers::provider_headers_to_record(&[
+    let mut headers = FetchHeaders::chat(&[
         Some(&defaults),
         model.headers.as_ref(),
         options.base.headers.as_ref(),
-    ])
-    .unwrap_or_default();
-    let mut headers = FetchHeaders::default();
-    headers.apply(Some(&crate::auth::redact::checked_headers(merged)?))?;
+    ])?;
 
     let explicit_affinity = has_header(model.headers.as_ref(), "x-affinity")
         || has_header(options.base.headers.as_ref(), "x-affinity");
@@ -328,7 +325,7 @@ fn build_mistral_headers(
         headers.set("x-affinity", session_id)?;
     }
 
-    Ok(headers.into_record())
+    Ok(crate::auth::redact::checked_headers(headers.into_record())?)
 }
 
 /// `createMistralToolCallIdNormalizer`: a request-local forward/reverse map.

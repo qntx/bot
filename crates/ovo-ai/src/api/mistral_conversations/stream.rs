@@ -14,7 +14,7 @@ use crate::api::stream_support::{
     on_provider_stream_event, send,
 };
 use crate::cost::calculate_cost;
-use crate::http::client::{SendError, custom_status_text, read_error_body};
+use crate::http::client::{ErrorBody, OVERFLOW, SendError, custom_status_text, read_error_body};
 use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, display_body, truncate_error_text};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -125,10 +125,13 @@ impl MistralConversationsApi {
             let body = read_error_body(&mut response, signal)
                 .await
                 .map_err(|error| error.to_string())?;
-            let body = display_body(sender.redactor(), body);
+            let body = match body {
+                ErrorBody::Overflow => OVERFLOW.to_owned(),
+                ErrorBody::Provider(raw) => display_body(sender.redactor(), &raw).text(),
+            };
             let detail = match js_trim(&body) {
                 "" => custom_status_text(&response)
-                    .map(|text| display_body(sender.redactor(), text))
+                    .map(|text| display_body(sender.redactor(), &text).text())
                     .or_else(|| status.canonical_reason().map(str::to_owned))
                     .filter(|text| !text.is_empty())
                     .unwrap_or_else(|| format!("Request failed with status {}", status.as_u16())),
@@ -154,9 +157,7 @@ impl MistralConversationsApi {
                 return Err(invalid_event());
             }
             on_provider_stream_event(&options.base, &chunk, model).await;
-            state
-                .apply(&mut chunk, model, sender.redactor().record(data), sender)
-                .await?;
+            state.apply(&mut chunk, model, sender).await?;
         }
         state.finish(sender).await
     }
@@ -200,7 +201,7 @@ enum CallKey {
 #[derive(Default)]
 struct State {
     response_id_seen: bool,
-    outcome: Option<Result<DoneReason, String>>,
+    outcome: Option<Result<DoneReason, crate::auth::redact::Published<String>>>,
     current: Option<Block>,
     tools: HashMap<CallKey, usize>,
 }
@@ -215,17 +216,22 @@ impl State {
         &mut self,
         chunk: &mut Value,
         model: &Model,
-        record: crate::auth::redact::Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
-        if !self.response_id_seen
-            && let Some(id) = chunk
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-        {
+        let id = chunk
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !self.response_id_seen && !s.is_empty());
+        let finish = chunk
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str);
+        let ([safe_id, stop], _) = sender.redactor().publish(
+            [id.unwrap_or_default(), finish.unwrap_or_default()],
+            Value::Null,
+        );
+        if id.is_some() {
             self.response_id_seen = true;
-            send(sender, Metadata::ResponseId(record.text(id))).await?;
+            send(sender, safe_id.id()).await?;
         }
         if let Some(usage) = chunk.get("usage").filter(|usage| !usage.is_null()) {
             send(sender, Metadata::Usage(parse_usage(model, usage)?)).await?;
@@ -242,9 +248,9 @@ impl State {
                 "stop" => Ok(DoneReason::Stop),
                 "length" | "model_length" => Ok(DoneReason::Length),
                 "tool_calls" => Ok(DoneReason::ToolUse),
-                other => Err(record.text(format!("Provider stopped with: {other}"))),
+                _ => Err(stop.clone().map(|s| format!("Provider stopped with: {s}"))),
             };
-            send(sender, Metadata::RawStopReason(record.text(reason))).await?;
+            send(sender, stop.stop()).await?;
             self.outcome = Some(outcome);
         }
         match choice.delta.content {
@@ -406,7 +412,8 @@ impl State {
             sender.toolcall_end(index).await.map_err(|_| closed())?;
         }
         self.outcome
-            .unwrap_or_else(|| Err(String::from("Mistral stream ended without a finish reason")))
+            .ok_or("Mistral stream ended without a finish reason")?
+            .map_err(crate::auth::redact::Published::text)
     }
 }
 

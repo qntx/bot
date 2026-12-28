@@ -22,7 +22,7 @@ use crate::api::stream_support::{
     PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
     request_policy, send,
 };
-use crate::auth::redact::Record;
+use crate::auth::redact::{CredentialRedactor, Published};
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, HttpError, SendError};
 use crate::http::retry::jitter;
@@ -172,13 +172,14 @@ async fn run(
         .await?;
         sender.set_request_headers(&request.headers);
         let sent = http
-            .post_json(
+            .post_json_inner(
                 &request.url,
                 &Bytes::from(body),
                 &header_pairs(&request.headers),
                 &request_policy(base),
                 signal,
                 &jitter,
+                None,
             )
             .await;
         match sent {
@@ -186,20 +187,13 @@ async fn run(
             // `retryProviderRequest` replaces any failure of an aborted request.
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
             Err(SendError::Provider(error)) => {
-                let retry = !disable_preferred_strict_tools
-                    && request.has_preferred_strict_tools
-                    && is_strict_tool_limit_rejection(&error);
-                let withheld = error.withheld(sender.redactor());
-                let message = if withheld {
-                    error.message
-                } else {
-                    sdk_error_message(&error)
-                };
-                if !retry {
-                    return Err(message);
+                let (strict, message) = sdk_error(&error, sender.redactor());
+                if disable_preferred_strict_tools || !request.has_preferred_strict_tools || !strict
+                {
+                    return Err(message.into_inner().unwrap_or(error.message));
                 }
                 disable_preferred_strict_tools = true;
-                let diagnostic = strict_fallback_diagnostic(message, withheld);
+                let diagnostic = strict_fallback_diagnostic(message, error.message);
                 send(sender, Metadata::Diagnostic(diagnostic)).await?;
             }
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
@@ -222,21 +216,11 @@ async fn run(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        if let Some(event) = gate.admit(&sse).map_err(|message| {
-            sender
-                .redactor()
-                .failure(
-                    sse.raw
-                        .iter()
-                        .map(String::as_str)
-                        .chain([sse.data.as_str()]),
-                )
-                .text(message)
-        })? {
+        if let Some(event) = gate.admit(&sse, sender.redactor())? {
             if let Some(hook) = &base.on_provider_stream_event {
                 hook(&event, model).await;
             }
-            state.apply(&event, &sse.data, sender).await?;
+            state.apply(&event, sender).await?;
         }
     }
     gate.finish()?;
@@ -252,25 +236,40 @@ async fn run(
 
 /// The Anthropic SDK's `APIError` message (`makeMessage`): status plus the
 /// body's `message`, else the re-serialized JSON body, else the raw text.
-fn sdk_error_message(error: &HttpError) -> String {
-    let Some(body) = error.body.as_deref() else {
-        return error.message.clone();
-    };
-    let message = crate::json::from_str::<Value>(body).map_or_else(
-        |_| body.to_owned(),
-        |parsed| match parsed.get("message") {
-            Some(Value::String(text)) if !text.is_empty() => text.clone(),
-            Some(other) if !other.is_null() && other != &Value::Bool(false) => {
-                crate::json::to_string(other).unwrap_or_default()
-            }
-            _ => crate::json::to_string(&parsed).unwrap_or_default(),
+fn sdk_error(error: &HttpError, redactor: &CredentialRedactor) -> (bool, Published<String>) {
+    let raw = error.body.as_deref().unwrap_or_default();
+    let parsed = crate::json::from_str::<Value>(raw).ok();
+    let invalid = parsed
+        .as_ref()
+        .and_then(|v| v.pointer("/error/type"))
+        .and_then(Value::as_str)
+        == Some("invalid_request_error");
+    let (source, plain) = parsed.map_or_else(
+        || (Value::from(raw), true),
+        |value| match value.get("message") {
+            None | Some(Value::Null | Value::Bool(false)) => (value, false),
+            Some(v) => (v.clone(), v.as_str().is_some_and(|s| !s.is_empty())),
         },
     );
-    match (error.status, message.is_empty()) {
-        (Some(status), false) => format!("{status} {message}"),
-        (Some(status), true) => format!("{status} status code (no body)"),
-        (None, _) => message,
-    }
+    let render = |value: &Value| {
+        let text = match error.body {
+            None => crate::http::client::OVERFLOW.to_owned(),
+            Some(_) if plain => value.as_str().unwrap_or_default().to_owned(),
+            Some(_) => crate::json::to_string(value).unwrap_or_else(|e| e.to_string()),
+        };
+        match (error.status, text.is_empty()) {
+            (Some(status), false) => format!("{status} {text}"),
+            (Some(status), true) => format!("{status} status code (no body)"),
+            (None, _) => text,
+        }
+    };
+    let strict = error.status == Some(400)
+        && invalid
+        && is_strict_tool_limit_error_message(&render(&source));
+    (
+        strict,
+        redactor.publish([], source).1.map(|value| render(&value)),
+    )
 }
 
 /// `hasRequestAuth`: an API key or an auth header pi accepts.
@@ -292,39 +291,25 @@ fn has_request_auth(options: &StreamOptions) -> bool {
     })
 }
 
-/// A 400 `invalid_request_error` saying the strict tools exceed Claude's limits.
-fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
-    let Some(body) = error.body.as_deref() else {
-        return false;
-    };
-    let kind = crate::json::from_str::<Value>(body).ok().and_then(|body| {
-        body.get("error")
-            .and_then(|e| e.get("type"))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    });
-    error.status == Some(400)
-        && kind.as_deref() == Some("invalid_request_error")
-        && is_strict_tool_limit_error_message(&sdk_error_message(error))
-}
-
 /// The diagnostic recorded when strict mode is dropped after a rejection.
-fn strict_fallback_diagnostic(message: String, withheld: bool) -> AssistantMessageDiagnostic {
-    let mut details = Map::new();
-    details.insert(
-        String::from("reason"),
-        Value::from("strict_tool_limits_exceeded"),
-    );
+fn strict_fallback_diagnostic(
+    message: Published<String>,
+    fallback: String,
+) -> AssistantMessageDiagnostic {
+    let message = message.into_inner();
+    let details = message
+        .as_ref()
+        .map(|_| Map::from_iter([("reason".into(), "strict_tool_limits_exceeded".into())]));
     AssistantMessageDiagnostic {
         kind: String::from("anthropic_strict_tools_fallback"),
         timestamp: wall_ms(),
         error: Some(DiagnosticErrorInfo {
             name: None,
-            message,
+            message: message.unwrap_or(fallback),
             stack: None,
             code: None,
         }),
-        details: (!withheld).then_some(details),
+        details,
     }
 }
 
@@ -337,20 +322,26 @@ struct Gate {
 
 impl Gate {
     /// The parsed event for an admitted record, `None` for skipped ones.
-    fn admit(&mut self, sse: &SseEvent) -> Result<Option<Value>, String> {
+    fn admit(
+        &mut self,
+        sse: &SseEvent,
+        redactor: &CredentialRedactor,
+    ) -> Result<Option<Value>, String> {
         let name = sse.event.as_deref().unwrap_or_default();
         if name == "error" {
-            return Err(sse.data.clone());
+            return Err(crate::http::error_body::display_body(redactor, &sse.data).text());
         }
         if !ANTHROPIC_MESSAGE_EVENTS.contains(&name) {
             return Ok(None);
         }
         let event = parse_json_with_repair(&sse.data).map_err(|error| {
-            format!(
-                "Could not parse Anthropic SSE event {name}: {error}; data={}; raw={}",
-                sse.data,
-                sse.raw.join("\\n"),
-            )
+            let ([data, raw], _) = redactor.publish([&sse.data, &sse.raw.join("\\n")], Value::Null);
+            data.render(|s| {
+                format!(
+                    "Could not parse Anthropic SSE event {name}: {error}; data={s}; raw={}",
+                    raw.text()
+                )
+            })
         })?;
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => self.saw_start = true,
@@ -393,7 +384,7 @@ struct EventState<'a> {
     tools: &'a [Tool],
     usage: Usage,
     stop_reason: StopReason,
-    error_message: Option<String>,
+    error_message: Option<Published<String>>,
     content_len: usize,
     open: HashMap<u64, OpenBlock>,
     input_transformations: Option<AssistantMessageDiagnostic>,
@@ -419,21 +410,14 @@ impl<'a> EventState<'a> {
     async fn apply(
         &mut self,
         event: &Value,
-        raw: &str,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         match event.get("type").and_then(Value::as_str) {
-            Some("message_start") => {
-                self.message_start(event, sender.redactor().record(raw), sender)
-                    .await
-            }
+            Some("message_start") => self.message_start(event, sender).await,
             Some("content_block_start") => self.block_start(event, sender).await,
             Some("content_block_delta") => self.block_delta(event, sender).await,
             Some("content_block_stop") => self.block_stop(event, sender).await,
-            Some("message_delta") => {
-                self.message_delta(event, sender.redactor().record(raw), sender)
-                    .await
-            }
+            Some("message_delta") => self.message_delta(event, sender).await,
             _ => Ok(()),
         }
     }
@@ -441,17 +425,24 @@ impl<'a> EventState<'a> {
     async fn message_start(
         &mut self,
         event: &Value,
-        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         let message = event.get("message").unwrap_or(&Value::Null);
-        self.transformations(message, record);
-        if let Some(id) = message.get("id").and_then(Value::as_str) {
-            send(sender, Metadata::ResponseId(record.text(id))).await?;
+        let id = message.get("id").and_then(Value::as_str);
+        let response_model = message
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|m| *m != self.model.id);
+        let [safe_id, model] = self.transformations(
+            message,
+            sender.redactor(),
+            [id.unwrap_or_default(), response_model.unwrap_or_default()],
+        );
+        if id.is_some() {
+            send(sender, safe_id.id()).await?;
         }
-        let response_model = message.get("model").and_then(Value::as_str);
-        if let Some(response_model) = response_model.filter(|m| *m != self.model.id) {
-            send(sender, Metadata::ResponseModel(record.text(response_model))).await?;
+        if let Some(response_model) = response_model {
+            send(sender, Metadata::ResponseModel(model.text())).await?;
             if let Some(cost) = fallback_cost(self.model, response_model) {
                 response_model.clone_into(&mut self.usage_model.id);
                 self.usage_model.cost = cost;
@@ -604,23 +595,34 @@ impl<'a> EventState<'a> {
     async fn message_delta(
         &mut self,
         event: &Value,
-        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
-        self.transformations(event, record);
         let delta = event.get("delta").unwrap_or(&Value::Null);
-        if let Some(reason) = delta
+        let reason = delta
             .get("stop_reason")
             .and_then(Value::as_str)
-            .filter(|r| !r.is_empty())
-        {
-            send(sender, Metadata::RawStopReason(record.text(reason))).await?;
-            let (stop_reason, error_message) =
-                map_stop_reason(reason, delta.get("stop_details")).map_err(|e| record.text(e))?;
-            self.stop_reason = stop_reason;
-            if error_message.is_some() {
-                self.error_message = error_message.map(|text| record.text(text));
-            }
+            .unwrap_or_default();
+        let explanation = delta
+            .pointer("/stop_details/explanation")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let [stop, detail] = self.transformations(event, sender.redactor(), [reason, explanation]);
+        if !reason.is_empty() {
+            send(sender, stop.clone().stop()).await?;
+            self.stop_reason = match reason {
+                "end_turn" | "pause_turn" | "stop_sequence" => StopReason::Stop,
+                "max_tokens" => StopReason::Length,
+                "tool_use" => StopReason::ToolUse,
+                "refusal" | "sensitive" => {
+                    self.error_message = Some(detail.map(|s| match reason {
+                        "sensitive" => "Provider stopped with: sensitive".into(),
+                        _ if s.is_empty() => "The model refused to complete the request".into(),
+                        _ => s,
+                    }));
+                    StopReason::Error
+                }
+                _ => return Err(stop.render(|s| format!("Unhandled stop reason: {s}"))),
+            };
         }
         let usage = event.get("usage").filter(|u| u.is_object());
         if let Some(usage) = usage {
@@ -665,21 +667,28 @@ impl<'a> EventState<'a> {
         send(sender, Metadata::Usage(self.usage)).await
     }
 
-    fn transformations(&mut self, event: &Value, record: Record) {
+    fn transformations(
+        &mut self,
+        event: &Value,
+        redactor: &CredentialRedactor,
+        fields: [&str; 2],
+    ) -> [Published<String>; 2] {
         let Some(Value::Array(items)) = event.get("input_transformations") else {
-            return;
+            return redactor.publish(fields, Value::Null).0;
         };
+        let (safe, details) = redactor.publish(
+            fields,
+            Value::Array(items.iter().map(transformation_entry).collect()),
+        );
         self.input_transformations = (!items.is_empty()).then(|| AssistantMessageDiagnostic {
             kind: "anthropic_input_transformations".into(),
             timestamp: wall_ms(),
             error: None,
-            details: (record != Record::Echo).then(|| {
-                Map::from_iter([(
-                    "transformations".into(),
-                    Value::Array(items.iter().map(transformation_entry).collect()),
-                )])
-            }),
+            details: details
+                .into_inner()
+                .map(|safe_items| Map::from_iter([("transformations".into(), safe_items)])),
         });
+        safe
     }
 
     fn outcome(&self) -> Result<DoneReason, String> {
@@ -690,7 +699,7 @@ impl<'a> EventState<'a> {
             StopReason::Aborted | StopReason::Error => Err(self
                 .error_message
                 .clone()
-                .unwrap_or_else(|| String::from("An unknown error occurred"))),
+                .map_or_else(|| "An unknown error occurred".into(), Published::text)),
             StopReason::Stop => Ok(DoneReason::Stop),
             StopReason::Length => Ok(DoneReason::Length),
             StopReason::ToolUse => Ok(DoneReason::ToolUse),
@@ -709,32 +718,6 @@ fn transformation_entry(item: &Value) -> Value {
         }
     }
     Value::Object(entry)
-}
-
-/// `mapStopReason`: Anthropic stop reason to pi's, with the error text for
-/// refusals and safety stops.
-fn map_stop_reason(
-    reason: &str,
-    details: Option<&Value>,
-) -> Result<(StopReason, Option<String>), String> {
-    match reason {
-        "end_turn" | "pause_turn" | "stop_sequence" => Ok((StopReason::Stop, None)),
-        "max_tokens" => Ok((StopReason::Length, None)),
-        "tool_use" => Ok((StopReason::ToolUse, None)),
-        "refusal" => {
-            let explanation = details
-                .and_then(|d| d.get("explanation"))
-                .and_then(Value::as_str)
-                .filter(|text| !text.is_empty())
-                .unwrap_or("The model refused to complete the request");
-            Ok((StopReason::Error, Some(explanation.to_owned())))
-        }
-        "sensitive" => Ok((
-            StopReason::Error,
-            Some(String::from("Provider stopped with: sensitive")),
-        )),
-        other => Err(format!("Unhandled stop reason: {other}")),
-    }
 }
 
 /// The catalog cost of an allowed fallback model the provider answered with.

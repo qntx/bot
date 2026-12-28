@@ -596,7 +596,7 @@ pub mod acquire {
         if data.get("error").and_then(Value::as_str).is_some() {
             return Err(GcpError::TokenExchange {
                 message: redact_credential_values(
-                    oauth_error_text(&data).unwrap_or_else(|| String::from("OAuth error")),
+                    oauth_error_text(&data).as_deref().unwrap_or("OAuth error"),
                     credentials,
                     assertion.as_deref(),
                 ),
@@ -659,7 +659,7 @@ pub mod acquire {
             other => other.to_string(),
         };
         GcpError::TokenExchange {
-            message: redact_credential_values(message, credentials, assertion),
+            message: redact_credential_values(&message, credentials, assertion),
         }
     }
 
@@ -688,33 +688,26 @@ pub mod acquire {
     /// echo request parameters; the cache key and `Debug` output never
     /// carry them either.
     fn redact_credential_values(
-        text: String,
+        text: &str,
         credentials: &GcpCredentials,
         assertion: Option<&str>,
     ) -> String {
-        let mut secrets: Vec<String> = match credentials {
+        let secrets: Vec<&str> = match credentials {
             GcpCredentials::ServiceAccount {
                 client_email,
                 private_key,
             } => {
-                vec![client_email.clone(), private_key.clone()]
+                vec![client_email, private_key]
             }
             GcpCredentials::AuthorizedUser {
                 client_id,
                 client_secret,
                 refresh_token,
             } => {
-                vec![
-                    client_id.clone(),
-                    client_secret.clone(),
-                    refresh_token.clone(),
-                ]
+                vec![client_id, client_secret, refresh_token]
             }
         };
-        if let Some(assertion) = assertion {
-            secrets.push(assertion.to_owned());
-        }
-        crate::auth::redact::redact_secret_values(text, secrets.iter().map(String::as_str))
+        crate::auth::redact::redact_secret_values(text, secrets.into_iter().chain(assertion))
     }
 
     /// The cache key of one credential grant, stable across token

@@ -19,7 +19,6 @@ use crate::api::openai_sdk::{SdkError, SdkRecord, read_record, status_error};
 use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json, send,
 };
-use crate::auth::redact::Record;
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, SendError};
 use crate::http::error_body::format_provider_error;
@@ -176,9 +175,7 @@ async fn fold(
                 SdkRecord::Data(data) => data,
             };
         crate::api::stream_support::on_provider_stream_event(base, &data, state.model).await;
-        state
-            .apply(&data, sender.redactor().record(&sse.data), sender)
-            .await?;
+        state.apply(&data, sender).await?;
     }
     state.finish_blocks(sender).await?;
     if signal.is_cancelled() {
@@ -192,10 +189,10 @@ async fn fold(
         };
     }
     if state.stop_reason == StopReason::Error {
-        return Err(state
-            .error_message
-            .clone()
-            .unwrap_or_else(|| String::from("Provider returned an error stop reason")));
+        return Err(state.error_message.take().map_or_else(
+            || "Provider returned an error stop reason".into(),
+            crate::auth::redact::Published::text,
+        ));
     }
     if (compat.supports_finish_reason && !state.has_finish_reason)
         || state.stop_reason == StopReason::Pending
@@ -212,15 +209,12 @@ async fn fold(
 /// pi's `catch` for an SDK error: `formatProviderError(normalizeProviderError(error))`,
 /// then `error.error.metadata.raw` unless the message already shows it.
 fn catch_message(
-    mut error: SdkError<'_>,
+    error: SdkError<'_>,
     redactor: &crate::auth::redact::CredentialRedactor,
 ) -> String {
-    let normalized = error.normalized(redactor);
+    let (normalized, metadata) = error.normalized(redactor);
     let mut rendered = format_provider_error(&normalized, None);
-    if let Some(raw) = error
-        .raw_metadata()
-        .filter(|raw| !rendered.contains(raw.as_str()))
-    {
+    if let Some(raw) = metadata.filter(|raw| !rendered.contains(raw.as_str())) {
         rendered.push('\n');
         rendered.push_str(&raw);
     }
@@ -282,7 +276,7 @@ struct ChunkState<'a> {
     response_id: Option<String>,
     response_model: Option<String>,
     stop_reason: StopReason,
-    error_message: Option<String>,
+    error_message: Option<crate::auth::redact::Published<String>>,
     has_finish_reason: bool,
     blocks: Vec<Slot>,
     closed: bool,
@@ -323,13 +317,36 @@ impl<'a> ChunkState<'a> {
     async fn apply(
         &mut self,
         chunk: &Value,
-        record: Record,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
-        if !chunk.is_object() {
-            return Ok(());
+        let id = chunk
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|_| self.response_id.as_deref().is_none_or(str::is_empty));
+        let model = chunk
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|m| self.response_model.is_none() && !m.is_empty() && *m != self.model.id);
+        let reason = chunk
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let ([safe_id, safe_model, stop], _) = sender.redactor().publish(
+            [
+                id.unwrap_or_default(),
+                model.unwrap_or_default(),
+                reason.unwrap_or_default(),
+            ],
+            Value::Null,
+        );
+        if let Some(id) = id {
+            self.response_id = Some(id.into());
+            send(sender, safe_id.id()).await?;
         }
-        self.response_fields(chunk, record, sender).await?;
+        if let Some(model) = model {
+            self.response_model = Some(model.into());
+            send(sender, Metadata::ResponseModel(safe_model.text())).await?;
+        }
         let chunk_usage = chunk.get("usage").filter(|usage| is_truthy(usage));
         if let Some(usage) = chunk_usage {
             send(
@@ -356,46 +373,17 @@ impl<'a> ChunkState<'a> {
             )
             .await?;
         }
-        if let Some(reason) = choice
-            .get("finish_reason")
-            .and_then(Value::as_str)
-            .filter(|reason| !reason.is_empty())
-        {
-            send(sender, Metadata::RawStopReason(record.text(reason))).await?;
-            let (stop_reason, error_message) = map_stop_reason(reason);
-            self.stop_reason = stop_reason;
-            if error_message.is_some() {
-                self.error_message = error_message.map(|text| record.text(text));
+        if let Some(reason) = reason {
+            self.stop_reason = map_stop_reason(reason);
+            if self.stop_reason == StopReason::Error {
+                self.error_message =
+                    Some(stop.clone().map(|s| format!("Provider finish_reason: {s}")));
             }
+            send(sender, stop.stop()).await?;
             self.has_finish_reason = true;
         }
         if let Some(delta) = choice.get("delta").filter(|delta| is_truthy(delta)) {
             self.delta(delta, sender).await?;
-        }
-        Ok(())
-    }
-
-    /// `responseId ||= chunk.id` and `responseModel ||= chunk.model`.
-    async fn response_fields(
-        &mut self,
-        chunk: &Value,
-        record: Record,
-        sender: &mut AssistantStreamSender,
-    ) -> Result<(), String> {
-        if self.response_id.as_deref().is_none_or(str::is_empty)
-            && let Some(id) = chunk.get("id").and_then(Value::as_str)
-        {
-            self.response_id = Some(id.to_owned());
-            send(sender, Metadata::ResponseId(record.text(id))).await?;
-        }
-        if self.response_model.is_none()
-            && let Some(response_model) = chunk
-                .get("model")
-                .and_then(Value::as_str)
-                .filter(|m| !m.is_empty() && *m != self.model.id)
-        {
-            self.response_model = Some(response_model.to_owned());
-            send(sender, Metadata::ResponseModel(record.text(response_model))).await?;
         }
         Ok(())
     }
@@ -843,17 +831,12 @@ fn tool_call_block(call: &OpenToolCall) -> ToolCall {
     }
 }
 
-/// `mapStopReason`: a `finish_reason` to pi's stop reason, with the error
-/// text for the ones pi treats as provider errors.
-fn map_stop_reason(reason: &str) -> (StopReason, Option<String>) {
+fn map_stop_reason(reason: &str) -> StopReason {
     match reason {
-        "stop" | "end" => (StopReason::Stop, None),
-        "length" => (StopReason::Length, None),
-        "function_call" | "tool_calls" => (StopReason::ToolUse, None),
-        other => (
-            StopReason::Error,
-            Some(format!("Provider finish_reason: {other}")),
-        ),
+        "stop" | "end" => StopReason::Stop,
+        "length" => StopReason::Length,
+        "function_call" | "tool_calls" => StopReason::ToolUse,
+        _ => StopReason::Error,
     }
 }
 

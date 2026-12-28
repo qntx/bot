@@ -634,7 +634,10 @@ impl AssistantStreamSender {
     ) -> Result<(), StreamClosed> {
         #[cfg(feature = "http")]
         let error_message = match &self.redactor {
-            Some(redactor) => redactor.record(&error_message).text(error_message),
+            Some(redactor) => {
+                let ([message], _) = redactor.publish([&error_message], serde_json::Value::Null);
+                message.text()
+            }
             None => error_message,
         };
         self.publish_error(reason, error_message).await

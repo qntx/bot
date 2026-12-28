@@ -44,6 +44,23 @@ impl FetchHeaders {
         Ok(())
     }
 
+    /// Defer only recognized credential writes until the effective value is
+    /// known. All other Fetch operations must still be validated in order.
+    pub(crate) fn chat(sources: &[Option<&ProviderHeaders>]) -> Result<Self, String> {
+        let mut headers = Self::default();
+        for (name, value) in sources.iter().copied().flatten().flatten() {
+            match value {
+                Value::Null => headers.delete(name)?,
+                Value::String(text) if crate::auth::redact::credential_header(name) => {
+                    headers.0.insert(name.to_ascii_lowercase(), text.clone());
+                }
+                Value::String(text) => headers.set(name, text)?,
+                _ => {}
+            }
+        }
+        Ok(headers)
+    }
+
     pub(crate) fn into_record(self) -> ProviderHeaders {
         self.0
             .into_iter()

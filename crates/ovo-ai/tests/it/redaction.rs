@@ -481,7 +481,7 @@ mod echoes {
                 .iter()
                 .enumerate()
                 .map(|(i, name)| {
-                    let token = format!("{marker}{i}%+~end");
+                    let token = format!("{marker}{i}%+~/end");
                     ((*name).to_owned(), json!(format!(" bEaReR {token} ")))
                 })
                 .collect(),
@@ -498,7 +498,7 @@ mod echoes {
             let expected = if api == "bedrock-converse-stream" && i == 0 {
                 format!("Bearer {marker}default")
             } else {
-                format!("bEaReR {marker}{i}%+~end")
+                format!("bEaReR {marker}{i}%+~/end")
             };
             assert_eq!(value, expected, "effective {name} on {api}");
             let (_, token) = value
@@ -645,13 +645,15 @@ mod echoes {
             } else {
                 ""
             };
-            ResponseTemplate::new(200)
-                .set_body_raw(format!("{prefix}data: {body}\n\n"), "text/event-stream")
+            ResponseTemplate::new(200).set_body_raw(
+                escaped(&format!("{prefix}data: {body}\n\n")),
+                "text/event-stream",
+            )
         };
         route.control(marker, error("denied")).await;
         for form in forms {
-            let stream =
-                ResponseTemplate::new(200).set_body_raw(stop(api, &form), "text/event-stream");
+            let stream = ResponseTemplate::new(200)
+                .set_body_raw(escaped(&stop(api, &form)), "text/event-stream");
             let (stopped, _) = route.invoke(marker, stream).await;
             assert_eq!(
                 stopped["rawStopReason"], "<redacted>",
@@ -693,6 +695,399 @@ mod echoes {
             };
             assert_eq!(failed["errorMessage"], expected, "{}/{api}", provider.id());
         }
+    }
+
+    const SLASH: &str = "wireProbe/tail";
+    const NOTICE: &str = "response body exceeded 65536 bytes";
+
+    async fn probe(route: &Route<'_>, key: &str, response: ResponseTemplate) -> Value {
+        route.server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(response)
+            .mount(route.server)
+            .await;
+        let mut opts = StreamOptions::default();
+        opts.api_key = Some(key.to_owned().into());
+        opts.headers = json!({"X-Api-Key":key}).as_object().cloned();
+        opts.max_retries = Some(0);
+        let marker = if key == SLASH {
+            "wireProbe"
+        } else {
+            "absentMarker"
+        };
+        let result = observe((route.stream)(opts), marker, StopReason::Error).await;
+        let requests = captured(route.server).await;
+        assert_eq!(requests.len(), 1, "{}: {result:?}", route.api);
+        assert_eq!(requests[0].headers["x-api-key"], key, "{}", route.api);
+        json!(result)
+    }
+
+    fn escaped(text: &str) -> String {
+        text.replace('/', r"\/")
+    }
+    fn sse(text: String) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_raw(text, "text/event-stream")
+    }
+    fn denial(api: &str, text: &str) -> ResponseTemplate {
+        let mut body = json!({"message":text});
+        if api == "pi-messages" {
+            body = json!({"error":body});
+        }
+        ResponseTemplate::new(400).set_body_raw(escaped(&body.to_string()), "application/json")
+    }
+    fn deep(n: usize) -> String {
+        format!("{}u0041", "\\".repeat(n))
+    }
+    fn pi_terminal(text: &str) -> ResponseTemplate {
+        let terminal = json!({"type":"error","reason":"error","usage":ovo_ai::types::usage::Usage::default(),
+            "responseId":"clean-id","errorMessage":"denied","rewrite":{"policyId":text,"policyVersion":2,"changed":true,"tokenCountChange":0,"messageCountChange":0,"systemPromptChanged":false}});
+        sse(escaped(&format!(
+            "data: {{\"type\":\"start\"}}\n\ndata: {terminal}\n\n"
+        )))
+    }
+    fn stop_response(api: &str, text: &str) -> ResponseTemplate {
+        match api {
+            "pi-messages" => pi_terminal(text),
+            #[cfg(feature = "bedrock")]
+            "bedrock-converse-stream" => {
+                use crate::bedrock_stream::{event_frame, message_start_frame};
+                let mut bytes = message_start_frame();
+                bytes.extend(event_frame(
+                    "messageStop",
+                    &escaped(&json!({"stopReason":text}).to_string()),
+                ));
+                ResponseTemplate::new(200).set_body_bytes(bytes)
+            }
+            _ => sse(escaped(&stop(api, text))),
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Check {
+        Http,
+        Stop,
+        Depth,
+        Overflow,
+    }
+
+    async fn check_route(route: &Route<'_>, check: Check) {
+        let api = route.api;
+        match check {
+            Check::Http | Check::Stop => {
+                let http = matches!(check, Check::Http);
+                let response = if http {
+                    denial(api, SLASH)
+                } else {
+                    stop_response(api, SLASH)
+                };
+                let clean = probe(route, "unrelatedKey", response.clone()).await;
+                if http {
+                    let expected = if api == "mistral-conversations" {
+                        escaped(SLASH)
+                    } else {
+                        SLASH.to_owned()
+                    };
+                    assert!(
+                        clean["errorMessage"]
+                            .as_str()
+                            .is_some_and(|s| s.contains(&expected)),
+                        "{api}: {clean}"
+                    );
+                } else if api == "pi-messages" {
+                    assert_eq!(
+                        clean["diagnostics"][0]["details"]["policyId"], SLASH,
+                        "{api}"
+                    );
+                } else {
+                    assert_eq!(clean["rawStopReason"], SLASH, "{api}");
+                }
+                let got = probe(route, SLASH, response).await;
+                assert!(
+                    got["errorMessage"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("<redacted>")),
+                    "{api}: {got}"
+                );
+                if !http && api != "pi-messages" {
+                    assert_eq!(got["rawStopReason"], "<redacted>", "{api}");
+                }
+            }
+            Check::Depth => check_depth(route).await,
+            Check::Overflow => {
+                let response = ResponseTemplate::new(400).set_body_string("a".repeat(65537));
+                let got = probe(route, "response", response).await;
+                assert!(
+                    got["errorMessage"]
+                        .as_str()
+                        .is_some_and(|s| s.contains(NOTICE)),
+                    "{api}: {got}"
+                );
+                let copy = probe(
+                    route,
+                    "response",
+                    ResponseTemplate::new(400).set_body_string(NOTICE),
+                )
+                .await;
+                assert!(
+                    !copy.to_string().contains(NOTICE),
+                    "{api} provider copy of notice: {copy}"
+                );
+            }
+        }
+    }
+
+    async fn check_depth(route: &Route<'_>) {
+        let api = route.api;
+        for n in [128, 256] {
+            let value = deep(n);
+            let want = if n == 128 {
+                value.as_str()
+            } else {
+                "<redacted>"
+            };
+            let response = if api == "mistral-conversations" {
+                ResponseTemplate::new(400).set_body_string(&value)
+            } else {
+                denial(api, &value)
+            };
+            let http = probe(route, "unrelatedKey", response).await;
+            let error = http["errorMessage"].as_str().unwrap_or_default();
+            assert!(
+                error.contains(want) && (n == 128 || !error.contains(&value)),
+                "{api} HTTP {n}: {http}"
+            );
+            let stream = probe(route, "unrelatedKey", stop_response(api, &value)).await;
+            let actual = if api == "pi-messages" {
+                &stream["diagnostics"][0]["details"]["policyId"]
+            } else {
+                &stream["rawStopReason"]
+            };
+            assert_eq!(actual, want, "{api} stream {n}");
+            if api != "pi-messages" {
+                assert!(
+                    stream["errorMessage"]
+                        .as_str()
+                        .is_some_and(|s| s.contains(want)),
+                    "{api} stream {n}: {stream}"
+                );
+            }
+        }
+    }
+
+    async fn all_families(check: Check) {
+        let server = MockServer::start().await;
+        let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+        let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(MapEnv::new([]));
+        let files: Arc<dyn ovo_ai::auth::file_read::FileRead> =
+            Arc::new(ovo_ai::auth::file_read::NoFileRead);
+        let context = serde_json::from_value(
+            json!({"messages":[{"role":"user","content":"hi","timestamp":0}]}),
+        )
+        .unwrap_or_else(|e| panic!("context: {e}"));
+        let mut seen = std::collections::HashSet::new();
+        for provider in ovo_ai::providers::builtin_providers(&http, &env, &files)
+            .unwrap_or_else(|e| panic!("providers: {e}"))
+        {
+            for mut model in provider.get_models().iter().cloned() {
+                if seen.insert(model.api.clone()) {
+                    model.base_url = server.uri();
+                    check_route(
+                        &Route {
+                            server: &server,
+                            api: model.api.as_str(),
+                            stream: &|opts| {
+                                provider.stream(&model, normalize_context(&context), opts)
+                            },
+                        },
+                        check,
+                    )
+                    .await;
+                }
+            }
+        }
+        assert_eq!(seen.len(), 7, "catalog API families: {seen:?}");
+        let pi = PiMessagesApi::new(Arc::clone(&http), Arc::clone(&env));
+        let (pi_model, pi_context) =
+            local_fixture(&server, &vector("vectors/ai/pi-messages-stream.json"));
+        check_route(
+            &Route {
+                server: &server,
+                api: "pi-messages",
+                stream: &|opts| pi.stream(&pi_model, normalize_context(&pi_context), opts),
+            },
+            check,
+        )
+        .await;
+        #[cfg(feature = "bedrock")]
+        {
+            let bedrock =
+                ovo_ai::api::bedrock_converse_stream::BedrockConverseStreamApi::new(http, env);
+            let (model, bedrock_context) =
+                local_fixture(&server, &vector("vectors/ai/bedrock-stream.json"));
+            check_route(
+                &Route {
+                    server: &server,
+                    api: "bedrock-converse-stream",
+                    stream: &|opts| {
+                        bedrock.stream(&model, normalize_context(&bedrock_context), opts)
+                    },
+                },
+                check,
+            )
+            .await;
+        }
+    }
+    #[tokio::test]
+    async fn decoded_http_echoes() {
+        all_families(Check::Http).await;
+    }
+    #[tokio::test]
+    async fn decoded_stop_echoes() {
+        all_families(Check::Stop).await;
+    }
+    #[tokio::test]
+    async fn depth_on_decoded_fields() {
+        all_families(Check::Depth).await;
+    }
+    #[tokio::test]
+    async fn overflow_is_local_text() {
+        all_families(Check::Overflow).await;
+    }
+
+    #[tokio::test]
+    async fn responses_envelope_is_not_provider_text() {
+        let api = ovo_ai::api::openai_responses::OpenAiResponsesApi::new(Arc::new(
+            HttpClient::new(HttpClientConfig::default()),
+        ));
+        let fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
+        let event = json!({"type":"response.incomplete","response":{"id":"clean-id","status":"incomplete","incomplete_details":{"reason":"other"}}});
+        let got = bearer_failure(
+            &api,
+            fixture,
+            sse(format!("data: {event}\n\n")),
+            "response",
+            "absentMarker",
+        )
+        .await;
+        assert_eq!(got.response_id.as_deref(), Some("clean-id"));
+        assert_eq!(got.raw_stop_reason.as_deref(), Some("incomplete.other"));
+        assert_eq!(
+            got.error_message.as_deref(),
+            Some("Response incomplete: other")
+        );
+    }
+    #[tokio::test]
+    async fn pi_envelope_and_diagnostic_keys_have_distinct_owners() {
+        let api = PiMessagesApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let fixture = vector("vectors/ai/pi-messages-stream.json");
+        let got = bearer_failure(
+            &api,
+            &fixture,
+            pi_terminal("clean"),
+            "responseId",
+            "absentMarker",
+        )
+        .await;
+        assert_eq!(got.response_id.as_deref(), Some("clean-id"));
+        assert_eq!(got.error_message.as_deref(), Some("denied"));
+        assert_eq!(json!(got)["diagnostics"][0]["details"]["policyId"], "clean");
+        for key in ["responseId", SLASH] {
+            let raw = escaped(
+                &json!({"error":{"message":"denied","nested":[{(key):"clean"}]}}).to_string(),
+            );
+            let masked = bearer_failure(
+                &api,
+                &fixture,
+                ResponseTemplate::new(400).set_body_string(raw),
+                key,
+                "absentMarker",
+            )
+            .await;
+            assert_eq!(
+                masked.error_message.as_deref(),
+                Some("400 Bad Request: <redacted>")
+            );
+            assert!(json!(masked)["diagnostics"][0].get("details").is_none());
+        }
+    }
+    #[tokio::test]
+    async fn pi_rewrite_and_raw_fallback_have_depth_limits() {
+        let api = PiMessagesApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let fixture = vector("vectors/ai/pi-messages-stream.json");
+        for n in [128, 256] {
+            let value = deep(n);
+            let got = bearer_failure(
+                &api,
+                &fixture,
+                pi_terminal(&value),
+                "unrelatedKey",
+                "absentMarker",
+            )
+            .await;
+            assert_eq!(
+                json!(got)["diagnostics"][0]["details"]["policyId"],
+                if n == 128 { &value } else { "<redacted>" }
+            );
+            let raw = format!(r#"{{"error":{{"other":"{value}"}}}}"#);
+            let fallback = bearer_failure(
+                &api,
+                &fixture,
+                ResponseTemplate::new(400).set_body_string(&raw),
+                "unrelatedKey",
+                "absentMarker",
+            )
+            .await;
+            assert_eq!(
+                fallback.error_message,
+                Some(format!(
+                    "400 Bad Request: {}",
+                    if n == 128 { &raw } else { "<redacted>" }
+                ))
+            );
+        }
+    }
+    async fn mistral_writes(name: &str, first: &str, last: Value, post: bool) {
+        let server = MockServer::start().await;
+        let (mut model, context) =
+            local_fixture(&server, &vector("vectors/ai/mistral-stream.json"));
+        if !last.is_null() {
+            model.headers = json!({(name):first}).as_object().cloned();
+        }
+        let api = ovo_ai::api::mistral_conversations::MistralConversationsApi::new(Arc::new(
+            HttpClient::new(HttpClientConfig::default()),
+        ));
+        let mut opts = StreamOptions::default();
+        opts.api_key = Some("unrelatedKey".into());
+        opts.headers = json!({(name.to_lowercase()):last}).as_object().cloned();
+        let result = api
+            .stream(&model, normalize_context(&context), opts)
+            .result()
+            .await;
+        let requests = captured(&server).await;
+        assert_eq!(requests.len(), usize::from(post), "{name}: {result:?}");
+        if post {
+            assert_eq!(requests[0].headers[name], "validKey", "effective {name}");
+        } else {
+            assert_eq!(result.stop_reason, StopReason::Error, "invalid {name}");
+        }
+    }
+    #[tokio::test]
+    async fn mistral_checks_deletes() {
+        mistral_writes("bad name", "ignored", Value::Null, false).await;
+    }
+    #[tokio::test]
+    async fn mistral_checks_superseded_writes() {
+        mistral_writes("X-Test", "bad\nvalue", json!("ok"), false).await;
+    }
+    #[tokio::test]
+    async fn mistral_allows_superseded_credentials() {
+        mistral_writes("X-Api-Key", "bad\nvalue", json!("validKey"), true).await;
     }
 
     async fn routes(marker: &str) {
@@ -867,7 +1262,7 @@ mod echoes {
 
         use crate::bedrock_stream::{event_frame, message_start_frame};
 
-        let exception = Message::new(json!({"message":text}).to_string().into_bytes())
+        let exception = Message::new(escaped(&json!({"message":text}).to_string()).into_bytes())
             .add_header(Header::new(
                 ":message-type",
                 HeaderValue::String("exception".into()),
@@ -882,7 +1277,7 @@ mod echoes {
         let mut stop = message_start_frame();
         stop.extend(event_frame(
             "messageStop",
-            &json!({"stopReason":text}).to_string(),
+            &escaped(&json!({"stopReason":text}).to_string()),
         ));
         stop.extend(event_frame(
             "contentBlockDelta",

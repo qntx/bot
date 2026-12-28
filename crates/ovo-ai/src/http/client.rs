@@ -123,12 +123,15 @@ pub struct HttpError {
     pub retry_delay_cap: Option<RetryDelayCap>,
 }
 
-impl HttpError {
-    pub(crate) fn withheld(&self, redactor: &CredentialRedactor) -> bool {
-        self.body
-            .as_deref()
-            .is_some_and(|raw| redactor.record(raw) == crate::auth::redact::Record::Echo)
+/// The public transport exposes the local notice as body text. Internal
+/// SDK consumers must keep absence distinct from identical provider bytes.
+fn public_error(mut error: SendError) -> SendError {
+    if let SendError::Provider(http) = &mut error
+        && http.body.is_none()
+    {
+        http.body = Some(OVERFLOW.into());
     }
+    error
 }
 
 impl std::fmt::Debug for HttpError {
@@ -297,6 +300,7 @@ impl HttpClient {
     ) -> Result<reqwest::Response, SendError> {
         self.post_json_inner(url, body, headers, policy, token, rand, None)
             .await
+            .map_err(public_error)
     }
 
     /// [`post_json`](Self::post_json), additionally observing every error
@@ -320,13 +324,14 @@ impl HttpClient {
     ) -> Result<reqwest::Response, SendError> {
         self.post_json_inner(url, body, headers, policy, token, rand, Some(observer))
             .await
+            .map_err(public_error)
     }
 
     #[expect(
         clippy::too_many_arguments,
         reason = "the request carries upstream's full retry option set plus its observer"
     )]
-    async fn post_json_inner(
+    pub(crate) async fn post_json_inner(
         &self,
         url: &str,
         body: &Bytes,
@@ -557,12 +562,28 @@ fn now_ms() -> f64 {
 /// replaced with `response body exceeded 65536 bytes`.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+pub(crate) const OVERFLOW: &str = "response body exceeded 65536 bytes";
+
+pub(crate) enum ErrorBody {
+    Provider(String),
+    Overflow,
+}
+
+impl ErrorBody {
+    pub(crate) fn provider(&self) -> &str {
+        match self {
+            Self::Provider(raw) => raw,
+            Self::Overflow => "",
+        }
+    }
+}
+
 /// Wait for EOF even at the limit. An incomplete prefix can expose part
 /// of a credential that the redactor cannot recognize.
 pub(crate) async fn read_error_body(
     response: &mut reqwest::Response,
     token: &CancellationToken,
-) -> Result<String, SendError> {
+) -> Result<ErrorBody, SendError> {
     let mut out = Vec::new();
     loop {
         let next = tokio::select! {
@@ -571,12 +592,14 @@ pub(crate) async fn read_error_body(
             next = response.chunk() => next.map_err(SendError::Request)?,
         };
         let Some(chunk) = next else {
-            return Ok(String::from_utf8_lossy(&out).into_owned());
+            return Ok(ErrorBody::Provider(
+                String::from_utf8_lossy(&out).into_owned(),
+            ));
         };
         if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
             // The local notice is plain text even when the withheld body was JSON.
             response.headers_mut().remove(CONTENT_TYPE);
-            return Ok(String::from("response body exceeded 65536 bytes"));
+            return Ok(ErrorBody::Overflow);
         }
         out.extend_from_slice(&chunk);
     }
@@ -601,13 +624,19 @@ async fn finish_error(
             .iter()
             .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?))),
     );
-    let text = display_body(&redactor, body.clone());
+    let (body, text) = match body {
+        ErrorBody::Overflow => (None, OVERFLOW.to_owned()),
+        ErrorBody::Provider(raw) => {
+            let text = display_body(&redactor, &raw).text();
+            (Some(raw), text)
+        }
+    };
     let fields = serde_json::json!({"status":status,"body":text});
     let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
     Ok(HttpError {
         message,
         status: Some(status),
-        body: Some(body),
+        body,
         content_type,
         retry_delay_cap,
     })

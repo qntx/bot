@@ -746,35 +746,45 @@ pub fn resolve_google_function_calling_mode(
 /// `formatGooglePromptBlockError`.
 #[must_use]
 pub fn format_google_prompt_block_error(provider_name: &str, feedback: &Value) -> String {
-    let reason = feedback
-        .get("blockReason")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown reason");
+    render_feedback(provider_name, &feedback_fields(feedback))
+}
+
+// Only these values contribute to the error. The protocol keys are not data.
+fn feedback_fields(feedback: &Value) -> Value {
+    let ratings: Vec<_> = feedback["safetyRatings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| Some([Some(r["category"].as_str()?), r["probability"].as_str()]))
+        .collect();
+    serde_json::json!([
+        feedback["blockReason"].as_str(),
+        feedback["blockReasonMessage"].as_str(),
+        ratings
+    ])
+}
+
+fn render_feedback(provider_name: &str, fields: &Value) -> String {
+    let reason = fields[0].as_str().unwrap_or("unknown reason");
     let mut details = vec![format!("{provider_name} prompt blocked: {reason}")];
-    if let Some(message) = feedback.get("blockReasonMessage").and_then(Value::as_str) {
+    if let Some(message) = fields[1].as_str() {
         details.push(message.to_owned());
     }
-    if let Some(ratings) = feedback
-        .get("safetyRatings")
-        .and_then(Value::as_array)
-        .filter(|ratings| !ratings.is_empty())
-    {
-        let rendered: Vec<String> = ratings
-            .iter()
-            .filter_map(|rating| {
-                let category = rating.get("category").and_then(Value::as_str)?;
-                Some(match rating.get("probability").and_then(Value::as_str) {
-                    Some(probability) if !probability.is_empty() => {
-                        format!("{category} ({probability})")
-                    }
-                    _ => category.to_owned(),
-                })
+    let rendered: Vec<_> = fields[2]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| {
+            let category = pair[0].as_str()?;
+            Some(match pair[1].as_str() {
+                Some(p) if !p.is_empty() => format!("{category} ({p})"),
+                _ => category.to_owned(),
             })
-            .collect();
-        if !rendered.is_empty() {
-            let plural = if rendered.len() == 1 { "" } else { "s" };
-            details.push(format!("Safety rating{plural}: {}", rendered.join(", ")));
-        }
+        })
+        .collect();
+    if !rendered.is_empty() {
+        let plural = if rendered.len() == 1 { "" } else { "s" };
+        details.push(format!("Safety rating{plural}: {}", rendered.join(", ")));
     }
     details.join(". ")
 }
@@ -1871,11 +1881,12 @@ pub(crate) mod stream {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
+        feedback_fields, map_stop_reason, render_feedback, retain_thought_signature, wire,
     };
     use crate::api::stream_support::{
         closed, header_pairs, notify_response, on_provider_stream_event, request_policy,
     };
+    use crate::auth::redact::Published;
     use crate::cost::calculate_cost;
     use crate::http::client::HttpClient;
     use crate::http::retry::jitter;
@@ -2014,13 +2025,14 @@ pub(crate) mod stream {
         } = input;
         sender.set_request_headers(headers);
         let sent = http
-            .post_json(
+            .post_json_inner(
                 url,
                 &Bytes::from(body),
                 &header_pairs(headers),
                 &request_policy(base),
                 signal,
                 &jitter,
+                None,
             )
             .await;
         let response = match sent {
@@ -2030,10 +2042,7 @@ pub(crate) mod stream {
                 return Err(String::from("Request aborted"));
             }
             Err(crate::http::client::SendError::Provider(error)) => {
-                if error.withheld(sender.redactor()) {
-                    return Err(error.message);
-                }
-                return Err(sdk_error_message(&error));
+                return Err(sdk_error_message(&error, sender.redactor()));
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         };
@@ -2220,24 +2229,26 @@ pub(crate) mod stream {
         }
         let data = trimmed[5..].trim();
         let parsed: Value = crate::json::from_str(data).map_err(|error| error.to_string())?;
-        let record = sender.redactor().record(data);
         if let Some(error_object) = parsed.get("error").and_then(Value::as_object)
             && let Some(code) = error_object.get("code").and_then(Value::as_i64)
             && (400..600).contains(&code)
         {
-            let status = error_object
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("undefined");
-            let reserialized = crate::json::to_string(&parsed).unwrap_or_default();
-            return Err(record.text(format!("got status: {status}. {reserialized}")));
+            let (_, safe) = sender.redactor().publish([], parsed);
+            return Err(safe.render(|value| {
+                let status = value
+                    .pointer("/error/status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("undefined");
+                let reserialized = crate::json::to_string(&value).unwrap_or_default();
+                format!("got status: {status}. {reserialized}")
+            }));
         }
         let mut converted = convert_response(&parsed, variant);
         if let Some(object) = converted.as_object_mut() {
             object.insert("sdkHttpResponse".into(), sdk_http_response.clone());
         }
         on_provider_stream_event(base, &converted, model).await;
-        state.apply(&converted, model, record, sender).await
+        state.apply(&converted, model, sender).await
     }
 
     /// `throwErrorIfNotOK` + `formatProviderError(normalizeProviderError(...))`.
@@ -2247,27 +2258,30 @@ pub(crate) mod stream {
     /// surfaces the message unchanged. A JSON parse failure inside
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
-    fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
-        let body = error.body.as_deref().unwrap_or_default();
-        let json_content = error
+    fn sdk_error_message(
+        error: &crate::http::client::HttpError,
+        redactor: &crate::auth::redact::CredentialRedactor,
+    ) -> String {
+        let synthetic = |text: &str| serde_json::json!({"error":{"message":text,"code":error.status,"status":""}});
+        let json = error
             .content_type
             .as_deref()
-            .is_some_and(|content_type| content_type.contains("application/json"));
-        if json_content {
-            return match crate::json::from_str::<Value>(body) {
-                Ok(parsed) => crate::json::to_string(&parsed).unwrap_or_default(),
-                Err(parse_error) => parse_error.to_string(),
-            };
-        }
-        let mut synthetic = serde_json::Map::new();
-        let mut inner = serde_json::Map::new();
-        inner.insert("message".into(), Value::from(body));
-        inner.insert("code".into(), error.status.map_or(Value::Null, Value::from));
-        // `response.statusText` — reqwest drops the reason phrase; empty
-        // (HTTP/2 has none either, the common case upstream).
-        inner.insert("status".into(), Value::from(""));
-        synthetic.insert("error".into(), Value::Object(inner));
-        crate::json::to_string(&Value::Object(synthetic)).unwrap_or_default()
+            .is_some_and(|s| s.contains("application/json"));
+        let data = match error.body.as_deref() {
+            None => Some(synthetic(crate::http::client::OVERFLOW)),
+            Some(raw) if json => match crate::json::from_str(raw) {
+                Ok(parsed) => redactor.publish([], parsed).1.into_inner(),
+                Err(e) => return e.to_string(),
+            },
+            Some(raw) => crate::http::error_body::display_body(redactor, raw)
+                .into_inner()
+                .as_deref()
+                .map(synthetic),
+        };
+        data.map_or_else(
+            || error.message.clone(),
+            |v| crate::json::to_string(&v).unwrap_or_else(|e| e.to_string()),
+        )
     }
 
     /// The fold state upstream keeps on `output` plus the open block.
@@ -2277,8 +2291,8 @@ pub(crate) mod stream {
         tool_ids: Vec<String>,
         saw_tool_call: bool,
         stop_reason: StopReason,
-        raw_stop_reason: Option<String>,
-        prompt_block_error: Option<String>,
+        raw_stop_reason: Option<Published<String>>,
+        prompt_block_error: Option<Published<String>>,
         response_id_seen: bool,
         chunks: u64,
         label: &'static str,
@@ -2313,51 +2327,49 @@ pub(crate) mod stream {
             &mut self,
             chunk: &Value,
             model: &Model,
-            record: crate::auth::redact::Record,
             sender: &mut AssistantStreamSender,
         ) -> Result<(), String> {
             self.chunks += 1;
-            if let Some(feedback) = chunk.get("promptFeedback")
-                && feedback.get("blockReason").is_some()
-                && self.prompt_block_error.is_none()
-            {
+            let feedback = chunk
+                .get("promptFeedback")
+                .filter(|f| f.get("blockReason").is_some() && self.prompt_block_error.is_none());
+            let id = chunk
+                .get("responseId")
+                .and_then(Value::as_str)
+                .filter(|s| !self.response_id_seen && !s.is_empty());
+            let finish = chunk
+                .pointer("/candidates/0/finishReason")
+                .and_then(Value::as_str);
+            let ([safe_id, stop], safe_feedback) = sender.redactor().publish(
+                [id.unwrap_or_default(), finish.unwrap_or_default()],
+                feedback.map_or_default(feedback_fields),
+            );
+            if feedback.is_some() {
                 self.prompt_block_error =
-                    Some(record.text(format_google_prompt_block_error(self.label, feedback)));
+                    Some(safe_feedback.map(|v| render_feedback(self.label, &v)));
             }
-            // `output.responseId ||= chunk.responseId` — first non-empty.
-            if !self.response_id_seen
-                && let Some(id) = chunk.get("responseId").and_then(Value::as_str)
-                && !id.is_empty()
-            {
+            if id.is_some() {
                 self.response_id_seen = true;
-                sender
-                    .metadata(Metadata::ResponseId(record.text(id)))
-                    .await
-                    .map_err(|_| closed())?;
+                sender.metadata(safe_id.id()).await.map_err(|_| closed())?;
             }
-            let candidate = chunk
-                .get("candidates")
-                .and_then(Value::as_array)
-                .and_then(|candidates| candidates.first());
-            if let Some(parts) = candidate
-                .and_then(|candidate| candidate.get("content"))
-                .and_then(|content| content.get("parts"))
+            if let Some(parts) = chunk
+                .pointer("/candidates/0/content/parts")
                 .and_then(Value::as_array)
             {
                 for part in parts {
                     self.apply_part(part, sender).await?;
                 }
             }
-            if let Some(finish) = candidate
-                .and_then(|candidate| candidate.get("finishReason"))
-                .and_then(Value::as_str)
-            {
+            if let Some(finish) = finish {
                 sender
-                    .metadata(Metadata::RawStopReason(record.text(finish)))
+                    .metadata(stop.clone().stop())
                     .await
                     .map_err(|_| closed())?;
-                self.raw_stop_reason = Some(record.text(finish));
-                self.stop_reason = map_stop_reason(finish).map_err(|e| record.text(e))?;
+                self.stop_reason = map_stop_reason(finish).map_err(|_| {
+                    stop.clone()
+                        .render(|s| format!("Unhandled stop reason: {s}"))
+                })?;
+                self.raw_stop_reason = Some(stop);
                 if self.saw_tool_call && self.stop_reason == StopReason::Stop {
                     self.stop_reason = StopReason::ToolUse;
                 }
@@ -2568,7 +2580,7 @@ pub(crate) mod stream {
             self.close_current(sender).await?;
             if self.stop_reason == StopReason::Pending {
                 if let Some(error) = self.prompt_block_error {
-                    return Err(error);
+                    return Err(error.text());
                 }
                 let label = if self.chunks == 1 { "chunk" } else { "chunks" };
                 return Err(format!(
@@ -2577,9 +2589,9 @@ pub(crate) mod stream {
                 ));
             }
             if matches!(self.stop_reason, StopReason::Aborted | StopReason::Error) {
-                return Err(self.raw_stop_reason.as_ref().map_or_else(
-                    || String::from("An unknown error occurred"),
-                    |raw| format!("Provider stopped with: {raw}"),
+                return Err(self.raw_stop_reason.map_or_else(
+                    || "An unknown error occurred".into(),
+                    |stop| stop.render(|s| format!("Provider stopped with: {s}")),
                 ));
             }
             Ok(match self.stop_reason {
