@@ -15,6 +15,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::auth::redact::request::Credentials;
 use crate::http::error_body::{format_provider_error, normalize_provider_error};
 use crate::http::headers::HeaderRecord;
 use crate::http::proxy::resolve_http_proxy_url_for_target;
@@ -91,7 +92,12 @@ pub type ErrorResponseObserver = Arc<
 #[derive(Default)]
 pub struct HttpClient {
     config: HttpClientConfig,
-    clients: Mutex<HashMap<(Option<String>, bool), reqwest::Client>>,
+    clients: Mutex<HashMap<(Option<url::Url>, bool), reqwest::Client>>,
+}
+
+struct Route {
+    client: reqwest::Client,
+    proxy: Option<url::Url>,
 }
 
 /// A server-requested retry delay rejected by `maxRetryDelayMs`.
@@ -110,7 +116,7 @@ pub struct HttpError {
     pub message: String,
     /// HTTP status when a response arrived.
     pub status: Option<u16>,
-    /// The raw response body, for SDK-family specific error rendering.
+    /// The credential-redacted response body for SDK-specific error rendering.
     pub body: Option<String>,
     /// The response's `content-type` — SDK error rendering branches on it
     /// (`@google/genai`'s `throwErrorIfNotOK`).
@@ -366,17 +372,19 @@ impl HttpClient {
     /// The pooled client for `url`'s proxy decision and redirect mode,
     /// built on first use. Setup errors must not retain sources: providers
     /// render the cause chain and it can include the proxy credentials.
-    fn client_for(&self, url: &str, disable_redirects: bool) -> Result<reqwest::Client, SendError> {
+    fn client_for(&self, url: &str, disable_redirects: bool) -> Result<Route, SendError> {
         let proxy = match &self.config.env {
             Some(env) => resolve_http_proxy_url_for_target(url, env)
-                .map_err(|_| SendError::ProxyResolution)?
-                .map(|proxy| proxy.to_string()),
+                .map_err(|_| SendError::ProxyResolution)?,
             None => None,
         };
         let key = (proxy.clone(), disable_redirects);
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(client) = clients.get(&key) {
-            return Ok(client.clone());
+            return Ok(Route {
+                client: client.clone(),
+                proxy,
+            });
         }
         let mut builder = reqwest::Client::builder().http1_only();
         if disable_redirects {
@@ -397,7 +405,7 @@ impl HttpClient {
         let client = builder.build().map_err(|_| SendError::ClientBuild)?;
         clients.insert(key, client.clone());
         drop(clients);
-        Ok(client)
+        Ok(Route { client, proxy })
     }
 }
 
@@ -440,26 +448,31 @@ fn decide(
 /// headers arrive. Timeouts and connect failures report no status so the
 /// retry decision treats them as retryable.
 async fn send_once(
-    client: &reqwest::Client,
+    client: &Route,
     url: &str,
     body: &Bytes,
     headers: &[(&str, impl AsRef<[u8]> + Sync)],
     timeout: Duration,
     token: &CancellationToken,
 ) -> Result<Attempt, SendError> {
-    let builder = request(client, url, body, headers)?;
+    let (builder, credentials) = request(client, url, body, headers)?;
     let send = tokio::time::timeout(timeout, builder.send());
     let outcome = tokio::select! {
         outcome = send => outcome,
         () = token.cancelled() => return Err(SendError::Aborted),
     };
     match outcome {
-        Ok(Ok(response)) => Ok(Attempt {
-            status: Some(u32::from(response.status().as_u16())),
-            headers: header_record(response.headers()),
-            response: Some(response),
-            failure: None,
-        }),
+        Ok(Ok(mut response)) => {
+            if !response.status().is_success() {
+                response.extensions_mut().insert(credentials);
+            }
+            Ok(Attempt {
+                status: Some(u32::from(response.status().as_u16())),
+                headers: header_record(response.headers()),
+                response: Some(response),
+                failure: None,
+            })
+        }
         Err(_elapsed) => Ok(Attempt {
             status: None,
             headers: HeaderRecord::default(),
@@ -497,11 +510,11 @@ async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendErr
 /// The POST with the caller's headers and a JSON content type unless the
 /// caller set one.
 fn request(
-    client: &reqwest::Client,
+    route: &Route,
     url: &str,
     body: &Bytes,
     headers: &[(&str, impl AsRef<[u8]>)],
-) -> Result<reqwest::RequestBuilder, SendError> {
+) -> Result<(reqwest::RequestBuilder, Credentials), SendError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
         let header_name =
@@ -513,7 +526,11 @@ fn request(
     if !map.contains_key(CONTENT_TYPE) {
         map.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     }
-    Ok(client.post(url).headers(map).body(body.clone()))
+    let credentials = Credentials::capture(&map, route.proxy.as_ref());
+    Ok((
+        route.client.post(url).headers(map).body(body.clone()),
+        credentials,
+    ))
 }
 
 fn header_record(headers: &HeaderMap) -> HeaderRecord {
@@ -555,23 +572,29 @@ pub(crate) async fn read_capped_body(
 ) -> Result<String, SendError> {
     let mut out: Vec<u8> = Vec::new();
     loop {
-        if out.len() >= cap {
-            break;
-        }
         let next = tokio::select! {
             biased;
             () = token.cancelled() => return Err(SendError::Aborted),
             next = response.chunk() => next,
         };
         match next {
-            Ok(Some(chunk)) => {
-                let remaining = cap - out.len();
-                out.extend(chunk.iter().copied().take(remaining));
-            }
-            Ok(None) | Err(_) => break,
+            Ok(Some(chunk)) if chunk.len() <= cap - out.len() => out.extend_from_slice(&chunk),
+            // A partial body can end inside a credential or a JSON escape.
+            Ok(Some(_)) | Err(_) => return Ok(String::from("<truncated>")),
+            Ok(None) => break,
         }
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok(response_text(
+        response,
+        String::from_utf8_lossy(&out).into_owned(),
+    ))
+}
+
+fn response_text(response: &reqwest::Response, text: String) -> String {
+    match response.extensions().get::<Credentials>() {
+        Some(credentials) => credentials.redact(text),
+        None => text,
+    }
 }
 
 /// The typed transport error for a response-less attempt, when one was
@@ -625,7 +648,7 @@ async fn finish_error(
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+        .map(|value| response_text(&response, value.to_owned()));
     let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));

@@ -454,6 +454,34 @@ async fn idle_timeout_aborts_a_stalled_body() {
     assert!(outcome.is_err(), "stalled body must error: {outcome:?}");
 }
 
+#[test]
+fn provider_error_redacts_before_both_truncation_limits() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    proptest::proptest!(proptest::test_runner::Config::with_cases(12), |(marker in "[A-Za-z0-9]{8,32}")| {
+        runtime.block_on(async {
+            let key = format!("{marker}-suffix");
+            let server = MockServer::start().await;
+            for cap in [4000, ovo_ai::http::client::MAX_ERROR_BODY_BYTES] {
+                let body = format!("{}{}", "-".repeat(cap - marker.len()), key);
+                let route = format!("/{cap}");
+                Mock::given(path(route.clone())).and(header("authorization", format!("Bearer {key}")))
+                    .respond_with(ResponseTemplate::new(407).set_body_string(body))
+                    .expect(1).mount(&server).await;
+                let err = client().post_json(&format!("{}{route}", server.uri()), &json_body(),
+                    &[("Authorization", &format!("Bearer {key}"))], &policy(0, None),
+                    &CancellationToken::new(), &|| 0.5).await.expect_err("rejection");
+                assert!(!format!("{err:?}").contains(&marker));
+                let SendError::Provider(error) = err else { panic!("expected provider rejection"); };
+                assert_eq!(error.status, Some(407));
+                assert!(error.message.starts_with("407:"));
+            }
+        });
+    });
+}
+
 #[tokio::test]
 async fn error_body_is_capped() {
     let server = MockServer::start().await;

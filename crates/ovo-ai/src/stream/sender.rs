@@ -95,6 +95,28 @@ pub(crate) enum Item {
     },
 }
 
+/// Metadata can be observed on a partial before the terminal error arrives.
+#[cfg(feature = "http")]
+fn redact_item(mut item: Item) -> Item {
+    let text = match &mut item {
+        Item::Event(AssistantMessageEvent::Error { error_message, .. }) => Some(error_message),
+        Item::Meta(
+            Metadata::RawStopReason(text)
+            | Metadata::ResponseId(text)
+            | Metadata::ResponseModel(text),
+        ) => Some(text),
+        Item::Meta(Metadata::Diagnostic(diagnostic)) => {
+            diagnostic.error.as_mut().map(|error| &mut error.message)
+        }
+        Item::Replace(message) => message.error_message.as_mut(),
+        _ => None,
+    };
+    if let Some(text) = text {
+        *text = crate::auth::redact::request::current().redact(std::mem::take(text));
+    }
+    item
+}
+
 /// The producer half of `AssistantStream::channel`.
 ///
 /// Adapter code calls its methods and they emit the wire events. Ordering
@@ -166,6 +188,8 @@ impl AssistantStreamSender {
             self.terminated = true;
             return Ok(());
         }
+        #[cfg(feature = "http")]
+        let item = redact_item(item);
         self.sender.send(item).await.map_err(|_| StreamClosed)
     }
 

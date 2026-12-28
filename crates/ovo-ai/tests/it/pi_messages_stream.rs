@@ -582,6 +582,25 @@ async fn pi_messages_error_body_redacts_before_diagnostic_utf16_cut() {
 }
 
 #[tokio::test]
+async fn proxy_password_is_removed_before_the_diagnostic_cut() {
+    let marker = format!("OvoProxy{}", std::process::id());
+    let body = format!("{}{marker}-suffix", "a".repeat(8192 - marker.len()));
+    let proxy = serve(ResponseTemplate::new(407).set_body_string(body)).await;
+    let (_, model, context, options) = fixture("http://127.0.0.1:0".to_owned());
+    let mut config = HttpClientConfig::default();
+    let url = format!("http://user:{marker}-suffix@{}", proxy.address());
+    config.env = Some(std::iter::once(("HTTP_PROXY".to_owned(), Value::from(url))).collect());
+    let api = PiMessagesApi::new(Arc::new(HttpClient::new(config)), Arc::new(MapEnv::new([])));
+    let message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(proxy.received_requests().await.unwrap_or_default().len(), 1);
+    assert!(!json!(message).to_string().contains(&marker));
+    assert!(response_body_detail(&message).ends_with("<redacted>"));
+}
+
+#[tokio::test]
 async fn pi_messages_json_error_body_with_escaped_secret_is_withheld() {
     let message = unauthorized_message(r#"{"error":"synth\u0065tic"}"#.to_owned()).await;
     assert_eq!(

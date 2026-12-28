@@ -720,14 +720,14 @@ async fn openai_invalid_request_header_value_stays_private() {
 
 // run_case starts the real CLI with an empty environment, so proxy variables
 // cannot override httpProxy or bypass the loopback target via NO_PROXY.
-fn proxy_prompt(proxy: &str) -> Value {
-    let models = json!({"providers":{"openai":{
+fn proxy_prompt(proxy: &str, (provider, api): (&str, &str)) -> Value {
+    let models = json!({"providers":{(provider):{
         "baseUrl":"http://127.0.0.1:0",
         "apiKey":format!("!printf OvoProbe{}", std::process::id()),
-        "models":[{"id":"probe","api":"openai-responses"}]
+        "models":[{"id":"probe","api":api}]
     }}});
     super::rpc::run_case(&json!({
-        "argv":["--mode","rpc","--model","openai/probe"],
+        "argv":["--mode","rpc","--model",format!("{provider}/probe")],
         "script":{}, "t0":1_767_323_045_678_i64,
         "files":{
             "agent/models.json":models.to_string(),
@@ -741,50 +741,82 @@ fn proxy_prompt(proxy: &str) -> Value {
     }))
 }
 
+const OPENAI: (&str, &str) = ("openai", "openai-responses");
+const GROQ: (&str, &str) = ("groq", "openai-completions");
+const ANTHROPIC: (&str, &str) = ("anthropic", "anthropic-messages");
+const MISTRAL: (&str, &str) = ("mistral", "mistral-conversations");
+
 #[test]
 fn openai_invalid_proxy_stays_private_after_start() {
     let marker = format!("OvoPrivate{}", std::process::id());
-    let result = proxy_prompt(&format!("http://user:{marker}@proxy.example:bad"));
+    let result = proxy_prompt(&format!("http://user:{marker}@proxy.example:bad"), OPENAI);
+    let (records, assistant) = proxy_result(&result, &[&marker]);
+    check_assistant(
+        &SettingsCase::RequestFailure("proxy resolution failed"),
+        assistant,
+        records,
+        &result["files"].to_string(),
+    );
+}
+
+fn proxy_result<'a>(result: &'a Value, markers: &[&str]) -> (&'a [Value], &'a Value) {
     assert_eq!(result["exitCode"], 0);
     assert_eq!(result["stderr"], "");
-    let stored = result["files"].to_string();
-    assert!(!stored.contains(&marker));
     let records = result["stdout"].as_array().expect("records");
-    assert!(
-        records
-            .iter()
-            .all(|record| !record.to_string().contains(&marker))
-    );
+    let stored = result["files"].to_string();
+    for marker in markers {
+        assert!(!stored.contains(marker));
+        assert!(
+            records
+                .iter()
+                .all(|record| !record.to_string().contains(marker))
+        );
+    }
     let replies: Vec<_> = records.iter().filter(|r| r["type"] == "response").collect();
     assert_eq!(replies.len(), 2);
     assert_eq!(replies[0]["data"]["disposition"], "started");
     assert_eq!(replies[1]["command"], "get_messages");
     let messages = replies[1]["data"]["messages"].as_array().expect("messages");
-    check_assistant(
-        &SettingsCase::RequestFailure("proxy resolution failed"),
-        messages.last().expect("assistant"),
-        records,
-        &stored,
-    );
+    let assistant = messages.last().expect("assistant");
+    assert_eq!(assistant["stopReason"], "error");
+    (records, assistant)
+}
+
+async fn proxy_request(proxy: &tokio::net::TcpListener) -> (tokio::net::TcpStream, String) {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+    let (mut socket, _) = proxy.accept().await.expect("proxied request");
+    let mut reader = BufReader::new(&mut socket);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert!(reader.read_line(&mut headers).await.expect("header") > 0);
+    }
+    // Consume the POST before closing the connection so unread data cannot
+    // reset the socket and turn a provider rejection into a transport error.
+    let length = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .expect("content length")
+        .parse()
+        .expect("bytes");
+    let copied = tokio::io::copy(&mut reader.take(length), &mut tokio::io::sink())
+        .await
+        .expect("body");
+    assert_eq!(copied, length);
+    (socket, headers)
 }
 
 #[tokio::test]
 async fn openai_valid_proxy_receives_request() {
-    use tokio::io::{AsyncBufReadExt as _, BufReader};
-
     let proxy = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("proxy");
     let url = format!("http://{}", proxy.local_addr().expect("address"));
-    let prompt = tokio::task::spawn_blocking(move || proxy_prompt(&url));
+    let prompt = tokio::task::spawn_blocking(move || proxy_prompt(&url, OPENAI));
     bounded(async {
-        let (socket, _) = proxy.accept().await.expect("proxied request");
-        let mut reader = BufReader::new(socket);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.expect("request line");
-        assert_eq!(line, "POST http://127.0.0.1:0/responses HTTP/1.1\r\n");
-        reader
-            .get_mut()
+        let (mut socket, headers) = proxy_request(&proxy).await;
+        assert!(headers.starts_with("POST http://127.0.0.1:0/responses HTTP/1.1\r\n"));
+        socket
             .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\n\r\nproxy reached")
             .await
             .expect("reply");
@@ -793,6 +825,120 @@ async fn openai_valid_proxy_receives_request() {
         assert!(result["stdout"].to_string().contains("proxy reached"));
     })
     .await;
+}
+
+#[tokio::test]
+async fn proxy_http_errors_keep_status_not_credentials() {
+    for route in [MISTRAL, ANTHROPIC, GROQ, OPENAI] {
+        let assistant = proxy_echo(route, None).await;
+        assert!(
+            assistant["errorMessage"]
+                .as_str()
+                .expect("error")
+                .contains("407")
+        );
+    }
+}
+
+#[tokio::test]
+async fn proxy_stream_errors_keep_details_not_credentials() {
+    for route in [ANTHROPIC, GROQ, OPENAI] {
+        proxy_echo(
+            route,
+            Some(|detail| json!({"type":"error","error":{"message":detail}})),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn proxy_response_failed_redacts_status_and_message() {
+    let assistant = proxy_echo(OPENAI, Some(|detail| json!({
+        "type":"response.failed", "response":{"status":detail, "error":{"code":"failed", "message":detail}}
+    }))).await;
+    assert_eq!(assistant["rawStopReason"], SAFE_DETAIL);
+}
+
+#[tokio::test]
+async fn proxy_unknown_stops_are_private_before_the_first_delta() {
+    for route in [MISTRAL, GROQ] {
+        let assistant = proxy_echo(
+            route,
+            Some(|detail| {
+                json!({
+                    "choices":[{"finish_reason":detail,"delta":{"content":"partial"}}]
+                })
+            }),
+        )
+        .await;
+        assert_eq!(assistant["rawStopReason"], SAFE_DETAIL);
+        assert_eq!(assistant["content"][0]["text"], "partial");
+    }
+}
+
+const SAFE_DETAIL: &str = "denied: <redacted> / <redacted> / <redacted>";
+
+async fn proxy_echo(
+    route: (&'static str, &'static str),
+    event: Option<fn(&str) -> Value>,
+) -> Value {
+    use base64::Engine as _;
+
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("proxy");
+    let addr = proxy.local_addr().expect("address");
+    let id = std::process::id();
+    let url = format!("http://us%65r:Ovo%2BProxy{id}@{addr}");
+    let password = format!("Ovo+Proxy{id}");
+    let basic = base64::engine::general_purpose::STANDARD.encode(format!("user:{password}"));
+    let key = format!("OvoProbe{id}");
+    let prompt = tokio::task::spawn_blocking(move || proxy_prompt(&url, route));
+    let result = bounded(async {
+        let (mut socket, headers) = proxy_request(&proxy).await;
+        assert!(headers.contains(&format!("proxy-authorization: Basic {basic}\r\n")));
+        assert!(headers.contains(&format!("authorization: Bearer {key}\r\n")) || headers.contains(&format!("x-api-key: {key}\r\n")));
+        let detail = format!("denied: {password} / {basic} / {key}");
+        let (status, mime, body) = match event {
+            None => ("407 Proxy Authentication Required", "text/plain", detail),
+            Some(make) => {
+                let data = make(&detail);
+                let name = if data["type"] == "error" { "event: error\n" } else { "" };
+                ("200 OK", "text/event-stream", format!("{name}data: {data}\n\n"))
+            }
+        };
+        let reply = format!("HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        socket.write_all(reply.as_bytes()).await.expect("reply");
+        drop(socket);
+        tokio::select! {
+            result = prompt => Some(result.expect("prompt")),
+            _ = proxy.accept() => None,
+        }.expect("unexpected retry")
+    }).await;
+    let (records, assistant) = proxy_result(&result, &[&password, &basic, &key]);
+    assert!(
+        assistant["errorMessage"]
+            .as_str()
+            .expect("message")
+            .contains(SAFE_DETAIL)
+    );
+    for kind in ["message_end", "turn_end", "agent_end"] {
+        assert!(
+            records
+                .iter()
+                .any(|r| r["type"] == kind && r.to_string().contains(SAFE_DETAIL)),
+            "{kind}"
+        );
+    }
+    if event.is_none() {
+        assert!(
+            records
+                .iter()
+                .any(|r| r["type"] == "message_start" && r.to_string().contains(SAFE_DETAIL))
+        );
+    }
+    assert!(result["files"].to_string().contains(SAFE_DETAIL));
+    assistant.clone()
 }
 
 async fn check_http_header(

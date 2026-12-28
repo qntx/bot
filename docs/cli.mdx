@@ -93,7 +93,10 @@ carry no prompt id. If a `models.json` lookup fails after `started`, the assista
 error identifies the API key or header and whether to check a shell command or
 an environment variable. A resolved header can still fail HTTP validation.
 These errors omit commands, lookup names and header contents because they
-are saved in session history.
+are saved in session history. If a provider or proxy echoes request credentials
+in an error or stop reason, ovo redacts them before publishing the message.
+An incomplete HTTP error body is withheld because it can end partway through
+a credential.
 
 Skill and prompt template expansion apply to all three input commands. A failed skill read keeps the original text and reports one
 diagnostic on stderr, even if the command is rejected. Each accepts optional
