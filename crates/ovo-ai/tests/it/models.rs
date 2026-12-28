@@ -5358,6 +5358,93 @@ fn oauth_rotation_exchange_timeout() {
     );
 }
 
+/// A store whose `modify` fails surfaces `Auth`, with the cause
+/// dropped like upstream's OAuth-path wrapping.
+async fn oauth_rotation_store_errors_are_auth() {
+    use oauth_rotation_support::{
+        Exchange, NOW, ScriptedRefresh, frozen_clock, oauth_credential, oauth_provider,
+    };
+
+    struct FailingModifyStore {
+        inner: InMemoryCredentialStore,
+    }
+    impl CredentialStore for FailingModifyStore {
+        fn read<'a>(
+            &'a self,
+            provider_id: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>
+        {
+            self.inner.read(provider_id)
+        }
+        fn list(
+            &self,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>>
+        {
+            self.inner.list()
+        }
+        fn modify<'a>(
+            &'a self,
+            _provider_id: &'a str,
+            _f: ovo_ai::auth::store::ModifyFn<'a>,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>
+        {
+            Box::pin(async {
+                Err(AuthError::Io(std::io::Error::other(
+                    "disk-detail-with-secret-shape",
+                )))
+            })
+        }
+        fn delete<'a>(
+            &'a self,
+            provider_id: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
+            self.inner.delete(provider_id)
+        }
+    }
+
+    let inner = InMemoryCredentialStore::new();
+    inner
+        .modify(
+            "rotating",
+            Box::new(move |_current| {
+                Box::pin(async move {
+                    Ok(Some(Credential::OAuth(oauth_credential(
+                        "stale-access",
+                        "stale-refresh",
+                        NOW,
+                    ))))
+                })
+            }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("seed: {error}"));
+    let store: Arc<dyn CredentialStore> = Arc::new(FailingModifyStore { inner });
+    let mut options = CreateModelsOptions::default();
+    options.credentials = Some(Arc::clone(&store));
+    options.clock = Some(frozen_clock());
+    let models = create_models(options);
+    let scripted = ScriptedRefresh::new(vec![Exchange::Rotate]);
+    oauth_provider("rotating", scripted.handler()).set(&models);
+    let error = models
+        .get_auth(
+            ProviderOrModel::Id("rotating"),
+            &AuthResolutionOverrides::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ModelsErrorCode::Auth, "store failures are auth");
+    assert_eq!(
+        error.to_string(),
+        "Credential store modify failed for rotating",
+        "the wrapped store failure"
+    );
+    assert!(
+        !error.to_string().contains("disk-detail-with-secret-shape"),
+        "the store cause must not leak: {error}"
+    );
+    assert_eq!(scripted.count(), 0, "the exchange never runs");
+}
+
 /// parity: AI-AUTH-OAUTH — the rotation acceptance: the refresh window
 /// boundary, one exchange per stale generation, no resurrection after
 /// deletion or cancellation, persistence across repeats, explicit
@@ -5368,6 +5455,7 @@ async fn oauth_rotation() {
     oauth_rotation_boundary_row(300_001.0, false).await;
     oauth_rotation_concurrent_rotate_once().await;
     oauth_rotation_failed_refresh().await;
+    oauth_rotation_store_errors_are_auth().await;
     oauth_rotation_deletion_leaves_none().await;
     oauth_rotation_cancel_before_mutation().await;
     oauth_rotation_cancel_after_dispatch().await;

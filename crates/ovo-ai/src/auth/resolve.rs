@@ -580,7 +580,18 @@ pub(crate) async fn refresh_stored_oauth_credential(
         biased;
         () = signal.cancelled() => return Err(aborted_error()),
         joined = task => match joined {
-            Ok(result) => result?,
+            Ok(result) => result.map_err(|error| match error {
+                // ModelsError-carrying failures (the rotation itself,
+                // the cancellation) rethrow unchanged; a bare store
+                // failure is wrapped with its cause dropped, exactly
+                // like upstream's catch — store error text can carry
+                // credential material from the file layer.
+                AuthError::Models(_) => error,
+                _ => AuthError::models(
+                    ModelsErrorCode::Auth,
+                    format!("Credential store modify failed for {provider_id}"),
+                ),
+            })?,
             Err(join) => return Err(AuthError::models(
                 ModelsErrorCode::Auth,
                 format!("OAuth refresh task failed for {provider_id}: {join}"),
