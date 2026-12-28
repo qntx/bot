@@ -6,9 +6,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 use tokio_util::sync::CancellationToken;
 
-use super::shared::{ResponsesState, catch_message, format_error, process};
+use super::shared::{ResponsesState, format_error, process};
 use super::{OpenAiResponsesOptions, build_request, configuration_update_effort};
-use crate::api::openai_sdk::{SdkError, status_error};
+use crate::api::openai_sdk::status_error;
 use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json, send,
 };
@@ -28,8 +28,8 @@ const CHATGPT_WORKSPACE_LIMIT_HINT: &str = "\nYou've reached your ChatGPT worksp
 /// The `openai-responses` chat API.
 ///
 /// HTTP usage hints depend on the original formatted SDK error, including
-/// the normalized body limit. Masking a visible usage code preserves its
-/// hint. Shortening other fields cannot make a hidden code select a hint.
+/// the normalized body limit. Withholding text cannot make a hidden code
+/// select a hint.
 #[derive(Clone, Debug)]
 pub struct OpenAiResponsesApi {
     http: Arc<HttpClient>,
@@ -132,8 +132,9 @@ async fn run(
         Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
         Err(SendError::Provider(error)) => {
             let sdk_error = status_error(&error);
-            let hint = status_usage_limit_hint(&sdk_error, model);
-            let mut message = catch_message(sdk_error, model, sender.redactor());
+            // Withholding deep escapes can move an otherwise hidden code inside the limit.
+            let hint = usage_limit_hint(&format_error(&sdk_error.original(), model));
+            let mut message = format_error(&sdk_error.normalized(sender.redactor()), model);
             message.push_str(hint);
             return Err(message);
         }
@@ -148,13 +149,12 @@ async fn run(
         &request.grammar_tool_input_properties,
         options.service_tier,
     );
-    process(state, response, signal, sender, base).await
-}
-
-// Even with unrelated credentials, withholding deep escapes can move a
-// usage code inside the display limit. Only the original rendering counts.
-fn status_usage_limit_hint(error: &SdkError<'_>, model: &Model) -> &'static str {
-    usage_limit_hint(&format_error(&error.original(), model))
+    process(state, response, signal, sender, base)
+        .await
+        .map_err(|mut message| {
+            message.push_str(usage_limit_hint(&message));
+            message
+        })
 }
 
 /// The hint pi appends when Sign in with `ChatGPT` hits a usage limit

@@ -97,6 +97,76 @@ pub(crate) enum Item {
     },
 }
 
+#[cfg(feature = "http")]
+impl CredentialRedactor {
+    fn diagnostic(&self, diagnostic: &mut AssistantMessageDiagnostic) {
+        use crate::types::diagnostic::DiagnosticCode;
+        let mut echo = self.redact(&mut diagnostic.kind);
+        if let Some(error) = &mut diagnostic.error {
+            echo |= self.redact(&mut error.message);
+            for text in [&mut error.name, &mut error.stack].into_iter().flatten() {
+                echo |= self.redact(text);
+            }
+            match &mut error.code {
+                Some(DiagnosticCode::Text(s)) => echo |= self.redact(s),
+                Some(DiagnosticCode::Number(n)) if self.json(&mut (*n).into()) => {
+                    error.code = Some(DiagnosticCode::Text("<redacted>".into()));
+                    echo = true;
+                }
+                _ => {}
+            }
+        }
+        if echo
+            || diagnostic
+                .details
+                .as_mut()
+                .is_some_and(|map| self.details(map))
+        {
+            diagnostic.details = None;
+        }
+    }
+
+    fn item(&self, item: &mut Item) {
+        if let Item::Event(AssistantMessageEvent::Error { error_message, .. })
+        | Item::DeferredTerminal {
+            event: AssistantMessageEvent::Error { error_message, .. },
+            ..
+        } = item
+        {
+            self.redact(error_message);
+        }
+        match item {
+            Item::Meta(
+                Metadata::ResponseId(s)
+                | Metadata::ResponseModel(s)
+                | Metadata::RawStopReason(s)
+                | Metadata::ProviderThinkingLevel(s),
+            ) => {
+                self.redact(s);
+            }
+            Item::Meta(Metadata::Diagnostic(d)) => self.diagnostic(d),
+            Item::Replace(m) | Item::DeferredTerminal { message: m, .. } => {
+                for text in [
+                    &mut m.response_id,
+                    &mut m.response_model,
+                    &mut m.raw_stop_reason,
+                    &mut m.provider_thinking_level,
+                    &mut m.error_message,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    self.redact(text);
+                }
+                for d in m.diagnostics.iter_mut().flatten() {
+                    self.diagnostic(d);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The producer half of `AssistantStream::channel`.
 ///
 /// Adapter code calls its methods and they emit the wire events. Ordering
@@ -113,8 +183,9 @@ pub(crate) enum Item {
 /// final `authorization`, `api-key`, `x-api-key`, `x-goog-api-key` and
 /// `cf-aig-authorization` values. Trimmed tokens must be visible ASCII,
 /// excluding quotes (`"`) and backslashes. Tokens shorter than eight bytes
-/// are placeholders. A literal or form-encoded credential echo withholds the entire
-/// provider text as `<redacted>` and drops the affected diagnostic details.
+/// are placeholders. A literal or form-encoded echo replaces the affected
+/// string with `<redacted>` and drops matching diagnostic details. Other
+/// fields are checked independently, including numbers in diagnostics.
 /// Strings still changing after eight escape levels are withheld even with
 /// no credentials. Generated content and raw hooks are unchanged.
 #[derive(Debug)]
@@ -188,16 +259,17 @@ impl AssistantStreamSender {
         if self.terminated {
             return Err(StreamClosed);
         }
-        if let Some(violation) = self.violation.take() {
-            self.sender
-                .send(Item::Event(AssistantMessageEvent::Error {
-                    reason: ErrorReason::Error,
-                    error_message: violation,
-                }))
-                .await
-                .ok();
+        let mut item = item;
+        if let Some(error_message) = self.violation.take() {
+            item = Item::Event(AssistantMessageEvent::Error {
+                reason: ErrorReason::Error,
+                error_message,
+            });
             self.terminated = true;
-            return Ok(());
+        }
+        #[cfg(feature = "http")]
+        if let Some(redactor) = &self.redactor {
+            redactor.item(&mut item);
         }
         self.sender.send(item).await.map_err(|_| StreamClosed)
     }
@@ -541,7 +613,7 @@ impl AssistantStreamSender {
         error_message: String,
     ) -> Result<(), StreamClosed> {
         self.send_item(Item::Replace(Box::new(message))).await?;
-        self.publish_error(reason, error_message).await
+        self.error(reason, error_message).await
     }
 
     /// Mutate a non-event field of the message (usage, response id, …).
@@ -628,24 +700,6 @@ impl AssistantStreamSender {
     /// # Errors
     /// Returns `Err(StreamClosed)` when the consumer is gone.
     pub async fn error(
-        self,
-        reason: ErrorReason,
-        error_message: String,
-    ) -> Result<(), StreamClosed> {
-        #[cfg(feature = "http")]
-        let error_message = match &self.redactor {
-            Some(redactor) => {
-                let ([message], _) = redactor.publish([&error_message], serde_json::Value::Null);
-                message.text()
-            }
-            None => error_message,
-        };
-        self.publish_error(reason, error_message).await
-    }
-
-    /// Adapter failures have already classified provider text. Do not search
-    /// the status, provider label or guidance added afterwards.
-    pub(crate) async fn publish_error(
         mut self,
         reason: ErrorReason,
         error_message: String,

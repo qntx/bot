@@ -275,10 +275,7 @@ async fn mistral_replays_custom_status_text() {
             case["statusText"].as_str().unwrap(),
             case["message"]["errorMessage"].as_str().unwrap(),
         ),
-        (
-            "Rejected Bearer synthetic",
-            "Mistral API error (403): <redacted>",
-        ),
+        ("Rejected Bearer synthetic", "<redacted>"),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (api, model, context, options) =

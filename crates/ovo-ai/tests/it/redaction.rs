@@ -395,7 +395,7 @@ mod echoes {
         );
         assert_eq!(
             result.error_message.as_deref(),
-            Some("400 Bad Request: <redacted>"),
+            Some("<redacted>"),
             "withhold complete denial"
         );
         assert!(
@@ -645,10 +645,8 @@ mod echoes {
             } else {
                 ""
             };
-            ResponseTemplate::new(200).set_body_raw(
-                escaped(&format!("{prefix}data: {body}\n\n")),
-                "text/event-stream",
-            )
+            ResponseTemplate::new(200)
+                .set_body_raw(format!("{prefix}data: {body}\n\n"), "text/event-stream")
         };
         route.control(marker, error("denied")).await;
         for form in forms {
@@ -679,11 +677,16 @@ mod echoes {
                 "openai-responses" => format!("{} API error (400)", model.provider.as_str()),
                 "azure-openai-responses" => "Azure OpenAI API error (400)".to_owned(),
                 "mistral-conversations" => "Mistral API error (400)".to_owned(),
-                _ => "400".to_owned(),
+                "openai-completions" => "400".to_owned(),
+                _ => String::new(),
             };
             assert_eq!(
                 got["errorMessage"],
-                format!("{prefix}: <redacted>"),
+                if prefix.is_empty() {
+                    "<redacted>".into()
+                } else {
+                    format!("{prefix}: <redacted>")
+                },
                 "{}/{api}",
                 provider.id()
             );
@@ -770,6 +773,27 @@ mod echoes {
         Overflow,
     }
 
+    fn check_masked(got: &Value, api: &str, http: bool) {
+        if !http && api == "pi-messages" {
+            assert_eq!(got["errorMessage"], "denied", "independent error");
+            assert_eq!(got["responseId"], "clean-id", "independent ID");
+            assert!(
+                got["diagnostics"][0].get("details").is_none(),
+                "rewrite key"
+            );
+            return;
+        }
+        assert!(
+            got["errorMessage"]
+                .as_str()
+                .is_some_and(|s| s.contains("<redacted>")),
+            "{api}: {got}"
+        );
+        if !http {
+            assert_eq!(got["rawStopReason"], "<redacted>", "{api}");
+        }
+    }
+
     async fn check_route(route: &Route<'_>, check: Check) {
         let api = route.api;
         match check {
@@ -802,20 +826,12 @@ mod echoes {
                     assert_eq!(clean["rawStopReason"], SLASH, "{api}");
                 }
                 let got = probe(route, SLASH, response).await;
-                assert!(
-                    got["errorMessage"]
-                        .as_str()
-                        .is_some_and(|s| s.contains("<redacted>")),
-                    "{api}: {got}"
-                );
-                if !http && api != "pi-messages" {
-                    assert_eq!(got["rawStopReason"], "<redacted>", "{api}");
-                }
+                check_masked(&got, api, http);
             }
             Check::Depth => check_depth(route).await,
             Check::Overflow => {
                 let response = ResponseTemplate::new(400).set_body_string("a".repeat(65537));
-                let got = probe(route, "response", response).await;
+                let got = probe(route, "unrelatedKey", response).await;
                 assert!(
                     got["errorMessage"]
                         .as_str()
@@ -852,8 +868,17 @@ mod echoes {
             };
             let http = probe(route, "unrelatedKey", response).await;
             let error = http["errorMessage"].as_str().unwrap_or_default();
+            let quoted = matches!(
+                api,
+                "openai-completions"
+                    | "openai-responses"
+                    | "azure-openai-responses"
+                    | "google-generative-ai"
+                    | "google-vertex"
+            );
+            let expected = if quoted { "<redacted>" } else { want };
             assert!(
-                error.contains(want) && (n == 128 || !error.contains(&value)),
+                error.contains(expected) && (expected == value || !error.contains(&value)),
                 "{api} HTTP {n}: {http}"
             );
             let stream = probe(route, "unrelatedKey", stop_response(api, &value)).await;
@@ -950,7 +975,7 @@ mod echoes {
         all_families(Check::Depth).await;
     }
     #[tokio::test]
-    async fn overflow_is_local_text() {
+    async fn overflow_replaces_the_entire_body() {
         all_families(Check::Overflow).await;
     }
 
@@ -977,7 +1002,7 @@ mod echoes {
         );
     }
     #[tokio::test]
-    async fn pi_envelope_and_diagnostic_keys_have_distinct_owners() {
+    async fn pi_diagnostic_key_does_not_hide_clean_message() {
         let api = PiMessagesApi::new(
             Arc::new(HttpClient::new(HttpClientConfig::default())),
             Arc::new(MapEnv::new([])),
@@ -1008,7 +1033,7 @@ mod echoes {
             .await;
             assert_eq!(
                 masked.error_message.as_deref(),
-                Some("400 Bad Request: <redacted>")
+                Some("400 Bad Request: denied")
             );
             assert!(json!(masked)["diagnostics"][0].get("details").is_none());
         }
@@ -1045,10 +1070,11 @@ mod echoes {
             .await;
             assert_eq!(
                 fallback.error_message,
-                Some(format!(
-                    "400 Bad Request: {}",
-                    if n == 128 { &raw } else { "<redacted>" }
-                ))
+                Some(if n == 128 {
+                    format!("400 Bad Request: {raw}")
+                } else {
+                    "<redacted>".into()
+                })
             );
         }
     }
@@ -1195,7 +1221,7 @@ mod echoes {
                 .error
                 .as_ref()
                 .map(|info| info.message.as_str()),
-            Some("400: <redacted>"),
+            Some("<redacted>"),
             "strict fallback message"
         );
         assert!(
@@ -1240,13 +1266,9 @@ mod echoes {
         let prefix = format!("😀{}", "a".repeat(8184));
         for form in forms {
             let cut = ResponseTemplate::new(400).set_body_string(format!("{prefix}{form}tail"));
-            for (response, want) in [
-                (http(&form), "400 Bad Request: <redacted>"),
-                (failed(&form), "<redacted>"),
-                (cut, "400 Bad Request: <redacted>"),
-            ] {
+            for response in [http(&form), failed(&form), cut] {
                 let (got, _) = route.invoke(marker, response).await;
-                assert_eq!(got["errorMessage"], want, "pi independent echo");
+                assert_eq!(got["errorMessage"], "<redacted>", "pi independent echo");
                 assert!(
                     got["diagnostics"][0].get("details").is_none(),
                     "pi kept provider details"
@@ -1326,21 +1348,39 @@ mod echoes {
                 got["errorMessage"], "403: <redacted>",
                 "Bedrock independent cut"
             );
-            for (response, want) in bedrock_responses(&form).into_iter().zip([
-                "403: <redacted>",
-                "Validation error: <redacted>",
-                "<redacted>",
-            ]) {
+            for (index, response) in bedrock_responses(&form).into_iter().enumerate() {
                 let (message, _) = route.invoke(marker, response).await;
-                assert_eq!(message["errorMessage"], want, "Bedrock independent echo");
+                assert_eq!(
+                    message["errorMessage"], "<redacted>",
+                    "Bedrock independent echo"
+                );
                 assert!(
                     message["diagnostics"][0].get("details").is_none(),
                     "Bedrock kept details"
                 );
-                if want == "<redacted>" {
-                    assert_eq!(message["rawStopReason"], want, "Bedrock stop");
+                if index == 2 {
+                    assert_eq!(message["rawStopReason"], "<redacted>", "Bedrock stop");
                 }
             }
+        }
+    }
+
+    fn check_pi_limit(result: &AssistantMessage, display: &str) {
+        let details = &json!(result)["diagnostics"][0]["details"];
+        if display == "<redacted>" {
+            assert_eq!(
+                result.error_message.as_deref(),
+                Some(display),
+                "withhold entire pi error"
+            );
+            assert!(details.is_null(), "pi retained body after a match");
+        } else {
+            assert_eq!(
+                result.error_message,
+                Some(format!("400 Bad Request: {display}")),
+                "pi error"
+            );
+            assert_eq!(details["body"], display, "pi clean body");
         }
     }
 
@@ -1420,17 +1460,7 @@ mod echoes {
                 StopReason::Error,
             )
             .await;
-            assert_eq!(
-                result.error_message,
-                Some(format!("400 Bad Request: {display}")),
-                "pi limit"
-            );
-            let details = &json!(result)["diagnostics"][0]["details"];
-            if display == "<redacted>" {
-                assert!(details.is_null(), "pi retained body after a match");
-            } else {
-                assert_eq!(details["body"], display, "pi clean body");
-            }
+            check_pi_limit(&result, display);
             let requests = captured(&server).await;
             assert_eq!(requests.len(), 2, "one HTTP request and one pi request");
             assert_eq!(requests[0].headers["x-api-key"], marker, "HTTP key on wire");
@@ -1598,11 +1628,7 @@ mod echoes {
         for (end, suffix) in [(phrase.len(), ""), (4000, ""), (4001, ""), (4000, &deep)] {
             let pad = "a".repeat(end - phrase.len());
             let raw = format!("{pad}{phrase} unavailable{suffix}");
-            for key in [
-                "unrelatedKey",
-                "retentionMarker",
-                "https://docs.aws.amazon.com",
-            ] {
+            for key in ["unrelatedKey", "retentionMarker"] {
                 let server = MockServer::start().await;
                 let (model, context) = local_fixture(&server, &fixture);
                 let mut opts = StreamOptions::default();
@@ -1674,7 +1700,7 @@ mod echoes {
                 let msg = bearer_failure(&api, &fixture, response, &token, &head[..5]).await;
                 assert_eq!(
                     msg.error_message.as_deref(),
-                    Some("400 Bad Request: <redacted>"),
+                    Some("<redacted>"),
                     "pi cut {offset}"
                 );
                 assert!(
@@ -1757,13 +1783,13 @@ mod echoes {
                 );
                 assert_eq!(
                     message.error_message.as_deref(),
-                    Some("403: <redacted>"),
+                    Some("<redacted>: denied"),
                     "masked code"
                 );
                 assert_eq!(
                     json!(message)["diagnostics"][0]["details"],
-                    Value::Null,
-                    "exception classification"
+                    json!({"status":403}),
+                    "independent status"
                 );
             }
         }
@@ -1858,11 +1884,11 @@ mod echoes {
     }
 
     #[tokio::test]
-    async fn responses_withhold_entire_stream_failure_but_keep_the_hint() {
+    async fn responses_check_the_message_including_guidance() {
         use ovo_ai::api::openai_responses::OpenAiResponsesApi;
         let api = OpenAiResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
         let fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
-        let (code, hint) = LIMITS[0];
+        let (code, _) = LIMITS[0];
         for event in [
             json!({"error":{"message":code,"other":"safe"}}),
             json!({"type":"response.failed","response":{"error":{"message":code,"code":"safe"}}}),
@@ -1872,8 +1898,8 @@ mod echoes {
             let result = bearer_failure(&api, fixture, sse, code, code).await;
             assert_eq!(
                 result.error_message,
-                Some(format!("<redacted>{hint}")),
-                "SSE failure keeps only fixed guidance"
+                Some("<redacted>".into()),
+                "the entire SSE message is withheld"
             );
         }
     }
@@ -2006,37 +2032,45 @@ mod echoes {
             "wireMarker",
         )
         .await;
-        assert_eq!(
-            result.raw_stop_reason.as_deref(),
-            Some("<redacted>"),
-            "withheld reason"
-        );
-        assert_eq!(
-            result.error_message.as_deref(),
-            Some("<redacted>"),
-            "withheld failure"
-        );
-        assert!(
-            json!(result)["diagnostics"][0].get("details").is_none(),
-            "withheld request ID"
-        );
+        let details = &json!(result)["diagnostics"][0]["details"];
+        if id == "wireMarker" {
+            assert_eq!(result.raw_stop_reason.as_deref(), Some(stop), "clean stop");
+            assert_eq!(
+                result.error_message,
+                Some(format!("Provider stopped with: {stop}")),
+                "clean failure"
+            );
+            assert!(details.is_null(), "echoed ID");
+        } else {
+            assert_eq!(
+                result.raw_stop_reason.as_deref(),
+                Some("<redacted>"),
+                "raw stop"
+            );
+            assert_eq!(
+                result.error_message.as_deref(),
+                Some("<redacted>"),
+                "stop error"
+            );
+            assert_eq!(details["requestId"], id, "clean ID");
+        }
     }
 
     #[cfg(feature = "bedrock")]
     #[tokio::test]
-    async fn bedrock_withholds_stop_with_echoed_id() {
+    async fn bedrock_keeps_stop_with_echoed_id() {
         bedrock_failure("unknown-reason", "wireMarker").await;
     }
 
     #[cfg(feature = "bedrock")]
     #[tokio::test]
-    async fn bedrock_withholds_id_with_echoed_stop() {
+    async fn bedrock_keeps_id_with_echoed_stop() {
         bedrock_failure("wireMarker", "clean-id").await;
     }
 
     #[cfg(feature = "bedrock")]
     #[tokio::test]
-    async fn malformed_bedrock_failure_drops_request_id() {
+    async fn malformed_bedrock_failure_keeps_clean_request_id() {
         use crate::bedrock_stream::{event_frame, message_start_frame};
         let api = ovo_ai::api::bedrock_converse_stream::BedrockConverseStreamApi::new(
             Arc::new(HttpClient::new(HttpClientConfig::default())),
@@ -2063,9 +2097,9 @@ mod echoes {
             Some("<redacted>"),
             "malformed failure"
         );
-        assert!(
-            json!(result)["diagnostics"][0].get("details").is_none(),
-            "withheld request ID"
+        assert_eq!(
+            json!(result)["diagnostics"][0]["details"]["requestId"],
+            "clean-id"
         );
     }
 
@@ -2120,14 +2154,10 @@ mod echoes {
             );
             let masked = bearer_failure(&api, &fixture, response, SLASH, "wireProbe").await;
             assert_eq!(masked.error_message.as_deref(), Some("<redacted>"));
-            assert!(json!(masked)["diagnostics"][0].get("details").is_none());
-        }
-        // Each other source must independently suppress even a clean quoted type.
-        for key in ["anotherHeader", "clean-id", "nestedValue", "unmarshall"] {
-            let response = malformed_frame("unknown-kind", r#"{"data":["nestedValue"]}"#);
-            let masked = bearer_failure(&api, &fixture, response, key, key).await;
-            assert_eq!(masked.error_message.as_deref(), Some("<redacted>"));
-            assert!(json!(masked)["diagnostics"][0].get("details").is_none());
+            assert_eq!(
+                json!(masked)["diagnostics"][0]["details"]["requestId"],
+                "clean-id"
+            );
         }
     }
 
@@ -2164,7 +2194,7 @@ mod echoes {
     }
 
     #[tokio::test]
-    async fn pi_protocol_names_are_local() {
+    async fn pi_checks_the_printed_index_error() {
         let api = PiMessagesApi::new(
             Arc::new(HttpClient::new(HttpClientConfig::default())),
             Arc::new(MapEnv::new([])),
@@ -2183,7 +2213,15 @@ mod echoes {
             for token in ["unrelatedKey", "text_delta", "contentIndex"] {
                 let response = sse(format!("data: {{\"type\":\"start\"}}\n\ndata: {event}\n\n"));
                 let got = bearer_failure(&api, &fixture, response, token, "absentMarker").await;
-                assert_eq!(got.error_message.as_deref(), Some(want), "{token}");
+                assert_eq!(
+                    got.error_message.as_deref(),
+                    Some(if want.contains(token) {
+                        "<redacted>"
+                    } else {
+                        want
+                    }),
+                    "{token}"
+                );
             }
         }
         let unknown = sse(escaped(&format!("data: {}\n\n", json!({"type":SLASH}))));
@@ -2200,19 +2238,21 @@ mod echoes {
         let fixture = vector("vectors/ai/pi-messages-stream.json");
         for n in [64, 128, 256] {
             let event = json!({"type":"text_start","contentIndex":deep(n)});
-            let quoted = if n == 64 {
-                format!("\"{}\"", deep(128))
+            let message = if n == 64 {
+                format!(
+                    "Invalid contentIndex \"{}\" in pi-messages text_start event",
+                    deep(128)
+                )
             } else {
                 "<redacted>".into()
             };
-            let message = format!("Invalid contentIndex {quoted} in pi-messages text_start event");
             let response = sse(format!("data: {{\"type\":\"start\"}}\n\ndata: {event}\n\n"));
             check_publication(&api, &fixture, response, json!({"/errorMessage":message})).await;
         }
     }
 
     #[tokio::test]
-    async fn pi_parser_checks_raw_record() {
+    async fn pi_parser_preserves_a_clean_error() {
         let api = PiMessagesApi::new(
             Arc::new(HttpClient::new(HttpClientConfig::default())),
             Arc::new(MapEnv::new([])),
@@ -2225,8 +2265,8 @@ mod echoes {
             clean.error_message.as_deref(),
             Some("EOF while parsing a value at line 1 column 26")
         );
-        let masked = bearer_failure(&api, &fixture, raw, SLASH, "wireProbe").await;
-        assert_eq!(masked.error_message.as_deref(), Some("<redacted>"));
+        let got = bearer_failure(&api, &fixture, raw, SLASH, "wireProbe").await;
+        assert_eq!(got.error_message, clean.error_message);
     }
 
     #[tokio::test]
@@ -2247,6 +2287,220 @@ mod echoes {
         )));
         let got = bearer_failure(&api, fixture, response, SLASH, "wireProbe").await;
         assert_eq!(got.error_message.as_deref(), Some("<redacted>"));
+    }
+
+    #[tokio::test]
+    async fn numeric_published_errors() {
+        let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+        let api = ovo_ai::api::openai_responses::OpenAiResponsesApi::new(Arc::clone(&http));
+        let fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
+        let number = 72_193_586;
+        for response in [
+            sse(format!(
+                "event: error\ndata: {}\n\n",
+                json!({"message":number})
+            )),
+            sse(format!(
+                "event: error\ndata: {}\n\n",
+                json!({"error":{"code":number}})
+            )),
+            sse(format!(
+                "data: {}\n\n",
+                json!({"type":"error","code":"bad","message":number})
+            )),
+            sse(format!(
+                "data: {}\n\n",
+                json!({"type":"response.failed","response":{"error":{"code":number,"message":"failed"}}})
+            )),
+            ResponseTemplate::new(400).set_body_json(json!({"error":{"message":number}})),
+        ] {
+            numeric_case(&api, fixture, response, number).await;
+        }
+        let pi = PiMessagesApi::new(http, Arc::new(MapEnv::new([])));
+        let event = json!({"type":"text_delta","contentIndex":number,"delta":"clean"});
+        numeric_case(
+            &pi,
+            &vector("vectors/ai/pi-messages-stream.json"),
+            sse(format!("data: {{\"type\":\"start\"}}\n\ndata: {event}\n\n")),
+            number,
+        )
+        .await;
+    }
+
+    async fn numeric_case(
+        api: &dyn ChatApi,
+        fixture: &Value,
+        response: ResponseTemplate,
+        number: u32,
+    ) {
+        let key = number.to_string();
+        let clean = bearer_failure(
+            api,
+            fixture,
+            response.clone(),
+            "unrelatedKey",
+            "absentMarker",
+        )
+        .await;
+        assert!(
+            clean
+                .error_message
+                .as_deref()
+                .is_some_and(|s| s.contains(&key)),
+            "{clean:?}"
+        );
+        let masked = bearer_failure(api, fixture, response, &key, &key).await;
+        assert!(
+            masked
+                .error_message
+                .as_deref()
+                .is_some_and(|s| s.contains("<redacted>")),
+            "{masked:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn completions_published_errors() {
+        let api = ovo_ai::api::openai_completions::OpenAiCompletionsApi::new(Arc::new(
+            HttpClient::new(HttpClientConfig::default()),
+        ));
+        let fixture = &vector("vectors/ai/openai-completions-stream.json")["cases"][0];
+        let response = |message: Value, raw: Value| {
+            sse(format!(
+                "data: {}\n\n",
+                json!({"error":{"message":message,"metadata":{"raw":raw}}})
+            ))
+        };
+        for key in ["unrelatedKey", "metadata"] {
+            let got = bearer_failure(
+                &api,
+                fixture,
+                response(json!("denied"), json!("detail")),
+                key,
+                "absentMarker",
+            )
+            .await;
+            assert_eq!(got.error_message.as_deref(), Some("denied\ndetail"));
+        }
+        let number = 72_193_586;
+        for r in [
+            response(json!(number), json!("detail")),
+            response(json!("denied"), json!(number)),
+        ] {
+            numeric_case(&api, fixture, r, number).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn sdk_depth_after_quoting() {
+        let api = ovo_ai::api::openai_responses::OpenAiResponsesApi::new(Arc::new(
+            HttpClient::new(HttpClientConfig::default()),
+        ));
+        let fixture = &vector("vectors/ai/openai-responses-stream.json")["cases"][0];
+        for n in [64, 128, 256] {
+            for data in [json!({"message":[deep(n)]}), json!({"code":[deep(n)]})] {
+                let rendered = data.get("message").unwrap_or(&data).to_string();
+                let expected = if n == 64 {
+                    rendered.as_str()
+                } else {
+                    "<redacted>"
+                };
+                check_publication(
+                    &api,
+                    fixture,
+                    sse(format!("event: error\ndata: {data}\n\n")),
+                    json!({"/errorMessage":expected}),
+                )
+                .await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pi_only_checks_the_finished_decoder_error() {
+        let pi = PiMessagesApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let fixture = vector("vectors/ai/pi-messages-stream.json");
+        for (key, event) in [
+            (
+                "cacheRead",
+                json!({"type":"error","reason":"error","usage":{"cacheRead":0}}),
+            ),
+            (
+                "policyId",
+                json!({"type":"error","reason":"error","usage":ovo_ai::types::usage::Usage::default(),"rewrite":{"policyId":"clean"}}),
+            ),
+            (
+                "toolCall",
+                json!({"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall"}}),
+            ),
+        ] {
+            let response = sse(format!("data: {{\"type\":\"start\"}}\n\ndata: {event}\n\n"));
+            let clean = bearer_failure(
+                &pi,
+                &fixture,
+                response.clone(),
+                "unrelatedKey",
+                "absentMarker",
+            )
+            .await;
+            let got = bearer_failure(&pi, &fixture, response, key, "absentMarker").await;
+            assert!(
+                clean
+                    .error_message
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("missing field")),
+                "{clean:?}"
+            );
+            assert_eq!(got.error_message, clean.error_message);
+        }
+    }
+
+    #[cfg(feature = "bedrock")]
+    #[tokio::test]
+    async fn bedrock_only_checks_the_finished_decoder_error() {
+        let api = ovo_ai::api::bedrock_converse_stream::BedrockConverseStreamApi::new(
+            Arc::new(HttpClient::new(HttpClientConfig::default())),
+            Arc::new(MapEnv::new([])),
+        );
+        let fixture = vector("vectors/ai/bedrock-stream.json");
+        let frame = crate::bedrock_stream::event_frame(
+            "metadata",
+            r#"{"usage":{"cacheReadInputTokens":0,"inputTokens":"bad"}}"#,
+        );
+        let response = ResponseTemplate::new(200)
+            .set_body_bytes(frame)
+            .insert_header("x-amzn-requestid", "clean-id");
+        let clean = bearer_failure(
+            &api,
+            &fixture,
+            response.clone(),
+            "unrelatedKey",
+            "absentMarker",
+        )
+        .await;
+        let got = bearer_failure(
+            &api,
+            &fixture,
+            response,
+            "cacheReadInputTokens",
+            "absentMarker",
+        )
+        .await;
+        assert!(
+            clean
+                .error_message
+                .as_deref()
+                .is_some_and(|s| s.contains("bad")),
+            "{clean:?}"
+        );
+        assert_eq!(got.error_message, clean.error_message);
+        assert_eq!(
+            json!(got)["diagnostics"][0]["details"]["requestId"],
+            "clean-id"
+        );
     }
 
     async fn check_publication(
@@ -2291,6 +2545,24 @@ mod echoes {
             requests[0].headers["authorization"], "Bearer unrelatedKey",
             "depth control"
         );
+    }
+
+    #[cfg(feature = "bedrock")]
+    fn bedrock_depth_expectation(code: &str, id: &str) -> Value {
+        // Bedrock omits diagnostic fields over 200 units before enqueue.
+        let mut details = json!({"status":400});
+        if code.len() <= 200 {
+            details["errorCode"] = code.into();
+        }
+        if id.len() <= 200 {
+            details["requestId"] = id.into();
+        }
+        let message = if code.len() > 200 {
+            "<redacted>".into()
+        } else {
+            format!("{code}: denied")
+        };
+        json!({"/errorMessage":message,"/diagnostics/0/details":details})
     }
 
     #[tokio::test]
@@ -2339,7 +2611,12 @@ mod echoes {
                             Arc::clone(&http),
                         );
                         let event = json!({"type":"response.completed","response":{"id":"clean-id","status":value}});
-                        let expected = json!({"/rawStopReason":want,"/responseId":"clean-id","/errorMessage":format!("Unhandled stop reason: {want}")});
+                        let message = if n == 128 {
+                            format!("Unhandled stop reason: {want}")
+                        } else {
+                            "<redacted>".into()
+                        };
+                        let expected = json!({"/rawStopReason":want,"/responseId":"clean-id","/errorMessage":message});
                         check_publication(
                             &api,
                             &vector("vectors/ai/openai-responses-stream.json")["cases"][0],
@@ -2365,19 +2642,10 @@ mod echoes {
                         } else {
                             "clean-id"
                         };
-                        let safe_code = if field == "errorCode" && n == 256 {
-                            "<redacted>"
-                        } else {
-                            &code
-                        };
+                        let expected = bedrock_depth_expectation(&code, id);
                         let response = ResponseTemplate::new(400)
                             .insert_header("x-amzn-requestid", id)
                             .set_body_json(json!({"code":code,"message":"denied"}));
-                        let expected = json!({
-                            "/errorMessage":format!("{safe_code}: denied"),
-                            "/diagnostics/0/details/requestId":if field=="requestId"{want}else{id},
-                            "/diagnostics/0/details/errorCode":safe_code
-                        });
                         check_publication(
                             &api,
                             &vector("vectors/ai/bedrock-stream.json"),
@@ -2412,7 +2680,7 @@ mod echoes {
     }
 
     #[tokio::test]
-    async fn pi_does_not_search_canonical_status() {
+    async fn pi_checks_the_finished_status_string() {
         let api = PiMessagesApi::new(
             Arc::new(HttpClient::new(HttpClientConfig::default())),
             Arc::new(MapEnv::new([])),
@@ -2427,7 +2695,7 @@ mod echoes {
         .await;
         assert_eq!(
             result.error_message.as_deref(),
-            Some("401 Unauthorized: denied"),
+            Some("<redacted>"),
             "canonical status"
         );
     }
@@ -2472,23 +2740,19 @@ mod echoes {
         for (code, hint) in LIMITS {
             let event = json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":code}}});
             for (key, message) in [
-                ("unrelatedKey", format!("Response incomplete: {code}")),
+                ("unrelatedKey", format!("Response incomplete: {code}{hint}")),
                 (code, "<redacted>".to_owned()),
             ] {
                 let response = ResponseTemplate::new(200)
                     .set_body_raw(format!("data: {event}\n\n"), "text/event-stream");
                 let result = bearer_failure(&api, fixture, response, key, key).await;
-                assert_eq!(
-                    result.error_message,
-                    Some(format!("{message}{hint}")),
-                    "incomplete guidance"
-                );
+                assert_eq!(result.error_message, Some(message), "incomplete guidance");
             }
         }
     }
 
     #[tokio::test]
-    async fn responses_never_searches_local_words() {
+    async fn responses_ignores_short_placeholders() {
         let api = ovo_ai::api::openai_responses::OpenAiResponsesApi::new(Arc::new(
             HttpClient::new(HttpClientConfig::default()),
         ));
@@ -2498,7 +2762,6 @@ mod echoes {
             ("OpenAI", "denied", ""),
             ("usage", code, hint),
             ("ChatGPT", code, hint),
-            ("https://chatgpt.com/settings/usage", code, hint),
             ("test", "contest", ""),
         ] {
             let response = ResponseTemplate::new(400).set_body_string(text);
@@ -2556,7 +2819,10 @@ mod echoes {
                 if slashes == 64 {
                     assert!(text.contains("[truncated "));
                 } else {
-                    assert!(text.contains(&format!(r#""padding":"<redacted>","code":"{code}""#)));
+                    assert_eq!(
+                        text,
+                        format!("OpenAI API error (400): <redacted>{expected}")
+                    );
                 }
             }
         }

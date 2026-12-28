@@ -1,4 +1,4 @@
-//! Validate effective HTTP credentials and decide disclosure before rendering.
+//! Validate effective credentials and check complete text at publication and before cuts.
 
 /// One uppercase hex digit of a nibble (0–15).
 fn hex_digit(nibble: u8) -> char {
@@ -152,66 +152,57 @@ impl CredentialRedactor {
         }
     }
 
-    /// All fields in one publication share a disclosure decision. Pass decoded
-    /// scalars without their protocol labels; keys inside `details` are data.
-    pub(crate) fn publish<const N: usize>(
-        &self,
-        fields: [&str; N],
-        mut details: Value,
-    ) -> ([Published<String>; N], Published<Value>) {
-        let matches = |s: &str| self.0.iter().any(|key| s.contains(key.expose_secret()));
-        let mut pending = Vec::new();
-        if !details.is_null() {
-            pending.push(&details);
+    fn matches(&self, text: &str) -> bool {
+        self.0.iter().any(|key| text.contains(key.expose_secret()))
+    }
+
+    /// Return whether a credential matched, independently of depth limiting.
+    pub(crate) fn redact(&self, text: &mut String) -> bool {
+        let echo = self.matches(text);
+        if echo || exceeds_depth(text) {
+            *text = "<redacted>".into();
         }
-        let mut echo = fields.into_iter().any(matches);
-        while !echo && let Some(value) = pending.pop() {
-            match value {
-                Value::String(text) => echo = matches(text),
-                Value::Array(items) => pending.extend(items),
-                Value::Object(map) => {
-                    echo = map.keys().any(|key| matches(key));
-                    pending.extend(map.values());
-                }
-                _ => {}
+        echo
+    }
+
+    /// Raw JSON can spell a slash with an escape. Inspect the decoded fields
+    /// too, while the complete body is still available.
+    pub(crate) fn before_cut<'a>(&self, text: &'a str) -> Option<&'a str> {
+        if self.matches(text)
+            || (text.contains('\\')
+                && crate::json::from_str::<Value>(text).is_ok_and(|mut v| self.json(&mut v)))
+        {
+            return None;
+        }
+        Some(if exceeds_depth(text) {
+            "<redacted>"
+        } else {
+            text
+        })
+    }
+
+    pub(crate) fn json(&self, value: &mut Value) -> bool {
+        match value {
+            Value::String(s) => self.redact(s),
+            Value::Number(n) => {
+                self.matches(&n.to_string())
+                    || n.as_f64()
+                        .is_some_and(|x| self.matches(&crate::text::js_number_to_string(x)))
             }
+            Value::Array(items) => items.iter_mut().any(|v| self.json(v)),
+            Value::Object(map) => self.details(map),
+            _ => false,
         }
-        if echo {
-            return (fields.map(|_| Published(None)), Published(None));
+    }
+
+    pub(crate) fn details(&self, map: &mut serde_json::Map<String, Value>) -> bool {
+        for (mut key, mut value) in std::mem::take(map) {
+            if self.redact(&mut key) || self.json(&mut value) {
+                return true;
+            }
+            map.insert(key, value);
         }
-        limit_json(&mut details);
-        let fields = fields.map(|s| {
-            let mut text = s.to_owned();
-            limit_depth(&mut text);
-            Published(Some(text))
-        });
-        (fields, Published(Some(details)))
-    }
-}
-
-/// Only the gate can construct publishable provider data. An absent value
-/// means the whole failure was withheld, not a missing wire field.
-#[cfg(feature = "http")]
-#[derive(Clone, Debug)]
-pub(crate) struct Published<T>(Option<T>);
-
-#[cfg(feature = "http")]
-impl<T> Published<T> {
-    pub(crate) fn into_inner(self) -> Option<T> {
-        self.0
-    }
-    pub(crate) fn map<U>(self, format: impl FnOnce(T) -> U) -> Published<U> {
-        Published(self.0.map(format))
-    }
-    pub(crate) fn render(self, format: impl FnOnce(T) -> String) -> String {
-        self.0.map_or_else(|| "<redacted>".into(), format)
-    }
-}
-
-#[cfg(feature = "http")]
-impl Published<String> {
-    pub(crate) fn text(self) -> String {
-        self.render(std::convert::identity)
+        false
     }
 }
 
@@ -258,29 +249,6 @@ fn exceeds_depth(text: &str) -> bool {
     true
 }
 
-#[cfg(feature = "http")]
-fn limit_depth(text: &mut String) {
-    if exceeds_depth(text) {
-        *text = "<redacted>".into();
-    }
-}
-
-#[cfg(feature = "http")]
-fn limit_json(value: &mut Value) {
-    match value {
-        Value::String(s) => limit_depth(s),
-        Value::Array(items) => items.iter_mut().for_each(limit_json),
-        Value::Object(entries) => {
-            for (mut key, mut item) in std::mem::take(entries) {
-                limit_depth(&mut key);
-                limit_json(&mut item);
-                entries.insert(key, item);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// GCP exchanges grants rather than chat headers. Their secrets are not
 /// local-server placeholders, regardless of length.
 #[cfg(feature = "http")]
@@ -292,8 +260,9 @@ pub(crate) fn redact_secret_values<'a>(
     for secret in secrets {
         snapshot.add(secret);
     }
-    let ([safe], _) = snapshot.publish([text], Value::Null);
-    safe.text()
+    let mut safe = text.to_owned();
+    snapshot.redact(&mut safe);
+    safe
 }
 
 #[cfg(test)]
@@ -314,6 +283,31 @@ mod tests {
             expected,
             "credential grammar"
         );
+    }
+
+    #[cfg(feature = "http")]
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 16, rng_seed: proptest::test_runner::RngSeed::Fixed(355), ..ProptestConfig::default() })]
+        #[test]
+        fn credentials_across_display_cuts(key in r"[!#-\[\]-~]{8,32}/[a-z]{5}") {
+            let redactor = super::CredentialRedactor::from_headers([("api-key", key.as_str())]);
+            let encoded: String = url::form_urlencoded::byte_serialize(key.as_bytes()).collect();
+            let prefix = r#"{"text":"😀"#;
+            for echo in [&key, &encoded, &key.replace('/', r"\/")] {
+                for limit in [4000, 8192] {
+                    // Put the cut before, after, and between every pair of token bytes.
+                    for start in limit - echo.len() - 1..=limit + 1 {
+                        let padding = "_".repeat(start - prefix.encode_utf16().count());
+                        let body = format!(r#"{prefix}{padding}{echo}"}}"#);
+                        if limit == 4000 {
+                            prop_assert_eq!(redactor.display_body(&body), "<redacted>");
+                        } else {
+                            prop_assert_eq!(redactor.diagnostic_body(&body), None);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

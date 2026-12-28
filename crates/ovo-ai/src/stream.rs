@@ -559,6 +559,116 @@ mod prop_tests {
         .unwrap_or_else(|e| panic!("base: {e}"))
     }
 
+    #[cfg(feature = "http")]
+    fn failure(key: &str, number: u32) -> AssistantMessage {
+        let mut message = base();
+        let quoted = json!([key]).to_string();
+        message.response_id = Some(key.into());
+        message.response_model = Some(format!("model-{key}"));
+        message.provider_thinking_level = Some(key.into());
+        message.raw_stop_reason = Some(quoted.clone());
+        message.error_message = Some(format!("error: {quoted}"));
+        message.stop_reason = StopReason::Error;
+        message.diagnostics = Some(serde_json::from_value(json!([
+            {"type":key,"timestamp":0,"error":{"message":quoted,"name":key,"stack":key,"code":key},"details":{"safe":true}},
+            {"type":"code","timestamp":0,"error":{"message":"clean","code":number},"details":{"safe":true}},
+            {"type":"key","timestamp":0,"details":{"items":[{(key):true}]}},
+            {"type":"value","timestamp":0,"details":{"items":[quoted]}},
+            {"type":"number","timestamp":0,"details":{"items":[number]}},
+            {"type":"clean","timestamp":0,"details":{"value":"retained"}}
+        ])).unwrap_or_else(|e|panic!("diagnostic fixture: {e}")));
+        message
+    }
+
+    #[cfg(feature = "http")]
+    async fn published(
+        mut message: AssistantMessage,
+        headers: Option<&crate::http::headers::ProviderHeaders>,
+        mode: u8,
+    ) -> String {
+        let (mut tx, mut stream) = AssistantStream::channel(base(), 16);
+        if let Some(headers) = headers {
+            tx.set_request_headers(headers);
+        }
+        if mode == 0 {
+            for item in [
+                message.response_id.map(Metadata::ResponseId),
+                message.response_model.map(Metadata::ResponseModel),
+                message
+                    .provider_thinking_level
+                    .map(Metadata::ProviderThinkingLevel),
+                message.raw_stop_reason.map(Metadata::RawStopReason),
+            ]
+            .into_iter()
+            .flatten()
+            .chain(
+                message
+                    .diagnostics
+                    .take()
+                    .into_iter()
+                    .flatten()
+                    .map(Metadata::Diagnostic),
+            ) {
+                assert!(tx.metadata(item).await.is_ok(), "enqueue metadata");
+            }
+            assert!(
+                tx.error(
+                    ErrorReason::Error,
+                    message.error_message.unwrap_or_default()
+                )
+                .await
+                .is_ok(),
+                "enqueue error"
+            );
+        } else {
+            let timing = (mode == 2).then(Default::default);
+            assert!(
+                tx.finish_message(message, timing).await.is_ok(),
+                "enqueue terminal"
+            );
+        }
+        let event = stream
+            .next()
+            .await
+            .unwrap_or_else(|| panic!("missing terminal event"));
+        let mut partial = stream.partial().clone();
+        let mut result = stream.result().await;
+        partial.duration_ms = None;
+        result.duration_ms = None;
+        assert_eq!(partial, result, "partial and final message");
+        format!("{} {event:?} {partial:?}", json!([event, partial, result]))
+    }
+
+    #[cfg(feature = "http")]
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 64, rng_seed: proptest::test_runner::RngSeed::Fixed(355), ..ProptestConfig::default() })]
+        #[test]
+        fn credentials_at_stream_exit(key in r"[!#-\[\]-~]{8,64}", number in 10_000_000u32..100_000_000) {
+            futures::executor::block_on(async {
+                let digits = number.to_string();
+                let unrelated = serde_json::Map::from_iter([("api-key".into(), "unrelatedKey".into())]);
+                let encoded: String = url::form_urlencoded::byte_serialize(key.as_bytes()).collect();
+                for mode in 0..3 {
+                    for (text, token) in [(&digits, &digits), (&key, &key), (&encoded, &key)] {
+                        let mut headers = serde_json::Map::from_iter([
+                            ("authorization".into(), format!("Bearer {token}").into()),
+                        ]);
+                        if token != &digits {
+                            headers.insert("x-api-key".into(), digits.clone().into());
+                        }
+                        let original = failure(text, number);
+                        let control = published(original.clone(), None, mode).await;
+                        assert_eq!(published(original.clone(), Some(&unrelated), mode).await, control, "unrelated header");
+                        let safe = published(original, Some(&headers), mode).await;
+                        assert!(!safe.contains(text) && !safe.contains(&digits), "stream exit: {safe}");
+                        assert!(safe.contains("<redacted>") && safe.contains("retained") && !safe.contains("\"safe\":true"),
+                            "independent diagnostic details: {safe}");
+                    }
+                }
+            });
+        }
+    }
+
     #[derive(Clone, Debug)]
     enum Op {
         Text { deltas: Vec<String> },

@@ -8,15 +8,29 @@ use serde_json::Value;
 use crate::auth::redact::CredentialRedactor;
 use crate::text::{js_len, owned_slice};
 
-/// Decide on the intact body, before the UTF-16 display limit.
 #[cfg(feature = "http")]
-pub(crate) fn display_body(
-    redactor: &CredentialRedactor,
-    body: &str,
-) -> crate::auth::redact::Published<String> {
-    let decoded = crate::json::from_str::<Value>(body).unwrap_or_default();
-    let ([text], _) = redactor.publish([body], decoded);
-    text
+impl CredentialRedactor {
+    /// Check the complete body before applying the SDK's UTF-16 limit.
+    pub(crate) fn display_body(&self, body: &str) -> String {
+        truncate_error_text(
+            self.before_cut(body).unwrap_or("<redacted>"),
+            MAX_PROVIDER_ERROR_BODY_CHARS,
+        )
+    }
+
+    /// Pi uses an ellipsis rather than a count and omits matching details.
+    pub(crate) fn diagnostic_body(&self, body: &str) -> Option<String> {
+        let text = self.before_cut(body)?;
+        Some(if js_len(text) > 8192 {
+            format!("{}…", owned_slice(text, 0, 8192))
+        } else {
+            text.to_owned()
+        })
+    }
+
+    pub(crate) fn normalize(&self, message: &str, fields: &Value) -> NormalizedProviderError {
+        normalize(message, Some(fields), |body| self.display_body(body))
+    }
 }
 
 /// Normalized error body limit in UTF-16 units, excluding the truncation notice.
@@ -46,6 +60,16 @@ pub struct NormalizedProviderError {
 /// `error`, `$metadata`, `$response`).
 #[must_use]
 pub fn normalize_provider_error(message: &str, fields: Option<&Value>) -> NormalizedProviderError {
+    normalize(message, fields, |body| {
+        truncate_error_text(body, MAX_PROVIDER_ERROR_BODY_CHARS)
+    })
+}
+
+fn normalize(
+    message: &str,
+    fields: Option<&Value>,
+    display: impl FnOnce(&str) -> String,
+) -> NormalizedProviderError {
     let Some(f) = fields.and_then(Value::as_object) else {
         return NormalizedProviderError {
             status: None,
@@ -55,7 +79,11 @@ pub fn normalize_provider_error(message: &str, fields: Option<&Value>) -> Normal
         };
     };
     let status = extract_status(f);
-    let body = extract_body(f);
+    let body = pick_body_text(f)
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(display);
     let message_carries_body = body.as_ref().is_none_or(|b| message.contains(b.as_str()));
     NormalizedProviderError {
         status,
@@ -82,15 +110,6 @@ fn extract_status(f: &serde_json::Map<String, Value>) -> Option<f64> {
                 .and_then(|m| m.get("statusCode"))
                 .and_then(Value::as_f64)
         })
-}
-
-fn extract_body(f: &serde_json::Map<String, Value>) -> Option<String> {
-    let body_text = pick_body_text(f)?;
-    let trimmed = body_text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(truncate_error_text(trimmed, MAX_PROVIDER_ERROR_BODY_CHARS))
 }
 
 fn pick_body_text(f: &serde_json::Map<String, Value>) -> Option<String> {

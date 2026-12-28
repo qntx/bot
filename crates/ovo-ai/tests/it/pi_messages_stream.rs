@@ -214,15 +214,14 @@ async fn collect_replay(mut stream: AssistantStream) -> (Vec<Value>, Value) {
 
 fn expected_message(case: &Value, base_url: &str, status: u16) -> Value {
     let mut expected = case["message"].clone();
-    // This denial echoes the fixture key. Only the status and local
-    // diagnostic identity survive, not the provider code or details.
+    // The message echoes the fixture key. The separate code does not.
     if matches!(
         case["name"].as_str(),
         Some("denied-structured" | "simple-denied-structured")
     ) {
-        expected["errorMessage"] = json!("403 Forbidden: <redacted>");
+        expected["errorMessage"] = json!("<redacted>");
         expected["diagnostics"] = json!([{"type":"pi_messages_response_failure", "timestamp":0,
-            "error":{"name":"PiMessagesResponseError", "message":"403 Forbidden: <redacted>"}}]);
+            "error":{"name":"PiMessagesResponseError", "message":"<redacted>","code":"perm"}}]);
     }
     if let Some(phrase) = case.get("statusText").and_then(Value::as_str)
         && let Some(canonical) = reqwest::StatusCode::from_u16(status)
@@ -425,7 +424,7 @@ async fn pi_messages_redacts_before_diagnostics_and_truncation() {
     assert!(diagnostic.details.is_none());
     assert_eq!(
         truncated_message.error_message.as_deref(),
-        Some("401 Unauthorized: <redacted>")
+        Some("<redacted>")
     );
 }
 
@@ -443,18 +442,16 @@ async fn pi_error_selection_precedes_redaction() {
             .result()
             .await;
         let diagnostic = &json!(message)["diagnostics"][0];
-        let expected = if key == "validator" {
+        let expected = "401 Unauthorized: permission denied (perm)";
+        assert_eq!(diagnostic["error"]["code"], "perm");
+        if key == "validator" {
             assert!(diagnostic.get("details").is_none());
-            assert!(diagnostic["error"].get("code").is_none());
-            "401 Unauthorized: <redacted>"
         } else {
-            assert_eq!(diagnostic["error"]["code"], "perm");
             assert_eq!(
                 diagnostic["details"]["error"],
                 json!({"message":"permission denied","code":"perm","source":"validator"})
             );
-            "401 Unauthorized: permission denied (perm)"
-        };
+        }
         assert_eq!(message.error_message.as_deref(), Some(expected), "{key}");
         assert_eq!(diagnostic["error"]["message"], expected);
     }
@@ -584,10 +581,7 @@ async fn pi_messages_error_body_redacts_before_diagnostic_utf16_cut() {
     let message = unauthorized_message(body).await;
     let serialized = json!(message).to_string();
     assert!(!serialized.contains("synthetic"), "{serialized}");
-    assert_eq!(
-        message.error_message.as_deref(),
-        Some("401 Unauthorized: <redacted>")
-    );
+    assert_eq!(message.error_message.as_deref(), Some("<redacted>"));
     assert!(json!(message)["diagnostics"][0].get("details").is_none());
 }
 
@@ -596,8 +590,8 @@ async fn pi_messages_json_error_body_with_secret_is_withheld() {
     let message = unauthorized_message(r#"{"error":"synthetic"}"#.to_owned()).await;
     assert_eq!(
         message.error_message.as_deref(),
-        Some("401 Unauthorized: <redacted>"),
-        "the structured error message is redacted, the body fallback withheld"
+        Some("<redacted>"),
+        "the complete fallback message is withheld"
     );
     let serialized = json!(message).to_string();
     assert!(!serialized.contains("synthetic"), "{serialized}");
@@ -902,7 +896,7 @@ async fn run_secret_property(secret: &str) {
                 .await;
         assert_eq!(
             message.error_message.as_deref(),
-            Some("401 Unauthorized: <redacted>"),
+            Some("<redacted>"),
             "denial"
         );
     }
@@ -967,10 +961,7 @@ async fn run_secret_property(secret: &str) {
             message
                 .error_message
                 .as_deref()
-                .is_some_and(|error| matches!(
-                    error,
-                    "401 Unauthorized: <redacted>" | "401 : denied"
-                )),
+                .is_some_and(|error| matches!(error, "<redacted>" | "401 : denied")),
             "{}",
             message.error_message.as_deref().unwrap_or_default()
         );

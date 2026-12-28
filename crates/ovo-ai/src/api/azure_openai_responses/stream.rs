@@ -11,7 +11,7 @@ use super::{
     AzureEndpointOverrides, AzureOpenAiResponsesOptions, AzureRequest, AzureRequestTarget,
     build_request_with_target, resolve_request_target,
 };
-use crate::api::openai_responses::shared::{ResponsesState, catch_message, process};
+use crate::api::openai_responses::shared::{ResponsesState, format_error, process};
 use crate::api::openai_sdk::status_error;
 use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json,
@@ -153,10 +153,9 @@ async fn run(
         // `retryProviderRequest` replaces any failure of an aborted request.
         Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
         Err(SendError::Provider(error)) => {
-            return Err(catch_message(
-                status_error(&error),
+            return Err(format_error(
+                &status_error(&error).normalized(sender.redactor()),
                 model,
-                sender.redactor(),
             ));
         }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),

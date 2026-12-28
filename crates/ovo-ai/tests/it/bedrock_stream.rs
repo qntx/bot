@@ -792,9 +792,10 @@ async fn bedrock_error_text_never_contains_the_bearer() {
         .error_message
         .as_deref()
         .unwrap_or_else(|| panic!("missing provider error"));
-    assert!(
-        error.starts_with("Validation error: "),
-        "modeled HTTP error keeps its prefix: {error:?}"
+    assert_eq!(error, "<redacted>", "the complete message is withheld");
+    assert_eq!(
+        json!(message)["diagnostics"][0]["details"]["errorCode"],
+        "ValidationException"
     );
     assert!(
         !error.contains(secret),
