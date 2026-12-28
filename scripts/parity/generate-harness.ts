@@ -5112,17 +5112,23 @@ function reached(wait: Milestone, record: JsonObject, count: number): boolean {
   }
 }
 
+type RpcScenarioOptions = {
+  models?: JsonObject[];
+  argv?: string[];
+};
+
 async function runRpcScenario(
   name: string,
   steps: RpcStep[],
   files: Record<string, string> = {},
   responses: JsonObject[] = [],
+  options: RpcScenarioOptions = {},
 ): Promise<Case> {
   const root = scenarioRoot("ovo-rpc-");
   const session =
     files["work/history.jsonl"] === undefined ? ["--no-session"] : ["--session", "./history.jsonl"];
-  const argv = ["--mode", "rpc", "--model", "faux/faux-1", ...session];
-  const script = { models: [{ id: "faux-1" }], responses };
+  const argv = ["--mode", "rpc", "--model", "faux/faux-1", ...session, ...(options.argv ?? [])];
+  const script = { models: options.models ?? [{ id: "faux-1" }], responses };
   for (const dir of ["work", "home", "tmp", "agent"]) {
     mkdirSync(join(root, dir));
   }
@@ -5219,10 +5225,18 @@ const queries = [
   "get_tree",
 ].map((name) => query(name));
 const timestamp = new RealDate(T0).toISOString();
-const history = [
+const initialEntries = [
   { type: "session", version: 3, id: "reopened", cwd: "$ROOT/work" },
   { type: "model_change", id: "model", parentId: null, provider: "faux", modelId: "faux-1" },
   { type: "thinking_level_change", id: "level", parentId: "model", thinkingLevel: "off" },
+];
+const seed = {
+  "work/history.jsonl": initialEntries
+    .map((entry) => `${JSON.stringify({ ...entry, timestamp })}\n`)
+    .join(""),
+};
+const history = [
+  ...initialEntries,
   {
     type: "message",
     id: "root",
@@ -5263,7 +5277,151 @@ const history = [
 ]
   .map((entry) => JSON.stringify({ ...entry, timestamp }))
   .join("\n");
+const twoModels: JsonObject[] = [
+  { id: "faux-1" },
+  { id: "faux-2", reasoning: true, contextWindow: 64000 },
+];
+const compactionSummary = reply([text("Summary of the conversation so far.")]);
 writeVectors("vectors/harness/rpc.json", [
+  await runRpcScenario(
+    "model-control",
+    [
+      query("get_available_models"),
+      query("get_available_thinking_levels"),
+      command("set_model", { provider: "faux", modelId: "faux-2" }, "set2"),
+      query("get_state"),
+      query("get_available_thinking_levels"),
+      command("set_thinking_level", { level: "high" }, "think-high"),
+      command("prompt", { message: "Which model?" }, "ask"),
+      settled,
+      query("get_session_stats"),
+      // `xhigh` is unsupported without a thinkingLevelMap entry: the level
+      // clamps down to high.
+      command("set_thinking_level", { level: "xhigh" }, "clamp"),
+      query("get_state"),
+      command("cycle_thinking_level", {}, "cycle-think"),
+      command("set_thinking_level", { level: "high" }, "think-high-again"),
+      // Switching onto the non-reasoning model clamps the level to off and
+      // emits the change event inside set_model.
+      command("set_model", { provider: "faux", modelId: "faux-1" }, "set1"),
+      query("get_state"),
+      // Reselection still appends the model_change entry.
+      command("set_model", { provider: "faux", modelId: "faux-1" }, "reselect"),
+      command("set_model", { provider: "faux", modelId: "missing" }, "miss"),
+      command("set_model", { provider: "other", modelId: "faux-1" }, "miss-provider"),
+      command("cycle_thinking_level", {}, "cycle-plain"),
+      query("get_available_thinking_levels"),
+      command("set_thinking_level", { level: "off" }, "unchanged"),
+      query("get_state"),
+      quiet,
+    ],
+    {
+      ...seed,
+      "agent/settings.json": settings({
+        defaultThinkingLevel: "low",
+        modelThinkingLevels: { "faux/faux-2": "minimal" },
+      }),
+    },
+    [reply([text("faux-2 here")])],
+    { models: twoModels },
+  ),
+  await runRpcScenario(
+    "model-cycling",
+    [
+      // Scoped pool [faux-1, faux-2:high]; the current model is the first
+      // entry, so cycling advances to faux-2 with the scoped level.
+      command("cycle_model", {}, "scoped-next"),
+      query("get_state"),
+      command("cycle_model", {}, "scoped-wrap"),
+      command("cycle_model", {}, "scoped-high-again"),
+      quiet,
+    ],
+    {
+      ...seed,
+      "agent/settings.json": settings({ modelThinkingLevels: { "faux/faux-2": "minimal" } }),
+    },
+    [],
+    {
+      models: twoModels,
+      argv: ["--models", "faux/faux-1,faux/faux-2:high"],
+    },
+  ),
+  await runRpcScenario(
+    "model-cycling-edge",
+    [
+      // Only one scoped entry and the current model is outside it: the
+      // missing-current rule still cycles onto the sole entry.
+      command("cycle_model", {}, "onto-scope"),
+      command("cycle_model", {}, "sole-nowhere"),
+      quiet,
+    ],
+    { ...seed, "agent/settings.json": settings({ defaultThinkingLevel: "high" }) },
+    [],
+    {
+      models: twoModels,
+      argv: ["--models", "faux/faux-2:off"],
+    },
+  ),
+  await runRpcScenario(
+    "unscoped-cycling",
+    [
+      command("cycle_model", {}, "unscoped-next"),
+      command("cycle_model", {}, "unscoped-wrap"),
+      quiet,
+    ],
+    { ...seed, "agent/settings.json": settings({ defaultThinkingLevel: "low" }) },
+    [],
+    { models: twoModels },
+  ),
+  await runRpcScenario(
+    "compaction-control",
+    [
+      command("prompt", { message: "First exchange" }, "one"),
+      settled,
+      command("prompt", { message: "Second exchange" }, "two"),
+      settled,
+      command("compact", { customInstructions: "Preserve both answers" }, "compact"),
+      query("get_state"),
+      // The branch now ends in the compaction entry.
+      command("compact", {}, "again"),
+      command("set_auto_compaction", { enabled: false }, "auto-off"),
+      command("set_auto_retry", { enabled: false }, "retry-off"),
+      query("get_state"),
+      command("set_auto_compaction", { enabled: true }, "auto-on"),
+      command("set_auto_retry", { enabled: true }, "retry-on"),
+      quiet,
+    ],
+    {
+      ...seed,
+      "agent/settings.json": JSON.stringify({
+        compaction: { reserveTokens: 8, keepRecentTokens: 8 },
+      }),
+    },
+    [reply([text("First answer")]), reply([text("Second answer")]), compactionSummary],
+  ),
+  await runRpcScenario(
+    "retry-control",
+    [
+      command("prompt", { message: "Trigger overload" }, "overload"),
+      { send: [], waitFor: { kind: "event", type: "auto_retry_start" } },
+      command("abort_retry", {}, "abort-retry"),
+      settled,
+      query("get_state"),
+      // With retries disabled the provider error settles at once.
+      command("set_auto_retry", { enabled: false }, "retry-off"),
+      command("prompt", { message: "Again" }, "again"),
+      settled,
+      quiet,
+    ],
+    {
+      ...seed,
+      "agent/settings.json": JSON.stringify({ retry: { baseDelayMs: 30000 } }),
+    },
+    [
+      reply([], { stopReason: "error", errorMessage: "529 overloaded_error: Overloaded" }),
+      reply([], { stopReason: "error", errorMessage: "529 overloaded_error: Overloaded" }),
+    ],
+  ),
   await runRpcScenario("responses", [
     {
       send: [

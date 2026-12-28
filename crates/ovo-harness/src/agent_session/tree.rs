@@ -355,7 +355,7 @@ async fn summarize_navigation(
     let Some(request) = super::compaction::summarization_request(
         &context.shared,
         model,
-        context.agent.state().thinking_level,
+        context.agent.thinking_level(),
         context.token.clone(),
     ) else {
         return Err(NavigateTreeError::Persist(WriteError::Closed));
@@ -713,12 +713,13 @@ impl AgentSession {
         .await
     }
 
-    /// Cancel only the retry backoff sleep.
-    pub fn abort_retry(&self) {
-        let cancel = self.shared.lock().retry_cancel.take();
-        if let Some(cancel) = cancel {
-            cancel.notify_one();
-        }
+    /// Cancel only the retry backoff. Returns whether a retry was pending.
+    pub fn abort_retry(&self) -> bool {
+        let Some(cancel) = self.shared.lock().retry_cancel.take() else {
+            return false;
+        };
+        cancel.notify_one();
+        true
     }
 
     /// Read the live session manager on the writer thread.

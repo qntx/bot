@@ -671,7 +671,12 @@ mod tests {
         let (client, input) = tokio::io::duplex(32);
         let (ready, startup) = oneshot::channel();
         let mut server = std::pin::pin!(run_rpc_mode(
-            async { Startup::Session(startup.await.expect("ready")) },
+            async {
+                Startup::Session(
+                    startup.await.expect("ready"),
+                    ovo_rpc::rpc::CatalogRefresh::Background,
+                )
+            },
             Arc::clone(&executor),
             tokio::runtime::Handle::current(),
             input,
