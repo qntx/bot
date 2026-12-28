@@ -333,13 +333,14 @@ fn radix_number(digits: &str, radix: Radix) -> Option<f64> {
     let mut sticky = false;
     for digit in digits.chars() {
         let digit = digit.to_digit(radix.base())?;
+        // Overflow fixes the magnitude, but trailing junk still makes the whole literal NaN.
+        if bits_seen > 1024 {
+            continue;
+        }
         for bit_index in (0..width).rev() {
             let bit = u64::from((digit >> bit_index) & 1);
             if bits_seen == 0 && bit == 0 {
                 continue;
-            }
-            if bits_seen == 1024 {
-                return Some(f64::INFINITY);
             }
             bits_seen += 1;
             if bits_seen <= 53 {
@@ -350,6 +351,9 @@ fn radix_number(digits: &str, radix: Radix) -> Option<f64> {
                 sticky |= bit != 0;
             }
         }
+    }
+    if bits_seen > 1024 {
+        return Some(f64::INFINITY);
     }
     if bits_seen <= 53 {
         return Some(significand as f64);
@@ -462,12 +466,12 @@ pub fn js_iso_date_parse(text: &str) -> Option<i64> {
     if !(0..=24).contains(&time.hour)
         || !(0..=59).contains(&time.minute)
         || !(0..=59).contains(&time.second)
-        || (time.hour == 24 && (time.minute != 0 || time.second != 0 || time.millis != 0))
+        || (time.hour == 24 && (time.minute != 0 || time.second != 0))
     {
         return None;
     }
 
-    let days = js_days_from_civil(year, month, 1) + (day - 1);
+    let days = js_days_from_civil(year, month, day);
     let time_ms = days * MS_PER_DAY
         + time.hour * 3_600_000
         + time.minute * 60_000
@@ -508,6 +512,10 @@ fn iso_time_and_offset(bytes: &[u8], pos: &mut usize) -> Option<IsoTime> {
             let start = *pos;
             while bytes.get(*pos).is_some_and(u8::is_ascii_digit) {
                 *pos += 1;
+            }
+            // At 24:00 even digits past millisecond precision must be zero.
+            if hour == 24 && bytes.get(start..*pos)?.iter().any(|&digit| digit != b'0') {
+                return None;
             }
             let count = (*pos - start).min(3);
             let scale = match count {
@@ -550,7 +558,7 @@ fn iso_time_and_offset(bytes: &[u8], pos: &mut usize) -> Option<IsoTime> {
     })
 }
 
-/// Days since the Unix epoch of the first of `month` (1-based) in `year`,
+/// Days since the Unix epoch of the given date (1-based month and day),
 /// using the proleptic Gregorian calendar (Howard Hinnant's algorithm).
 pub(crate) fn js_days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let adjusted_year = year - i64::from(month <= 2);

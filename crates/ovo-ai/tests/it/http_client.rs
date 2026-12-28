@@ -188,6 +188,35 @@ async fn retries_429_then_succeeds() {
 }
 
 #[tokio::test]
+async fn non_codex_retry_after_ignores_iso() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(503).insert_header("retry-after", "2099-01-01T00:00:00Z"),
+        )
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let response = client()
+        .post_json(
+            &server.uri(),
+            &json_body(),
+            &[],
+            &policy(1, None),
+            &CancellationToken::new(),
+            &|| 0.5,
+        )
+        .await;
+    assert!(response.is_ok(), "{response:?}");
+}
+
+#[tokio::test]
 async fn gives_up_after_max_retries() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

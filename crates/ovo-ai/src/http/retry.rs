@@ -62,8 +62,7 @@ fn server_delay_ms(headers: &HeaderRecord, now_ms: f64) -> Option<f64> {
         if let Ok(n) = v.parse::<f64>() {
             return Some(n * 1000.0);
         }
-        let parsed = js_date_ms(v);
-        if let Some(date) = parsed {
+        if let Some(date) = httpdate_ms(v, str::eq) {
             return Some(date - now_ms);
         }
     }
@@ -90,20 +89,13 @@ pub(crate) fn codex_retry_after_delay_ms(
     if seconds.is_finite() {
         return Some((seconds * 1000.0).max(0.0));
     }
-    js_date_ms(value).map(|date| (date - now_ms).max(0.0))
-}
-
-/// `Date.parse` for the date forms a retry header can carry: RFC 1123
-/// `day, DD mon YYYY HH:MM:SS GMT` and ISO calendar date-times. Years are
-/// bounded to their written widths before calendar arithmetic, so malformed
-/// large years are invalid instead of overflowing.
-fn js_date_ms(text: &str) -> Option<f64> {
-    httpdate_ms(text)
-        .or_else(|| crate::text::js_iso_date_parse(text).map(|milliseconds| milliseconds as f64))
+    httpdate_ms(value, str::eq_ignore_ascii_case)
+        .or_else(|| crate::text::js_iso_date_parse(value).map(|milliseconds| milliseconds as f64))
+        .map(|date| (date - now_ms).max(0.0))
 }
 
 /// RFC 1123 `day, DD mon YYYY HH:MM:SS GMT`.
-fn httpdate_ms(header: &str) -> Option<f64> {
+fn httpdate_ms(header: &str, month_matches: fn(&str, &str) -> bool) -> Option<f64> {
     let after_comma = header.split_once(',')?.1;
     let mut parts = after_comma.split_whitespace();
     let field = |text: &str, width: std::ops::RangeInclusive<usize>| {
@@ -117,7 +109,7 @@ fn httpdate_ms(header: &str) -> Option<f64> {
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ]
         .iter()
-        .position(|month| *month == month_name)?,
+        .position(|month| month_matches(month, month_name))?,
     )
     .ok()?
         + 1;
