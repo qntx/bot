@@ -1,0 +1,214 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-session-export.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.10.0"
+  },
+  "cases": [
+    {
+      "name": "empty-branch",
+      "input": {
+        "cwd": "/project",
+        "records": [
+          {
+            "type": "session",
+            "version": 3,
+            "id": "empty-export",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": "/project"
+          }
+        ],
+        "trailing": []
+      },
+      "expected": {
+        "jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"empty-export\",\"timestamp\":\"2026-01-02T03:04:05.678Z\",\"cwd\":\"/project\"}\n"
+      },
+      "classes": []
+    },
+    {
+      "name": "fork-two-entries",
+      "input": {
+        "cwd": "/project",
+        "records": [
+          {
+            "type": "session",
+            "version": 3,
+            "id": "export-session",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": "/project"
+          },
+          {
+            "type": "message",
+            "id": "root0001",
+            "parentId": null,
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {
+              "role": "user",
+              "content": "root",
+              "timestamp": 1
+            },
+            "extensionData": {
+              "preserved": true
+            }
+          },
+          {
+            "type": "message",
+            "id": "sibling1",
+            "parentId": "root0001",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {
+              "role": "user",
+              "content": "mainline sibling",
+              "timestamp": 1
+            }
+          },
+          {
+            "type": "message",
+            "id": "fork0001",
+            "parentId": "root0001",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {
+              "role": "user",
+              "content": "fork child",
+              "timestamp": 1
+            }
+          }
+        ],
+        "trailing": []
+      },
+      "expected": {
+        "jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"export-session\",\"timestamp\":\"2026-01-02T03:04:05.678Z\",\"cwd\":\"/project\"}\n{\"type\":\"message\",\"id\":\"root0001\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"root\",\"timestamp\":1},\"extensionData\":{\"preserved\":true}}\n{\"type\":\"message\",\"id\":\"fork0001\",\"parentId\":\"root0001\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"fork child\",\"timestamp\":1}}\n"
+      },
+      "classes": []
+    },
+    {
+      "name": "fork-with-trailing",
+      "input": {
+        "cwd": "/project",
+        "records": [
+          {
+            "type": "session",
+            "version": 3,
+            "id": "export-session",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": "/project"
+          },
+          {
+            "type": "message",
+            "id": "root0001",
+            "parentId": null,
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {
+              "role": "user",
+              "content": "root",
+              "timestamp": 1
+            },
+            "extensionData": {
+              "preserved": true
+            }
+          },
+          {
+            "type": "message",
+            "id": "sibling1",
+            "parentId": "root0001",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {
+              "role": "user",
+              "content": "mainline sibling",
+              "timestamp": 1
+            }
+          },
+          {
+            "type": "message",
+            "id": "fork0001",
+            "parentId": "root0001",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {
+              "role": "user",
+              "content": "fork child",
+              "timestamp": 1
+            }
+          }
+        ],
+        "trailing": [
+          {
+            "type": "custom",
+            "customType": "pi.share",
+            "id": "tail0001",
+            "parentId": "$parentId",
+            "timestamp": "$timestamp",
+            "data": {
+              "viewer": "export"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"export-session\",\"timestamp\":\"2026-01-02T03:04:05.678Z\",\"cwd\":\"/project\"}\n{\"type\":\"message\",\"id\":\"root0001\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"root\",\"timestamp\":1},\"extensionData\":{\"preserved\":true}}\n{\"type\":\"message\",\"id\":\"fork0001\",\"parentId\":\"root0001\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"fork child\",\"timestamp\":1}}\n{\"type\":\"custom\",\"customType\":\"pi.share\",\"id\":\"tail0001\",\"parentId\":\"fork0001\",\"timestamp\":\"2026-01-02T03:04:05.678Z\",\"data\":{\"viewer\":\"export\"}}\n"
+      },
+      "classes": []
+    },
+    {
+      "name": "empty-with-trailing",
+      "input": {
+        "cwd": "/project",
+        "records": [
+          {
+            "type": "session",
+            "version": 3,
+            "id": "empty-export",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": "/project"
+          }
+        ],
+        "trailing": [
+          {
+            "type": "custom",
+            "customType": "pi.share",
+            "id": "tail0001",
+            "parentId": "$parentId",
+            "timestamp": "$timestamp",
+            "data": {
+              "viewer": "export"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"empty-export\",\"timestamp\":\"2026-01-02T03:04:05.678Z\",\"cwd\":\"/project\"}\n{\"type\":\"custom\",\"customType\":\"pi.share\",\"id\":\"tail0001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:05.678Z\",\"data\":{\"viewer\":\"export\"}}\n"
+      },
+      "classes": []
+    },
+    {
+      "name": "dangling-parent-is-reset",
+      "input": {
+        "cwd": "/project",
+        "records": [
+          {
+            "type": "session",
+            "version": 3,
+            "id": "dangling-export",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": "/project"
+          },
+          {
+            "type": "message",
+            "id": "root0001",
+            "parentId": "missing",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {
+              "role": "user",
+              "content": "dangling root",
+              "timestamp": 1
+            }
+          }
+        ],
+        "trailing": []
+      },
+      "expected": {
+        "jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"dangling-export\",\"timestamp\":\"2026-01-02T03:04:05.678Z\",\"cwd\":\"/project\"}\n{\"type\":\"message\",\"id\":\"root0001\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"dangling root\",\"timestamp\":1}}\n"
+      },
+      "classes": []
+    }
+  ]
+}

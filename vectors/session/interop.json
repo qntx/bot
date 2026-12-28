@@ -2280,6 +2280,643 @@
       "classes": []
     },
     {
+      "name": "rust-to-pi/exported-fork",
+      "input": {
+        "fixture": "crates/ovo-session/tests/fixtures/interop/rust-written/exported-fork.jsonl",
+        "steps": [
+          {
+            "op": "writeFile",
+            "path": "$ROOT/sessions/exported-fork.jsonl",
+            "content": "{\"type\":\"session\",\"version\":3,\"id\":\"ovo-exported-fork\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"message\":{\"role\":\"user\",\"content\":\"export root\",\"timestamp\":20}}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"user\",\"content\":\"export fork\",\"timestamp\":22}}\n{\"type\":\"custom\",\"customType\":\"export.share\",\"id\":\"tail0001\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"data\":{\"viewer\":\"export\",\"shared\":true}}\n",
+            "at": 1767323046678
+          },
+          {
+            "op": "open",
+            "as": "s",
+            "path": "$ROOT/sessions/exported-fork.jsonl",
+            "sessionDir": "$ROOT/sessions",
+            "at": 1767323047678
+          },
+          {
+            "op": "snapshot",
+            "on": "s",
+            "at": 1767323048678
+          },
+          {
+            "op": "appendMessage",
+            "on": "s",
+            "message": {
+              "role": "user",
+              "content": "appended by pi",
+              "timestamp": 100
+            },
+            "ref": "p1",
+            "at": 1767323049678
+          },
+          {
+            "op": "appendLabelChange",
+            "on": "s",
+            "targetId": {
+              "$ref": "p1"
+            },
+            "label": "pi-label",
+            "at": 1767323050678
+          },
+          {
+            "op": "appendCustomEntry",
+            "on": "s",
+            "customType": "pi-state",
+            "data": {
+              "from": "pi"
+            },
+            "at": 1767323051678
+          },
+          {
+            "op": "appendCompaction",
+            "on": "s",
+            "summary": "pi compaction",
+            "firstKeptEntryId": {
+              "$ref": "p1"
+            },
+            "tokensBefore": 7,
+            "at": 1767323052678
+          },
+          {
+            "op": "branchWithSummary",
+            "on": "s",
+            "branchFromId": {
+              "$ref": "p1"
+            },
+            "summary": "pi branch summary",
+            "at": 1767323053678
+          },
+          {
+            "op": "appendMessage",
+            "on": "s",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "pi answer"
+                }
+              ],
+              "api": "anthropic-messages",
+              "provider": "anthropic",
+              "model": "claude-test",
+              "usage": {
+                "input": 1,
+                "output": 1,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 2,
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "total": 0
+                }
+              },
+              "stopReason": "stop",
+              "timestamp": 101
+            },
+            "at": 1767323054678
+          },
+          {
+            "op": "snapshot",
+            "on": "s",
+            "at": 1767323055678
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "ok": null
+          },
+          {
+            "ok": null
+          },
+          {
+            "ok": {
+              "sessionId": "ovo-exported-fork",
+              "cwd": "$ROOT/project",
+              "header": {
+                "type": "session",
+                "version": 3,
+                "id": "ovo-exported-fork",
+                "timestamp": "2026-01-02T03:04:08.678Z",
+                "cwd": "$ROOT/project"
+              },
+              "isPersisted": true,
+              "sessionFile": "$ROOT/sessions/exported-fork.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"ovo-exported-fork\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"message\":{\"role\":\"user\",\"content\":\"export root\",\"timestamp\":20}}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"user\",\"content\":\"export fork\",\"timestamp\":22}}\n{\"type\":\"custom\",\"customType\":\"export.share\",\"id\":\"tail0001\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"data\":{\"viewer\":\"export\",\"shared\":true}}\n",
+              "leafId": "tail0001",
+              "entryCount": 3,
+              "entries": [
+                {
+                  "type": "message",
+                  "id": "00000001",
+                  "parentId": null,
+                  "timestamp": "2026-01-02T03:04:06.678Z",
+                  "message": {
+                    "role": "user",
+                    "content": "export root",
+                    "timestamp": 20
+                  }
+                },
+                {
+                  "type": "message",
+                  "id": "00000003",
+                  "parentId": "00000001",
+                  "timestamp": "2026-01-02T03:04:08.678Z",
+                  "message": {
+                    "role": "user",
+                    "content": "export fork",
+                    "timestamp": 22
+                  }
+                },
+                {
+                  "type": "custom",
+                  "customType": "export.share",
+                  "id": "tail0001",
+                  "parentId": "00000003",
+                  "timestamp": "2026-01-02T03:04:08.678Z",
+                  "data": {
+                    "viewer": "export",
+                    "shared": true
+                  }
+                }
+              ],
+              "tree": [
+                {
+                  "id": "00000001",
+                  "children": [
+                    {
+                      "id": "00000003",
+                      "children": [
+                        {
+                          "id": "tail0001",
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "labels": {},
+              "children": {
+                "00000001": [
+                  "00000003"
+                ],
+                "00000003": [
+                  "tail0001"
+                ],
+                "tail0001": []
+              },
+              "sessionName": null,
+              "branch": [
+                "00000001",
+                "00000003",
+                "tail0001"
+              ],
+              "contextEntries": [
+                "00000001",
+                "00000003",
+                "tail0001"
+              ],
+              "projection": [
+                {
+                  "entry": "00000001",
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": "export root",
+                      "timestamp": 20
+                    }
+                  ]
+                },
+                {
+                  "entry": "00000003",
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": "export fork",
+                      "timestamp": 22
+                    }
+                  ]
+                },
+                {
+                  "entry": "tail0001",
+                  "messages": []
+                }
+              ],
+              "context": {
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "export root",
+                    "timestamp": 20
+                  },
+                  {
+                    "role": "user",
+                    "content": "export fork",
+                    "timestamp": 22
+                  }
+                ],
+                "thinkingLevel": "off",
+                "model": null
+              }
+            }
+          },
+          {
+            "ok": "00000002"
+          },
+          {
+            "ok": "00000004"
+          },
+          {
+            "ok": "00000005"
+          },
+          {
+            "ok": "00000006"
+          },
+          {
+            "ok": "00000007"
+          },
+          {
+            "ok": "00000008"
+          },
+          {
+            "ok": {
+              "sessionId": "ovo-exported-fork",
+              "cwd": "$ROOT/project",
+              "header": {
+                "type": "session",
+                "version": 3,
+                "id": "ovo-exported-fork",
+                "timestamp": "2026-01-02T03:04:08.678Z",
+                "cwd": "$ROOT/project"
+              },
+              "isPersisted": true,
+              "sessionFile": "$ROOT/sessions/exported-fork.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"ovo-exported-fork\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"message\":{\"role\":\"user\",\"content\":\"export root\",\"timestamp\":20}}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"user\",\"content\":\"export fork\",\"timestamp\":22}}\n{\"type\":\"custom\",\"customType\":\"export.share\",\"id\":\"tail0001\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"data\":{\"viewer\":\"export\",\"shared\":true}}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":\"tail0001\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"user\",\"content\":\"appended by pi\",\"timestamp\":100}}\n{\"type\":\"label\",\"id\":\"00000004\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"targetId\":\"00000002\",\"label\":\"pi-label\"}\n{\"type\":\"custom\",\"customType\":\"pi-state\",\"data\":{\"from\":\"pi\"},\"id\":\"00000005\",\"parentId\":\"00000004\",\"timestamp\":\"2026-01-02T03:04:11.678Z\"}\n{\"type\":\"compaction\",\"id\":\"00000006\",\"parentId\":\"00000005\",\"timestamp\":\"2026-01-02T03:04:12.678Z\",\"summary\":\"pi compaction\",\"firstKeptEntryId\":\"00000002\",\"tokensBefore\":7}\n{\"type\":\"branch_summary\",\"id\":\"00000007\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:13.678Z\",\"fromId\":\"00000006\",\"summary\":\"pi branch summary\"}\n{\"type\":\"message\",\"id\":\"00000008\",\"parentId\":\"00000007\",\"timestamp\":\"2026-01-02T03:04:14.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"pi answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":101}}\n",
+              "leafId": "00000008",
+              "entryCount": 9,
+              "entries": [
+                {
+                  "type": "message",
+                  "id": "00000001",
+                  "parentId": null,
+                  "timestamp": "2026-01-02T03:04:06.678Z",
+                  "message": {
+                    "role": "user",
+                    "content": "export root",
+                    "timestamp": 20
+                  }
+                },
+                {
+                  "type": "message",
+                  "id": "00000003",
+                  "parentId": "00000001",
+                  "timestamp": "2026-01-02T03:04:08.678Z",
+                  "message": {
+                    "role": "user",
+                    "content": "export fork",
+                    "timestamp": 22
+                  }
+                },
+                {
+                  "type": "custom",
+                  "customType": "export.share",
+                  "id": "tail0001",
+                  "parentId": "00000003",
+                  "timestamp": "2026-01-02T03:04:08.678Z",
+                  "data": {
+                    "viewer": "export",
+                    "shared": true
+                  }
+                },
+                {
+                  "type": "message",
+                  "id": "00000002",
+                  "parentId": "tail0001",
+                  "timestamp": "2026-01-02T03:04:09.678Z",
+                  "message": {
+                    "role": "user",
+                    "content": "appended by pi",
+                    "timestamp": 100
+                  }
+                },
+                {
+                  "type": "label",
+                  "id": "00000004",
+                  "parentId": "00000002",
+                  "timestamp": "2026-01-02T03:04:10.678Z",
+                  "targetId": "00000002",
+                  "label": "pi-label"
+                },
+                {
+                  "type": "custom",
+                  "customType": "pi-state",
+                  "data": {
+                    "from": "pi"
+                  },
+                  "id": "00000005",
+                  "parentId": "00000004",
+                  "timestamp": "2026-01-02T03:04:11.678Z"
+                },
+                {
+                  "type": "compaction",
+                  "id": "00000006",
+                  "parentId": "00000005",
+                  "timestamp": "2026-01-02T03:04:12.678Z",
+                  "summary": "pi compaction",
+                  "firstKeptEntryId": "00000002",
+                  "tokensBefore": 7
+                },
+                {
+                  "type": "branch_summary",
+                  "id": "00000007",
+                  "parentId": "00000002",
+                  "timestamp": "2026-01-02T03:04:13.678Z",
+                  "fromId": "00000006",
+                  "summary": "pi branch summary"
+                },
+                {
+                  "type": "message",
+                  "id": "00000008",
+                  "parentId": "00000007",
+                  "timestamp": "2026-01-02T03:04:14.678Z",
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "pi answer"
+                      }
+                    ],
+                    "api": "anthropic-messages",
+                    "provider": "anthropic",
+                    "model": "claude-test",
+                    "usage": {
+                      "input": 1,
+                      "output": 1,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "totalTokens": 2,
+                      "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                      }
+                    },
+                    "stopReason": "stop",
+                    "timestamp": 101
+                  }
+                }
+              ],
+              "tree": [
+                {
+                  "id": "00000001",
+                  "children": [
+                    {
+                      "id": "00000003",
+                      "children": [
+                        {
+                          "id": "tail0001",
+                          "children": [
+                            {
+                              "id": "00000002",
+                              "children": [
+                                {
+                                  "id": "00000004",
+                                  "children": [
+                                    {
+                                      "id": "00000005",
+                                      "children": [
+                                        {
+                                          "id": "00000006",
+                                          "children": []
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "id": "00000007",
+                                  "children": [
+                                    {
+                                      "id": "00000008",
+                                      "children": []
+                                    }
+                                  ]
+                                }
+                              ],
+                              "label": "pi-label",
+                              "labelTimestamp": "2026-01-02T03:04:10.678Z"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "labels": {
+                "00000002": "pi-label"
+              },
+              "children": {
+                "00000001": [
+                  "00000003"
+                ],
+                "00000003": [
+                  "tail0001"
+                ],
+                "tail0001": [
+                  "00000002"
+                ],
+                "00000002": [
+                  "00000004",
+                  "00000007"
+                ],
+                "00000004": [
+                  "00000005"
+                ],
+                "00000005": [
+                  "00000006"
+                ],
+                "00000006": [],
+                "00000007": [
+                  "00000008"
+                ],
+                "00000008": []
+              },
+              "sessionName": null,
+              "branch": [
+                "00000001",
+                "00000003",
+                "tail0001",
+                "00000002",
+                "00000007",
+                "00000008"
+              ],
+              "contextEntries": [
+                "00000001",
+                "00000003",
+                "tail0001",
+                "00000002",
+                "00000007",
+                "00000008"
+              ],
+              "projection": [
+                {
+                  "entry": "00000001",
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": "export root",
+                      "timestamp": 20
+                    }
+                  ]
+                },
+                {
+                  "entry": "00000003",
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": "export fork",
+                      "timestamp": 22
+                    }
+                  ]
+                },
+                {
+                  "entry": "tail0001",
+                  "messages": []
+                },
+                {
+                  "entry": "00000002",
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": "appended by pi",
+                      "timestamp": 100
+                    }
+                  ]
+                },
+                {
+                  "entry": "00000007",
+                  "messages": [
+                    {
+                      "role": "branchSummary",
+                      "summary": "pi branch summary",
+                      "fromId": "00000006",
+                      "timestamp": 1767323053678
+                    }
+                  ]
+                },
+                {
+                  "entry": "00000008",
+                  "messages": [
+                    {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "pi answer"
+                        }
+                      ],
+                      "api": "anthropic-messages",
+                      "provider": "anthropic",
+                      "model": "claude-test",
+                      "usage": {
+                        "input": 1,
+                        "output": 1,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 2,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 101
+                    }
+                  ]
+                }
+              ],
+              "context": {
+                "messages": [
+                  {
+                    "role": "user",
+                    "content": "export root",
+                    "timestamp": 20
+                  },
+                  {
+                    "role": "user",
+                    "content": "export fork",
+                    "timestamp": 22
+                  },
+                  {
+                    "role": "user",
+                    "content": "appended by pi",
+                    "timestamp": 100
+                  },
+                  {
+                    "role": "branchSummary",
+                    "summary": "pi branch summary",
+                    "fromId": "00000006",
+                    "timestamp": 1767323053678
+                  },
+                  {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "pi answer"
+                      }
+                    ],
+                    "api": "anthropic-messages",
+                    "provider": "anthropic",
+                    "model": "claude-test",
+                    "usage": {
+                      "input": 1,
+                      "output": 1,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "totalTokens": 2,
+                      "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                      }
+                    },
+                    "stopReason": "stop",
+                    "timestamp": 101
+                  }
+                ],
+                "thinkingLevel": "off",
+                "model": {
+                  "provider": "anthropic",
+                  "modelId": "claude-test"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
       "name": "rust-to-pi/preserved",
       "input": {
         "fixture": "crates/ovo-session/tests/fixtures/interop/rust-written/preserved.jsonl",

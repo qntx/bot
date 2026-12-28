@@ -53,7 +53,8 @@ pub use projection::{
     entry_context_messages, latest_compaction, project_context_entry,
 };
 pub use session::{
-    AppendError, BranchError, LoadError, NewEntry, NewSessionError, NewSessionOptions, Session,
+    AppendError, BranchError, BranchExportError, InvalidTrailingEntry, LoadError, NewEntry,
+    NewSessionError, NewSessionOptions, Session,
 };
 pub use session_cwd::{MissingSessionCwd, assert_session_cwd_exists};
 pub use session_import::retarget_parent_session;
