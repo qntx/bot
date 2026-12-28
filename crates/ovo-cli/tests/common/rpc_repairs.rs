@@ -8,46 +8,71 @@ use super::*;
 #[tokio::test]
 async fn accepted_answer_reports_lost_history_even_at_eof() {
     for close_after in ["message_end", "agent_settled"] {
-        let dir = tempfile::tempdir().expect("directory");
-        let host = Host::start(dir.path(), "agent", SessionMode::Create, FAUX_MODEL, None).await;
-        let file = host.runtime.session().session_file().expect("file");
-        let state = Arc::clone(&host.faux.state);
-        host.faux
-            .set_responses(vec![FauxResponseStep::Factory(Box::new(
-                move |_, _, _, _| {
-                    // The user entry is durable and the model has been dispatched.
-                    fs::rename(&file, file.with_extension("before")).expect("preserve");
-                    fs::create_dir(&file).expect("refuse append");
-                    Box::pin(std::future::ready(Ok(faux_assistant_message(vec![
-                        faux_text("answer"),
-                    ]))))
-                },
-            ))]);
-        let (mut client, input, output) = pipes();
-        let exercise = async move {
-            client.send(json!({"type":"prompt","message":"test"})).await;
-            assert_eq!(client.next().await["data"]["disposition"], "started");
-            let mut records = client.until("message_end").await;
-            assert_eq!(records.last().expect("system")["message"]["role"], "system");
-            records.extend(client.until("message_end").await);
-            assert_eq!(records.last().expect("user")["message"]["role"], "user");
-            records.extend(client.until(close_after).await);
-            records.extend(client.close().await);
-            assert!(records.iter().all(|r| r["type"] != "response"));
-            assert!(
-                records
-                    .iter()
-                    .any(|r| r["type"] == "message_end" && r["message"]["stopReason"] == "stop")
-            );
-        };
-        let (errors, ()) =
-            bounded(async { tokio::join!(host.run(input, output, 0), exercise) }).await;
-        assert_eq!(state.lock().expect("state").call_count, 1);
-        assert_eq!(
-            errors,
-            ["Prompt failed after startup: session persistence failed"]
-        );
+        for shells in 0..=2 {
+            check_history_loss(close_after, shells).await;
+        }
     }
+}
+
+async fn check_history_loss(close_after: &str, shells: usize) {
+    let dir = tempfile::tempdir().expect("directory");
+    let host = Host::start(dir.path(), "agent", SessionMode::Create, FAUX_MODEL, None).await;
+    let file = host.runtime.session().session_file().expect("file");
+    let state = Arc::clone(&host.faux.state);
+    let dispatched = Arc::new(Semaphore::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let started = Arc::clone(&dispatched);
+    let gate = Arc::clone(&release);
+    host.faux
+        .set_responses(vec![FauxResponseStep::Factory(Box::new(
+            move |_, _, _, _| {
+                started.add_permits(1);
+                let wait = Arc::clone(&gate);
+                Box::pin(async move {
+                    wait.acquire().await.expect("release").forget();
+                    Ok(faux_assistant_message(vec![faux_text("answer")]))
+                })
+            },
+        ))]);
+    let (mut client, input, output) = pipes();
+    let exercise = async move {
+        client.send(json!({"type":"prompt","message":"test"})).await;
+        assert_eq!(client.next().await["data"]["disposition"], "started");
+        let mut records = client.until("message_end").await;
+        assert_eq!(records.last().expect("system")["message"]["role"], "system");
+        records.extend(client.until("message_end").await);
+        assert_eq!(records.last().expect("user")["message"]["role"], "user");
+        dispatched.acquire().await.expect("model").forget();
+        for _ in 0..shells {
+            client
+                .send(json!({"type":"bash","command":"printf ready"}))
+                .await;
+            let responses = client.until("response").await;
+            let reply = responses.last().expect("shell");
+            assert_eq!(reply["command"], "bash");
+            assert_eq!(reply["data"]["output"], "ready");
+        }
+        fs::rename(&file, file.with_extension("before")).expect("preserve");
+        fs::create_dir(&file).expect("refuse append");
+        release.add_permits(1);
+        records.extend(client.until(close_after).await);
+        records.extend(client.close().await);
+        assert!(records.iter().all(|r| r["type"] != "response"));
+        assert!(
+            records
+                .iter()
+                .any(|r| r["type"] == "message_end" && r["message"]["stopReason"] == "stop")
+        );
+    };
+    let (errors, ()) = bounded(async { tokio::join!(host.run(input, output, 0), exercise) }).await;
+    assert_eq!(state.lock().expect("state").call_count, 1);
+    let mut expected = vec!["Prompt failed after startup: session persistence failed"];
+    match shells {
+        0 => {}
+        1 => expected.push("Shell completed but session persistence failed"),
+        _ => expected.push("2 shells completed but session persistence failed"),
+    }
+    assert_eq!(errors, expected, "{shells} shells, EOF at {close_after}");
 }
 
 async fn save(host: Host, name: &str) -> Value {
@@ -237,23 +262,29 @@ async fn invalid_utf8_cannot_execute_and_next_line_survives() {
 }
 
 async fn rejected_request(header: Value, message: &str, retry: bool) -> (Value, Vec<String>) {
+    serve_failures(
+        move |url| {
+            proxy_case(
+                url,
+                OPENAI,
+                &header,
+                &json!({"enabled":retry,"maxRetries":1,"baseDelayMs":1}),
+            )
+        },
+        |_| message,
+    )
+    .await
+}
+
+async fn serve_failures<'a>(
+    run: impl FnOnce(&str) -> Value + Send + 'static,
+    error_at: impl Fn(usize) -> &'a str + Send + Sync,
+) -> (Value, Vec<String>) {
     let proxy = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
     let url = format!("http://{}", proxy.local_addr().expect("addr"));
-    let mut prompt = tokio::task::spawn_blocking(move || {
-        proxy_case(
-            &url,
-            OPENAI,
-            &header,
-            &json!({"enabled":retry,"maxRetries":1,"baseDelayMs":1}),
-        )
-    });
-    let body = json!({"error":{"message":message}}).to_string();
-    let reply = format!(
-        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
+    let mut prompt = tokio::task::spawn_blocking(move || run(&url));
     let mut requests = Vec::new();
     bounded(async {
         loop {
@@ -261,6 +292,8 @@ async fn rejected_request(header: Value, message: &str, retry: bool) -> (Value, 
                 result = &mut prompt => return (result.expect("prompt"), requests),
                 (mut socket, headers) = proxy_request(&proxy) => {
                     requests.push(headers);
+                    let body = json!({"error":{"message":error_at(requests.len())}}).to_string();
+                    let reply = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                     socket.write_all(reply.as_bytes()).await.expect("response");
                 }
             }
@@ -299,6 +332,91 @@ async fn cookie_values_are_private_from_first_partial_through_history() {
         );
         assert!(events.iter().any(|r| r["type"] == "message_start"
             && r["message"]["errorMessage"] == assistant["errorMessage"]));
+    }
+}
+
+fn projection_case(proxy: &str, key: &str, shells: usize) -> Value {
+    let models = json!({"providers":{"openai":{
+        "baseUrl":"http://127.0.0.1:0", "apiKey":"!printf OvoProbe",
+        "headers":{"X-Auth-Token":key},
+        "models":[{"id":"probe","api":"openai-responses","contextWindow":128_000}]
+    }}});
+    let prompt = |id| json!({"send":[json!({"type":"prompt","id":id,"message":id}).to_string()],"waitFor":{"kind":"event","type":"agent_settled"}});
+    let mut steps = vec![prompt("warmup"), prompt("one")];
+    for _ in 0..shells {
+        steps.push(json!({"send":[r#"{"type":"bash","command":"printf ready"}"#],"waitFor":{"kind":"responseSuccess"}}));
+    }
+    steps.push(prompt("two"));
+    steps.push(json!({"send":[],"waitFor":{"kind":"quiet"}}));
+    super::super::rpc::run_case(&json!({
+        "argv":["--mode","rpc","--model","openai/probe"],"script":{},"t0":1_767_323_045_678_i64,
+        "files":{
+            "agent/models.json":models.to_string(),
+            "agent/settings.json":json!({"httpProxy":proxy,"retry":{"enabled":false},"compaction":{"keepRecentTokens":1}}).to_string()
+        },
+        "steps":steps
+    }))
+}
+
+#[tokio::test]
+async fn shell_refresh_keeps_live_overflow_decision() {
+    for (key, shells) in [
+        ("other", 1),
+        ("rate limit", 0),
+        ("rate limit", 1),
+        ("rate limit", 2),
+    ] {
+        let (result, requests) = serve_failures(
+            move |url| projection_case(url, key, shells),
+            |n| match n {
+                2 => "rate limit: prompt is too long",
+                _ => "test failure",
+            },
+        )
+        .await;
+        assert_eq!(result["exitCode"], 0);
+        assert_eq!(result["stderr"], "");
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.contains(&format!("x-auth-token: {key}\r\n")))
+        );
+        let events = result["stdout"].as_array().expect("events");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|r| r["type"] == "agent_settled")
+                .count(),
+            3
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|r| r["data"]["disposition"] == "started")
+                .count(),
+            3
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|r| r["data"]["output"] == "ready")
+                .count(),
+            shells
+        );
+        let files = result["files"].as_object().expect("history");
+        assert_eq!(files.len(), 1);
+        let edits = files
+            .values()
+            .flat_map(|file| file.as_array().expect("entries"))
+            .filter(|entry| entry["type"] == "context_edit")
+            .count();
+        let visible = result.to_string();
+        assert!(!visible.contains("errorClassification"));
+        if key == "rate limit" {
+            assert!(!visible.contains(key));
+            assert!(visible.contains("<redacted>: prompt is too long"));
+        }
+        assert_eq!((requests.len(), edits), (3, 0), "{shells} shell rebuilds");
     }
 }
 

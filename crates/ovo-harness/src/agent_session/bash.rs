@@ -8,7 +8,7 @@ use ovo_session::{BashExecutionMessage, SessionMessage};
 use ovo_tools::{ExecCommand, ExecEnv, ExecPolicy, ExecRequest, Shell, UserBashResult};
 use tokio_util::sync::CancellationToken;
 
-use super::Shared;
+use super::{AppendSource, Shared};
 use crate::writer::message_entry;
 
 /// Options of one `execute_bash` call (agent-session.ts L4095-L4099).
@@ -107,12 +107,11 @@ pub(super) async fn flush_bash_messages(shared: &Arc<Shared>, messages: Vec<Agen
 
 pub(super) async fn append_bash_messages(shared: &Arc<Shared>, messages: Vec<AgentMessage>) {
     for message in messages {
-        if shared.append(message_entry(&message)).await.is_err() {
-            // Shared::append retains the persistence error. Count every
-            // affected result, even when an entire deferred batch fails.
-            let mut state = shared.lock();
-            state.bash_recording_failures = state.bash_recording_failures.saturating_add(1);
-        }
+        drop(
+            shared
+                .append(AppendSource::Shell, message_entry(&message))
+                .await,
+        );
     }
 }
 

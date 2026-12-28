@@ -24,7 +24,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::events::CompactionReason;
-use super::{Route, SessionEvent, SessionEvents, SessionSettingsError, Shared, last_assistant};
+use super::{
+    AppendSource, Route, SessionEvent, SessionEvents, SessionSettingsError, Shared, last_assistant,
+};
 use crate::compaction::{
     CompactionResult, CompactionSettings, SummarizationError, SummarizationRequest,
     estimate_context_tokens, estimate_projected_context_tokens, estimate_tokens,
@@ -291,6 +293,7 @@ async fn persist_compaction_result(
     agent: &Arc<ovo_agent::Agent>,
     token: &CancellationToken,
     mut result: CompactionResult,
+    source: AppendSource,
 ) -> Result<Option<CompactionResult>, crate::writer::WriteError> {
     let entry = NewEntry::Compaction {
         summary: result.summary.clone(),
@@ -300,7 +303,7 @@ async fn persist_compaction_result(
         from_hook: Some(false),
         usage: result.usage,
     };
-    let Some(reply) = shared.dispatch(token, || shared.append(entry)) else {
+    let Some(reply) = shared.dispatch(token, || shared.append(source, entry)) else {
         return Ok(None);
     };
     reply.await?;
@@ -324,7 +327,7 @@ async fn execute_auto_compaction(
         return Err(AutoCompactionError::Cancelled);
     }
     let result = summarize_with_retry_events(preparation, request, None, shared, reason).await?;
-    persist_compaction_result(shared, agent, token, result)
+    persist_compaction_result(shared, agent, token, result, AppendSource::Prompt)
         .await?
         .ok_or(AutoCompactionError::Cancelled)
 }
@@ -710,7 +713,7 @@ pub(crate) async fn run_manual_compaction(
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }
-        persist_compaction_result(&shared, &agent, &token, result?)
+        persist_compaction_result(&shared, &agent, &token, result?, AppendSource::Session)
             .await?
             .ok_or(CompactError::Cancelled)
     }

@@ -340,7 +340,9 @@ impl PromptStartup<'_> {
             return;
         };
         self.complete(|shared| async move {
-            if let Some(reply) = shared.dispatch(&token, || shared.append(change)) {
+            if let Some(reply) =
+                shared.dispatch(&token, || shared.append(AppendSource::Prompt, change))
+            {
                 // Shared::append records any failure for the next preflight.
                 drop(reply.await);
             }
@@ -478,6 +480,12 @@ impl MutableState {
     }
 }
 
+enum AppendSource {
+    Prompt,
+    Shell,
+    Session,
+}
+
 impl Shared {
     fn lock(&self) -> std::sync::MutexGuard<'_, MutableState> {
         self.state
@@ -557,10 +565,22 @@ impl Shared {
 
     fn append(
         &self,
+        source: AppendSource,
         entry: NewEntry,
     ) -> impl Future<Output = Result<Vec<Map<String, Value>>, crate::writer::WriteError>> {
-        self.writer.append(entry).inspect_err(|error| {
-            self.lock().persist_error = Some(error.clone());
+        self.writer.append(entry).inspect_err(move |error| {
+            let mut state = self.lock();
+            state.persist_error = Some(error.clone());
+            // A poisoned writer can lose both a turn and every deferred shell.
+            // Attribute each failed append before settlement drains the batch.
+            match source {
+                AppendSource::Prompt => state.prompt_recording_failure = Some(error.clone()),
+                AppendSource::Shell => {
+                    state.bash_recording_failures = state.bash_recording_failures.saturating_add(1);
+                }
+                AppendSource::Session => {}
+            }
+            drop(state);
             if let Some(agent) = compaction::agent(self) {
                 agent.abort();
             }
@@ -767,7 +787,11 @@ impl Listener {
         {
             self.shared.lock().overflow_recovery_attempted = false;
         }
-        drop(self.shared.append(message_entry(message)).await);
+        drop(
+            self.shared
+                .append(AppendSource::Prompt, message_entry(message))
+                .await,
+        );
         if let AgentMessage::Assistant(assistant) = message {
             self.shared.lock().run_last_assistant = Some(assistant.as_ref().clone());
             let retry_success = self.complete_retry(assistant);
@@ -2371,24 +2395,18 @@ impl AgentSession {
         !self.shared.lock().bash_tokens.is_empty()
     }
 
-    /// Consume a settled prompt's history failure without clearing the
-    /// writer failure that prevents a later prompt from starting.
+    /// Take the settled prompt failure and number of lost shell results once.
+    /// The writer remains failed: neither operation should be repeated.
     #[must_use]
-    pub fn take_prompt_recording_failure(&self) -> Option<crate::writer::WriteError> {
-        self.shared.lock().prompt_recording_failure.take()
-    }
-
-    /// Take the number of unreported shell history append failures, including
-    /// deferred results. Execution itself is complete and must not be retried.
-    #[must_use]
-    pub fn take_bash_recording_failures(&self) -> u64 {
+    pub fn take_history_failures(&self) -> (Option<crate::writer::WriteError>, u64) {
         let mut state = self.shared.lock();
-        // A deferred batch belongs to the settling run. Let settlement
-        // account for all its failures before publishing the count.
         if state.active {
-            return 0;
+            return (None, 0);
         }
-        std::mem::take(&mut state.bash_recording_failures)
+        (
+            state.prompt_recording_failure.take(),
+            std::mem::take(&mut state.bash_recording_failures),
+        )
     }
 
     /// Whether deferred bash records wait for the next flush
@@ -2462,9 +2480,12 @@ impl AgentSession {
         self.agent.set_thinking_level(level);
         if self
             .shared
-            .append(NewEntry::ThinkingLevelChange {
-                thinking_level: thinking_wire(level).to_owned(),
-            })
+            .append(
+                AppendSource::Session,
+                NewEntry::ThinkingLevelChange {
+                    thinking_level: thinking_wire(level).to_owned(),
+                },
+            )
             .await
             .is_ok()
         {

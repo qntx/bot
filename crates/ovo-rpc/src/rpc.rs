@@ -310,10 +310,11 @@ impl Forwarder {
 }
 
 fn report_history_failure(session: &AgentSession, report: &mut impl FnMut(&str)) {
-    if let Some(error) = session.take_prompt_recording_failure() {
+    let (prompt, shells) = session.take_history_failures();
+    if let Some(error) = prompt {
         report(&format!("Prompt failed after startup: {error}"));
     }
-    match session.take_bash_recording_failures() {
+    match shells {
         0 => {}
         1 => report("Shell completed but session persistence failed"),
         count => report(&format!(

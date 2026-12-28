@@ -50,7 +50,9 @@ use ovo_session::{
 use serde_json::Value;
 
 use super::events::CompactionReason;
-use super::{PromptError, SessionEvent, SessionSettingsError, Shared, bash, compaction};
+use super::{
+    AppendSource, PromptError, SessionEvent, SessionSettingsError, Shared, bash, compaction,
+};
 use crate::compaction::CompactionSettings;
 
 /// `retry` settings snapshot (agent-session.ts L1294/L4013): the automatic
@@ -338,11 +340,6 @@ fn advance(
         BashProjection::Unchanged => {}
     }
     if let Some(error) = state.persist_error.clone() {
-        // The outcome receiver can disappear at EOF. Keep one notification
-        // for the session owner, unless the failed shell batch covers it.
-        if state.bash_recording_failures == 0 {
-            state.prompt_recording_failure = Some(error.clone());
-        }
         *decision = Err(PromptError::Persist(error));
     }
     state.active = false;
@@ -666,19 +663,21 @@ async fn omit_recovery_attempt(
     // Cancellation can still win during either read. The first enqueue
     // consumes the overflow attempt and commits the whole omission batch.
     let reply = match reason {
-        Omission::Retry => shared.append(first),
+        Omission::Retry => shared.append(AppendSource::Prompt, first),
         Omission::Overflow => {
             let mut state = shared.lock();
             if state.run_token.is_cancelled() {
                 return;
             }
             state.overflow_recovery_attempted = true;
-            let reply = shared.append(first);
+            let reply = shared.append(AppendSource::Prompt, first);
             drop(state);
             reply
         }
     };
-    for pending in std::iter::once(reply).chain(edits.map(|entry| shared.append(entry))) {
+    for pending in
+        std::iter::once(reply).chain(edits.map(|entry| shared.append(AppendSource::Prompt, entry)))
+    {
         let Ok(appended) = pending.await else {
             break;
         };

@@ -1400,20 +1400,27 @@ async fn deferred_shell_history_counts_every_failed_append() {
             assert_eq!(result.last().expect("reply")["data"]["output"], marker);
         }
         client.send(json!({"type":"abort"})).await;
-        assert_eq!(
-            client.until("response").await.last().expect("abort")["success"],
-            true
-        );
-        client.close().await
+        let mut aborted = client.until("response").await;
+        assert_eq!(aborted.last().expect("abort")["success"], true);
+        aborted.extend(client.close().await);
+        aborted
     };
-    let (errors, _) = bounded(async { tokio::join!(host.run(input, output, 0), exercise) }).await;
+    let (errors, aborted) =
+        bounded(async { tokio::join!(host.run(input, output, 0), exercise) }).await;
+    // Aborting the held model also finalized an assistant message on the refused writer.
+    assert!(aborted.iter().any(|event| {
+        event["type"] == "message_end" && event["message"]["role"] == "assistant"
+    }));
     assert_eq!(
         std::fs::read(dir.path().join("count")).expect("side effects"),
         b"xx"
     );
     assert_eq!(
         errors,
-        ["2 shells completed but session persistence failed"]
+        [
+            "Prompt failed after startup: session persistence failed",
+            "2 shells completed but session persistence failed"
+        ]
     );
 }
 
