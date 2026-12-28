@@ -118,7 +118,7 @@ async fn model_replies_hide_endpoint_credentials_without_changing_transport() {
         Arc::clone(&host.faux.provider),
         ModelOverlay::new(vec![AnyModel::Chat(Box::new(model.clone()))]),
     ));
-    exercise(host, async move |client| {
+    Box::pin(exercise(host, async move |client| {
         for request in [
             json!({"type":"get_available_models"}),
             json!({"type":"set_model","provider":"faux","modelId":"faux-1"}),
@@ -130,8 +130,8 @@ async fn model_replies_hide_endpoint_credentials_without_changing_transport() {
             assert!(!wire.contains(&marker));
             assert!(wire.contains("https://example.test/api"));
         }
-        assert!(session.model().as_ref() == Some(&model));
-    })
+        assert!(session.model().is_some_and(|selected| selected == model));
+    }))
     .await;
 }
 
@@ -160,7 +160,9 @@ async fn model_switch_cannot_redirect_a_prepared_prompt() {
                 .send(json!({"type":"prompt","message":"start"}))
                 .await;
             assert_eq!(client.next().await["data"]["disposition"], "started");
-            session.set_model(provider, "faux-1").await.expect("select");
+            Box::pin(session.set_model(provider, "faux-1"))
+                .await
+                .expect("select");
             release.send(()).expect("acknowledge");
             let events = client.until("agent_settled").await;
             assert_eq!(
