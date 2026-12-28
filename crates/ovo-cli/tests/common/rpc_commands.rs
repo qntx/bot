@@ -101,6 +101,111 @@ async fn available_models_follow_live_credentials() {
 }
 
 #[tokio::test]
+async fn model_replies_hide_endpoint_credentials_without_changing_transport() {
+    use ovo_ai::provider::{ModelOverlay, overlay_models};
+    use ovo_ai::types::model::AnyModel;
+
+    let dir = tempfile::tempdir().expect("temp");
+    let host = Host::memory(dir.path()).await;
+    let session = Arc::clone(host.runtime.session());
+    let marker = format!("private-{}", std::process::id());
+    let mut model = host.faux.get_model().clone();
+    model.base_url = format!("https://user:{marker}@example.test/api?key={marker}#{marker}");
+    model.headers = Some(std::iter::once(("Authorization".into(), json!(marker))).collect());
+    model.extra.insert("apiKey".into(), json!(marker));
+    session.models().clear_providers();
+    session.models().set_provider(overlay_models(
+        Arc::clone(&host.faux.provider),
+        ModelOverlay::new(vec![AnyModel::Chat(Box::new(model.clone()))]),
+    ));
+    exercise(host, async move |client| {
+        for request in [
+            json!({"type":"get_available_models"}),
+            json!({"type":"set_model","provider":"faux","modelId":"faux-1"}),
+            json!({"type":"get_state"}),
+        ] {
+            let reply = client.command(request).await;
+            assert_eq!(reply["success"], true);
+            let wire = reply.to_string();
+            assert!(!wire.contains(&marker));
+            assert!(wire.contains("https://example.test/api"));
+        }
+        assert!(session.model().as_ref() == Some(&model));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn model_switch_cannot_redirect_a_prepared_prompt() {
+    for provider in ["faux", "second"] {
+        let dir = tempfile::tempdir().expect("temp");
+        let host = Host::memory(dir.path()).await;
+        let session = Arc::clone(host.runtime.session());
+        let first = Arc::clone(&host.faux.state);
+        let second = ovo_testkit::faux::faux_provider(FauxOptions {
+            provider: Some("second".into()),
+            ..FauxOptions::default()
+        })
+        .expect("second");
+        session.models().clear_providers();
+        session
+            .models()
+            .set_provider(Arc::clone(&host.faux.provider));
+        session.models().set_provider(second.provider);
+        let (mut client, input, mut output) = pipes();
+        let (release, gate) = tokio::sync::oneshot::channel();
+        output.gate = Some(("response", gate));
+        let dialogue = async move {
+            client
+                .send(json!({"type":"prompt","message":"start"}))
+                .await;
+            assert_eq!(client.next().await["data"]["disposition"], "started");
+            session.set_model(provider, "faux-1").await.expect("select");
+            release.send(()).expect("acknowledge");
+            let events = client.until("agent_settled").await;
+            assert_eq!(
+                events.last().expect("settled")["aborted"],
+                provider != "faux"
+            );
+            assert_eq!(
+                first.lock().expect("first").call_count,
+                usize::from(provider == "faux")
+            );
+            assert_eq!(second.state.lock().expect("second").call_count, 0);
+            assert_eq!(client.close().await, Vec::<Value>::new());
+        };
+        let (errors, ()) =
+            bounded(async { tokio::join!(host.run(input, output, 0), dialogue) }).await;
+        assert_eq!(errors, Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn broken_input_drops_pending_availability_probes() {
+    use tokio::io::AsyncReadExt as _;
+
+    let dir = tempfile::tempdir().expect("temp");
+    let host = Host::memory(dir.path()).await;
+    host.hold.store(true, std::sync::atomic::Ordering::SeqCst);
+    let probes = Arc::clone(&host.probes);
+    let (mut client, input, output) = pipes();
+    let dialogue = async move {
+        client.send(json!({"type":"get_available_models"})).await;
+        probes.acquire().await.expect("entered").forget();
+        assert_eq!(client.close().await, Vec::<Value>::new());
+    };
+    let (errors, ()) = bounded(async {
+        tokio::join!(
+            host.run(input.chain(crate::tests::FailedRead), output, 1),
+            dialogue
+        )
+    })
+    .await;
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].starts_with("stdin read failed: "));
+}
+
+#[tokio::test]
 async fn failed_selection_write_is_one_error_reply() {
     let dir = tempfile::tempdir().expect("temp");
     let host = Host::start(dir.path(), "agent", SessionMode::Create, FAUX_MODEL, None).await;

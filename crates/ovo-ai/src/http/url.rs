@@ -1,9 +1,10 @@
 //! URL forms that are safe to store or print.
 
 /// Remove URL components commonly used for credentials before a target is
-/// written to Debug output or a stored diagnostic. The transport URL itself
-/// is never rewritten here.
-pub(crate) fn redact_url_for_diagnostics(raw: &str) -> String {
+/// written to debug output, a stored diagnostic or a public model description.
+/// The transport URL itself is never rewritten here.
+#[must_use]
+pub fn redact_url_for_diagnostics(raw: &str) -> String {
     if let Ok(mut url) = url::Url::parse(raw)
         && url.host_str().is_some()
     {

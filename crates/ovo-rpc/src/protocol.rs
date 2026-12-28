@@ -507,8 +507,11 @@ enum RpcData {
     },
 }
 
-// Headers and provider-specific fields may carry credentials.
+// Keep clean catalog URLs byte-for-byte, including an absent trailing slash.
 fn public_model(mut model: Model) -> Model {
+    if model.base_url.contains(['@', '?', '#']) {
+        model.base_url = ovo_ai::http::url::redact_url_for_diagnostics(&model.base_url);
+    }
     model.headers = None;
     model.extra.clear();
     model

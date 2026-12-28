@@ -107,8 +107,11 @@ History queries include other branches. Treat stdout as private session data.
 
 Model and thinking changes are recorded in the session, not written to global
 model defaults. A failed history write does not undo a live change. Wait for
-success before sending a prompt that must use the new selection. Setters
-other than `set_model` and the abort commands omit `data` on success.
+success before sending a prompt that must use the new selection. Switching
+models before the first turn starts cancels a pending prompt rather than
+redirecting its input. Model replies omit headers and strip credentials,
+queries and fragments from endpoint URLs. The abort commands and all setters
+except `set_model` omit `data` on success.
 
 ### Prompts and queues
 

@@ -2014,7 +2014,6 @@ impl AgentSession {
             settled: Some(settled_sender),
             pending: None,
         };
-        drop(preflight);
         drop(activity);
         if let Some(assistant) = compaction::run_last_assistant(&self.shared)
             && let Err(error) = startup
@@ -2042,6 +2041,11 @@ impl AgentSession {
         }
         let admission = {
             let state = self.shared.lock();
+            // A model switch during preparation or the started acknowledgement
+            // must not redirect input prepared for the authenticated model.
+            if preflight.token.is_cancelled() {
+                state.run_token.cancel();
+            }
             if state.run_token.is_cancelled() {
                 Ok(self.agent.wait_for_idle())
             } else {
