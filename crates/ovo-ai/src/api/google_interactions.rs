@@ -358,18 +358,26 @@ fn zone_minutes(zone: &str) -> Option<i32> {
                 .or_else(|| numeric.strip_prefix("UTC"))
                 .unwrap_or(numeric);
             let digits = offset.strip_prefix(['+', '-'])?;
-            let (hours, minutes) = match digits.split_once(':') {
-                Some(pair) => pair,
-                None if digits.len() <= 2 => (digits, "0"),
-                None => digits.split_at_checked(digits.len() - 2)?,
-            };
             let field = |s: &str| {
                 if s.len() > 2 || !s.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
                 }
                 s.parse::<i32>().ok()
             };
-            let minutes = field(hours)? * 60 + field(minutes)?;
+            let (hours, minutes) = match digits.split_once(':') {
+                Some((hours, minutes)) => {
+                    // V8 ignores an out-of-range colon minute but counts the
+                    // same digits in a compact offset: -00:60 differs from -0060.
+                    let minutes = field(minutes)?;
+                    (hours, if minutes < 60 { minutes } else { 0 })
+                }
+                None if digits.len() <= 2 => (digits, 0),
+                None => {
+                    let (hours, minutes) = digits.split_at_checked(digits.len() - 2)?;
+                    (hours, field(minutes)?)
+                }
+            };
+            let minutes = field(hours)? * 60 + minutes;
             Some(if offset.starts_with('-') {
                 -minutes
             } else {

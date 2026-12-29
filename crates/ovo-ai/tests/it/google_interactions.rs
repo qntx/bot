@@ -2566,14 +2566,17 @@ async fn google_interactions_retry_deadline_passes_during_body() {
 
 #[tokio::test]
 async fn google_interactions_http_dates_use_server_delay() {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    #[cfg(feature = "bedrock")]
+    {
+        use aws_smithy_types::date_time::{DateTime, Format};
 
-    let now = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-    };
+        let past = DateTime::from(std::time::SystemTime::now() - Duration::from_secs(600))
+            .fmt(Format::HttpDate)
+            .unwrap_or_else(|e| panic!("date: {e}"));
+        for (zone, expected) in [("-00:59", 1), ("-0060", 1), ("-00:60", 2)] {
+            assert_date_attempts(&past.replace("GMT", zone), expected).await;
+        }
+    }
     // UTC epoch seconds from Node 26 Date.parse for each spelling.
     for (zone, deadline) in [
         (" +0000", 4_070_908_800),
@@ -2585,25 +2588,18 @@ async fn google_interactions_http_dates_use_server_delay() {
         ("-03:30", 4_070_921_400),
         (" -0330", 4_070_921_400),
         (" -03", 4_070_919_600),
+        (" -00:59", 4_070_912_340),
+        (" -00:60", 4_070_908_800),
+        (" -0060", 4_070_912_400),
+        (" +0399", 4_070_892_060),
         ("Z", 4_070_908_800),
         (" EST", 4_070_926_800),
     ] {
-        let date = format!("Thu, 01 Jan 2099 00:00:00{zone}");
-        let before = now();
-        let (result, calls) = retry_after_failure(500, &date, "denied").await;
-        let after = now();
-        assert_eq!(calls, 1, "{date}");
-        let delay = result
-            .error_message
-            .as_deref()
-            .and_then(|s| s.strip_prefix("Server requested "))
-            .and_then(|s| s.strip_suffix("s retry delay (max: 60s). 500 denied"))
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or_else(|| panic!("missing delay cap for {date}"));
-        assert!(
-            (deadline - after..=deadline - before).contains(&delay),
-            "{date}"
-        );
+        assert_zone_deadline(zone, deadline).await;
+    }
+    for minute in 60..=99 {
+        assert_zone_deadline(&format!(" GMT-03:{minute}"), 4_070_919_600).await;
+        assert_zone_deadline(&format!(" UTC+03:{minute}"), 4_070_898_000).await;
     }
     let dates = [
         "Thu, 01 Jan 2099 00:00:00 GMT",
@@ -2616,20 +2612,51 @@ async fn google_interactions_http_dates_use_server_delay() {
             .into_iter()
             .map(move |month| date.replace("Jan", month))
     }) {
-        let (result, calls) = retry_after_failure(500, &date, "denied").await;
-        if date.contains("-99") {
-            assert_eq!(calls, 2, "1999 is in the past");
-            assert_answer_message(&result, &date);
-        } else {
-            assert_eq!(calls, 1, "{date}");
-            assert!(
-                result
-                    .error_message
-                    .as_deref()
-                    .is_some_and(|s| s.ends_with("retry delay (max: 60s). 500 denied"))
-            );
-        }
+        assert_date_attempts(&date, if date.contains("-99") { 2 } else { 1 }).await;
     }
+}
+
+async fn assert_date_attempts(date: &str, expected: usize) {
+    let (result, calls) = retry_after_failure(500, date, "denied").await;
+    assert_eq!(calls, expected, "{date}");
+    if expected == 2 {
+        assert_answer_message(&result, date);
+    } else {
+        assert!(
+            result
+                .error_message
+                .as_deref()
+                .is_some_and(|s| s.ends_with("retry delay (max: 60s). 500 denied")),
+            "{date}"
+        );
+    }
+}
+
+async fn assert_zone_deadline(zone: &str, deadline: u64) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    };
+    let date = format!("Thu, 01 Jan 2099 00:00:00{zone}");
+    let before = now();
+    let (result, calls) = retry_after_failure(500, &date, "denied").await;
+    let after = now();
+    assert_eq!(calls, 1, "{date}");
+    let delay = result
+        .error_message
+        .as_deref()
+        .and_then(|s| s.strip_prefix("Server requested "))
+        .and_then(|s| s.strip_suffix("s retry delay (max: 60s). 500 denied"))
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("missing delay cap for {date}"));
+    assert!(
+        (deadline - after..=deadline - before).contains(&delay),
+        "{date}"
+    );
 }
 
 async fn retry_after_failure(
