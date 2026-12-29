@@ -702,10 +702,28 @@ mod tests {
     fn oauth_modify_refuses_undecodable_files() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("auth.json");
-        let bytes = b"{\"other\":\"\xff\"}";
-        std::fs::write(&path, bytes).unwrap();
+        let marker = format!("marker-{}", std::process::id());
+        let mut bytes =
+            format!(r#"{{"other":{{"type":"api_key","key":"{marker}"}}}}"#).into_bytes();
+        bytes.push(0xff);
+        std::fs::write(&path, &bytes).unwrap();
+        let permissions = std::fs::metadata(&path).unwrap().permissions();
         let store = AuthStore::new(&path);
-        assert!(store.set("p", Credential::OAuth(oauth(1.0))).is_err());
+        for error in [
+            store.read("other").unwrap_err(),
+            store.set("p", Credential::OAuth(oauth(1.0))).unwrap_err(),
+        ] {
+            let mut cause: Option<&dyn std::error::Error> = Some(&error);
+            while let Some(err) = cause {
+                let text = format!("{err:?} {err}");
+                assert!(
+                    !text.contains(&marker) && !text.contains(&format!("{bytes:?}")),
+                    "credential bytes retained"
+                );
+                cause = err.source();
+            }
+        }
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions(), permissions);
         assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 
