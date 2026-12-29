@@ -29,8 +29,8 @@ positional messages, `@file`, `--`, `--model <pattern>` (`provider/id`,
 parsing, last one wins), `--mode <mode>` (`text`, `json`, or `rpc`; the last
 valid value wins), `--models <patterns>` (model scope overrides
 `enabledModels`), `--list-models [search]`, `--exclude-tools/-xt <list>`,
-`--approve/-a`, `--no-approve/-na` (project trust override), `--version`,
-`--help`. Any other pi flag or subcommand is rejected with a message naming
+`--approve/-a`, `--no-approve/-na` (project trust override), `--offline`
+(skip the RPC catalog refresh), `--version`, `--help`. Any other pi flag or subcommand is rejected with a message naming
 it. In text mode without `-p` (and with a terminal on stdin and stdout) `ovo` exits with
 "Interactive mode is not available in ovo yet". Exit codes: 0 success; 1 for
 an error or aborted response, a truncated response, or invalid arguments;
@@ -87,6 +87,8 @@ History queries include other branches. Treat stdout as private session data.
 - `get_available_models` returns `models` in registry order. Unlike pi 1.10's
   cached snapshot, ovo checks local credentials on every query. Adding or
   removing a credential changes the next result. Start a new host when switching accounts.
+  Availability is not a live authentication test: a stored OpenAI Codex OAuth
+  credential can list models even when the token needs to be refreshed.
 - `set_model` takes an exact `provider` and `modelId` and returns the selected
   model. `cycle_model` advances through available members of `--models` or the
   configured scope, otherwise through all available models. It wraps and returns
@@ -221,7 +223,8 @@ default: the directory of the `ovo` executable), and the providers' API-key
 variables. A key passed with `--api-key` is visible to other users in `ps`;
 prefer the environment.
 
-Implemented today: RPC queries, prompting, queues and user shell commands, text and JSON print modes with the six built-in providers of `ovo-ai`,
+Implemented today: RPC queries, model and recovery controls, prompting,
+queues and user shell commands, text and JSON print modes with the built-in providers of `ovo-ai`,
 the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
 `ls` and `powershell` via `--tools` (`grep` and `find` need `rg`/`fd` on
 `PATH` — ovo does not download them), sessions, resume, automatic retry of
@@ -244,6 +247,5 @@ gated by project trust, stricter than pi in one place: an untrusted
 project yields only the agent-dir context file where pi still reads the
 tree. Every resource file is capped at 4 MiB. Not yet implemented
 (absent, not stubbed): interactive mode, extensions,
-packages, themes, MCP, OAuth login/refresh (a stored OAuth credential
-reads as unconfigured), slash commands other than template/skill
+packages, themes, MCP, OAuth login/refresh, slash commands other than template/skill
 expansion, HTML export.
