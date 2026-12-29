@@ -320,6 +320,13 @@ const CASES: Case[] = [
     responses: [limited({ "retry-after": String(seconds), "x-detail": ["first", "second"] })],
     maxRetries: 1,
   })),
+  {
+    name: "http-429-leading-boms",
+    status: 429,
+    headers: { "retry-after": "61" },
+    body: `\uFEFF\uFEFF${JSON.stringify({ message: "busy" })}`,
+    maxRetries: 1,
+  },
   ...[0, "", false, null].map((message) => ({
     name: `http-429-falsy-message-${JSON.stringify(message)}`,
     status: 429,

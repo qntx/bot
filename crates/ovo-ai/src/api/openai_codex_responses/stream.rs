@@ -14,7 +14,7 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, bounded_sse, byte_string_headers, closed, finish, header_pairs,
     initial_message, on_provider_stream_event, publish_effort, response_status_text, send,
 };
-use crate::http::client::{HttpClient, SendError, now_ms};
+use crate::http::client::{HttpClient, SendError, fetch_text, now_ms};
 use crate::http::error_body::with_cause_detail;
 use crate::http::retry::{DEFAULT_MAX_RETRY_DELAY_MS, codex_retry_after_delay_ms};
 use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions};
@@ -289,13 +289,6 @@ async fn send_attempt(
     }
     // pi wraps the text in a new Response and reads it again for the denial.
     Err(parse_error_response(&response, fetch_text(body), sender))
-}
-
-/// Pinned Node strips one BOM in Fetch and one in its UTF-8 decoder.
-fn fetch_text(body: &str) -> &str {
-    body.strip_prefix("\u{feff}\u{feff}")
-        .or_else(|| body.strip_prefix('\u{feff}'))
-        .unwrap_or(body)
 }
 
 /// The callback and the retry decision see the same Fetch header values.

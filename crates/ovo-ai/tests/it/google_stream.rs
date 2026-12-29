@@ -124,11 +124,12 @@ fn expected_responses(case: &Value) -> Vec<Value> {
         .clone();
     // pi reports SDK status errors only. The transport also exposes
     // successes and the HTTP status behind a malformed JSON response.
-    if case["sse"].is_string() || case["responses"][1]["sse"].is_string() {
+    let last = case["responses"].get(expected.len()).unwrap_or(case);
+    if last["sse"].is_string() {
         expected
             .push(serde_json::json!({"status":200,"headers":{"content-type":"text/event-stream"}}));
-    } else if case["status"].is_number() && engine_error_text(&case["message"]["errorMessage"]) {
-        expected.push(serde_json::json!({"status":case["status"],"headers":{}}));
+    } else if last["status"].is_number() && engine_error_text(&case["message"]["errorMessage"]) {
+        expected.push(serde_json::json!({"status":last["status"],"headers":{}}));
     }
     expected
 }
@@ -391,6 +392,13 @@ async fn google_retry_error_redacts_effective_key() {
     assert_eq!(
         result.error_message.as_deref(),
         Some(r#"{"error":{"message":"busy <redacted> <redacted>"}}"#)
+    );
+    let text =
+        ResponseTemplate::new(400).set_body_string(format!("\u{feff}\u{feff}busy {key}+suffix"));
+    let denial = google_error(text, &key, &bearer, 1).await;
+    assert_eq!(
+        denial.error_message.as_deref(),
+        Some(r#"{"error":{"message":"busy <redacted>","code":400,"status":""}}"#)
     );
 }
 

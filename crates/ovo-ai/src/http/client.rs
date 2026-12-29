@@ -667,6 +667,13 @@ pub(crate) fn now_ms() -> f64 {
 /// second at the cap.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// Pinned Node strips one BOM in Fetch and one in its UTF-8 decoder.
+pub(crate) fn fetch_text(body: &str) -> &str {
+    body.strip_prefix("\u{feff}\u{feff}")
+        .or_else(|| body.strip_prefix('\u{feff}'))
+        .unwrap_or(body)
+}
+
 /// Only a confirmed body may carry provider bytes into diagnostics.
 pub(crate) enum WholeBody {
     Complete(String),
@@ -780,16 +787,18 @@ impl HttpClient {
             }
             Err(error) => return Err(error),
         };
-        let parsed = match &completion {
-            WholeBody::Complete(wire) if json => Some(crate::json::from_str::<Value>(wire)),
-            _ => None,
+        let complete = matches!(completion, WholeBody::Complete(_));
+        let wire = completion.into_text(&mut response);
+        let text = match responses {
+            Responses::All { .. } => fetch_text(&wire),
+            Responses::Errors(_) => wire.as_str(),
         };
+        let parsed = (complete && json).then(|| crate::json::from_str::<Value>(text));
         let retry_delay_cap = match outcome {
             Outcome::Wait(delay) if !matches!(parsed, Some(Err(_))) => return Ok(delay),
             Outcome::Wait(_) => None,
             Outcome::Error { retry_delay_cap } => retry_delay_cap,
         };
-        let wire = completion.into_text(&mut response);
         let mut content_type = response
             .headers()
             .get(CONTENT_TYPE)
@@ -807,7 +816,7 @@ impl HttpClient {
                 Value::String(error.to_string()),
                 ProtocolBody::Json(Err(error)),
             ),
-            None => (Value::String(wire.clone()), ProtocolBody::Text(wire.into())),
+            None => (Value::from(text), ProtocolBody::Text(text.into())),
         };
         let body = display_body(redactor, &display).unwrap_or_else(|error| error.to_string());
         let fields = serde_json::json!({"status":status,"body":body});

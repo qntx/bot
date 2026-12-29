@@ -2624,6 +2624,55 @@
       }
     },
     {
+      "name": "http-429-leading-boms",
+      "status": 429,
+      "headers": {
+        "retry-after": "61"
+      },
+      "body": "﻿﻿{\"message\":\"busy\"}",
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "61"
+          }
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested 61s retry delay (max: 60s). 429 busy"
+      }
+    },
+    {
       "name": "http-429-falsy-message-0",
       "status": 429,
       "headers": {

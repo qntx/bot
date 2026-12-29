@@ -251,6 +251,17 @@ const CASES: Case[] = [
     body: "Internal error",
     maxRetries: 1,
   },
+  ...[0, 1, 2, 3].map((count) => ({
+    name: `http-429-leading-boms-${count}`,
+    responses: [
+      {
+        status: 429,
+        body: "\uFEFF".repeat(count) + JSON.stringify({ error: { message: "busy" } }),
+      },
+      { sse: chunk(undefined, "STOP") },
+    ],
+    maxRetries: 1,
+  })),
   ...[61, 120].map((seconds) => ({
     name: `http-429-retry-delay-over-cap-${seconds}`,
     responses: [limited({ "retry-after": String(seconds) }), limited({}, "still busy")],
