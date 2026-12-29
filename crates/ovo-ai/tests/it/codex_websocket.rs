@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::codex::token;
-use super::ws_loopback::{ConnectionScript, Loopback, Recording, ResponseScript};
+use super::ws_loopback::{ConnectionScript, FrameScript, Loopback, Recording, ResponseScript};
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -71,6 +71,7 @@ fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptio
     options.websocket_connect_timeout_ms = opts["websocketConnectTimeoutMs"].as_u64();
     options.session_id = opts["sessionId"].as_str().map(str::to_owned);
     options.transport = opts["transport"].as_str().map(|transport| match transport {
+        "auto" => Transport::Auto,
         "sse" => Transport::Sse,
         "websocket" => Transport::Websocket,
         other => panic!("transport: {other}"),
@@ -159,11 +160,7 @@ fn final_message(message: AssistantMessage) -> Value {
 }
 
 fn is_uuid(text: &str) -> bool {
-    text.len() == 36
-        && text
-            .chars()
-            .enumerate()
-            .all(|(index, ch)| matches!(ch, '-') == matches!(index, 8 | 13 | 18 | 23))
+    uuid::Uuid::try_parse(text).is_ok_and(|id| id.hyphenated().to_string() == text)
 }
 
 /// Generated request ids are random `UUIDv7` in both engines; the wire check
@@ -241,7 +238,10 @@ async fn replay_case(http: &Arc<HttpClient>, identity: &Value, case: &Value, acc
     let posts: Vec<ResponseScript> = case["responses"].as_array().map_or_default(|responses| {
         responses
             .iter()
-            .filter_map(|script| serde_json::from_value(script.clone()).ok())
+            .map(|script| {
+                serde_json::from_value(script.clone())
+                    .unwrap_or_else(|e| panic!("{name}: response script: {e}"))
+            })
             .collect()
     });
     let server = Loopback::start(scripts, posts).await;
@@ -373,7 +373,7 @@ fn assert_headers(
     ];
     let mut object = serde_json::Map::new();
     for (header, value) in got {
-        if SKIP.contains(&header.as_str()) || (upgrade && header == "accept") {
+        if SKIP.contains(&header.as_str()) || (upgrade && header == "accept" && value == "*/*") {
             continue;
         }
         match object.get_mut(header) {
@@ -399,8 +399,12 @@ fn assert_headers(
     object.shift_remove("authorization");
     object.shift_remove("chatgpt-account-id");
     let mut want_object = want.as_object().cloned().unwrap_or_default();
-    want_object.shift_remove("authorization");
-    want_object.shift_remove("chatgpt-account-id");
+    for key in ["authorization", "chatgpt-account-id"] {
+        assert!(
+            !want_object.contains_key(key),
+            "{name}: fixture includes {key}"
+        );
+    }
     if want_object.get("originator") == Some(&Value::from("pi")) {
         want_object.insert(
             String::from("originator"),
@@ -434,30 +438,16 @@ fn assert_uuid_shape(headers: &[(String, String)], case: &str, key: &str) {
 }
 
 async fn assert_wire(name: &str, case: &Value, server: &Loopback, account: &str) {
-    // pi's pre-open failure throws in the WebSocket constructor, so its fake
-    // records no connection at all; the loopback models the same failure one
-    // step deeper on the wire and does record the attempt. Everything after
-    // the failure — the SSE posts — is still compared exactly.
-    if fail_connect(case) {
-        let recording = server.recording();
-        assert_posts(name, case, &recording, account);
-        return;
-    }
     let wanted_upgrades = case["wsConnections"].as_array().map_or(0, Vec::len);
-    // Frames arrive asynchronously after the turn ends; wait for the upgrade
-    // count, then for the recording to stop changing.
-    server
-        .wait_for(
-            |recording| recording.upgrades.len() >= wanted_upgrades,
-            std::time::Duration::from_secs(2),
-        )
-        .await;
-    server
-        .wait_for_stable(
-            std::time::Duration::from_millis(80),
-            std::time::Duration::from_secs(2),
-        )
-        .await;
+    assert!(
+        server
+            .wait_for(
+                |recording| recording.finished_upgrades >= wanted_upgrades,
+                std::time::Duration::from_secs(2),
+            )
+            .await,
+        "{name}: outstanding upgrade or missing connection"
+    );
     let recording = server.recording();
     assert_eq!(
         recording.upgrades.len(),
@@ -468,6 +458,7 @@ async fn assert_wire(name: &str, case: &Value, server: &Loopback, account: &str)
         .as_array()
         .cloned()
         .unwrap_or_default();
+    let mut generated_id = None;
     for (index, (upgrade, want)) in recording.upgrades.iter().zip(&want_connections).enumerate() {
         let url = url::Url::parse(want["url"].as_str().unwrap_or_default())
             .unwrap_or_else(|e| panic!("{name}: vector url: {e}"));
@@ -506,7 +497,12 @@ async fn assert_wire(name: &str, case: &Value, server: &Loopback, account: &str)
                 .iter()
                 .find(|(header, _)| header == "x-client-request-id")
                 .map_or_else(String::new, |(_, value)| value.clone());
-            assert_eq!(session, request_id, "{name}: one request id per turn");
+            assert_eq!(session, request_id, "{name}: paired request ids");
+            assert_eq!(
+                generated_id.get_or_insert(session),
+                &request_id,
+                "{name}: one request id per turn"
+            );
         }
         assert_headers(name, &upgrade.headers, &want["headers"], account, true);
     }
@@ -690,6 +686,148 @@ async fn codex_never_replays_started_output() {
     }
 }
 
+async fn scripted_stream(
+    script: ConnectionScript,
+    header: &str,
+) -> (Loopback, AssistantStream, CancellationToken) {
+    let vectors = vector("vectors/ai/codex-websocket.json");
+    let case = &vectors["cases"][0];
+    let server = Loopback::start(
+        vec![script],
+        vec![ResponseScript {
+            sse: Some(String::from("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n")),
+            ..ResponseScript::default()
+        }],
+    ).await;
+    let mut model: Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url.clone_from(&server.uri);
+    let context: Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let (mut base, _) = stream_options(case, &vectors["identity"], "test-account");
+    let signal = base
+        .signal
+        .clone()
+        .unwrap_or_else(|| panic!("missing signal"));
+    base.headers = Some(serde_json::Map::from_iter([(
+        String::from("x-private"),
+        json!(header),
+    )]));
+    let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    (
+        server,
+        start_case_stream(&api, &model, normalize_context(&context), base),
+        signal,
+    )
+}
+
+#[tokio::test]
+async fn codex_websocket_releases_idle_socket_before_start() {
+    let limit = std::time::Duration::from_secs(2);
+    for cancel in [true, false] {
+        let (server, stream, signal) =
+            scripted_stream(ConnectionScript::default(), "control").await;
+        assert!(
+            server
+                .wait_for(
+                    |r| r.client_frames.first().is_some_and(|f| !f.is_empty()),
+                    limit
+                )
+                .await,
+            "response.create sent"
+        );
+        if cancel {
+            signal.cancel();
+            let message = tokio::time::timeout(limit, stream.result())
+                .await
+                .unwrap_or_else(|_| panic!("cancellation stalled"));
+            assert_eq!(
+                message.stop_reason,
+                StopReason::Aborted,
+                "cancel before start"
+            );
+            assert!(
+                message.diagnostics.is_none(),
+                "abort is not a transport failure"
+            );
+        } else {
+            drop(stream);
+        }
+        assert!(
+            server.wait_for(|r| r.finished_upgrades == 1, limit).await,
+            "idle socket remained open"
+        );
+        assert_eq!(
+            server.recording().posts.len(),
+            0,
+            "cancel or drop must not replay"
+        );
+    }
+}
+
+#[tokio::test]
+async fn codex_websocket_rejects_invalid_text_without_replaying() {
+    let script = ConnectionScript {
+        frames: vec![FrameScript::InvalidText],
+        ..ConnectionScript::default()
+    };
+    let (server, stream, _) = scripted_stream(script, "control").await;
+    let message = stream.result().await;
+    assert_eq!(
+        server.recording().posts.len(),
+        0,
+        "protocol failure must not trigger SSE"
+    );
+    assert_eq!(message.stop_reason, StopReason::Error, "invalid UTF-8");
+    assert!(message.diagnostics.is_none(), "not a transport failure");
+}
+
+#[tokio::test]
+async fn codex_websocket_masks_header_spellings_before_fallback_start() {
+    let marker = uuid::Uuid::now_v7().to_string();
+    let header = format!("{marker}ÿ");
+    for echo in [&header, &format!("{marker}�")] {
+        let close = FrameScript::Close {
+            code: Some(1011),
+            reason: Some(format!("failure: {echo}")),
+        };
+        let script = ConnectionScript {
+            frames: vec![close],
+            ..ConnectionScript::default()
+        };
+        let (server, mut stream, _) = scripted_stream(script, &header).await;
+        assert!(
+            matches!(stream.next().await, Some(AssistantMessageEvent::Start)),
+            "SSE fallback must start"
+        );
+        assert!(
+            !format!("{:?}", stream.partial()).contains(&marker),
+            "first partial leaked a header"
+        );
+        let message = final_message(stream.result().await);
+        assert_eq!(message["stopReason"], "stop", "fallback succeeds");
+        assert_eq!(
+            message["diagnostics"][0]["error"]["message"],
+            "WebSocket closed 1011 failure: <redacted>",
+            "close diagnostic"
+        );
+        assert!(
+            !message.to_string().contains(&marker),
+            "serialized result leaked a header"
+        );
+        let recording = server.recording();
+        assert_eq!(recording.upgrades.len(), 1, "one upgrade");
+        assert_eq!(recording.posts.len(), 1, "one fallback");
+        assert!(
+            recording.upgrades[0]
+                .headers
+                .iter()
+                .any(|(name, value)| name == "x-private" && value == &format!("{marker}�")),
+            "effective header bytes"
+        );
+    }
+}
+
 /// The upgrade handshake is validated exactly: a mismatched accept key or a
 /// missing upgrade or connection header fails the connect and falls back
 /// before the stream start.
@@ -709,44 +847,8 @@ async fn codex_websocket_validates_upgrade_response() {
             ..ConnectionScript::default()
         },
     ] {
-        let server = Loopback::start(
-            vec![script],
-            vec![ResponseScript {
-                sse: Some(String::from(
-                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n",
-                )),
-                ..ResponseScript::default()
-            }],
-        )
-        .await;
-        let model: Model = serde_json::from_value(json!({
-            "id": "gpt-5.2-codex",
-            "name": "GPT",
-            "api": "openai-codex-responses",
-            "provider": "openai-codex",
-            "baseUrl": server.uri,
-            "input": ["text"],
-            "cost": {"input": 1, "output": 2, "cacheRead": 0.5, "cacheWrite": 1.5},
-            "reasoning": true,
-            "contextWindow": 400_000,
-            "maxTokens": 128_000
-        }))
-        .unwrap_or_else(|e| panic!("model: {e}"));
-        let context: Context = serde_json::from_value(json!({
-            "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
-        }))
-        .unwrap_or_else(|e| panic!("context: {e}"));
-        let mut base = StreamOptions::default();
-        base.api_key = Some(secrecy::SecretString::from(token("upgrade-check")));
-        base.max_retries = Some(0);
-        let mut full = OpenAiCodexResponsesOptions::default();
-        full.base = base;
-        let api =
-            OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
-        let message = api
-            .stream_with(&model, normalize_context(&context), full)
-            .result()
-            .await;
+        let (server, stream, _) = scripted_stream(script, "upgrade-check").await;
+        let message = stream.result().await;
         assert_eq!(
             message.stop_reason,
             StopReason::Stop,

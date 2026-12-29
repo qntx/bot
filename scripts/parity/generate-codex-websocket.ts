@@ -185,7 +185,7 @@ const wsCase = (
   name,
   model: model(),
   connections,
-  options: { maxRetries: 0, sessionId: "ws-session", ...extra.options },
+  options: { maxRetries: 0, sessionId: "ws-session" },
   ...extra,
 });
 
@@ -220,7 +220,7 @@ const ALL_CASES: Case[] = [
   wsCase("success-text-end-turn", [
     {
       frames: [
-        ...successFrames("hi"),
+        ...successFrames("hi").slice(0, -1),
         message({
           ...completed(),
           type: "response.done",
@@ -232,7 +232,7 @@ const ALL_CASES: Case[] = [
   wsCase("binary-text-frames", [
     { frames: [binaryMessage(added), binaryMessage(textDelta("bin")), binaryMessage(completed())] },
   ]),
-  wsCase("empty-and-whitespace-messages", [
+  wsCase("empty-messages", [
     {
       frames: [{ type: "text", data: "" }, { type: "binary", data: [] }, ...HELLO],
     },
@@ -396,9 +396,35 @@ const ALL_CASES: Case[] = [
     responses: fallbackResponses(),
   }),
   wsCase("cache-retention-none-uuid-request-id", [{ frames: [closeFrame(1011, "gone")] }], {
-    options: { cacheRetention: "none" },
+    options: { cacheRetention: "none", sessionId: "uncached-session" },
     responses: fallbackResponses(),
   }),
+  wsCase("ignored-event-before-close", [{ frames: [message({ type: "" }), closeFrame(1011)] }], {
+    responses: fallbackResponses(),
+  }),
+  wsCase("null-is-a-protocol-error", [{ frames: [{ type: "text", data: "null" }] }], {
+    responses: fallbackResponses(),
+  }),
+  wsCase("binary-leading-bom", [{ frames: [{ type: "binary", data: [239, 187, 191] }, ...HELLO] }]),
+  wsCase("missing-terminal-response", [{ frames: [message({ type: "response.done" })] }]),
+  wsCase("trim-close-message", [{ frames: [closeFrame(1011, "unavailable  ")] }], {
+    responses: fallbackResponses(),
+  }),
+  wsCase(
+    "auto-retry-same-request-id",
+    [
+      {
+        frames: [
+          message({
+            type: "response.failed",
+            response: { error: { code: "websocket_connection_limit_reached" } },
+          }),
+        ],
+      },
+      { frames: HELLO },
+    ],
+    { options: { transport: "auto" } },
+  ),
   wsCase("malformed-json-engine-text", [
     { frames: [message(added), { type: "text", data: "not json at all" }] },
   ]),
@@ -426,6 +452,8 @@ class ScriptedWebSocket {
   constructor(url: string, init?: { headers?: Record<string, string> }) {
     this.url = url;
     this.headers = { ...init?.headers };
+    delete this.headers["authorization"];
+    delete this.headers["chatgpt-account-id"];
     this.script = ScriptedWebSocket.scripts[
       Math.min(ScriptedWebSocket.instances.length, ScriptedWebSocket.scripts.length - 1)
     ] ?? { failMessage: "unscripted connection" };
@@ -641,14 +669,9 @@ function normalizeDiagnostics(message: Json): void {
 
 const realWebSocket = globalThis.WebSocket;
 const results: Array<Record<string, unknown>> = [];
-const ONLY = process.env["OVO_CASE"];
-const CASES =
-  ONLY !== undefined && ONLY !== "" ? ALL_CASES.filter((c) => c.name === ONLY) : ALL_CASES;
-for (const testCase of CASES) {
+for (const testCase of ALL_CASES) {
   ScriptedWebSocket.reset(testCase.connections ?? []);
-  // The scripted class intentionally implements only the surface pi consumes.
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the stand-in is structurally narrower than the DOM type
-  globalThis.WebSocket = ScriptedWebSocket as unknown as typeof WebSocket;
+  Object.assign(globalThis, { WebSocket: ScriptedWebSocket });
   const requests: CapturedRequest[] = [];
   let attempt = 0;
   const responses = testCase.responses ?? [];

@@ -2,8 +2,7 @@
 //!
 //! The default auto mode opens a WebSocket first and falls back to compressed
 //! SSE when the connection fails before the first mapped event;
-//! `Transport::Sse` skips the WebSocket entirely. pi's session socket cache
-//! is not ported (qntx/bot#253).
+//! `Transport::Sse` skips the WebSocket entirely. Each turn owns its socket.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,7 +27,9 @@ use crate::cost::clamp_thinking_level;
 use crate::http::client::HttpClient;
 use crate::http::headers::{FetchHeaders, ProviderHeaders};
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
-use crate::options::{CacheRetention, SimpleStreamOptions, StreamOptions, build_base_options};
+use crate::options::{
+    CacheRetention, SimpleStreamOptions, StreamOptions, Transport, build_base_options,
+};
 use crate::transcript::{TranscriptContext, get_declared_tools, resolve_transcript};
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevelMapValue};
 use crate::types::tool::ToolChoice;
@@ -181,22 +182,20 @@ impl OpenAiCodexResponsesOptions {
 pub struct CodexRequest {
     /// Normalized Responses endpoint.
     pub url: String,
-    /// `resolveCodexWebSocketUrl`: the same endpoint with `https` upgraded
-    /// to `wss` and `http` to `ws`.
-    pub websocket_url: String,
     /// Includes the bearer token and account routing header. Keep private.
     pub headers: ProviderHeaders,
     /// Exact JSON bytes after the payload hook.
     pub body: Vec<u8>,
-    /// Exact `response.create` frame bytes for the WebSocket transport.
-    pub frame: Vec<u8>,
-    /// `session-id`/`x-client-request-id` for the WebSocket transport: the
-    /// clamped cache session or one `UUIDv7` for the whole turn.
-    pub websocket_request_id: String,
+    websocket: Option<WebsocketRequest>,
     /// Input property by custom grammar tool name.
     pub grammar_tool_input_properties: BTreeMap<String, String>,
     /// Current mapped effort for the reply, independent of the initial request effort.
     pub provider_thinking_level: Option<String>,
+}
+
+struct WebsocketRequest {
+    headers: ProviderHeaders,
+    frame: Vec<u8>,
 }
 
 impl std::fmt::Debug for CodexRequest {
@@ -220,7 +219,7 @@ impl OpenAiCodexResponsesApi {
         Self { http }
     }
 
-    /// Prepare an SSE request from one resolved credential snapshot, without I/O.
+    /// Prepare the selected transports from one resolved credential snapshot, without I/O.
     ///
     /// Only the unsigned account routing claim is decoded locally; this is
     /// not token signature verification. Pass the credential resolved for the
@@ -298,16 +297,20 @@ impl OpenAiCodexResponsesApi {
                 body = next;
             }
         }
-        let websocket_request_id = session
-            .filter(|id| !id.is_empty())
-            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+        let bytes = crate::json::to_vec(&body).map_err(|e| e.to_string())?;
+        let websocket = if base.transport == Some(Transport::Sse) {
+            None
+        } else {
+            Some(WebsocketRequest {
+                headers: websocket_headers(headers.clone(), session),
+                frame: websocket::response_create_frame(&body)?,
+            })
+        };
         Ok(CodexRequest {
-            websocket_url: websocket_url(&url),
             url,
             headers,
-            frame: websocket::response_create_frame(&body)?,
-            body: crate::json::to_vec(&body).map_err(|e| e.to_string())?,
-            websocket_request_id,
+            body: bytes,
+            websocket,
             grammar_tool_input_properties,
             provider_thinking_level: current.map(str::to_owned),
         })
@@ -458,15 +461,22 @@ fn codex_url(base: &str) -> Result<String, String> {
     })
 }
 
-/// `resolveCodexWebSocketUrl`: the Responses endpoint with its secure
-/// scheme upgraded. `codex_url` only admits `http` and `https`, so the
-/// prefix rewrite is total.
-fn websocket_url(url: &str) -> String {
-    match url.split_once("://") {
-        Some(("https", rest)) => format!("wss://{rest}"),
-        Some(("http", rest)) => format!("ws://{rest}"),
-        _ => url.to_owned(),
+fn websocket_headers(mut headers: ProviderHeaders, session: Option<String>) -> ProviderHeaders {
+    for name in ["accept", "content-type", "content-encoding"] {
+        headers.shift_remove(name);
     }
+    headers.insert(
+        "openai-beta".into(),
+        Value::from(websocket::OPENAI_BETA_RESPONSES_WEBSOCKETS),
+    );
+    // A cache session was already normalized and installed by request_headers.
+    if session.is_none_or(|id| id.is_empty()) {
+        let id = uuid::Uuid::now_v7().to_string();
+        for name in ["session-id", "x-client-request-id"] {
+            headers.insert(String::from(name), Value::from(id.clone()));
+        }
+    }
+    headers
 }
 
 fn request_headers(

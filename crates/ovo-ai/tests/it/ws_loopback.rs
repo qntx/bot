@@ -30,6 +30,8 @@ pub(crate) enum FrameScript {
         /// The exact message text.
         data: String,
     },
+    /// A text frame whose payload is not valid UTF-8.
+    InvalidText,
     /// A binary message.
     Binary {
         /// The frame payload bytes.
@@ -112,6 +114,8 @@ pub(crate) struct RecordedRequest {
 pub(crate) struct Recording {
     /// Upgrade requests in connection order.
     pub upgrades: Vec<RecordedRequest>,
+    /// Upgrade handlers that have released both halves of the socket.
+    pub finished_upgrades: usize,
     /// Client frames per connection: `{type, data?, code?, reason?}`.
     pub client_frames: Vec<Vec<Value>>,
     /// POSTs in arrival order.
@@ -167,11 +171,9 @@ impl Loopback {
         {
             let shared = Arc::clone(&shared);
             tasks.spawn(async move {
+                let mut connections = tokio::task::JoinSet::new();
                 while let Ok((socket, _)) = listener.accept().await {
-                    let shared = Arc::clone(&shared);
-                    tokio::spawn(async move {
-                        serve_connection(socket, shared).await;
-                    });
+                    connections.spawn(serve_connection(socket, Arc::clone(&shared)));
                 }
             });
         }
@@ -183,6 +185,7 @@ impl Loopback {
         let locked = lock(&self.shared.recording);
         Recording {
             upgrades: locked.upgrades.clone(),
+            finished_upgrades: locked.finished_upgrades,
             client_frames: locked.client_frames.clone(),
             posts: locked.posts.clone(),
         }
@@ -194,52 +197,7 @@ impl Loopback {
         predicate: impl Fn(&Recording) -> bool,
         timeout: std::time::Duration,
     ) -> bool {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if predicate(&self.recording()) {
-                return true;
-            }
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return predicate(&self.recording());
-            }
-            tokio::select! {
-                () = self.shared.changed.notified() => {}
-                () = tokio::time::sleep(remaining.min(std::time::Duration::from_millis(25))) => {}
-            }
-        }
-    }
-
-    /// Wait until the recording stops changing for `quiet`, bounded by `timeout`.
-    pub(crate) async fn wait_for_stable(
-        &self,
-        quiet: std::time::Duration,
-        timeout: std::time::Duration,
-    ) -> bool {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let before = self.snapshot();
-            tokio::select! {
-                () = self.shared.changed.notified() => {}
-                () = tokio::time::sleep(quiet) => {
-                    if self.snapshot() == before {
-                        return true;
-                    }
-                }
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-        }
-    }
-
-    fn snapshot(&self) -> (usize, usize, usize) {
-        let locked = lock(&self.shared.recording);
-        (
-            locked.upgrades.len(),
-            locked.posts.len(),
-            locked.client_frames.iter().map(Vec::len).sum(),
-        )
+        poll_recording(&self.shared, timeout, predicate).await
     }
 }
 
@@ -297,7 +255,8 @@ async fn serve_connection(mut socket: TcpStream, shared: Arc<Shared>) {
     let method = parts.next().unwrap_or_default().to_owned();
     let path = parts.next().unwrap_or_default().to_owned();
     if header_value(&headers, "upgrade").is_some_and(|v| v.eq_ignore_ascii_case("websocket")) {
-        serve_upgrade(socket, shared, method, path, headers).await;
+        serve_upgrade(socket, Arc::clone(&shared), method, path, headers).await;
+        note(&shared, |recording| recording.finished_upgrades += 1);
     } else {
         serve_post(socket, shared, method, path, headers, rest).await;
     }
@@ -454,7 +413,7 @@ async fn pump_frames(
     .await;
     let (mut writer, mut reader) = stream.split();
     let recording_shared = Arc::clone(&shared);
-    let reader_task = tokio::spawn(async move {
+    let reader_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
         while let Some(frame) = reader.next().await {
             let recorded = match frame {
                 Ok(Message::Text(text)) => json!({"type":"text","data":text.to_string()}),
@@ -473,7 +432,7 @@ async fn pump_frames(
                 }
             });
         }
-    });
+    }));
     // Scripted frames model server responses: the client's request frame is
     // always read first, so a truncation or close never swallows it into a
     // reset. Bounded in case the send itself failed.
@@ -493,6 +452,11 @@ async fn pump_frames(
         tokio::time::sleep(gap).await;
         let message = match frame {
             FrameScript::Text { data } => Message::Text(Utf8Bytes::from(data.clone())),
+            FrameScript::InvalidText => {
+                use tokio_tungstenite::tungstenite::protocol::frame::Frame;
+                use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
+                Message::Frame(Frame::message(vec![0xff], OpCode::Data(Data::Text), true))
+            }
             FrameScript::Binary { data } => Message::Binary(data.clone().into()),
             FrameScript::Ping { data } => Message::Ping(data.clone().unwrap_or_default().into()),
             FrameScript::Close { code, reason } => Message::Close(code.map(|code| {
@@ -544,15 +508,12 @@ async fn poll_recording(
 ) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
+        let changed = shared.changed.notified();
         if predicate(&lock(&shared.recording)) {
             return true;
         }
-        if tokio::time::Instant::now() >= deadline {
-            return false;
-        }
-        tokio::select! {
-            () = shared.changed.notified() => {}
-            () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+        if tokio::time::timeout_at(deadline, changed).await.is_err() {
+            return predicate(&lock(&shared.recording));
         }
     }
 }

@@ -28,7 +28,7 @@ use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata
 use crate::text::js_trim;
 use crate::transcript::TranscriptContext;
 use crate::types::content::StopReason;
-use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticCode, DiagnosticErrorInfo};
+use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticErrorInfo};
 use crate::types::model::Model;
 
 type StaticRegex = LazyLock<Option<regex::Regex>>;
@@ -94,14 +94,15 @@ impl OpenAiCodexResponsesApi {
     /// Stream one turn over the negotiated transport.
     ///
     /// The WebSocket transport runs first unless `Transport::Sse` is forced;
-    /// compressed SSE then runs either as the configured transport or as the
-    /// pre-start fallback. Retries default to zero, apply only before
-    /// streaming, and reuse the prepared body. A positive `timeout_ms`
-    /// bounds response headers on SSE and message idleness on the WebSocket,
-    /// not the body or callbacks.
+    /// before the first mapped event, a connection-limit error retries once
+    /// on a fresh socket and transport failures fall back to compressed SSE.
+    /// API and protocol errors otherwise end the turn. SSE retries default to
+    /// zero and reuse the prepared body. A positive `timeout_ms` bounds SSE
+    /// response headers and WebSocket message idleness, not callbacks.
     ///
-    /// Unlike pi, the first terminal record must fit in 16 MiB of body bytes,
-    /// including framing and heartbeats. Overflow preserves accepted partials
+    /// Unlike pi, each WebSocket frame and assembled message is limited to
+    /// 16 MiB. On SSE, the first terminal record must fit in 16 MiB of body
+    /// bytes, including framing and heartbeats. Overflow preserves accepted partials
     /// without flushing a cut record. The raw event hook runs before folding;
     /// echoes of final request headers are masked in diagnostics and cause
     /// the entire affected text or thinking replay signature to be omitted.
@@ -141,7 +142,7 @@ impl OpenAiCodexResponsesApi {
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
     ) -> Result<DoneReason, String> {
-        let request = match self.prepare(model, context, options).await {
+        let mut request = match self.prepare(model, context, options).await {
             Ok(request) => request,
             Err(error) => {
                 let level = super::configuration_update_effort(model, options.reasoning_effort);
@@ -149,58 +150,27 @@ impl OpenAiCodexResponsesApi {
                 return Err(error);
             }
         };
-        let transport = options.base.transport.unwrap_or_default();
-        publish_effort(sender, request.provider_thinking_level.clone()).await?;
-        if signal.is_cancelled() {
-            return Err(String::from(ABORTED));
-        }
-        let mut sse_headers = request.headers.clone();
-        if transport != Transport::Sse {
-            // The WebSocket headers share the base Codex headers but drop
-            // accept/content-type and force the websocket beta flag.
-            let mut ws_headers = request.headers.clone();
-            for name in ["accept", "content-type", "content-encoding"] {
-                ws_headers.shift_remove(name);
-            }
-            ws_headers.insert(
-                "openai-beta".into(),
-                Value::from(websocket::OPENAI_BETA_RESPONSES_WEBSOCKETS),
-            );
-            for name in ["session-id", "x-client-request-id"] {
-                ws_headers.insert(
-                    String::from(name),
-                    Value::from(request.websocket_request_id.clone()),
-                );
-            }
-            let ws_headers = byte_string_headers(&ws_headers);
-            sender.redactor_mut().extend_confidential_headers(
-                ws_headers
-                    .iter()
-                    .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes).into_owned())),
-            );
+        let mut effort = request.provider_thinking_level.take();
+        if let Some(ws) = request.websocket.take() {
+            let ws_headers = bind_headers(&ws.headers, sender);
+            publish_effort(sender, effort.take()).await?;
             let turn = WsTurn {
                 model,
                 options,
                 request: &request,
                 ws_headers: &ws_headers,
+                frame: &ws.frame,
                 signal,
-                transport,
             };
             if let Some(reason) = self.run_websocket(&turn, sender).await? {
                 return Ok(reason);
             }
         }
-        sse_headers.insert("content-encoding".into(), Value::from("zstd"));
-        let headers = byte_string_headers(&sse_headers);
-        let redactor = sender.redactor_mut();
-        redactor.extend_confidential_headers(header_pairs(&sse_headers));
-        if headers.iter().any(|(_, bytes)| !bytes.is_ascii()) {
-            redactor.extend_confidential_headers(
-                headers
-                    .iter()
-                    .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes))),
-            );
-        }
+        request
+            .headers
+            .insert("content-encoding".into(), Value::from("zstd"));
+        let headers = bind_headers(&request.headers, sender);
+        publish_effort(sender, effort).await?;
         if signal.is_cancelled() {
             return Err(String::from(ABORTED));
         }
@@ -282,28 +252,29 @@ impl OpenAiCodexResponsesApi {
     ) -> Result<DoneReason, WsError> {
         let mut socket = websocket::connect(
             &self.http,
-            &turn.request.websocket_url,
+            &turn.request.url,
             turn.ws_headers,
             sender.redactor_mut(),
             turn.signal,
             turn.options.base.websocket_connect_timeout_ms,
         )
         .await?;
-        let result = self
-            .websocket_fold(turn, &mut socket, sender, started)
-            .await;
-        websocket::close(&mut socket).await;
+        let result = tokio::select! {
+            biased;
+            () = turn.signal.cancelled() => Err(WsError::Aborted),
+            result = Self::websocket_fold(turn, &mut socket, sender, started) => result,
+        };
+        websocket::close(&mut socket, "done");
         result
     }
 
     async fn websocket_fold(
-        &self,
         turn: &WsTurn<'_>,
         socket: &mut websocket::Socket,
         sender: &mut AssistantStreamSender,
         started: &mut bool,
     ) -> Result<DoneReason, WsError> {
-        websocket::send_frame(socket, &turn.request.frame).await?;
+        websocket::send_frame(socket, turn.frame).await?;
         let model = turn.model;
         let options = turn.options;
         let signal = turn.signal;
@@ -313,32 +284,25 @@ impl OpenAiCodexResponsesApi {
             options.service_tier,
         );
         let idle_timeout_ms = options.base.timeout_ms.unwrap_or_default();
-        let idle_timeout = (idle_timeout_ms > 0).then(|| Duration::from_millis(idle_timeout_ms));
         loop {
-            let text = match websocket::next_message(socket, signal, idle_timeout, idle_timeout_ms)
-                .await?
-            {
-                websocket::Received::Text(text) => text,
-                websocket::Received::Closed(closed) => {
-                    return Err(WsError::TransportClose(closed));
-                }
-            };
-            if text.is_empty() {
-                continue;
-            }
+            let text = websocket::next_message(socket, idle_timeout_ms).await?;
             let event: Value = crate::json::from_str(&text).map_err(|error| {
                 WsError::Protocol(format!("Invalid Codex WebSocket JSON: {error}"))
             })?;
-            cancellable(
-                on_provider_stream_event(&options.base, &event, model),
-                signal,
-            )
-            .await
-            .map_err(|_| WsError::Aborted)?;
+            if event.is_null() {
+                return Err(WsError::Protocol(String::from(
+                    "Invalid Codex WebSocket JSON: Cannot read properties of null (reading 'type')",
+                )));
+            }
+            on_provider_stream_event(&options.base, &event, model).await;
             match map_event(&event) {
                 EventMapping::Ignore => {}
                 EventMapping::Error { message, code } => {
                     return Err(WsError::Api { code, message });
+                }
+                EventMapping::InvalidTerminal(message) => {
+                    ensure_started(sender, started).await?;
+                    return Err(WsError::TypeError(message));
                 }
                 EventMapping::Pass(event) => {
                     ensure_started(sender, started).await?;
@@ -366,14 +330,32 @@ impl OpenAiCodexResponsesApi {
     }
 }
 
+/// A server can interpret Fetch `ByteString` headers as Latin-1 or decode them as UTF-8.
+fn bind_headers<'a>(
+    source: &'a Map<String, Value>,
+    sender: &mut AssistantStreamSender,
+) -> Vec<(&'a str, Vec<u8>)> {
+    let headers = byte_string_headers(source);
+    let redactor = sender.redactor_mut();
+    redactor.extend_confidential_headers(header_pairs(source));
+    if headers.iter().any(|(_, bytes)| !bytes.is_ascii()) {
+        redactor.extend_confidential_headers(
+            headers
+                .iter()
+                .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes))),
+        );
+    }
+    headers
+}
+
 /// The shared inputs of one WebSocket turn.
 struct WsTurn<'a> {
     model: &'a Model,
     options: &'a OpenAiCodexResponsesOptions,
     request: &'a super::CodexRequest,
     ws_headers: &'a [(&'a str, Vec<u8>)],
+    frame: &'a [u8],
     signal: &'a CancellationToken,
-    transport: Transport,
 }
 
 /// pi's websocket `catch` order.
@@ -425,7 +407,7 @@ async fn after_transport_diagnostic(
         Metadata::Diagnostic(transport_diagnostic(
             error,
             started,
-            turn.transport,
+            turn.options.base.transport.unwrap_or_default(),
             turn.request.body.len(),
         )),
     )
@@ -515,10 +497,7 @@ fn transport_diagnostic(
             name: name.map(str::to_owned),
             message,
             stack: None,
-            code: code.map(|code| match code {
-                websocket::DiagnosticCode::Number(n) => DiagnosticCode::Number(n),
-                websocket::DiagnosticCode::Text(text) => DiagnosticCode::Text(text),
-            }),
+            code,
         }),
         details: Some(details),
     }
@@ -822,6 +801,7 @@ enum EventMapping<'a> {
         message: String,
         code: Option<String>,
     },
+    InvalidTerminal(String),
     Pass(&'a Value),
     Terminal {
         event: Value,
@@ -855,7 +835,9 @@ async fn process_events(
         cancellable(on_provider_stream_event(base, &event, model), signal).await?;
         match map_event(&event) {
             EventMapping::Ignore => {}
-            EventMapping::Error { message, .. } => return Err(message),
+            EventMapping::Error { message, .. } | EventMapping::InvalidTerminal(message) => {
+                return Err(message);
+            }
             EventMapping::Pass(event) => state.apply(event, sender).await?,
             EventMapping::Terminal { event, end_turn } => {
                 if let Some(end_turn) = end_turn {
@@ -872,7 +854,11 @@ async fn process_events(
 /// `mapCodexEvents`: hook ordering lives in the caller; this maps one raw
 /// event before the shared Responses fold sees it.
 fn map_event(event: &Value) -> EventMapping<'_> {
-    let Some(kind) = event.get("type").and_then(Value::as_str) else {
+    let Some(kind) = event
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| !kind.is_empty())
+    else {
         return EventMapping::Ignore;
     };
     if kind == "error" {
@@ -911,12 +897,17 @@ fn map_event(event: &Value) -> EventMapping<'_> {
     ) {
         return EventMapping::Pass(event);
     }
-    // A missing response is not a mapping error: upstream yields the event
-    // and the fold throws the TypeError while applying it.
-    let end_turn = event
-        .get("response")
-        .and_then(|response| response.get("end_turn"))
-        .and_then(Value::as_bool);
+    // pi starts the stream before reading the terminal response's output.
+    let missing = |value: &str| {
+        EventMapping::InvalidTerminal(format!(
+            "Cannot read properties of {value} (reading 'output')"
+        ))
+    };
+    let end_turn = match event.get("response") {
+        None => return missing("undefined"),
+        Some(Value::Null) => return missing("null"),
+        Some(raw) => raw.get("end_turn").and_then(Value::as_bool),
+    };
     let mut mapped = event.clone();
     if let Some(object) = mapped.as_object_mut() {
         object.insert("type".into(), Value::from("response.completed"));

@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use futures::{SinkExt, StreamExt};
+use futures::{FutureExt, SinkExt, StreamExt};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
@@ -20,6 +20,7 @@ use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{HttpClient, SendError};
 use crate::http::error_body::with_cause_detail;
 use crate::http::sse::MAX_SSE_EVENT_BYTES;
+use crate::types::diagnostic::DiagnosticCode;
 
 /// pi's default `websocketConnectTimeoutMs`.
 pub(crate) const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS: u64 = 15_000;
@@ -40,8 +41,7 @@ fn websocket_config() -> WebSocketConfig {
 pub(crate) type Socket = WebSocketStream<reqwest::Upgraded>;
 
 /// pi's `WebSocketCloseError` payload.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Closed {
+pub(super) struct Closed {
     /// The close status code.
     pub code: u16,
     /// The close reason, empty when absent.
@@ -51,8 +51,7 @@ pub(crate) struct Closed {
 /// The failure of one WebSocket turn, classified for pi's catch order:
 /// transport failures can fall back before the first mapped event; API and
 /// protocol errors never switch transport.
-#[derive(Debug)]
-pub(crate) enum WsError {
+pub(super) enum WsError {
     /// `WebSocketCloseError` — the connection closed or was lost.
     TransportClose(Box<Closed>),
     /// Any other transport failure: connect, timeout, framing or a fold
@@ -65,7 +64,9 @@ pub(crate) enum WsError {
         /// The rendered error text.
         message: String,
     },
-    /// `CodexProtocolError` — a message that is not valid JSON.
+    /// A terminal event whose response cannot be read by the fold.
+    TypeError(String),
+    /// Invalid framing or JSON; no retry on another transport.
     Protocol(String),
     /// The stream consumer dropped the channel; never a transport failure.
     ConsumerClosed,
@@ -78,9 +79,10 @@ impl WsError {
     pub(crate) fn message(&self) -> String {
         match self {
             Self::TransportClose(closed) => close_message(closed),
-            Self::Transport(message) | Self::Protocol(message) | Self::Api { message, .. } => {
-                message.clone()
-            }
+            Self::Transport(message)
+            | Self::TypeError(message)
+            | Self::Protocol(message)
+            | Self::Api { message, .. } => message.clone(),
             Self::ConsumerClosed => crate::api::stream_support::closed(),
             Self::Aborted => String::from(ABORTED),
         }
@@ -107,6 +109,7 @@ impl WsError {
                 Some(DiagnosticCode::Number(f64::from(closed.code))),
             ),
             Self::Transport(message) => (Some("Error"), message.clone(), None),
+            Self::TypeError(message) => (Some("TypeError"), message.clone(), None),
             Self::Api { code, message } => (
                 Some("CodexApiError"),
                 message.clone(),
@@ -149,16 +152,8 @@ fn close_message(closed: &Closed) -> String {
     } else if closed.code == 1009 {
         message.push_str(" message too big");
     }
+    message.truncate(crate::text::js_trim_end(&message).len());
     message
-}
-
-/// pi's diagnostic error codes are `string | number`.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum DiagnosticCode {
-    /// A numeric close code.
-    Number(f64),
-    /// A provider event code.
-    Text(String),
 }
 
 /// The upgrade request headers beyond the base Codex headers. Server-sent
@@ -176,8 +171,7 @@ fn upgrade_headers(key: &str) -> [(&'static str, String); 4] {
 /// Connect one WebSocket through the shared HTTP pool.
 ///
 /// GET upgrade without redirects, validated 101, client framing over the
-/// pooled TLS/proxy connection. `connect_timeout` of zero or `None` disables
-/// the connect timer; cancellation closes the in-flight handshake.
+/// pooled TLS/proxy connection. An explicit zero disables the connect timer.
 ///
 /// # Errors
 /// [`WsError::Transport`] for handshake, timeout and validation failures and
@@ -217,24 +211,19 @@ async fn handshake(
     signal: &CancellationToken,
     key: &str,
 ) -> Result<Socket, WsError> {
-    let mechanics: Vec<(&str, Vec<u8>)> = upgrade_headers(key)
+    let mechanics = upgrade_headers(key);
+    let all: Vec<_> = headers
         .iter()
-        .map(|(name, value)| (*name, value.clone().into_bytes()))
+        .map(|(name, value)| (*name, value.as_slice()))
+        .chain(
+            mechanics
+                .iter()
+                .map(|(name, value)| (*name, value.as_bytes())),
+        )
         .collect();
-    let all: Vec<(&str, &Vec<u8>)> = headers
-        .iter()
-        .map(|(name, value)| (*name, value))
-        .chain(mechanics.iter().map(|(name, value)| (*name, value)))
-        .collect();
-    // reqwest speaks only HTTP schemes: the RFC 6455 handshake is the same
-    // exchange over the same TLS or cleartext connection.
-    let http_url = match url.split_once("://") {
-        Some(("wss", rest)) => format!("https://{rest}"),
-        Some(("ws", rest)) => format!("http://{rest}"),
-        _ => url.to_owned(),
-    };
+    // RFC 6455 uses exactly this HTTP endpoint for ws and HTTPS for wss.
     let response = http
-        .upgrade_get(&http_url, &all, redactor, signal)
+        .upgrade_get(url, &all, redactor, signal)
         .await
         .map_err(map_send_error)?;
     validate_upgrade(&response, key)?;
@@ -297,60 +286,44 @@ fn validate_upgrade(response: &reqwest::Response, key: &str) -> Result<(), WsErr
     Ok(())
 }
 
-/// Send the one `response.create` frame. pi does not pause on write failure;
-/// the send error surfaces on the next read. `Message::send` queues and
-/// flushes the frame without closing the socket.
-pub(crate) async fn send_frame(socket: &mut Socket, frame: &[u8]) -> Result<(), WsError> {
+/// Queue the request like pi's synchronous `socket.send`. The first idle
+/// deadline includes flushing it if the server stops reading.
+pub(super) async fn send_frame(socket: &mut Socket, frame: &[u8]) -> Result<(), WsError> {
     let text = Utf8Bytes::try_from(frame.to_vec())
         .map_err(|_| WsError::Transport(String::from("response.create frame is not UTF-8")))?;
     socket
-        .send(Message::Text(text))
+        .feed(Message::Text(text))
         .await
         .map_err(|error| WsError::Transport(error.to_string()))
 }
 
-/// One received data message.
-///
-/// pi's `parseWebSocket` only observes `message` events: text and binary
-/// JSON. Pings and pongs are transparent (the peer's automatic replies never
-/// reach the application) and do not reset the idle timer, which spans the
-/// whole wait for the next message.
-pub(crate) enum Received {
-    /// Decoded message text; empty strings are ignored like pi's falsy check.
-    Text(String),
-    /// The connection closed or was lost before the next message.
-    Closed(Box<Closed>),
+/// Only a nonempty data message wakes pi's parser. Pings, pongs and empty
+/// messages must not extend the idle deadline.
+pub(super) async fn next_message(
+    socket: &mut Socket,
+    idle_timeout_ms: u64,
+) -> Result<String, WsError> {
+    if idle_timeout_ms == 0 {
+        return read_message(socket).await;
+    }
+    let limit = Duration::from_millis(idle_timeout_ms);
+    tokio::time::timeout(limit, read_message(socket))
+        .await
+        .unwrap_or_else(|_| {
+            close(socket, "idle_timeout");
+            Err(WsError::Transport(format!(
+                "WebSocket idle timeout after {idle_timeout_ms}ms"
+            )))
+        })
 }
 
-/// Read the next data message, racing cancellation and the idle timeout.
-/// `idle_timeout_ms` of zero or `None` disables the timer. The socket close
-/// on timeout and cancellation is upstream's behavior.
-pub(crate) async fn next_message(
-    socket: &mut Socket,
-    signal: &CancellationToken,
-    idle_timeout: Option<Duration>,
-    idle_timeout_ms: u64,
-) -> Result<Received, WsError> {
-    let idle = async {
-        match idle_timeout {
-            Some(limit) => tokio::time::sleep(limit).await,
-            None => std::future::pending().await,
-        }
-    };
-    tokio::pin!(idle);
+async fn read_message(socket: &mut Socket) -> Result<String, WsError> {
+    socket
+        .flush()
+        .await
+        .map_err(|error| WsError::Transport(error.to_string()))?;
     loop {
-        let next = tokio::select! {
-            biased;
-            () = signal.cancelled() => return Err(WsError::Aborted),
-            () = &mut idle => {
-                close_with_reason(socket, "idle_timeout").await;
-                return Err(WsError::Transport(format!(
-                    "WebSocket idle timeout after {idle_timeout_ms}ms"
-                )));
-            }
-            next = socket.next() => next,
-        };
-        match next {
+        match socket.next().await {
             None
             | Some(Err(
                 FrameError::Protocol(ProtocolError::ResetWithoutClosingHandshake)
@@ -360,14 +333,22 @@ pub(crate) async fn next_message(
                 // as a close event with the abnormal code 1006, whether the
                 // stream ended cleanly at TCP level, was reset, or hit an IO
                 // error; pi cannot tell them apart either.
-                return Ok(Received::Closed(Box::new(Closed {
+                return Err(WsError::TransportClose(Box::new(Closed {
                     code: ABNORMAL_CLOSE,
                     reason: String::new(),
                 })));
             }
-            Some(Ok(Message::Text(text))) => return Ok(Received::Text(text.to_string())),
+            Some(Ok(Message::Text(text))) => {
+                if !text.is_empty() {
+                    return Ok(text.to_string());
+                }
+            }
             Some(Ok(Message::Binary(bytes))) => {
-                return Ok(Received::Text(String::from_utf8_lossy(&bytes).into_owned()));
+                // TextDecoder removes a single leading UTF-8 BOM.
+                let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+                if !bytes.is_empty() {
+                    return Ok(String::from_utf8_lossy(bytes).into_owned());
+                }
             }
             Some(Ok(Message::Close(frame))) => {
                 let closed = frame.map_or_else(
@@ -380,36 +361,26 @@ pub(crate) async fn next_message(
                         reason: frame.reason.to_string(),
                     },
                 );
-                return Ok(Received::Closed(Box::new(closed)));
+                // Tungstenite queues the close reply when reading the frame.
+                drop(socket.flush().now_or_never());
+                return Err(WsError::TransportClose(Box::new(closed)));
             }
             Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
             Some(Err(error)) => {
-                // Tungstenite already queued its protocol close frame; the
-                // observable failure is the read error itself.
-                return Err(WsError::Transport(error.to_string()));
+                return Err(WsError::Protocol(error.to_string()));
             }
         }
     }
 }
 
-/// Close the socket like upstream's `closeWebSocketSilently`: one close
-/// frame with code 1000 and the `done` reason, without waiting for the
-/// peer's reply.
-pub(crate) async fn close(socket: &mut Socket) {
-    close_with_reason(socket, "done").await;
-}
-
-/// pi's idle timeout closes the socket with the `idle_timeout` reason.
-/// Connect-phase failures never reach an open socket, so no other reason
-/// exists after the handshake.
-pub(crate) async fn close_with_reason(socket: &mut Socket, reason: &str) {
+/// Best-effort close: a peer that stopped reading must not block cancellation
+/// or delivery of the terminal event. Dropping the socket releases the IO.
+pub(super) fn close(socket: &mut Socket, reason: &str) {
     let frame = tokio_tungstenite::tungstenite::protocol::CloseFrame {
         code: 1000.into(),
         reason: reason.into(),
     };
-    // pi's closeWebSocketSilently ignores the outcome: the turn is over and
-    // the socket is dropped either way.
-    drop(socket.send(Message::Close(Some(frame))).await);
+    drop(socket.close(Some(frame)).now_or_never());
 }
 
 /// pi's frame text: `JSON.stringify({ type: "response.create", ...body })`.

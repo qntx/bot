@@ -50,10 +50,6 @@
 						},
 						{
 							"type": "text",
-							"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
-						},
-						{
-							"type": "text",
 							"data": "{\"type\":\"response.done\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}},\"end_turn\":true}}"
 						}
 					]
@@ -130,7 +126,7 @@
 					}
 				},
 				{
-					"type": "response.completed",
+					"type": "response.done",
 					"response": {
 						"id": "resp_codex",
 						"status": "completed",
@@ -142,7 +138,8 @@
 							"input_tokens_details": {
 								"cached_tokens": 10
 							}
-						}
+						},
+						"end_turn": true
 					}
 				}
 			],
@@ -174,8 +171,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -224,6 +219,7 @@
 					}
 				},
 				"stopReason": "stop",
+				"endTurn": true,
 				"responseId": "resp_codex",
 				"rawStopReason": "completed"
 			}
@@ -778,8 +774,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -832,7 +826,7 @@
 			}
 		},
 		{
-			"name": "empty-and-whitespace-messages",
+			"name": "empty-messages",
 			"model": {
 				"id": "gpt-5.2-codex",
 				"name": "GPT-5.2 Codex",
@@ -997,8 +991,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -1138,8 +1130,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -1326,8 +1316,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -1542,8 +1530,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -1757,8 +1743,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -1899,8 +1883,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -2137,8 +2119,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -2158,8 +2138,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -2398,8 +2376,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -2419,8 +2395,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -2609,8 +2583,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -2818,8 +2790,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -3059,8 +3029,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -3301,8 +3269,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -3541,8 +3507,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -3777,8 +3741,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -4010,8 +3972,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -4242,8 +4202,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "01940000-0000-7000-8000-000000000000",
@@ -4478,8 +4436,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "01940000-0000-7000-8000-000000000000",
@@ -4638,8 +4594,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "01940000-0000-7000-8000-000000000000",
@@ -4856,8 +4810,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "01940000-0000-7000-8000-000000000000",
@@ -5011,8 +4963,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -5160,8 +5110,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -5268,8 +5216,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -5424,8 +5370,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -5555,8 +5499,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -5712,8 +5654,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -5884,8 +5824,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -6044,8 +5982,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
@@ -6444,8 +6380,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "01940000-0000-7000-8000-000000000000",
@@ -6681,8 +6615,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "01940000-0000-7000-8000-000000000000",
@@ -6795,7 +6727,8 @@
 				}
 			],
 			"options": {
-				"cacheRetention": "none"
+				"cacheRetention": "none",
+				"sessionId": "uncached-session"
 			},
 			"responses": [
 				{
@@ -6920,8 +6853,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "01940000-0000-7000-8000-000000000000",
@@ -6998,6 +6929,1200 @@
 					}
 				],
 				"responseId": "resp_sse",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "ignored-event-before-close",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"\"}"
+						},
+						{
+							"type": "close",
+							"code": 1011
+						}
+					]
+				}
+			],
+			"options": {
+				"maxRetries": 0,
+				"sessionId": "ws-session"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"sse fallback\"}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"sse fallback\",\"annotations\":[]}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_sse\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "sse fallback"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "sse fallback"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": ""
+				},
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "sse fallback"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "sse fallback",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_sse",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120,
+							"input_tokens_details": {
+								"cached_tokens": 10
+							}
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				}
+			],
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"wsConnections": [
+				{
+					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
+					"headers": {
+						"openai-beta": "responses_websockets=2026-02-06",
+						"originator": "pi",
+						"session-id": "ws-session",
+						"user-agent": "example/1",
+						"x-client-request-id": "ws-session"
+					},
+					"frames": [
+						"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"ws-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+					],
+					"closes": []
+				}
+			],
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"session-id": "ws-session",
+						"user-agent": "example/1",
+						"x-client-request-id": "ws-session"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"ws-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "sse fallback",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 90,
+					"output": 20,
+					"cacheRead": 10,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00008999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0.0000049999999999999996,
+						"cacheWrite": 0,
+						"total": 0.00013499999999999997,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"diagnostics": [
+					{
+						"type": "provider_transport_failure",
+						"timestamp": 0,
+						"error": {
+							"name": "WebSocketCloseError",
+							"message": "WebSocket closed 1011",
+							"code": 1011
+						},
+						"details": {
+							"configuredTransport": "auto",
+							"fallbackTransport": "sse",
+							"eventsEmitted": false,
+							"phase": "before_message_stream_start",
+							"requestBytes": 304
+						}
+					}
+				],
+				"responseId": "resp_sse",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "null-is-a-protocol-error",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "null"
+						}
+					]
+				}
+			],
+			"options": {
+				"maxRetries": 0,
+				"sessionId": "ws-session"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"sse fallback\"}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"sse fallback\",\"annotations\":[]}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_sse\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseMetadata": [],
+			"payloadCount": 1,
+			"wsConnections": [
+				{
+					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
+					"headers": {
+						"openai-beta": "responses_websockets=2026-02-06",
+						"originator": "pi",
+						"session-id": "ws-session",
+						"user-agent": "example/1",
+						"x-client-request-id": "ws-session"
+					},
+					"frames": [
+						"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"ws-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+					],
+					"closes": [
+						{
+							"code": 1000,
+							"reason": "done"
+						}
+					]
+				}
+			],
+			"requests": [],
+			"requestCount": 0,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Invalid Codex WebSocket JSON: Cannot read properties of null (reading 'type')"
+			}
+		},
+		{
+			"name": "binary-leading-bom",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "binary",
+							"data": [
+								239,
+								187,
+								191
+							]
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+						}
+					]
+				}
+			],
+			"options": {
+				"maxRetries": 0,
+				"sessionId": "ws-session"
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "Hello"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Hello",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_codex",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120,
+							"input_tokens_details": {
+								"cached_tokens": 10
+							}
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				}
+			],
+			"responseMetadata": [],
+			"payloadCount": 1,
+			"wsConnections": [
+				{
+					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
+					"headers": {
+						"openai-beta": "responses_websockets=2026-02-06",
+						"originator": "pi",
+						"session-id": "ws-session",
+						"user-agent": "example/1",
+						"x-client-request-id": "ws-session"
+					},
+					"frames": [
+						"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"ws-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+					],
+					"closes": [
+						{
+							"code": 1000,
+							"reason": "done"
+						}
+					]
+				}
+			],
+			"requests": [],
+			"requestCount": 0,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "Hello",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 90,
+					"output": 20,
+					"cacheRead": 10,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00008999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0.0000049999999999999996,
+						"cacheWrite": 0,
+						"total": 0.00013499999999999997,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_codex",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "missing-terminal-response",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.done\"}"
+						}
+					]
+				}
+			],
+			"options": {
+				"maxRetries": 0,
+				"sessionId": "ws-session"
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.done"
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				}
+			],
+			"responseMetadata": [],
+			"payloadCount": 1,
+			"wsConnections": [
+				{
+					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
+					"headers": {
+						"openai-beta": "responses_websockets=2026-02-06",
+						"originator": "pi",
+						"session-id": "ws-session",
+						"user-agent": "example/1",
+						"x-client-request-id": "ws-session"
+					},
+					"frames": [
+						"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"ws-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+					],
+					"closes": [
+						{
+							"code": 1000,
+							"reason": "done"
+						}
+					]
+				}
+			],
+			"requests": [],
+			"requestCount": 0,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"diagnostics": [
+					{
+						"type": "provider_transport_failure",
+						"timestamp": 0,
+						"error": {
+							"name": "TypeError",
+							"message": "Cannot read properties of undefined (reading 'output')"
+						},
+						"details": {
+							"configuredTransport": "auto",
+							"eventsEmitted": true,
+							"phase": "after_message_stream_start",
+							"requestBytes": 304
+						}
+					}
+				],
+				"errorMessage": "Cannot read properties of undefined (reading 'output')"
+			}
+		},
+		{
+			"name": "trim-close-message",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "close",
+							"code": 1011,
+							"reason": "unavailable  "
+						}
+					]
+				}
+			],
+			"options": {
+				"maxRetries": 0,
+				"sessionId": "ws-session"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"sse fallback\"}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"sse fallback\",\"annotations\":[]}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_sse\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "sse fallback"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "sse fallback"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "sse fallback"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "sse fallback",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_sse",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120,
+							"input_tokens_details": {
+								"cached_tokens": 10
+							}
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				}
+			],
+			"responseMetadata": [
+				{
+					"status": 200,
+					"headers": {
+						"content-type": "text/event-stream"
+					}
+				}
+			],
+			"payloadCount": 1,
+			"wsConnections": [
+				{
+					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
+					"headers": {
+						"openai-beta": "responses_websockets=2026-02-06",
+						"originator": "pi",
+						"session-id": "ws-session",
+						"user-agent": "example/1",
+						"x-client-request-id": "ws-session"
+					},
+					"frames": [
+						"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"ws-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+					],
+					"closes": []
+				}
+			],
+			"requests": [
+				{
+					"method": "POST",
+					"path": "/backend-api/codex/responses",
+					"headers": {
+						"accept": "text/event-stream",
+						"content-encoding": "zstd",
+						"content-type": "application/json",
+						"openai-beta": "responses=experimental",
+						"originator": "pi",
+						"session-id": "ws-session",
+						"user-agent": "example/1",
+						"x-client-request-id": "ws-session"
+					},
+					"body": "{\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"ws-session\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+				}
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "sse fallback",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 90,
+					"output": 20,
+					"cacheRead": 10,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00008999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0.0000049999999999999996,
+						"cacheWrite": 0,
+						"total": 0.00013499999999999997,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"diagnostics": [
+					{
+						"type": "provider_transport_failure",
+						"timestamp": 0,
+						"error": {
+							"name": "WebSocketCloseError",
+							"message": "WebSocket closed 1011 unavailable",
+							"code": 1011
+						},
+						"details": {
+							"configuredTransport": "auto",
+							"fallbackTransport": "sse",
+							"eventsEmitted": false,
+							"phase": "before_message_stream_start",
+							"requestBytes": 304
+						}
+					}
+				],
+				"responseId": "resp_sse",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "auto-retry-same-request-id",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"websocket_connection_limit_reached\"}}}"
+						}
+					]
+				},
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+						}
+					]
+				}
+			],
+			"options": {
+				"transport": "auto"
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "Hello"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.failed",
+					"response": {
+						"error": {
+							"code": "websocket_connection_limit_reached"
+						}
+					}
+				},
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Hello",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_codex",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120,
+							"input_tokens_details": {
+								"cached_tokens": 10
+							}
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				}
+			],
+			"responseMetadata": [],
+			"payloadCount": 1,
+			"wsConnections": [
+				{
+					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
+					"headers": {
+						"openai-beta": "responses_websockets=2026-02-06",
+						"originator": "pi",
+						"session-id": "01940000-0000-7000-8000-000000000000",
+						"user-agent": "example/1",
+						"x-client-request-id": "01940000-0000-7000-8000-000000000000"
+					},
+					"frames": [
+						"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+					],
+					"closes": [
+						{
+							"code": 1000,
+							"reason": "done"
+						}
+					]
+				},
+				{
+					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
+					"headers": {
+						"openai-beta": "responses_websockets=2026-02-06",
+						"originator": "pi",
+						"session-id": "01940000-0000-7000-8000-000000000000",
+						"user-agent": "example/1",
+						"x-client-request-id": "01940000-0000-7000-8000-000000000000"
+					},
+					"frames": [
+						"{\"type\":\"response.create\",\"model\":\"gpt-5.2-codex\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+					],
+					"closes": [
+						{
+							"code": 1000,
+							"reason": "done"
+						}
+					]
+				}
+			],
+			"requests": [],
+			"requestCount": 0,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "Hello",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 90,
+					"output": 20,
+					"cacheRead": 10,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00008999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0.0000049999999999999996,
+						"cacheWrite": 0,
+						"total": 0.00013499999999999997,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_codex",
 				"rawStopReason": "completed"
 			}
 		},
@@ -7088,8 +8213,6 @@
 				{
 					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
 					"headers": {
-						"authorization": "Bearer header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoic3ludGhldGljIn19.signature",
-						"chatgpt-account-id": "synthetic",
 						"openai-beta": "responses_websockets=2026-02-06",
 						"originator": "pi",
 						"session-id": "ws-session",
