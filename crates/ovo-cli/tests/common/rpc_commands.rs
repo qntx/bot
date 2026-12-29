@@ -367,13 +367,20 @@ async fn abort_retry_does_not_wait_for_stdout() {
     assert_eq!(errors, Vec::<String>::new());
 }
 
-async fn check_recovery_integer(client: &mut Client, file: &std::path::Path, kind: &str, n: i128) {
+fn seed_integer_settings(file: &std::path::Path, n: i128) {
     use std::os::unix::fs::PermissionsExt as _;
 
     let text = format!(
-        r#"{{"unrelated":[{{"n":{n}}}],"quoted":"\"18446744073709551617\"","decimal":1.25e-5}}"#
+        r#"{{"images":{{"blockImages":true}},"compaction":{{"enabled":false}},"unrelated":[{{"n":{n}}}],"quoted":"\"18446744073709551617\"","decimal":1.25e-5}}"#
     );
-    std::fs::write(file, &text).expect("fixture");
+    std::fs::write(file, text).expect("fixture");
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o640)).expect("mode");
+}
+
+async fn check_recovery_integer(client: &mut Client, file: &std::path::Path, kind: &str, n: i128) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let text = std::fs::read_to_string(file).expect("original");
     let mode = || {
         std::fs::metadata(file)
             .expect("metadata")
@@ -403,11 +410,56 @@ async fn recovery_edits_preserve_or_refuse_boundary_integers() {
     exercise(host, async move |client| {
         let bounds = [i128::from(i64::MIN), i128::from(u64::MAX)];
         for n in bounds.into_iter().flat_map(|n| n - 2..=n + 2) {
+            seed_integer_settings(&file, n);
             check_recovery_integer(client, &file, "set_auto_retry", n).await;
+            seed_integer_settings(&file, n);
             check_recovery_integer(client, &file, "set_auto_compaction", n).await;
         }
     })
     .await;
+}
+
+#[tokio::test]
+async fn startup_integer_limits_do_not_disable_image_blocking() {
+    for offset in 0..=2 {
+        check_startup_preferences(i128::from(i64::MIN) - offset).await;
+        check_startup_preferences(i128::from(u64::MAX) + offset).await;
+    }
+}
+
+async fn check_startup_preferences(n: i128) {
+    let dir = tempfile::tempdir().expect("temp");
+    let file = dir.path().join("agent/settings.json");
+    std::fs::create_dir(dir.path().join("agent")).expect("agent");
+    seed_integer_settings(&file, n);
+    let host = Host::memory(dir.path()).await;
+    let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    host.faux
+        .set_responses(vec![FauxResponseStep::Factory(Box::new(
+            move |ctx, _, _, _| {
+                tx.send(json!(ctx.messages())).expect("request");
+                Box::pin(std::future::ready(Ok(faux_assistant_message(vec![
+                    faux_text("answer"),
+                ]))))
+            },
+        ))]);
+    exercise(host, async move |client| {
+        let state = client.command(json!({"type":"get_state"})).await;
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        client.send(json!({
+            "type":"prompt", "message":"test",
+            "images":[{"type":"image","data":png,"mimeType":"image/png"}]
+        })).await;
+        client.until("agent_settled").await;
+        let request = requests.try_recv().expect("provider request");
+        let user = request.as_array().expect("messages").last().expect("user");
+        assert_eq!(user["content"], json!([
+            {"type":"text","text":"test"},
+            {"type":"text","text":"Image reading is disabled."}
+        ]), "integer {n}");
+        assert_eq!(state["data"]["autoCompactionEnabled"], false);
+        check_recovery_integer(client, &file, "set_auto_retry", n).await;
+    }).await;
 }
 
 #[tokio::test]

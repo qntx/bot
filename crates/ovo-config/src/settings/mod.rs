@@ -16,7 +16,7 @@ pub use document::{
     SettingsError, SettingsErrorKind, SettingsScope, SettingsValueError, SettingsWriteError,
 };
 pub(crate) use document::{mark, mark_nested, persist_merge};
-use ovo_ai::json::{from_str_exact, to_string_pretty_exact};
+use ovo_ai::json::{from_str, from_str_exact, to_string_pretty_exact};
 use serde_json::{Map, Value};
 pub use types::*;
 
@@ -409,23 +409,13 @@ impl SettingsManager {
                     SettingsScope::Global => global,
                     SettingsScope::Project => project,
                 };
-                let current = slot
-                    .as_deref()
-                    .filter(|text| !text.is_empty())
-                    .map(parse_object_text)
-                    .transpose()
-                    .map_err(|kind| match kind {
-                        SettingsErrorKind::Parse(source) => SettingsWriteError::Parse {
-                            path: PathBuf::new(),
-                            source,
-                        },
-                        _ => SettingsWriteError::NotAnObject {
-                            path: PathBuf::new(),
-                        },
-                    })?
-                    .unwrap_or_default();
-                let merged = persist_merge(&current, snapshot, fields, nested);
-                *slot = Some(to_string_pretty_exact(&Value::Object(merged)).unwrap_or_default());
+                *slot = Some(edited_document(
+                    Path::new(""),
+                    slot.as_deref(),
+                    snapshot,
+                    fields,
+                    nested,
+                )?);
                 Ok(())
             }
             Backend::Files { global, project } => {
@@ -440,7 +430,7 @@ impl SettingsManager {
 }
 
 pub(crate) fn parse_object_text(text: &str) -> Result<Map<String, Value>, SettingsErrorKind> {
-    let value = from_str_exact(text).map_err(SettingsErrorKind::Parse)?;
+    let value = from_str(text).map_err(SettingsErrorKind::Parse)?;
     match value {
         Value::Object(object) => Ok(object),
         _ => Err(SettingsErrorKind::NotAnObject),
@@ -691,31 +681,43 @@ fn persist_file(
         path: path.to_path_buf(),
         source,
     })?;
-    let current = match existing.as_deref() {
-        None | Some("") => Map::new(),
-        Some(text) => parse_object_text(text).map_err(|kind| match kind {
-            SettingsErrorKind::Parse(source) => SettingsWriteError::Parse {
-                path: path.to_path_buf(),
-                source,
-            },
-            _ => SettingsWriteError::NotAnObject {
-                path: path.to_path_buf(),
-            },
-        })?,
-    };
-    let merged = persist_merge(&current, snapshot, fields, nested);
-    let text = to_string_pretty_exact(&Value::Object(merged)).map_err(|error| {
-        SettingsWriteError::Write {
-            path: path.to_path_buf(),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
-        }
-    })?;
+    let text = edited_document(path, existing.as_deref(), snapshot, fields, nested)?;
     lock.verify().map_err(SettingsWriteError::Lock)?;
     write_atomic(path, &text, Create::OwnerOnly).map_err(|source| SettingsWriteError::Write {
         path: path.to_path_buf(),
         source,
     })?;
     Ok(())
+}
+
+// Only rewriting requires exact integers. An unrelated number must never
+// disable preferences such as image blocking when loading a scope.
+fn edited_document(
+    path: &Path,
+    existing: Option<&str>,
+    snapshot: &Map<String, Value>,
+    fields: &[String],
+    nested: &[(String, Vec<String>)],
+) -> Result<String, SettingsWriteError> {
+    let current = match existing {
+        None | Some("") => Map::new(),
+        Some(text) => match from_str_exact(text).map_err(|source| SettingsWriteError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })? {
+            Value::Object(object) => object,
+            _ => {
+                return Err(SettingsWriteError::NotAnObject {
+                    path: path.to_path_buf(),
+                });
+            }
+        },
+    };
+    let merged = persist_merge(&current, snapshot, fields, nested);
+    to_string_pretty_exact(&Value::Object(merged)).map_err(|error| SettingsWriteError::Write {
+        path: path.to_path_buf(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+    })
 }
 
 pub(crate) fn nested<'a>(
@@ -784,7 +786,6 @@ pub(crate) fn js_string(value: &Value) -> String {
 mod tests {
     use std::fs;
 
-    use ovo_ai::json::from_str;
     use proptest::prelude::*;
 
     use super::*;
