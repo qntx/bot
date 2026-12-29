@@ -321,6 +321,16 @@ const CASES: Case[] = [
     responses: [limited({ "retry-after": String(seconds), "x-detail": ["first", "second"] })],
     maxRetries: 1,
   })),
+  ...[
+    { name: "bom", body: `\uFEFF${JSON.stringify({ message: "busy" })}` },
+    { name: "falsy-body", body: " null " },
+  ].map(({ name, body }) => ({
+    name: `http-429-${name}`,
+    status: 429,
+    headers: { "retry-after": "61" },
+    body,
+    maxRetries: 1,
+  })),
   ...["", 0, false, null].map((message) => ({
     name: `http-429-falsy-message-${message === "" ? "empty" : String(message)}`,
     status: 429,

@@ -179,7 +179,7 @@ pub(super) async fn post_json<'a>(
         let hook = options.on_response.as_ref()?;
         let headers = match (response.status().is_success(), errors) {
             (true, _) => headers_to_record(response.headers()),
-            (false, ErrorHeaders::Fetch) => fetch_error_headers(response.headers()),
+            (false, ErrorHeaders::Fetch) => fetch_headers(response.headers()),
             (false, ErrorHeaders::StatusOnly) => Map::new(),
         };
         let headers = headers
@@ -235,7 +235,7 @@ pub(super) async fn post_json<'a>(
     .await
 }
 
-fn fetch_error_headers(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
+pub(super) fn fetch_headers(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
     headers
         .keys()
         .filter_map(|name| {

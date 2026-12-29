@@ -722,6 +722,13 @@ pub(crate) fn now_ms() -> f64 {
 /// yields `<truncated>` when the diagnostic deadline precedes the idle timeout.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// Pinned Node strips one BOM in Fetch and one in its UTF-8 decoder.
+pub(crate) fn fetch_text(body: &str) -> &str {
+    body.strip_prefix("\u{feff}\u{feff}")
+        .or_else(|| body.strip_prefix('\u{feff}'))
+        .unwrap_or(body)
+}
+
 /// Only EOF confirms that a diagnostic contains no cut credential.
 pub(crate) enum ErrorBody {
     Complete(String),
@@ -827,10 +834,10 @@ impl HttpClient {
                     _ => EofProbe::Diagnostic,
                 };
                 match whole_error_body(&mut response, token, probe).await {
-                    Ok(ErrorBody::Complete(body)) if parse_json => {
-                        parsed = Some(crate::json::from_str::<Value>(
-                            body.strip_prefix('\u{feff}').unwrap_or(&body),
-                        ));
+                    Ok(ErrorBody::Complete(mut body)) => {
+                        let prefix = body.len() - fetch_text(&body).len();
+                        body.drain(..prefix);
+                        parsed = parse_json.then(|| crate::json::from_str::<Value>(&body));
                         body
                     }
                     Ok(body) => body.diagnostic(&mut response),

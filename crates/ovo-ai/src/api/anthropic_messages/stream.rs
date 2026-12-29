@@ -242,21 +242,21 @@ async fn run(
 }
 
 /// The Anthropic SDK's `APIError` message (`makeMessage`): status plus the
-/// body's `message`, else the re-serialized JSON body, else the raw text.
+/// body's truthy `message`, else a truthy JSON body, else the raw text.
 fn sdk_error_message(error: &HttpError) -> String {
     let Some(body) = error.protocol_body() else {
         return error.message.clone();
     };
-    let message = crate::json::from_str::<Value>(body).map_or_else(
-        |_| body.to_owned(),
-        |parsed| match parsed
+    let message = match crate::json::from_str::<Value>(body) {
+        Ok(parsed) if crate::json::is_truthy(&parsed) => match parsed
             .get("message")
             .filter(|value| crate::json::is_truthy(value))
         {
             Some(Value::String(text)) => text.clone(),
             other => crate::json::to_string(other.unwrap_or(&parsed)).unwrap_or_default(),
         },
-    );
+        _ => body.to_owned(),
+    };
     match (error.status, message.is_empty()) {
         (Some(status), false) => format!("{status} {message}"),
         (Some(status), true) => format!("{status} status code (no body)"),

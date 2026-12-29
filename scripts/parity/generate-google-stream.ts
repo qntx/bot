@@ -249,8 +249,12 @@ const CASES: Case[] = [
     responses: [limited({ "retry-after": String(seconds) }), limited({}, "still busy")],
     maxRetries: 1,
   })),
-  ...["Internal error", JSON.stringify({ error: { message: "busy" } })].map((body) => ({
-    name: `http-429-${body === "Internal error" ? "malformed" : "valid"}-json-then-success`,
+  ...[
+    { name: "malformed", body: "Internal error" },
+    { name: "valid", body: JSON.stringify({ error: { message: "busy" } }) },
+    { name: "double-bom", body: `\uFEFF\uFEFF${JSON.stringify({ error: { message: "busy" } })}` },
+  ].map(({ name, body }) => ({
+    name: `http-429-${name}-json-then-success`,
     responses: [
       { status: 429, headers: { "retry-after": "61" }, body },
       { sse: chunk([textPart("recovered")], "STOP") },
