@@ -628,6 +628,8 @@ mod echoes {
     fn options(marker: &str, api: &str) -> StreamOptions {
         let mut options = StreamOptions::default();
         let key = if api == "openai-codex-responses" {
+            // This matrix verifies one POST per HTTP or SSE failure.
+            options.transport = Some(ovo_ai::options::Transport::Sse);
             crate::codex::token(&format!("{marker}account"))
         } else {
             format!("{marker}default")
