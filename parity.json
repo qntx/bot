@@ -314,6 +314,7 @@
       "rust": [
         "crates/ovo-ai/tests/it/anthropic.rs",
         "crates/ovo-ai/tests/it/anthropic_stream.rs",
+        "crates/ovo-ai/src/http/client/retry_dates.rs",
         "crates/ovo-ai/tests/it/redaction.rs"
       ],
       "classes": [

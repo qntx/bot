@@ -435,6 +435,88 @@ async fn google_error(
 }
 
 #[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_header_names() {
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::default()));
+    let vectors = vector("vectors/ai/google-stream.json");
+    let sse = vectors["cases"][0]["sse"].as_str().unwrap();
+    let result = super::provider_retry::normalized_header_names(
+        &api,
+        &vectors,
+        "X-Goog-Api-Key",
+        ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"),
+    )
+    .await;
+    assert_eq!(result.stop_reason, ovo_ai::types::content::StopReason::Stop);
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_success_headers() {
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::default()));
+    super::provider_retry::success_header_echo(
+        &api,
+        &vector("vectors/ai/google-stream.json"),
+        "X-Goog-Api-Key",
+    )
+    .await;
+}
+
+fn limited_response(reason: &str, mime: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 429 {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ).into_bytes()
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_fetch_bytes() {
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::default()));
+    let vectors = vector("vectors/ai/google-stream.json");
+    for (suffix, clean) in [("é", None), ("ñ", None), ("ü", None), ("é", Some("café"))] {
+        let (result, _) = super::provider_retry::echoed_header(
+            &api,
+            &vectors,
+            "X-Goog-Api-Key",
+            suffix,
+            1,
+            |key, _| {
+                let echo: String = key.bytes().map(char::from).collect();
+                let body = format!(r#"{{"error":{{"message":"{}"}}}}"#, clean.unwrap_or(&echo));
+                limited_response("Limited", "application/json", &body)
+            },
+        )
+        .await;
+        assert_eq!(
+            result.error_message.unwrap(),
+            format!(
+                r#"{{"error":{{"message":"{}"}}}}"#,
+                clean.unwrap_or("<redacted>")
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_reason_phrase() {
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::default()));
+    let vectors = vector("vectors/ai/google-stream.json");
+    for retries in [0, 1] {
+        let (result, _) = super::provider_retry::echoed_header(
+            &api,
+            &vectors,
+            "X-Goog-Api-Key",
+            "-Secret",
+            retries,
+            |key, _| limited_response(&format!("Limited {key}"), "text/plain", "busy"),
+        )
+        .await;
+        assert_eq!(
+            result.error_message.unwrap(),
+            r#"{"error":{"message":"busy","code":429,"status":"Limited <redacted>"}}"#
+        );
+    }
+}
+
+#[tokio::test]
 async fn google_retry_error_redacts_effective_key() {
     let mut config = HttpClientConfig::default();
     config.idle_timeout = None;

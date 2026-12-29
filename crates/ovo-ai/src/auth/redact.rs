@@ -246,6 +246,31 @@ impl CredentialRedactor {
             && (!self.contains_form(original) || self.literals(original).as_deref() == Some(masked))
     }
 
+    /// HTTP lowercases names before we see them. Fold only the name matcher;
+    /// values and the original credentials used for diagnostics stay case-sensitive.
+    pub(crate) fn redact_response_headers(
+        &self,
+        headers: crate::http::headers::ProviderHeaders,
+    ) -> crate::http::headers::ProviderHeaders {
+        let forms = self
+            .forms()
+            .iter()
+            .map(|(form, id)| {
+                let folded = form.expose_secret().to_ascii_lowercase();
+                (SecretString::from(folded), *id)
+            })
+            .collect();
+        let names = Self { forms: Some(forms) };
+        headers
+            .into_iter()
+            .map(|(mut name, mut value)| {
+                names.redact_field(&mut name);
+                self.redact_json(&mut value);
+                (name, value)
+            })
+            .collect()
+    }
+
     /// Commit only after checking the intact field and its proposed display.
     pub(crate) fn redact_field(&self, text: &mut String) {
         *text = self

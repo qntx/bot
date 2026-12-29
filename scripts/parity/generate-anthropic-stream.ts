@@ -316,9 +316,30 @@ const CASES: Case[] = [
       error: { type: "invalid_request_error", message: "max_tokens: too large" },
     }),
   },
+  ...[
+    { name: "asctime", date: "Sun Nov  6 08:49:37 2050" },
+    { name: "rfc850", date: "Sunday, 06-Nov-44 08:49:37 GMT" },
+    { name: "imf", date: "Sun, 06 Nov 2050 08:49:37 GMT" },
+  ].map(({ name, date }) => ({
+    name: `http-429-date-${name}`,
+    status: 429,
+    headers: { "retry-after": date },
+    body: "busy",
+    maxRetries: 1,
+  })),
   ...[61, 120].map((seconds) => ({
     name: `http-429-retry-delay-over-cap-${seconds}`,
     responses: [limited({ "retry-after": String(seconds), "x-detail": ["first", "second"] })],
+    maxRetries: 1,
+  })),
+  ...[
+    { name: "bom", body: `\uFEFF${JSON.stringify({ message: "busy" })}` },
+    { name: "falsy-body", body: " null " },
+  ].map(({ name, body }) => ({
+    name: `http-429-${name}`,
+    status: 429,
+    headers: { "retry-after": "61" },
+    body,
     maxRetries: 1,
   })),
   ...["", 0, false, null].map((message) => ({
@@ -537,8 +558,29 @@ function snapshotToolcallStart(stream: StreamResult): void {
   };
 }
 
+// Reproduce the same local clock on both sides of the cap. Keep real timers for retries.
+const zone = "Asia/Shanghai";
+process.env["TZ"] = zone;
+const nowMs = Date.parse("2022-11-06T00:49:37Z");
+Date.now = () => nowMs;
+const retryDates: Case[] = [
+  "Sun Nov  6 08:49:37 2022",
+  "Sun Nov  6 08:50:38 2022",
+  "Sun, 06 Nov 2022 08:49:37 GMT",
+  ...["00", "49", "50", "68", "99"].map((year) => `Sunday, 06-Nov-${year} 08:49:37 GMT`),
+].map((date) => ({
+  name: date,
+  maxRetries: 1,
+  responses: Array.from({ length: 2 }, () => ({
+    status: 429,
+    body: "busy",
+    headers: { "retry-after": date },
+  })),
+}));
+
 const results: Array<Record<string, unknown>> = [];
-for (const testCase of CASES) {
+const dateResults: Array<Record<string, unknown>> = [];
+for (const testCase of [...CASES, ...retryDates]) {
   const scripts = testCase.responses ?? [testCase];
   let requestCount = 0;
   // oxlint-disable-next-line require-await -- fetch must return a promise; the response is ready
@@ -598,6 +640,14 @@ for (const testCase of CASES) {
   }
   // oxlint-disable-next-line no-await-in-loop -- sequential by design
   const { timestamp: _timestamp, durationMs: _durationMs, ...message } = await stream.result();
+  // Only the remaining seconds to an absolute date depend on the wall clock.
+  const error = message["errorMessage"];
+  if (testCase.name.startsWith("http-429-date-") && typeof error === "string") {
+    message["errorMessage"] = error.replace(
+      /^Server requested \d+s retry delay/u,
+      "Server requested <seconds>s retry delay",
+    );
+  }
   // Diagnostic timestamps are wall-clock, like `timestamp`/`durationMs`.
   const { diagnostics } = message as { diagnostics?: Array<Record<string, unknown>> };
   if (Array.isArray(diagnostics)) {
@@ -605,7 +655,16 @@ for (const testCase of CASES) {
       delete diagnostic["timestamp"];
     }
   }
-  results.push({ ...testCase, events, providerEvents, responseCalls, requestCount, message });
+  if (retryDates.includes(testCase)) {
+    dateResults.push({
+      retryAfter: testCase.name,
+      utc: new Date(testCase.name).toUTCString(),
+      requestCount,
+      error: message["errorMessage"],
+    });
+  } else {
+    results.push({ ...testCase, events, providerEvents, responseCalls, requestCount, message });
+  }
 }
 
 const document = {
@@ -617,7 +676,8 @@ const document = {
   model: MODEL,
   context: CONTEXT,
   cases: results,
+  retryDates: { zone, nowMs, cases: dateResults },
 };
 const target = "vectors/ai/anthropic-stream.json";
 writeFileSync(target, `${JSON.stringify(document, null, 2)}\n`);
-console.log(`${target}: ${results.length} cases`);
+console.log(`${target}: ${results.length} stream cases, ${dateResults.length} retry dates`);

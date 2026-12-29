@@ -64,16 +64,6 @@ pub(super) fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Ve
         .collect()
 }
 
-/// Fetch's HTTP/1 status text preserves one Unicode character per byte.
-pub(super) fn response_status_text(response: &reqwest::Response) -> String {
-    response
-        .extensions()
-        .get::<hyper::ext::ReasonPhrase>()
-        .map(|phrase| phrase.as_bytes().iter().copied().map(char::from).collect())
-        .or_else(|| response.status().canonical_reason().map(str::to_owned))
-        .unwrap_or_default()
-}
-
 #[derive(Debug)]
 enum BodyError {
     Read(reqwest::Error),
@@ -178,18 +168,9 @@ pub(super) async fn post_json<'a>(
     let observe = |response: &reqwest::Response, secrets: &CredentialRedactor, errors| {
         let hook = options.on_response.as_ref()?;
         let headers = match (response.status().is_success(), errors) {
-            (true, _) => headers_to_record(response.headers()),
-            (false, ErrorHeaders::Fetch) => fetch_error_headers(response.headers()),
             (false, ErrorHeaders::StatusOnly) => Map::new(),
+            _ => stream_headers(response.headers(), secrets),
         };
-        let headers = headers
-            .into_iter()
-            .map(|(mut name, mut value)| {
-                secrets.redact_field(&mut name);
-                secrets.redact_json(&mut value);
-                (name, value)
-            })
-            .collect();
         Some(hook(
             &ResponseMetadata {
                 status: response.status().as_u16(),
@@ -235,7 +216,7 @@ pub(super) async fn post_json<'a>(
     .await
 }
 
-fn fetch_error_headers(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
+pub(super) fn fetch_headers(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
     headers
         .keys()
         .filter_map(|name| {
@@ -243,6 +224,15 @@ fn fetch_error_headers(headers: &reqwest::header::HeaderMap) -> Map<String, Valu
             Some((name.as_str().to_owned(), Value::String(value)))
         })
         .collect()
+}
+
+/// Both onResponse and SDK event metadata must use the same byte-preserving
+/// projection. Lossy UTF-8 decoding can destroy the end of an echoed credential.
+pub(super) fn stream_headers(
+    headers: &reqwest::header::HeaderMap,
+    secrets: &CredentialRedactor,
+) -> Map<String, Value> {
+    secrets.redact_response_headers(fetch_headers(headers))
 }
 
 /// Only the callback copy is masked; the original event drives the fold.

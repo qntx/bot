@@ -37,7 +37,10 @@ pub(super) async fn serve(case: &Value, route: &str, query: (&str, &str)) -> Moc
                 serde_json::from_value::<u16>(status.clone())
                     .unwrap_or_else(|e| panic!("status: {e}")),
             )
-            .set_body_raw(script_text(&script["body"]), "application/json")
+            .set_body_raw(
+                script_text(&script["body"]),
+                script["contentType"].as_str().unwrap_or("application/json"),
+            )
         } else {
             ResponseTemplate::new(200)
                 .set_body_raw(script_text(&script["sse"]), "text/event-stream")
@@ -193,6 +196,190 @@ pub(super) fn capture_events(options: &mut StreamOptions) -> Arc<Mutex<Vec<Value
         Box::pin(async {})
     }));
     values
+}
+
+/// HTTP normalizes names, but never values. Check both callback projections.
+pub(super) async fn normalized_header_names(
+    api: &dyn ChatApi,
+    vectors: &Value,
+    credential: &str,
+    response: ResponseTemplate,
+) -> AssistantMessage {
+    let marker = format!("synthetic-header-{}", std::process::id());
+    let key = format!("{marker}-UpperCase");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            response
+                .insert_header(format!("X-{key}"), "data")
+                .insert_header("X-Neighbor", "casecontrol"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = server.uri();
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut options = StreamOptions::default();
+    options.api_key = Some("synthetic-base".into());
+    options.headers = Some(serde_json::Map::from_iter([
+        (credential.into(), Value::from(key.clone())),
+        ("Authorization".into(), Value::from("Bearer CaseControl")),
+    ]));
+    options.max_retries = Some(1);
+    let calls = capture_callbacks(&mut options);
+    let stream = api.stream(&model, normalize_context(&context), options);
+    let result = private_result(stream, &[&marker], &calls).await;
+    let requests = server
+        .received_requests()
+        .await
+        .unwrap_or_else(|| panic!("request recording disabled"));
+    assert!(
+        requests[0].headers[credential] == key,
+        "missing effective key"
+    );
+    let calls = calls.lock().unwrap_or_else(PoisonError::into_inner);
+    if calls[0]["status"] == 200 {
+        assert!(calls.len() > 1, "expected provider event headers");
+    }
+    for headers in std::iter::once(&calls[0]["headers"]).chain(
+        calls[1..]
+            .iter()
+            .map(|event| &event["sdkHttpResponse"]["headers"]),
+    ) {
+        assert_eq!(headers["x-<redacted>"], "data", "mask only the echoed name");
+        assert_eq!(
+            headers["x-neighbor"], "casecontrol",
+            "preserve clean values"
+        );
+    }
+    drop(calls);
+    result
+}
+
+/// Raw HTTP preserves non-ASCII field bytes and custom reason phrases.
+pub(super) async fn echoed_header(
+    api: &dyn ChatApi,
+    vectors: &Value,
+    credential: &str,
+    suffix: &str,
+    retries: u32,
+    reply: impl Fn(&str, &str) -> Vec<u8> + Sync,
+) -> (AssistantMessage, Vec<Value>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("listen: {e}"));
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("address: {e}"));
+    let marker = format!("synthetic-byte-{}", addr.port());
+    let key = format!("{marker}{suffix}");
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = format!("http://{addr}");
+    let mut options = StreamOptions::default();
+    options.api_key = Some("synthetic-base".into());
+    options.headers = Some(serde_json::Map::from_iter([(
+        credential.into(),
+        Value::from(key.clone()),
+    )]));
+    options.max_retries = Some(retries);
+    let calls = capture_callbacks(&mut options);
+    let stream = api.stream(&model, normalize_context(&context), options);
+    let server = async {
+        let response = reply(&key, &marker);
+        let prefix = format!("{credential}: ");
+        let mut sockets = Vec::new();
+        for _ in 0..=retries {
+            let (mut socket, _) = listener
+                .accept()
+                .await
+                .unwrap_or_else(|e| panic!("accept: {e}"));
+            let mut request = Vec::new();
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                assert!(
+                    socket
+                        .read_buf(&mut request)
+                        .await
+                        .unwrap_or_else(|e| panic!("read: {e}"))
+                        > 0,
+                    "incomplete request headers"
+                );
+            }
+            let incoming = request.split(|&b| b == b'\n').find_map(|line| {
+                let (name, value) = line.split_at_checked(prefix.len())?;
+                name.eq_ignore_ascii_case(prefix.as_bytes())
+                    .then(|| value.trim_ascii())
+            });
+            assert!(
+                incoming == Some(key.as_bytes()),
+                "unexpected effective key bytes"
+            );
+            socket
+                .write_all(&response)
+                .await
+                .unwrap_or_else(|e| panic!("write: {e}"));
+            // Don't reset the connection by dropping a socket with unread POST bytes.
+            sockets.push(socket);
+        }
+        sockets
+    };
+    let markers = [marker.as_str()];
+    let (_sockets, result) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(server, private_result(stream, &markers, &calls))
+    })
+    .await
+    .unwrap_or_else(|_| panic!("provider stalled"));
+    let calls = calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if calls[0]["status"] != 200 {
+        assert_eq!(calls.len(), retries as usize + 1, "failed response count");
+    }
+    (result, calls)
+}
+
+/// Fetch preserves each header byte, including bytes that are not valid UTF-8.
+pub(super) async fn success_header_echo(api: &dyn ChatApi, vectors: &Value, credential: &str) {
+    let sse = script_text(&vectors["cases"][0]["sse"]);
+    let (result, calls) = echoed_header(api, vectors, credential, "é", 0, |key, marker| {
+        let mut reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nX-Echo: {key}\r\nX-Echo: {marker}",
+            sse.len()
+        ).into_bytes();
+        reply.extend_from_slice(b"\xe9\r\nX-Detail: caf\xe9\r\n\r\n");
+        reply.extend_from_slice(sse.as_bytes());
+        reply
+    }).await;
+    assert_eq!(
+        result.stop_reason,
+        ovo_ai::types::content::StopReason::Stop,
+        "clean stream must finish"
+    );
+    assert_eq!(calls[0]["status"], 200, "response precedes stream events");
+    let events = vectors["cases"][0]["providerEvents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing reference events"));
+    assert_eq!(
+        calls.len(),
+        1 + events.len(),
+        "one callback per response and event"
+    );
+    let check = |headers: &Value| {
+        assert_eq!(
+            headers["x-echo"], "<redacted>, <redacted>",
+            "mask both byte spellings"
+        );
+        assert_eq!(headers["x-detail"], "café", "preserve clean bytes");
+    };
+    check(&calls[0]["headers"]);
+    for (event, expected) in calls[1..].iter().zip(events) {
+        if expected.get("sdkHttpResponse").is_some() {
+            check(&event["sdkHttpResponse"]["headers"]);
+        }
+    }
 }
 
 /// Slide the HTTP body limit across every byte of each encoded credential suffix.

@@ -1874,7 +1874,7 @@ pub(crate) mod stream {
         format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
     };
     use crate::api::stream_support::{
-        PostRequest, closed, header_pairs, notify_stream_event, post_json,
+        PostRequest, closed, header_pairs, notify_stream_event, post_json, stream_headers,
     };
     use crate::cost::calculate_cost;
     use crate::http::client::{ErrorHeaders, HttpClient};
@@ -2039,26 +2039,10 @@ pub(crate) mod stream {
         };
         sender.start().await.map_err(|_| closed())?;
 
-        // The SDK attaches the response headers to every chunk it yields
-        // (`sdkHttpResponse` in `generateContentStreamInternal`): a plain
-        // object of the lowercase names in server order, multiples
-        // combined comma-space like fetch's `Headers`.
-        let mut header_map = serde_json::Map::new();
-        for (name, value) in response.headers() {
-            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            match header_map.get_mut(name.as_str()) {
-                Some(Value::String(existing)) => {
-                    existing.push_str(", ");
-                    existing.push_str(&text);
-                }
-                _ => {
-                    header_map.insert(name.as_str().to_owned(), Value::from(text));
-                }
-            }
-        }
-        let mut sdk_http_response = serde_json::Map::new();
-        sdk_http_response.insert("headers".into(), Value::Object(header_map));
-        let sdk_http_response = Value::Object(sdk_http_response);
+        // The SDK attaches these headers to every yielded chunk.
+        let sdk_http_response = serde_json::json!({
+            "headers": stream_headers(response.headers(), sender.redactor())
+        });
 
         let mut state = StreamState::new(label, tool_counter);
         // The SDK's own segmentation (`processStreamResponse`): records end
@@ -2252,18 +2236,18 @@ pub(crate) mod stream {
 
         use crate::http::client::ProtocolBody;
 
-        let body = match error.protocol_body.as_ref() {
+        let (body, status_text) = match error.protocol_body.as_ref() {
             ProtocolBody::Json(Ok(message)) => return message.expose_secret().to_owned(),
             ProtocolBody::Json(Err(error)) => return error.to_string(),
-            ProtocolBody::Text(text) => text.expose_secret(),
+            ProtocolBody::Text { text, status_text } => {
+                (text.expose_secret(), status_text.expose_secret())
+            }
         };
         let mut synthetic = serde_json::Map::new();
         let mut inner = serde_json::Map::new();
         inner.insert("message".into(), Value::from(body));
         inner.insert("code".into(), error.status.map_or(Value::Null, Value::from));
-        // `response.statusText` — reqwest drops the reason phrase; empty
-        // (HTTP/2 has none either, the common case upstream).
-        inner.insert("status".into(), Value::from(""));
+        inner.insert("status".into(), Value::from(status_text));
         synthetic.insert("error".into(), Value::Object(inner));
         crate::json::to_string(&Value::Object(synthetic)).unwrap_or_default()
     }

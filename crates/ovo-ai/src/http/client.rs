@@ -131,14 +131,9 @@ pub(crate) enum ResponsePolicy<'a> {
 
 impl ResponsePolicy<'_> {
     fn bind_credentials(&mut self, headers: &HeaderMap, proxy: Option<&url::Url>) {
-        if let Self::Stream {
-            errors: ErrorHeaders::Fetch,
-            redactor,
-            ..
-        } = self
-        {
-            // An echoed UTF-8 request field has a second spelling when Fetch
-            // presents each response byte as a separate character.
+        if let Self::Stream { redactor, .. } = self {
+            // A server can echo the UTF-8 request bytes as a Latin-1 string
+            // even when its SDK never exposes response headers.
             redactor.extend_headers(
                 headers
                     .iter()
@@ -193,6 +188,7 @@ impl ResponsePolicy<'_> {
     async fn received(
         &self,
         response: &reqwest::Response,
+        retries_remaining: u32,
         token: &CancellationToken,
     ) -> Result<Option<HeaderRecord>, SendError> {
         if let Self::Stream {
@@ -216,13 +212,14 @@ impl ResponsePolicy<'_> {
         }
         let hints = match self {
             Self::Stream {
-                errors: ErrorHeaders::StatusOnly,
-                ..
-            } => HeaderRecord::default(),
-            Self::Stream {
                 errors: ErrorHeaders::Fetch,
                 ..
-            } => HeaderRecord::fetch_retry_hints(response.headers()),
+            } if retries_remaining > 0 => tokio::select! {
+                biased;
+                () = token.cancelled() => return Err(SendError::Aborted),
+                hints = HeaderRecord::fetch_retry_hints(response.headers()) => hints,
+            },
+            Self::Stream { .. } => HeaderRecord::default(),
             Self::Default { .. } => header_record(response.headers()),
         };
         if let Self::Default {
@@ -263,7 +260,10 @@ pub struct HttpError {
 }
 
 pub(crate) enum ProtocolBody {
-    Text(secrecy::SecretString),
+    Text {
+        text: secrecy::SecretString,
+        status_text: secrecy::SecretString,
+    },
     Json(Result<secrecy::SecretString, crate::json::JsonError>),
 }
 
@@ -271,7 +271,7 @@ impl HttpError {
     /// Bounded wire data for adapter classification only, never for display.
     pub(crate) fn protocol_body(&self) -> Option<&str> {
         match self.protocol_body.as_ref() {
-            ProtocolBody::Text(text) => Some(secrecy::ExposeSecret::expose_secret(text)),
+            ProtocolBody::Text { text, .. } => Some(secrecy::ExposeSecret::expose_secret(text)),
             ProtocolBody::Json(_) => None,
         }
     }
@@ -515,7 +515,7 @@ impl HttpClient {
             .await;
             let failure = match &sent {
                 Ok(response) => responses
-                    .received(response, token)
+                    .received(response, retries_remaining, token)
                     .await?
                     .map(|hints| (Some(u32::from(response.status().as_u16())), hints)),
                 Err(SendError::Timeout { .. } | SendError::Connect(_)) => {
@@ -705,11 +705,18 @@ fn header_record(headers: &HeaderMap) -> HeaderRecord {
     HeaderRecord::from_record(&map)
 }
 
+#[cfg(test)]
+mod retry_dates;
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "milliseconds since the epoch stay below 2^53"
 )]
 pub(crate) fn now_ms() -> f64 {
+    #[cfg(test)]
+    if let Some(now) = retry_dates::NOW_MS.get() {
+        return *now;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or_default(|elapsed| elapsed.as_millis() as f64)
@@ -722,11 +729,29 @@ pub(crate) fn now_ms() -> f64 {
 /// yields `<truncated>` when the diagnostic deadline precedes the idle timeout.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// Fetch's HTTP/1 status text preserves one Unicode character per byte.
+pub(crate) fn response_status_text(response: &reqwest::Response) -> String {
+    response
+        .extensions()
+        .get::<hyper::ext::ReasonPhrase>()
+        .map(|phrase| phrase.as_bytes().iter().copied().map(char::from).collect())
+        .or_else(|| response.status().canonical_reason().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Pinned Node strips one BOM in Fetch and one in its UTF-8 decoder.
+pub(crate) fn fetch_text(body: &str) -> &str {
+    body.strip_prefix("\u{feff}\u{feff}")
+        .or_else(|| body.strip_prefix('\u{feff}'))
+        .unwrap_or(body)
+}
+
 /// Only EOF confirms that a diagnostic contains no cut credential.
 pub(crate) enum ErrorBody {
     Complete(String),
     Overflow,
     Unconfirmed,
+    Interrupted,
 }
 
 impl ErrorBody {
@@ -735,6 +760,7 @@ impl ErrorBody {
             Self::Complete(body) => return body,
             Self::Overflow => "response body exceeded 65536 bytes",
             Self::Unconfirmed => "<truncated>",
+            Self::Interrupted => "<redacted>",
         };
         // Local notices are plain text even when the withheld response was JSON.
         response.headers_mut().remove(CONTENT_TYPE);
@@ -800,8 +826,24 @@ impl HttpClient {
             .diagnostic(response))
     }
 
+    /// A disconnected stream still has a status for the SDK, but no usable text.
+    async fn stream_error_body(
+        &self,
+        response: &mut reqwest::Response,
+        token: &CancellationToken,
+        outcome: &Outcome,
+    ) -> Result<ErrorBody, SendError> {
+        let probe = match (outcome, self.config.idle_timeout) {
+            (Outcome::Wait(_), None) => EofProbe::Provisional,
+            _ => EofProbe::Diagnostic,
+        };
+        match whole_error_body(response, token, probe).await {
+            Err(SendError::Request(error)) if !error.is_timeout() => Ok(ErrorBody::Interrupted),
+            other => other,
+        }
+    }
+
     /// A retryable status is provisional until the SDK has accepted the body.
-    /// Only an actual final HTTP response needs a credential snapshot for display.
     async fn response_delay(
         &self,
         mut response: reqwest::Response,
@@ -819,30 +861,25 @@ impl HttpClient {
         }
         let status = response.status().as_u16();
         let mut parsed = None;
+        let mut status_text = String::new();
         let wire = match responses {
             ResponsePolicy::Default { .. } => self.read_error_body(&mut response, token).await?,
-            ResponsePolicy::Stream { .. } => {
-                let probe = match (&outcome, self.config.idle_timeout) {
-                    (Outcome::Wait(_), None) => EofProbe::Provisional,
-                    _ => EofProbe::Diagnostic,
-                };
-                match whole_error_body(&mut response, token, probe).await {
-                    Ok(ErrorBody::Complete(body)) if parse_json => {
-                        parsed = Some(crate::json::from_str::<Value>(
-                            body.strip_prefix('\u{feff}').unwrap_or(&body),
-                        ));
-                        body
+            ResponsePolicy::Stream { errors, .. } => match self
+                .stream_error_body(&mut response, token, &outcome)
+                .await?
+            {
+                ErrorBody::Complete(mut body) => {
+                    let prefix = body.len() - fetch_text(&body).len();
+                    body.drain(..prefix);
+                    if parse_json {
+                        parsed = Some(crate::json::from_str::<Value>(&body));
+                    } else if matches!(errors, ErrorHeaders::StatusOnly) {
+                        status_text = response_status_text(&response);
                     }
-                    Ok(body) => body.diagnostic(&mut response),
-                    // Preserve the SDK status and retry classification, but never
-                    // publish any prefix from a disconnected transport.
-                    Err(SendError::Request(error)) if !error.is_timeout() => {
-                        response.headers_mut().remove(CONTENT_TYPE);
-                        String::from("<redacted>")
-                    }
-                    Err(error) => return Err(error),
+                    body
                 }
-            }
+                body => body.diagnostic(&mut response),
+            },
         };
         // Local notices for withheld bodies are not JSON parse failures.
         let retry_delay_cap = match outcome {
@@ -855,14 +892,22 @@ impl HttpClient {
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let mut redactor = CredentialRedactor::from_headers(
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
-        );
-        redactor.add_proxy(proxy);
+        let mut snapshot;
+        let redactor = match responses {
+            ResponsePolicy::Stream { redactor, .. } => &**redactor,
+            ResponsePolicy::Default { .. } => {
+                snapshot = CredentialRedactor::from_headers(headers.iter().map(|(name, value)| {
+                    (name.as_str(), String::from_utf8_lossy(value.as_bytes()))
+                }));
+                snapshot.add_proxy(proxy);
+                &snapshot
+            }
+        };
         let protocol_body = parsed.map_or_else(
-            || ProtocolBody::Text(wire.clone().into()),
+            || ProtocolBody::Text {
+                text: wire.clone().into(),
+                status_text: status_text.into(),
+            },
             |parsed| {
                 ProtocolBody::Json(
                     parsed
@@ -875,7 +920,7 @@ impl HttpClient {
             redactor.redact_field(mime);
         }
         let body =
-            display_body(&redactor, &Value::String(wire)).unwrap_or_else(|error| error.to_string());
+            display_body(redactor, &Value::String(wire)).unwrap_or_else(|error| error.to_string());
         let fields = serde_json::json!({"status":status,"body":body});
         let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
         Err(SendError::Provider(HttpError {

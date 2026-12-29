@@ -2508,6 +2508,153 @@
       }
     },
     {
+      "name": "http-429-date-asctime",
+      "status": 429,
+      "headers": {
+        "retry-after": "Sun Nov  6 08:49:37 2050"
+      },
+      "body": "busy",
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "Sun Nov  6 08:49:37 2050"
+          }
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested <seconds>s retry delay (max: 60s). 429 busy"
+      }
+    },
+    {
+      "name": "http-429-date-rfc850",
+      "status": 429,
+      "headers": {
+        "retry-after": "Sunday, 06-Nov-44 08:49:37 GMT"
+      },
+      "body": "busy",
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "Sunday, 06-Nov-44 08:49:37 GMT"
+          }
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested <seconds>s retry delay (max: 60s). 429 busy"
+      }
+    },
+    {
+      "name": "http-429-date-imf",
+      "status": 429,
+      "headers": {
+        "retry-after": "Sun, 06 Nov 2050 08:49:37 GMT"
+      },
+      "body": "busy",
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "Sun, 06 Nov 2050 08:49:37 GMT"
+          }
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested <seconds>s retry delay (max: 60s). 429 busy"
+      }
+    },
+    {
       "name": "http-429-retry-delay-over-cap-61",
       "responses": [
         {
@@ -2621,6 +2768,104 @@
         },
         "stopReason": "error",
         "errorMessage": "Server requested 120s retry delay (max: 60s). 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"busy\"}}"
+      }
+    },
+    {
+      "name": "http-429-bom",
+      "status": 429,
+      "headers": {
+        "retry-after": "61"
+      },
+      "body": "﻿{\"message\":\"busy\"}",
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "61"
+          }
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested 61s retry delay (max: 60s). 429 busy"
+      }
+    },
+    {
+      "name": "http-429-falsy-body",
+      "status": 429,
+      "headers": {
+        "retry-after": "61"
+      },
+      "body": " null ",
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "61"
+          }
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "claude-test",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested 61s retry delay (max: 60s). 429  null "
       }
     },
     {
@@ -5142,5 +5387,59 @@
         "rawStopReason": "end_turn"
       }
     }
-  ]
+  ],
+  "retryDates": {
+    "zone": "Asia/Shanghai",
+    "nowMs": 1667695777000,
+    "cases": [
+      {
+        "retryAfter": "Sun Nov  6 08:49:37 2022",
+        "utc": "Sun, 06 Nov 2022 00:49:37 GMT",
+        "requestCount": 2,
+        "error": "429 busy"
+      },
+      {
+        "retryAfter": "Sun Nov  6 08:50:38 2022",
+        "utc": "Sun, 06 Nov 2022 00:50:38 GMT",
+        "requestCount": 1,
+        "error": "Server requested 61s retry delay (max: 60s). 429 busy"
+      },
+      {
+        "retryAfter": "Sun, 06 Nov 2022 08:49:37 GMT",
+        "utc": "Sun, 06 Nov 2022 08:49:37 GMT",
+        "requestCount": 1,
+        "error": "Server requested 28800s retry delay (max: 60s). 429 busy"
+      },
+      {
+        "retryAfter": "Sunday, 06-Nov-00 08:49:37 GMT",
+        "utc": "Mon, 06 Nov 2000 08:49:37 GMT",
+        "requestCount": 2,
+        "error": "429 busy"
+      },
+      {
+        "retryAfter": "Sunday, 06-Nov-49 08:49:37 GMT",
+        "utc": "Sat, 06 Nov 2049 08:49:37 GMT",
+        "requestCount": 1,
+        "error": "Server requested 852105600s retry delay (max: 60s). 429 busy"
+      },
+      {
+        "retryAfter": "Sunday, 06-Nov-50 08:49:37 GMT",
+        "utc": "Mon, 06 Nov 1950 08:49:37 GMT",
+        "requestCount": 2,
+        "error": "429 busy"
+      },
+      {
+        "retryAfter": "Sunday, 06-Nov-68 08:49:37 GMT",
+        "utc": "Wed, 06 Nov 1968 08:49:37 GMT",
+        "requestCount": 2,
+        "error": "429 busy"
+      },
+      {
+        "retryAfter": "Sunday, 06-Nov-99 08:49:37 GMT",
+        "utc": "Sat, 06 Nov 1999 08:49:37 GMT",
+        "requestCount": 2,
+        "error": "429 busy"
+      }
+    ]
+  }
 }
