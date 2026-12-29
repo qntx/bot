@@ -43,7 +43,7 @@ async fn mutate(rig: &Rig, next: &Next) -> Result<(), AuthError> {
                     PROVIDER,
                     Credential::OAuth(oauth_credential("other", "synthetic", NOW + 3_600_000.0)),
                 )
-                .await?
+                .await?;
         }
         Next::Repeat | Next::Restart => {
             rig.store
