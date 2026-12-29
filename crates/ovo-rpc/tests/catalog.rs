@@ -43,11 +43,13 @@ mod tests {
             self.local.get_all_models()
         }
         fn refresh_models(&self) -> Option<&dyn RefreshModels> {
-            if let Some(registry) = self.replace.lock().expect("registration").take() {
-                registry
-                    .upgrade()
-                    .expect("registry")
-                    .set_provider(Arc::clone(&self.local));
+            let replace = self
+                .replace
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(registry) = replace {
+                registry.upgrade()?.set_provider(Arc::clone(&self.local));
             }
             Some(self)
         }
