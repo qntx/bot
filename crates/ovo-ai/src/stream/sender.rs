@@ -183,10 +183,11 @@ fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage)
 /// final `authorization`, `api-key`, `x-api-key`, `x-goog-api-key` and
 /// `cf-aig-authorization` values, other [credential headers](crate::auth::is_credential_header)
 /// and selected proxy credentials. This covers trimmed values, bearer and Basic
-/// tokens, form encoding and JSON string escaping. For pi-messages and Codex
-/// it includes both the prepared value and the UTF-8 interpretation of the
-/// transmitted bytes. Codex treats all final request headers as confidential
-/// and omits replay signatures containing echoes. Generated content and raw
+/// tokens, form encoding and JSON string escaping. For pi-messages, Google
+/// Interactions and Codex it includes both the prepared value and the UTF-8
+/// interpretation of transmitted bytes. Codex treats all final headers as confidential.
+/// Codex and Google Interactions omit replay signatures containing echoes.
+/// Google Interactions also rejects unsafe tool identities. Generated content and raw
 /// hooks are unchanged.
 ///
 /// A field or key becomes `<redacted>` if different credentials overlap,
@@ -295,7 +296,13 @@ impl AssistantStreamSender {
     /// to the channel. Ordinary errors are classified by `redact_item`.
     #[cfg(feature = "http")]
     pub(crate) fn classify_terminal(&mut self, original: &str) {
-        self.terminal_class = Some(classify(original));
+        self.set_terminal_class(classify(original));
+    }
+
+    /// Bounded readers supply their decision without retaining the response text.
+    #[cfg(feature = "http")]
+    pub(crate) const fn set_terminal_class(&mut self, class: ErrorClassification) {
+        self.terminal_class = Some(class);
     }
 
     async fn emit(&mut self, event: AssistantMessageEvent) -> Result<(), StreamClosed> {
@@ -338,6 +345,26 @@ impl AssistantStreamSender {
     /// Returns `Err(StreamClosed)` when the consumer is gone.
     pub async fn thinking_start(&mut self) -> Result<usize, StreamClosed> {
         self.block_start(BlockKind::Thinking).await
+    }
+
+    /// Open a thinking block whose authoritative initial fields are already
+    /// visible in `partial()` when the public `thinking_start` event is
+    /// yielded (upstream assigns them before pushing that event).
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    #[cfg(feature = "http")]
+    pub(crate) async fn thinking_start_with(
+        &mut self,
+        block: ThinkingContent,
+    ) -> Result<usize, StreamClosed> {
+        let index = self.open_block(BlockKind::Thinking);
+        self.patch_block(index, AssistantContentBlock::Thinking(block))
+            .await?;
+        self.emit(AssistantMessageEvent::ThinkingStart {
+            content_index: index,
+        })
+        .await?;
+        Ok(index)
     }
 
     fn open_block(&mut self, kind: BlockKind) -> usize {
