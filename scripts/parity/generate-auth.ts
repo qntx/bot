@@ -5,9 +5,13 @@
 // cases run ReadOnlyAuthStorage against real temp dirs — the strict
 // read path our FileCredentialStore mirrors (AuthStorage is the
 // best-effort writer; it masks corrupt files by design).
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { createModels, createProvider, InMemoryCredentialStore } from "@earendil-works/pi-ai";
+import type { OAuthCredential } from "@earendil-works/pi-ai";
 
 import {
   AuthStorage,
@@ -270,6 +274,118 @@ await runWriteCase(
   ],
 );
 
+// Run each combination through pi's own resolution and serialized store. In
+// the stopped cases a write is queued while the exchange is still in flight.
+const now = 1_800_000_000_000;
+const id = "rotating";
+const token = (access: string, remaining: number): OAuthCredential => ({
+  type: "oauth",
+  access,
+  refresh: "synthetic",
+  expires: now + remaining,
+});
+type Next = "repeat" | "restart" | "delete" | "switch";
+const unexpected = (): never => {
+  throw new Error("unexpected model request");
+};
+const provide =
+  <T>(value: T) =>
+  async () => {
+    await Promise.resolve();
+    return value;
+  };
+async function rotationCase(remaining: number | undefined, next: Next, stop: boolean) {
+  const credentials = new InMemoryCredentialStore();
+  if (remaining !== undefined) {
+    await credentials.modify(id, provide(token("stale-access", remaining)));
+  }
+  const gate = new EventTarget();
+  let exchanges = 0;
+  const open = () => {
+    const models = createModels({ credentials });
+    models.setProvider(
+      createProvider({
+        id,
+        models: [],
+        api: { stream: unexpected, streamSimple: unexpected },
+        auth: {
+          oauth: {
+            name: "Synthetic",
+            login: unexpected,
+            toAuth: async ({ access }) => {
+              await Promise.resolve();
+              return { apiKey: access };
+            },
+            refresh: async () => {
+              exchanges += 1;
+              if (stop) {
+                gate.dispatchEvent(new Event("entered"));
+                await once(gate, "release");
+              }
+              return token("rotated-access", 3_600_000);
+            },
+          },
+        },
+      }),
+    );
+    return models;
+  };
+  const models = open();
+  const controller = new AbortController();
+  const result = models.getAuth(id, { signal: controller.signal });
+  if (stop) {
+    await once(gate, "entered");
+    controller.abort();
+  }
+  let first;
+  try {
+    const resolved = await result;
+    first = resolved?.auth.apiKey ?? null;
+  } catch (error) {
+    if (!(error instanceof Error && error.name === "AbortError")) {
+      throw error;
+    }
+    first = "stopped";
+  }
+  const queued =
+    next === "delete"
+      ? credentials.delete(id)
+      : credentials.modify(id, provide(next === "switch" ? token("other", 3_600_000) : undefined));
+  gate.dispatchEvent(new Event("release"));
+  await queued;
+  const stored = await credentials.read(id);
+  const repeat = await (next === "restart" ? open() : models).getAuth(id);
+  return {
+    name: `${remaining ?? "absent"}-${stop ? "stop-" : ""}${next}`,
+    remaining: remaining ?? null,
+    next,
+    stop,
+    expected: {
+      first,
+      stored: stored?.type === "oauth" ? stored.access : null,
+      repeat: repeat?.auth.apiKey ?? null,
+      exchanges,
+    },
+  };
+}
+const realNow = Date.now;
+let rotations;
+try {
+  Date.now = () => now;
+  const schedules = [undefined, 300_001, 300_000, 0].flatMap((remaining) =>
+    (["repeat", "restart", "delete", "switch"] as const).flatMap((next) => {
+      const cases = [rotationCase(remaining, next, false)];
+      if (remaining === 0 || remaining === 300_000) {
+        cases.push(rotationCase(remaining, next, true));
+      }
+      return cases;
+    }),
+  );
+  rotations = await Promise.all(schedules);
+} finally {
+  Date.now = realNow;
+}
+
 const generator = {
   script: "scripts/parity/generate-auth.ts",
   node: process.version,
@@ -280,6 +396,7 @@ for (const [file, cases] of [
   ["vectors/ai/auth-config.json", configCases],
   ["vectors/ai/auth-store.json", storeCases],
   ["vectors/ai/auth-write.json", writeCases],
+  ["vectors/ai/auth-oauth.json", rotations],
 ] as const) {
   writeFileSync(file, `${JSON.stringify({ generator, cases }, null, 2)}\n`);
 }

@@ -12,7 +12,9 @@ use std::sync::{Mutex, MutexGuard};
 use rustix::process::Pid;
 
 use crate::auth::env::{Env, env_get};
-use crate::auth::types::{ApiKeyCredential, AuthError, AuthResult, ModelAuth, OAuthCredential};
+use crate::auth::types::{
+    ApiKeyCredential, AuthError, AuthResult, Credential, ModelAuth, OAuthCredential,
+};
 use crate::models_error::{ModelsError, ModelsErrorCode};
 
 /// `ProcessCommandRunner` for `!command` values: `sh -c` on unix,
@@ -316,16 +318,8 @@ pub type AuthClock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 /// The wall clock as an [`AuthClock`].
 #[must_use]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "milliseconds since the epoch stay below 2^53"
-)]
 pub fn system_clock() -> AuthClock {
-    Arc::new(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0.0, |elapsed| elapsed.as_millis() as f64)
-    })
+    Arc::new(|| crate::stream::accumulator::wall_ms() as f64)
 }
 
 /// `ApiKeyAuth.resolve` hook.
@@ -478,14 +472,26 @@ pub type OauthRefresh = Arc<
 
 /// `DEFAULT_OAUTH_MINIMUM_VALIDITY_MS` — upstream's five-minute
 /// refresh window.
-pub const OAUTH_MINIMUM_VALIDITY_MS: u64 = 5 * 60 * 1000;
+const OAUTH_MINIMUM_VALIDITY_MS: u64 = 5 * 60 * 1000;
 
 /// `DEFAULT_OAUTH_REFRESH_TIMEOUT_MS` — the fifteen-second exchange
 /// deadline.
-pub const OAUTH_REFRESH_TIMEOUT_MS: u64 = 15_000;
+const OAUTH_REFRESH_TIMEOUT_MS: u64 = 15_000;
 
 fn aborted_error() -> AuthError {
     AuthError::models(ModelsErrorCode::Auth, "This operation was aborted")
+}
+
+/// Requests require a validity margin; catalog refresh uses zero.
+pub(crate) struct OAuthWindow<'a> {
+    pub(crate) clock: &'a AuthClock,
+    pub(crate) margin_ms: u64,
+}
+
+impl OAuthWindow<'_> {
+    pub(crate) fn due(&self, credential: &OAuthCredential) -> bool {
+        (self.clock)() + self.margin_ms as f64 >= credential.expires
+    }
 }
 
 /// The locked half of [`refresh_stored_oauth_credential`]: inspect the
@@ -494,48 +500,43 @@ fn aborted_error() -> AuthError {
 async fn rotate_locked(
     oauth: &OAuthAuth,
     caller: &tokio_util::sync::CancellationToken,
-    needs_refresh: &(dyn Fn(&OAuthCredential) -> bool + Send + Sync),
+    window: &OAuthWindow<'_>,
     provider_id: &str,
-    current: Option<crate::auth::types::Credential>,
-) -> Result<Option<crate::auth::types::Credential>, AuthError> {
+    current: Option<Credential>,
+) -> Result<Option<Credential>, AuthError> {
     if caller.is_cancelled() {
         return Err(aborted_error());
     }
     // A delete or new login under us is authoritative: the interrupted
     // caller must not overwrite it.
-    let Some(crate::auth::types::Credential::OAuth(current)) = current else {
+    let Some(Credential::OAuth(current)) = current else {
         return Ok(None);
     };
-    if !needs_refresh(&current) {
+    if !window.due(&current) {
         return Ok(None);
     }
-    // Upstream hands the provider a fifteen-second timeout signal; the
-    // exchange aborts itself rather than being dropped mid-write.
+    // Enforce the deadline even if a provider stops polling its signal
+    // (for example after response headers). Persistence is outside it.
     let timeout = tokio_util::sync::CancellationToken::new();
-    let timer = timeout.clone();
-    let timer_task = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(OAUTH_REFRESH_TIMEOUT_MS)).await;
-        timer.cancel();
-    });
-    // The cause is deliberately dropped: refresh failure text can carry
-    // server output echoing the submitted token, and the resolution
-    // error must never leak it.
-    let refreshed = (oauth.refresh)(current, timeout).await;
-    timer_task.abort();
-    refreshed.map_or_else(
-        |_| {
-            Err(AuthError::models(
-                ModelsErrorCode::Oauth,
-                format!("OAuth refresh failed for {provider_id}"),
-            ))
-        },
-        |refreshed| Ok(Some(crate::auth::types::Credential::OAuth(refreshed))),
-    )
+    let limit = std::time::Duration::from_millis(OAUTH_REFRESH_TIMEOUT_MS);
+    let extra = current.extra.clone();
+    let exchange = (oauth.refresh)(current, timeout.clone());
+    let Ok(Ok(mut refreshed)) = tokio::time::timeout(limit, exchange).await else {
+        timeout.cancel();
+        return Err(AuthError::models(
+            ModelsErrorCode::Oauth,
+            format!("OAuth refresh failed for {provider_id}"),
+        ));
+    };
+    for (key, value) in extra {
+        refreshed.extra.entry(key).or_insert(value);
+    }
+    Ok(Some(Credential::OAuth(refreshed)))
 }
 
 /// `refreshStoredOAuthCredential` — refresh a stored OAuth credential
 /// under the credential-store lock and persist the result before the
-/// lock is released. `needs_refresh` is re-checked under the lock, so
+/// lock is released. Expiry is re-checked under the lock, so
 /// concurrent callers and processes refresh only once.
 ///
 /// `signal` cancels only the wait. Once a refresh starts, the provider
@@ -550,56 +551,57 @@ pub(crate) async fn refresh_stored_oauth_credential(
     credentials: Arc<dyn crate::auth::store::CredentialStore>,
     provider_id: &str,
     oauth: &OAuthAuth,
-    needs_refresh: Arc<dyn Fn(&OAuthCredential) -> bool + Send + Sync>,
+    window: &OAuthWindow<'_>,
     signal: &tokio_util::sync::CancellationToken,
 ) -> Result<Option<OAuthCredential>, AuthError> {
     let provider_owned = provider_id.to_owned();
-    let provider_inner = provider_owned.clone();
-    let oauth_owned = oauth.clone();
-    let caller = signal.clone();
-    let task = tokio::spawn(async move {
-        credentials
-            .modify(
-                &provider_owned,
-                Box::new(move |current| {
-                    Box::pin(async move {
-                        rotate_locked(
-                            &oauth_owned,
-                            &caller,
-                            &*needs_refresh,
-                            &provider_inner,
-                            current,
-                        )
-                        .await
-                    })
-                }),
-            )
-            .await
+    let oauth = oauth.clone();
+    let clock = Arc::clone(window.clock);
+    let margin_ms = window.margin_ms;
+    // Dropping the waiter before callback entry is cancellation too.
+    let caller = signal.child_token();
+    let _cancel_wait = caller.clone().drop_guard();
+    let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
+        AuthError::models(
+            ModelsErrorCode::Auth,
+            "OAuth refresh requires a Tokio runtime",
+        )
+    })?;
+    let task = runtime.spawn(async move {
+        let provider = provider_owned.clone();
+        let change: super::store::ModifyFn<'_> = Box::new(move |current| {
+            Box::pin(async move {
+                let recheck = OAuthWindow {
+                    clock: &clock,
+                    margin_ms,
+                };
+                rotate_locked(&oauth, &caller, &recheck, &provider, current).await
+            })
+        });
+        credentials.modify(&provider_owned, change).await
     });
-    let post = tokio::select! {
-        biased;
-        () = signal.cancelled() => return Err(aborted_error()),
-        joined = task => match joined {
-            Ok(result) => result.map_err(|error| match error {
-                // ModelsError-carrying failures (the rotation itself,
-                // the cancellation) rethrow unchanged; a bare store
-                // failure is wrapped with its cause dropped, exactly
-                // like upstream's catch — store error text can carry
-                // credential material from the file layer.
-                AuthError::Models(_) => error,
-                _ => AuthError::models(
-                    ModelsErrorCode::Auth,
-                    format!("Credential store modify failed for {provider_id}"),
-                ),
-            })?,
-            Err(join) => return Err(AuthError::models(
+    // Both auth_for and the catalog refresh race their own signal. Dropping
+    // this join detaches the task; only callback entry consults the caller.
+    let post = task
+        .await
+        .map_err(|_| {
+            AuthError::models(
                 ModelsErrorCode::Auth,
-                format!("OAuth refresh task failed for {provider_id}: {join}"),
-            )),
-        },
-    };
+                format!("OAuth refresh task failed for {provider_id}"),
+            )
+        })?
+        .map_err(|error| match error {
+            AuthError::Models(cause) if cause.code == ModelsErrorCode::Oauth => AuthError::models(
+                ModelsErrorCode::Oauth,
+                format!("OAuth refresh failed for {provider_id}"),
+            ),
+            _ => AuthError::models(
+                ModelsErrorCode::Auth,
+                format!("Credential store modify failed for {provider_id}"),
+            ),
+        })?;
     Ok(match post {
-        Some(crate::auth::types::Credential::OAuth(credential)) => Some(credential),
+        Some(Credential::OAuth(credential)) => Some(credential),
         _ => None,
     })
 }
@@ -612,26 +614,18 @@ pub(crate) async fn resolve_stored_oauth(
     credentials: Arc<dyn crate::auth::store::CredentialStore>,
     provider_id: &str,
     oauth: &OAuthAuth,
-    stored: &OAuthCredential,
+    mut credential: OAuthCredential,
     signal: &tokio_util::sync::CancellationToken,
     min_oauth_validity_ms: Option<u64>,
     clock: &AuthClock,
 ) -> Result<Option<AuthResult>, AuthError> {
-    let minimum_validity_ms = u64::max(
-        OAUTH_MINIMUM_VALIDITY_MS,
-        min_oauth_validity_ms.unwrap_or_default(),
-    );
-    let clock = Arc::clone(clock);
-    let expires_soon: Arc<dyn Fn(&OAuthCredential) -> bool + Send + Sync> = {
-        let clock = Arc::clone(&clock);
-        Arc::new(move |credential: &OAuthCredential| {
-            clock() + minimum_validity_ms as f64 >= credential.expires
-        })
+    let window = OAuthWindow {
+        clock,
+        margin_ms: OAUTH_MINIMUM_VALIDITY_MS.max(min_oauth_validity_ms.unwrap_or_default()),
     };
-    let mut credential = stored.clone();
-    if (expires_soon)(&credential) {
+    if window.due(&credential) {
         let Some(post) =
-            refresh_stored_oauth_credential(credentials, provider_id, oauth, expires_soon, signal)
+            refresh_stored_oauth_credential(credentials, provider_id, oauth, &window, signal)
                 .await?
         else {
             return Ok(None);
@@ -640,9 +634,7 @@ pub(crate) async fn resolve_stored_oauth(
         // The normal five-minute window triggers a refresh but does not
         // impose a provider contract. Explicit callers (bearer-token
         // export) require the requested minimum after the rotation.
-        if min_oauth_validity_ms.is_some()
-            && clock() + minimum_validity_ms as f64 >= credential.expires
-        {
+        if min_oauth_validity_ms.is_some() && window.due(&credential) {
             return Err(AuthError::models(
                 ModelsErrorCode::Oauth,
                 format!("OAuth refresh returned a token that expires too soon for {provider_id}"),
@@ -666,7 +658,7 @@ pub(crate) async fn resolve_stored_oauth(
 /// Configure a custom Codex provider with only this handler for the same behavior.
 ///
 /// Under that setup every `Models::get_auth` call reads the current stored
-/// credential and refreshes it through [`crate::auth::oauth::refresh_access_token`]
+/// credential and refreshes it through the injected HTTP client
 /// when it has five minutes or less of remaining validity; the rotation is
 /// persisted under the credential-store lock before the new token is used.
 /// `Models::check_auth` reports stored OAuth presence only, without the
@@ -675,7 +667,10 @@ pub(crate) async fn resolve_stored_oauth(
 /// login.
 #[cfg(feature = "http")]
 #[must_use]
-pub fn openai_codex_oauth(http: &Arc<crate::http::client::HttpClient>) -> OAuthAuth {
+pub fn openai_codex_oauth(
+    http: &Arc<crate::http::client::HttpClient>,
+    clock: &AuthClock,
+) -> OAuthAuth {
     OAuthAuth {
         name: "OpenAI (ChatGPT Plus/Pro)".into(),
         to_auth: Arc::new(|credential| {
@@ -689,10 +684,19 @@ pub fn openai_codex_oauth(http: &Arc<crate::http::client::HttpClient>) -> OAuthA
         }),
         refresh: {
             let http = Arc::clone(http);
+            let clock = Arc::clone(clock);
             Arc::new(move |credential, signal| {
                 let http = Arc::clone(&http);
+                let clock = Arc::clone(&clock);
                 Box::pin(async move {
-                    crate::auth::oauth::refresh_access_token(&http, &credential, &signal).await
+                    super::oauth::refresh_access_token(
+                        &http,
+                        credential,
+                        &signal,
+                        super::oauth::TOKEN_URL,
+                        &clock,
+                    )
+                    .await
                 })
             })
         },

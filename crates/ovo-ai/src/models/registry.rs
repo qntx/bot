@@ -323,6 +323,11 @@ impl Models {
         &self.registry.file_read
     }
 
+    #[cfg(feature = "http")]
+    pub(crate) fn auth_clock(&self) -> &crate::auth::resolve::AuthClock {
+        &self.registry.clock
+    }
+
     /// `setProvider` — upsert/replace by `provider.id`.
     pub fn set_provider(&self, provider: Arc<dyn Provider>) {
         self.supersede_provider_refresh(provider.id());

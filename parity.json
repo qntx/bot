@@ -312,11 +312,13 @@
         "packages/coding-agent/src/core/runtime-credentials.ts",
         "packages/coding-agent/src/core/agent-session-runtime.ts"
       ],
-      "vectors": [],
+      "vectors": ["vectors/ai/auth-oauth.json"],
       "rust": [
         "crates/ovo-ai/tests/it/models.rs",
+        "crates/ovo-ai/tests/it/models/oauth.rs",
+        "crates/ovo-ai/src/auth/oauth/tests.rs",
         "crates/ovo-harness/tests/it/credentials.rs",
-        "crates/ovo-harness/src/runtime.rs"
+        "crates/ovo-harness/tests/it/runtime.rs"
       ],
       "classes": [],
       "audit": {

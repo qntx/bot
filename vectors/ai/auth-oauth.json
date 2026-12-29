@@ -1,0 +1,297 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-auth.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-ai@1.10.0"
+  },
+  "cases": [
+    {
+      "name": "absent-repeat",
+      "remaining": null,
+      "next": "repeat",
+      "stop": false,
+      "expected": {
+        "first": null,
+        "stored": null,
+        "repeat": null,
+        "exchanges": 0
+      }
+    },
+    {
+      "name": "absent-restart",
+      "remaining": null,
+      "next": "restart",
+      "stop": false,
+      "expected": {
+        "first": null,
+        "stored": null,
+        "repeat": null,
+        "exchanges": 0
+      }
+    },
+    {
+      "name": "absent-delete",
+      "remaining": null,
+      "next": "delete",
+      "stop": false,
+      "expected": {
+        "first": null,
+        "stored": null,
+        "repeat": null,
+        "exchanges": 0
+      }
+    },
+    {
+      "name": "absent-switch",
+      "remaining": null,
+      "next": "switch",
+      "stop": false,
+      "expected": {
+        "first": null,
+        "stored": "other",
+        "repeat": "other",
+        "exchanges": 0
+      }
+    },
+    {
+      "name": "300001-repeat",
+      "remaining": 300001,
+      "next": "repeat",
+      "stop": false,
+      "expected": {
+        "first": "stale-access",
+        "stored": "stale-access",
+        "repeat": "stale-access",
+        "exchanges": 0
+      }
+    },
+    {
+      "name": "300001-restart",
+      "remaining": 300001,
+      "next": "restart",
+      "stop": false,
+      "expected": {
+        "first": "stale-access",
+        "stored": "stale-access",
+        "repeat": "stale-access",
+        "exchanges": 0
+      }
+    },
+    {
+      "name": "300001-delete",
+      "remaining": 300001,
+      "next": "delete",
+      "stop": false,
+      "expected": {
+        "first": "stale-access",
+        "stored": null,
+        "repeat": null,
+        "exchanges": 0
+      }
+    },
+    {
+      "name": "300001-switch",
+      "remaining": 300001,
+      "next": "switch",
+      "stop": false,
+      "expected": {
+        "first": "stale-access",
+        "stored": "other",
+        "repeat": "other",
+        "exchanges": 0
+      }
+    },
+    {
+      "name": "300000-repeat",
+      "remaining": 300000,
+      "next": "repeat",
+      "stop": false,
+      "expected": {
+        "first": "rotated-access",
+        "stored": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "300000-stop-repeat",
+      "remaining": 300000,
+      "next": "repeat",
+      "stop": true,
+      "expected": {
+        "first": "stopped",
+        "stored": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "300000-restart",
+      "remaining": 300000,
+      "next": "restart",
+      "stop": false,
+      "expected": {
+        "first": "rotated-access",
+        "stored": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "300000-stop-restart",
+      "remaining": 300000,
+      "next": "restart",
+      "stop": true,
+      "expected": {
+        "first": "stopped",
+        "stored": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "300000-delete",
+      "remaining": 300000,
+      "next": "delete",
+      "stop": false,
+      "expected": {
+        "first": "rotated-access",
+        "stored": null,
+        "repeat": null,
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "300000-stop-delete",
+      "remaining": 300000,
+      "next": "delete",
+      "stop": true,
+      "expected": {
+        "first": "stopped",
+        "stored": null,
+        "repeat": null,
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "300000-switch",
+      "remaining": 300000,
+      "next": "switch",
+      "stop": false,
+      "expected": {
+        "first": "rotated-access",
+        "stored": "other",
+        "repeat": "other",
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "300000-stop-switch",
+      "remaining": 300000,
+      "next": "switch",
+      "stop": true,
+      "expected": {
+        "first": "stopped",
+        "stored": "other",
+        "repeat": "other",
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "0-repeat",
+      "remaining": 0,
+      "next": "repeat",
+      "stop": false,
+      "expected": {
+        "first": "rotated-access",
+        "stored": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "0-stop-repeat",
+      "remaining": 0,
+      "next": "repeat",
+      "stop": true,
+      "expected": {
+        "first": "stopped",
+        "stored": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "0-restart",
+      "remaining": 0,
+      "next": "restart",
+      "stop": false,
+      "expected": {
+        "first": "rotated-access",
+        "stored": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "0-stop-restart",
+      "remaining": 0,
+      "next": "restart",
+      "stop": true,
+      "expected": {
+        "first": "stopped",
+        "stored": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "0-delete",
+      "remaining": 0,
+      "next": "delete",
+      "stop": false,
+      "expected": {
+        "first": "rotated-access",
+        "stored": null,
+        "repeat": null,
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "0-stop-delete",
+      "remaining": 0,
+      "next": "delete",
+      "stop": true,
+      "expected": {
+        "first": "stopped",
+        "stored": null,
+        "repeat": null,
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "0-switch",
+      "remaining": 0,
+      "next": "switch",
+      "stop": false,
+      "expected": {
+        "first": "rotated-access",
+        "stored": "other",
+        "repeat": "other",
+        "exchanges": 1
+      }
+    },
+    {
+      "name": "0-stop-switch",
+      "remaining": 0,
+      "next": "switch",
+      "stop": true,
+      "expected": {
+        "first": "stopped",
+        "stored": "other",
+        "repeat": "other",
+        "exchanges": 1
+      }
+    }
+  ]
+}

@@ -370,18 +370,13 @@ impl Models {
             let Some(oauth) = provider.auth().oauth.as_ref() else {
                 return Ok(None);
             };
-            if (self.registry.clock)() < credential.expires {
+            let window = crate::auth::resolve::OAuthWindow {
+                clock: &self.registry.clock,
+                margin_ms: 0,
+            };
+            if !window.due(credential) {
                 return Ok(stored.cloned());
             }
-            if signal.is_cancelled() {
-                return Ok(None);
-            }
-            let clock = Arc::clone(&self.registry.clock);
-            let needs_refresh: Arc<
-                dyn Fn(&crate::auth::types::OAuthCredential) -> bool + Send + Sync,
-            > = Arc::new(move |current: &crate::auth::types::OAuthCredential| {
-                clock() >= current.expires
-            });
             // A refresh that has started survives cancellation or a
             // superseding model refresh, so a rotated refresh token is
             // always persisted. A newer refresh then sees the fresh
@@ -390,7 +385,7 @@ impl Models {
                 Arc::clone(&self.registry.credentials),
                 provider.id(),
                 oauth,
-                needs_refresh,
+                &window,
                 signal,
             )
             .await

@@ -1769,12 +1769,8 @@ async fn a_stored_credential_without_a_matching_handler_blocks_ambient_fallback(
             &AuthResolutionOverrides::default(),
         )
         .await;
-    // Upstream resolves `undefined`; the Rust overlay surfaces the M5
-    // OAuth gap as `Err` — either way the ambient env key is not used.
-    match resolution {
-        Ok(r) => assert!(r.is_none()),
-        Err(e) => assert_eq!(e.code, ModelsErrorCode::Oauth),
-    }
+    assert!(resolution.unwrap().is_none());
+    assert!(models.check_auth("p1").await.unwrap().is_none());
 }
 
 /// A `CredentialStore` whose `read` always fails.
@@ -4407,7 +4403,8 @@ fn codex_registry(
     let http = Arc::new(ovo_ai::http::client::HttpClient::new(
         ovo_ai::http::client::HttpClientConfig::default(),
     ));
-    let oauth = ovo_ai::auth::resolve::openai_codex_oauth(&http);
+    let oauth =
+        ovo_ai::auth::resolve::openai_codex_oauth(&http, &ovo_ai::auth::resolve::system_clock());
     assert_eq!(
         oauth.name, "OpenAI (ChatGPT Plus/Pro)",
         "OAuth display name"
@@ -4539,6 +4536,8 @@ async fn codex_stored_oauth_resolution() {
     );
 }
 
+mod oauth;
+
 /// parity: AI-AUTH-OAUTH
 mod oauth_rotation_support {
     use std::collections::VecDeque;
@@ -4587,8 +4586,8 @@ mod oauth_rotation_support {
             entered: Arc<tokio::sync::Notify>,
             release: Arc<tokio::sync::Notify>,
         },
-        /// Never answer unless the exchange signal cancels it.
-        UntilCancelled,
+        /// Ignore cancellation, like a stalled response body.
+        Late,
         /// Rotate, but the new token expires almost immediately.
         RotateTooSoon,
     }
@@ -4618,7 +4617,7 @@ mod oauth_rotation_support {
         pub(crate) fn handler(&self) -> OauthRefresh {
             let calls = Arc::clone(&self.calls);
             let steps = Arc::clone(&self.steps);
-            Arc::new(move |credential, signal| {
+            Arc::new(move |credential, _signal| {
                 let step = steps
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4640,9 +4639,9 @@ mod oauth_rotation_support {
                             release.notified().await;
                             Ok(rotated_credential(false))
                         }
-                        Exchange::UntilCancelled => {
-                            signal.cancelled().await;
-                            Err(ModelsError::new(ModelsErrorCode::Oauth, "exchange aborted"))
+                        Exchange::Late => {
+                            tokio::time::sleep(std::time::Duration::from_secs(16)).await;
+                            Ok(rotated_credential(false))
                         }
                     }
                 })
@@ -5002,6 +5001,8 @@ async fn oauth_rotation_deletion_leaves_none() {
 /// cancelled caller is guaranteed to cancel before the mutation runs.
 struct SlowLockStore {
     inner: InMemoryCredentialStore,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
 }
 
 impl CredentialStore for SlowLockStore {
@@ -5024,7 +5025,8 @@ impl CredentialStore for SlowLockStore {
         f: ovo_ai::auth::store::ModifyFn<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            self.entered.notify_one();
+            self.release.notified().await;
             self.inner.modify(provider_id, f).await
         })
     }
@@ -5043,11 +5045,22 @@ async fn oauth_rotation_cancel_before_mutation() {
     use oauth_rotation_rig::Rig;
     use oauth_rotation_support::{Exchange, NOW};
 
-    let store: Arc<dyn CredentialStore> = Arc::new(SlowLockStore {
-        inner: InMemoryCredentialStore::new(),
-    });
-    let rig = Rig::with_store(vec![Exchange::Rotate], Arc::clone(&store));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let store = Arc::new(ovo_ai::auth::store::RuntimeCredentials::new(Box::new(
+        SlowLockStore {
+            inner: InMemoryCredentialStore::new(),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        },
+    )));
+    let rig = Rig::with_store(
+        vec![Exchange::Rotate],
+        Arc::<ovo_ai::auth::store::RuntimeCredentials>::clone(&store),
+    );
+    release.notify_one();
     rig.seed(NOW).await;
+    entered.notified().await;
     let cancel = CancellationToken::new();
     let pending = {
         let models = Arc::clone(&rig.models);
@@ -5064,13 +5077,14 @@ async fn oauth_rotation_cancel_before_mutation() {
                 .await
         })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    entered.notified().await;
     cancel.cancel();
     let outcome = pending
         .await
         .unwrap_or_else(|join_error| panic!("cancelled task join: {join_error}"));
     assert!(outcome.is_err(), "the cancelled resolution errors");
-    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    release.notify_one();
+    store.settled().await.unwrap();
     assert_eq!(
         rig.scripted.count(),
         0,
@@ -5122,8 +5136,11 @@ async fn oauth_rotation_cancel_after_dispatch() {
         .await
         .unwrap_or_else(|join_error| panic!("late task join: {join_error}"));
     assert!(outcome.is_err(), "the cancelled caller still errors");
-    // The detached exchange completes after the caller is gone.
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    // A no-op mutation queues behind the detached exchange.
+    rig.store
+        .modify("rotating", Box::new(|_| Box::pin(async { Ok(None) })))
+        .await
+        .unwrap();
     assert_eq!(
         rig.scripted.count(),
         1,
@@ -5313,7 +5330,7 @@ fn oauth_rotation_exchange_timeout() {
             options.credentials = Some(Arc::clone(&store));
             options.clock = Some(frozen_clock());
             let models = create_models(options);
-            let scripted = ScriptedRefresh::new(vec![Exchange::UntilCancelled]);
+            let scripted = ScriptedRefresh::new(vec![Exchange::Late]);
             oauth_provider("rotating", scripted.handler()).set(&models);
             store
                 .modify(
@@ -5330,7 +5347,7 @@ fn oauth_rotation_exchange_timeout() {
                 )
                 .await
                 .unwrap_or_else(|error| panic!("seed: {error}"));
-            let started = std::time::Instant::now();
+            let started = tokio::time::Instant::now();
             let resolution = match models
                 .get_auth(
                     ProviderOrModel::Id("rotating"),
@@ -5351,11 +5368,7 @@ fn oauth_rotation_exchange_timeout() {
         "timeout text"
     );
     assert_eq!(outcome.1, 1, "the exchange was entered once");
-    assert!(
-        outcome.2 < std::time::Duration::from_secs(5),
-        "paused time keeps the 15s timeout fast: {:?}",
-        outcome.2
-    );
+    assert_eq!(outcome.2, std::time::Duration::from_secs(15));
 }
 
 /// A store whose `modify` fails surfaces `Auth`, with the cause
@@ -5466,214 +5479,5 @@ async fn oauth_rotation() {
     oauth_rotation_explicit_minimum_rechecks().await;
     oauth_rotation_model_refresh_expiry_only().await;
     oauth_rotation_exchange_timeout();
-    codex_exchange_valid().await;
-    codex_exchange_body_limits().await;
-    codex_exchange_rejections().await;
-}
-
-/// Build a test JWT carrying `account` as the `ChatGPT` account id.
-fn codex_test_jwt(account: &str) -> String {
-    use base64::Engine as _;
-    let payload = serde_json::json!({
-        "https://api.openai.com/auth": {"chatgpt_account_id": account}
-    });
-    let encode = |part: Vec<u8>| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(part);
-    format!(
-        "{}.{}.{}",
-        encode(br#"{"alg":"none"}"#.to_vec()),
-        encode(ovo_ai::json::to_vec(&payload).unwrap_or_else(|error| panic!("payload: {error}"))),
-        encode(b"sig".to_vec())
-    )
-}
-
-fn codex_http() -> Arc<ovo_ai::http::client::HttpClient> {
-    Arc::new(ovo_ai::http::client::HttpClient::new(
-        ovo_ai::http::client::HttpClientConfig::default(),
-    ))
-}
-
-/// A valid exchange: exact form body, accountId out of the JWT, expiry
-/// from `expires_in`.
-async fn codex_exchange_valid() {
-    use oauth_rotation_support::access_of;
-    use oauth_rotation_support::oauth_credential;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    let server = MockServer::start().await;
-    let access = codex_test_jwt("acct-transport");
-    let body = serde_json::json!({
-        "access_token": access,
-        "refresh_token": "new-refresh",
-        "expires_in": 3600,
-    });
-    Mock::given(method("POST"))
-        .and(path("/oauth/token"))
-        .and(wiremock::matchers::body_string(
-            "grant_type=refresh_token&refresh_token=old-refresh&client_id=app_EMoamEEZ73f0CkXaXp7hrann",
-        ))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_string(ovo_ai::json::to_string(&body).unwrap_or_else(|error| panic!("body: {error}"))),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_else(|error| panic!("clock: {error}"))
-        .as_millis() as f64;
-    let token_url = format!("{}/oauth/token", server.uri());
-    let rotated = ovo_ai::auth::oauth::refresh_access_token_for_url(
-        &codex_http(),
-        &oauth_credential("old-access", "old-refresh", 0.0),
-        &CancellationToken::new(),
-        &token_url,
-    )
-    .await
-    .unwrap_or_else(|error| panic!("valid exchange: {error}"));
-    assert_eq!(access_of(&rotated), access, "rotated access token");
-    assert_eq!(
-        ExposeSecret::expose_secret(&rotated.refresh),
-        "new-refresh",
-        "rotated refresh token"
-    );
-    let window = before + 3_600_000.0..=before + 3_610_000.0;
-    assert!(
-        window.contains(&rotated.expires),
-        "expires {} within {window:?}",
-        rotated.expires
-    );
-    assert_eq!(
-        rotated.extra.get("accountId").and_then(Value::as_str),
-        Some("acct-transport"),
-        "the account id comes out of the access token"
-    );
-    server.verify().await;
-}
-
-/// Body size acceptance: exactly 1 MiB parses; one byte over and the
-/// empty body reject.
-async fn codex_exchange_body_limits() {
-    use oauth_rotation_support::access_of;
-    use oauth_rotation_support::oauth_credential;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    let server = MockServer::start().await;
-    let access = codex_test_jwt("acct-size");
-    let base = serde_json::json!({
-        "access_token": access,
-        "refresh_token": "new-refresh",
-        "expires_in": 3600,
-    });
-    let exact = ovo_ai::json::to_string(&base).unwrap_or_else(|error| panic!("base: {error}"));
-    // Pad inside the JSON so the body stays valid at exactly 1 MiB: a
-    // trailing whitespace suffix is legal JSON whitespace.
-    let padding = 1024 * 1024 - exact.len();
-    let exact_body = format!("{exact}{}", " ".repeat(padding));
-    assert_eq!(exact_body.len(), 1024 * 1024, "padding math");
-    Mock::given(method("POST"))
-        .and(path("/exact"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(exact_body.clone()))
-        .mount(&server)
-        .await;
-    let exact_url = format!("{}/exact", server.uri());
-    let rotated = ovo_ai::auth::oauth::refresh_access_token_for_url(
-        &codex_http(),
-        &oauth_credential("old-access", "old-refresh", 0.0),
-        &CancellationToken::new(),
-        &exact_url,
-    )
-    .await
-    .unwrap_or_else(|error| panic!("exactly 1 MiB must parse: {error}"));
-    assert_eq!(access_of(&rotated), access, "exact-limit parse");
-
-    let over_body = format!("{exact_body} ");
-    assert_eq!(over_body.len(), 1024 * 1024 + 1, "over-limit padding math");
-    Mock::given(method("POST"))
-        .and(path("/over"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(over_body))
-        .mount(&server)
-        .await;
-    let over_url = format!("{}/over", server.uri());
-    let over = ovo_ai::auth::oauth::refresh_access_token_for_url(
-        &codex_http(),
-        &oauth_credential("old-access", "old-refresh", 0.0),
-        &CancellationToken::new(),
-        &over_url,
-    )
-    .await;
-    assert!(over.is_err(), "one byte over 1 MiB must reject");
-
-    Mock::given(method("POST"))
-        .and(path("/empty"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(""))
-        .mount(&server)
-        .await;
-    let empty_url = format!("{}/empty", server.uri());
-    let empty = ovo_ai::auth::oauth::refresh_access_token_for_url(
-        &codex_http(),
-        &oauth_credential("old-access", "old-refresh", 0.0),
-        &CancellationToken::new(),
-        &empty_url,
-    )
-    .await;
-    assert!(empty.is_err(), "the empty body must reject");
-}
-
-/// Malformed, missing-field and account-id-less responses fail the
-/// exchange; an error status fails before the body is read.
-async fn codex_exchange_rejections() {
-    use oauth_rotation_support::oauth_credential;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    let server = MockServer::start().await;
-    let missing_expires = ovo_ai::json::to_string(&serde_json::json!({
-        "access_token": codex_test_jwt("acct-x"),
-        "refresh_token": "r",
-    }))
-    .unwrap_or_else(|error| panic!("missing body: {error}"));
-    let no_account = ovo_ai::json::to_string(&serde_json::json!({
-        "access_token": "not-a-jwt",
-        "refresh_token": "r",
-        "expires_in": 3600,
-    }))
-    .unwrap_or_else(|error| panic!("no-account body: {error}"));
-    for (name, body) in [
-        ("malformed", "{not json".to_owned()),
-        ("missing-expires", missing_expires),
-        ("no-account", no_account),
-    ] {
-        let route = format!("/{name}");
-        Mock::given(method("POST"))
-            .and(path(route.as_str()))
-            .respond_with(ResponseTemplate::new(200).set_body_string(body))
-            .mount(&server)
-            .await;
-        let url = format!("{}/{name}", server.uri());
-        let outcome = ovo_ai::auth::oauth::refresh_access_token_for_url(
-            &codex_http(),
-            &oauth_credential("old-access", "old-refresh", 0.0),
-            &CancellationToken::new(),
-            &url,
-        )
-        .await;
-        assert!(outcome.is_err(), "{name} must fail the exchange");
-    }
-    Mock::given(method("POST"))
-        .and(path("/rejected"))
-        .respond_with(ResponseTemplate::new(400).set_body_string("{\"error\":\"invalid_grant\"}"))
-        .mount(&server)
-        .await;
-    let rejected_url = format!("{}/rejected", server.uri());
-    let rejected = ovo_ai::auth::oauth::refresh_access_token_for_url(
-        &codex_http(),
-        &oauth_credential("old-access", "old-refresh", 0.0),
-        &CancellationToken::new(),
-        &rejected_url,
-    )
-    .await;
-    assert!(rejected.is_err(), "a rejected grant must fail");
+    oauth::replay().await;
 }

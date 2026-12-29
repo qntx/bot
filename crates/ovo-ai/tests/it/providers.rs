@@ -85,6 +85,16 @@ fn resolution_env_and_files(resolution: &Value) -> (MapEnv, MapFileExists) {
     (MapEnv::new(pairs), MapFileExists::new(files))
 }
 
+fn static_providers() -> Vec<SpecProvider> {
+    builtin_providers(
+        &http(),
+        &empty_env(),
+        &no_files(),
+        &ovo_ai::auth::resolve::system_clock(),
+    )
+    .unwrap_or_else(|e| panic!("providers: {e}"))
+}
+
 fn http() -> Arc<HttpClient> {
     Arc::new(HttpClient::new(HttpClientConfig::default()))
 }
@@ -155,8 +165,7 @@ fn adc_vector_fixture_paths_are_platform_native() {
 /// parity: AI-PROVIDERS-ALL
 #[tokio::test]
 async fn static_chat_inventory() {
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = static_providers();
     let cases = vectors();
     let ids: Vec<&str> = providers.iter().map(Provider::id).collect();
     let wanted: Vec<&str> = cases
@@ -214,8 +223,7 @@ async fn static_chat_inventory() {
 /// request key enters the same resolution ahead of the stored credential.
 #[tokio::test]
 async fn static_chat_credentials() {
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = static_providers();
     let cases = vectors();
     let ids: Vec<&str> = providers.iter().map(Provider::id).collect();
     let wanted: Vec<&str> = cases
@@ -803,7 +811,14 @@ async fn codex_uses_current_oauth() {
     create.env = Some(empty_env());
     create.file_read = Some(no_files());
     create.credentials = Some(Arc::clone(&store));
-    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    // Reject the HTTPS exchange locally; the mock model endpoint is HTTP.
+    let mut config = HttpClientConfig::default();
+    config.env = Some(Map::from_iter([(
+        "HTTPS_PROXY".into(),
+        json!("invalid://offline"),
+    )]));
+    let models = builtin_models(create, &Arc::new(HttpClient::new(config)))
+        .unwrap_or_else(|e| panic!("models: {e}"));
     let mut model = models
         .get_model(ID, "gpt-5.6-luna")
         .unwrap_or_else(|| panic!("codex model"));
@@ -1190,9 +1205,7 @@ async fn builtin_providers_dispatch_every_api() {
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
     .unwrap_or_else(|e| panic!("context: {e}"));
-    for provider in builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"))
-    {
+    for provider in static_providers() {
         let id = provider.id().to_owned();
         let mut apis: Vec<String> = Vec::new();
         for model in provider.get_models().iter() {
@@ -1526,8 +1539,7 @@ async fn vertex_adc_probe_uses_cloudsdk_config_path() {
         ),
     ]);
     let files = MapFileExists::new([path.clone()]);
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = static_providers();
     let vertex = providers
         .iter()
         .find(|provider| provider.id() == "google-vertex")
@@ -2079,8 +2091,7 @@ async fn malformed_stored_id_gives_no_auth(
 }
 
 async fn cloudflare_malformed_stored_ids_give_no_auth() {
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = static_providers();
     for (provider_id, invalid_name) in [
         ("cloudflare-ai-gateway", "CLOUDFLARE_ACCOUNT_ID"),
         ("cloudflare-ai-gateway", "CLOUDFLARE_GATEWAY_ID"),
@@ -2107,8 +2118,7 @@ async fn cloudflare_workers_ignores_malformed_stored_gateway_id() {
         .as_object()
         .cloned(),
     };
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = static_providers();
     let provider = providers
         .iter()
         .find(|provider| provider.id() == provider_id)
@@ -2305,8 +2315,7 @@ async fn cloudflare_workers_resolution_ignores_gateway_id() {
         .unwrap_or_else(|| panic!("workers ambient-key-stored-ids resolution"));
     let (env, files) = resolution_env_and_files(resolution);
     let stored = credential(&resolution["credential"]);
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = static_providers();
     let provider = providers
         .iter()
         .find(|provider| provider.id() == "cloudflare-workers-ai")
@@ -2552,8 +2561,13 @@ async fn copilot_headers() {
         .unwrap_or_else(|| panic!("github-copilot copilotHeaders cases"));
     let env = empty_env();
     let files = no_files();
-    let providers = builtin_providers(&http(), &env, &files)
-        .unwrap_or_else(|e| panic!("builtin providers: {e}"));
+    let providers = builtin_providers(
+        &http(),
+        &env,
+        &files,
+        &ovo_ai::auth::resolve::system_clock(),
+    )
+    .unwrap_or_else(|e| panic!("builtin providers: {e}"));
     for entry in cases {
         let name = entry["name"].as_str().unwrap_or_default();
         let provider_id = entry["provider"].as_str().unwrap_or_default();
