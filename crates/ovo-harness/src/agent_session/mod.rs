@@ -1580,6 +1580,16 @@ fn build_agent(
     Arc::new(Agent::new(agent_options, Arc::clone(&options.spawner)))
 }
 
+const fn section_patch(sections: Map<String, Value>, timestamp: i64) -> AgentMessage {
+    AgentMessage::System(SystemMessage {
+        content: TextOrBlocks::Text(String::new()),
+        sections: Some(sections),
+        tools_added: None,
+        tools_removed: None,
+        timestamp,
+    })
+}
+
 /// Build the base `SystemPromptOptions` from the working directory, package
 /// directory, and the active tool registry's snippets and guidelines.
 fn build_system_prompt_base(
@@ -1847,11 +1857,7 @@ impl AgentSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         options.selected_tools = self.active_tool_names();
-        options.model = self.model().map(|model| SystemPromptModel {
-            id: model.id,
-            name: model.name,
-            provider: model.provider.to_string(),
-        });
+        options.model = self.model().as_ref().map(SystemPromptModel::from);
         options
     }
 
@@ -1868,13 +1874,7 @@ impl AgentSession {
             .unwrap_or_default();
         let desired = build_system_prompt_sections(&self.prompt_options());
         let patch = diff_system_prompt_sections(&current, &desired)?;
-        Some(AgentMessage::System(SystemMessage {
-            content: TextOrBlocks::Text(String::new()),
-            sections: Some(patch),
-            tools_added: None,
-            tools_removed: None,
-            timestamp: now,
-        }))
+        Some(section_patch(patch, now))
     }
 
     fn starting_messages(

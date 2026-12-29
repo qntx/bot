@@ -24,6 +24,9 @@ pub enum ModelSelectError {
     /// The availability scan failed.
     #[error("Model availability lookup failed")]
     Availability,
+    /// Cancelled before the live selection or transcript changed.
+    #[error("Command cancelled")]
+    Cancelled,
     /// The session could not record the selection.
     #[error(transparent)]
     Persist(#[from] WriteError),
@@ -134,18 +137,14 @@ impl AgentSession {
             },
         );
         let thinking = self.change_level(state, level);
-        async move {
-            change.await?;
-            thinking.await
-        }
+        async move { change.await.map(|_| ()).and(thinking.await) }
     }
 
-    /// Select an exact provider/id, recording even an explicit reselection.
-    ///
-    /// # Errors
-    /// Unknown models and failed authentication leave the selection intact.
-    /// Persistence failures are reported after applying the live change.
-    pub async fn set_model(&self, provider: &str, id: &str) -> Result<Model, ModelSelectError> {
+    async fn authenticated_model(
+        &self,
+        provider: &str,
+        id: &str,
+    ) -> Result<Model, ModelSelectError> {
         let model = self
             .available_models()
             .await?
@@ -161,6 +160,26 @@ impl AgentSession {
         {
             return Err(ModelSelectError::NoAuth(provider.into(), id.into()));
         }
+        Ok(model)
+    }
+
+    /// Select an exact provider/id, recording even an explicit reselection.
+    /// Cancellation ends at admission: always await the dispatched write.
+    ///
+    /// # Errors
+    /// Unknown models, cancellation and failed authentication leave the selection intact.
+    /// Persistence failures are reported after applying the live change.
+    pub async fn set_model(
+        &self,
+        provider: &str,
+        id: &str,
+        cancelled: impl Future,
+    ) -> Result<Model, ModelSelectError> {
+        let model = tokio::select! {
+            biased;
+            _ = cancelled => return Err(ModelSelectError::Cancelled),
+            result = self.authenticated_model(provider, id) => result?,
+        };
         let write = self.change_model(&mut *self.selection()?, &model, None);
         write.await?;
         Ok(model)
@@ -170,9 +189,16 @@ impl AgentSession {
     /// forward. An absent current model starts at the first available entry.
     ///
     /// # Errors
-    /// Reports credential-store and persistence failures.
-    pub async fn cycle_model(&self) -> Result<Option<CycledModel>, ModelSelectError> {
-        let available = self.available_models().await?;
+    /// Reports cancellation during lookup, credential-store and persistence failures.
+    pub async fn cycle_model(
+        &self,
+        cancelled: impl Future,
+    ) -> Result<Option<CycledModel>, ModelSelectError> {
+        let available = tokio::select! {
+            biased;
+            _ = cancelled => return Err(ModelSelectError::Cancelled),
+            result = self.available_models() => result?,
+        };
         let is_scoped = !self.scoped_models.is_empty();
         let pool: Vec<_> = if is_scoped {
             self.scoped_models

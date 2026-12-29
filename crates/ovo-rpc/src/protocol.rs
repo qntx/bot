@@ -518,18 +518,32 @@ fn public_model(mut model: Model) -> Model {
 }
 
 impl SessionCommand {
-    async fn execute(self, session: &AgentSession) -> Result<Option<EncodedData>, CommandError> {
+    async fn execute(
+        self,
+        session: &AgentSession,
+        closing: &mut watch::Receiver<()>,
+    ) -> Result<Option<EncodedData>, CommandError> {
+        // Selection commits synchronously after its probes. Only those probes
+        // may race disconnect, never the replies from the session writer.
+        if closing.has_changed().is_err() {
+            return Err(CommandError::Cancelled);
+        }
         let data = match self {
             Self::SetModel { provider, model_id } => json::to_string(&public_model(
-                session.set_model(&provider, &model_id).await?,
+                session
+                    .set_model(&provider, &model_id, closing.changed())
+                    .await?,
             ))?,
-            Self::CycleModel => json::to_string(&session.cycle_model().await?.map(|selection| {
-                RpcData::CycledModel {
-                    model: Box::new(public_model(selection.model)),
-                    thinking_level: selection.thinking_level,
-                    is_scoped: selection.is_scoped,
-                }
-            }))?,
+            Self::CycleModel => json::to_string(
+                &session
+                    .cycle_model(closing.changed())
+                    .await?
+                    .map(|selection| RpcData::CycledModel {
+                        model: Box::new(public_model(selection.model)),
+                        thinking_level: selection.thinking_level,
+                        is_scoped: selection.is_scoped,
+                    }),
+            )?,
             Self::SetThinkingLevel(level) => {
                 session.set_thinking_level(level).await?;
                 return Ok(None);
@@ -540,11 +554,15 @@ impl SessionCommand {
                     .await?
                     .map(|level| RpcData::CycledThinkingLevel { level }),
             )?,
-            Self::Compact(instructions) => {
-                let mut run = session.compact(instructions).await;
-                while run.next().await.is_some() {}
-                json::to_string(&run.outcome().await?)?
-            }
+            Self::Compact(instructions) => tokio::select! {
+                biased;
+                _ = closing.changed() => return Err(CommandError::Cancelled),
+                result = async {
+                    let mut run = session.compact(instructions).await;
+                    while run.next().await.is_some() {}
+                    run.outcome().await
+                } => json::to_string(&result?)?,
+            },
         };
         Ok(Some(EncodedData(data)))
     }
@@ -773,11 +791,7 @@ impl Request {
         let id = self.id.as_deref();
         let mut output: fn(String) -> Output = Output::Reply;
         let result = match self.command {
-            RpcCommand::Command(command) => tokio::select! {
-                biased;
-                _ = replies.closing.changed() => Err(CommandError::Cancelled),
-                result = command.execute(&session) => result,
-            },
+            RpcCommand::Command(command) => command.execute(&session, &mut replies.closing).await,
             RpcCommand::Query(query) => query.read(&session).await.map(Some),
             RpcCommand::Prompt(input, behavior) => {
                 match replies.prompt(&session, id, input, behavior).await {

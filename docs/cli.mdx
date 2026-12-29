@@ -111,7 +111,10 @@ Model and thinking changes are recorded in the session, not written to global
 model defaults. A failed history write does not undo a live change. Wait for
 success before sending a prompt that must use the new selection. Switching
 models before the first turn starts cancels a pending prompt rather than
-redirecting its input. Model replies omit headers and strip credentials,
+redirecting its input. After a tool call, the next request uses the live model
+and thinking level. Closing stdin cancels pending selection lookups, but a
+selection already sent to the session writer returns its actual save result.
+Model replies omit headers and strip credentials,
 queries and fragments from endpoint URLs. The abort commands and all setters
 except `set_model` omit `data` on success.
 

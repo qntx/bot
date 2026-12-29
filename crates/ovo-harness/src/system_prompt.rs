@@ -22,6 +22,16 @@ pub struct SystemPromptModel {
     pub provider: String,
 }
 
+impl From<&ovo_ai::types::model::Model> for SystemPromptModel {
+    fn from(model: &ovo_ai::types::model::Model) -> Self {
+        Self {
+            id: model.id.clone(),
+            name: model.name.clone(),
+            provider: model.provider.to_string(),
+        }
+    }
+}
+
 /// Inputs to system-prompt construction for this slice.
 ///
 /// Hidden tools, forced prompts, and custom sections are absent in this
@@ -126,13 +136,16 @@ fn build_rules(selected_tools: &[String], tool_guidelines: &[(String, Vec<String
 
 /// `renderModel`: names the model by `name`; the parenthetical adds the id
 /// only when it differs.
-fn render_model(model: &SystemPromptModel) -> String {
+pub(crate) fn model_section(model: &SystemPromptModel) -> String {
     let details = if model.name == model.id {
         format!("provider: {}", model.provider)
     } else {
         format!("id: {}, provider: {}", model.id, model.provider)
     };
-    format!("You are powered by the model {} ({details}).", model.name)
+    format!(
+        "<model>\nYou are powered by the model {} ({details}).\n</model>",
+        model.name
+    )
 }
 
 /// Build the ordered, independently replaceable sections of the system prompt.
@@ -248,10 +261,7 @@ pub fn build_system_prompt_sections(options: &SystemPromptOptions) -> Vec<(Strin
         }
     }
     if let Some(model) = &options.model {
-        sections.push((
-            "model".to_owned(),
-            format!("<model>\n{}\n</model>", render_model(model)),
-        ));
+        sections.push(("model".to_owned(), model_section(model)));
     }
     sections.push((
         "cwd".to_owned(),

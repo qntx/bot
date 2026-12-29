@@ -183,6 +183,8 @@ pub struct AgentTurnContext<'a> {
 /// Request-preparation hook input.
 #[non_exhaustive]
 pub struct PrepareRequestContext<'a> {
+    /// Whether this run has already completed a turn.
+    pub continuation: bool,
     /// Current context.
     pub context: &'a AgentContext,
     /// Current model.

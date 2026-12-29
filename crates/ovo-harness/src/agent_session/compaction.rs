@@ -17,7 +17,7 @@ use ovo_ai::options::SimpleStreamOptions;
 use ovo_ai::retry::RetryCallbacks;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::message::AssistantMessage;
-use ovo_ai::types::model::Model;
+use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::{Entry, LeafSelector, NewEntry, build_session_projection};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -136,7 +136,7 @@ pub(super) fn current_model(shared: &Shared) -> Option<Model> {
 pub(super) fn summarization_request(
     shared: &Shared,
     model: Model,
-    thinking_level: ovo_ai::types::model::ModelThinkingLevel,
+    thinking_level: ModelThinkingLevel,
     token: CancellationToken,
 ) -> Option<SummarizationRequest> {
     let (stream_fn, options) = stream_parts(shared)?;
@@ -456,6 +456,26 @@ async fn threshold_exceeded(
         .unwrap_or(false))
 }
 
+fn live_selection(shared: &Shared) -> Option<(Model, ModelThinkingLevel)> {
+    // Model switches also clamp thinking under this lock.
+    let _state = shared.lock();
+    let agent = agent(shared)?;
+    Some((agent.selected_model()?, agent.thinking_level()))
+}
+
+fn model_patch(shared: &Shared, messages: &[AgentMessage], model: &Model) -> Option<AgentMessage> {
+    let current = messages.iter().rev().find_map(|message| match message {
+        AgentMessage::System(system) => system.sections.as_ref()?.get("model"),
+        _ => None,
+    });
+    let section = crate::system_prompt::model_section(&model.into());
+    if current.and_then(Value::as_str) == Some(&section) {
+        return None;
+    }
+    let patch = std::iter::once(("model".to_owned(), Value::String(section))).collect();
+    Some(super::section_patch(patch, shared.sources.now_ms()))
+}
+
 async fn projected_turn_update(
     shared: &Arc<Shared>,
     turn: &AgentTurnContext<'_>,
@@ -465,9 +485,15 @@ async fn projected_turn_update(
         .projection_messages()
         .await
         .unwrap_or_else(|| turn.context.messages.clone());
-    let context = AgentContext::new(messages, turn.context.tools.clone());
     let mut update = AgentLoopTurnUpdate::new();
-    update.context = Some(context);
+    if let Some((model, level)) = live_selection(shared) {
+        update
+            .messages
+            .extend(model_patch(shared, &messages, &model));
+        update.model = Some(model);
+        update.thinking_level = Some(level);
+    }
+    update.context = Some(AgentContext::new(messages, turn.context.tools.clone()));
     update
 }
 
@@ -475,6 +501,9 @@ fn request_messages_with_normalized(
     messages: &[AgentMessage],
     pairs: &[(AgentMessage, AgentMessage)],
 ) -> Option<Vec<AgentMessage>> {
+    if pairs.is_empty() {
+        return None;
+    }
     let mut replaced = false;
     let messages = messages
         .iter()
@@ -496,13 +525,27 @@ impl AgentHooks for Hooks {
         request: PrepareRequestContext<'a>,
         _signal: &'a CancellationToken,
     ) -> BoxFuture<'a, Option<AgentRequestUpdate>> {
-        Box::pin(async move {
-            let pairs = self.shared.lock().normalized_messages.clone();
-            let messages = request_messages_with_normalized(&request.context.messages, &pairs)?;
-            let mut update = AgentRequestUpdate::new();
-            update.context = Some(AgentContext::new(messages, request.context.tools.clone()));
-            Some(update)
-        })
+        let pairs = self.shared.lock().normalized_messages.clone();
+        let mut messages = request_messages_with_normalized(&request.context.messages, &pairs);
+        let mut update = AgentRequestUpdate::new();
+        // Turn-start and steering delivery can yield after projection. Only
+        // continuations may replace the model admitted by prompt preflight.
+        if request.continuation
+            && let Some((model, level)) = live_selection(&self.shared)
+        {
+            if &model != request.model
+                && let Some(patch) = model_patch(&self.shared, &request.context.messages, &model)
+            {
+                messages
+                    .get_or_insert_with(|| request.context.messages.clone())
+                    .push(patch);
+            }
+            update.model = Some(model);
+            update.thinking_level = Some(level);
+        }
+        update.context =
+            messages.map(|messages| AgentContext::new(messages, request.context.tools.clone()));
+        Box::pin(std::future::ready(Some(update)))
     }
 
     fn convert_to_llm<'a>(

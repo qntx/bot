@@ -11,6 +11,9 @@ use serde_json::{Value, json};
 
 use super::{Client, FAUX_MODEL, Host, bounded, hold_model, pipes};
 
+#[path = "rpc_selection.rs"]
+mod selection;
+
 async fn exercise(host: Host, test: impl AsyncFnOnce(&mut Client)) {
     let (mut client, input, output) = pipes();
     let dialogue = async move {
@@ -160,7 +163,7 @@ async fn model_switch_cannot_redirect_a_prepared_prompt() {
                 .send(json!({"type":"prompt","message":"start"}))
                 .await;
             assert_eq!(client.next().await["data"]["disposition"], "started");
-            Box::pin(session.set_model(provider, "faux-1"))
+            Box::pin(session.set_model(provider, "faux-1", std::future::pending::<()>()))
                 .await
                 .expect("select");
             release.send(()).expect("acknowledge");
@@ -398,11 +401,10 @@ async fn recovery_edits_preserve_or_refuse_boundary_integers() {
     let host = Host::memory(dir.path()).await;
     std::fs::create_dir_all(file.parent().expect("agent")).expect("dir");
     exercise(host, async move |client| {
-        for kind in ["set_auto_retry", "set_auto_compaction"] {
-            let bounds = [i128::from(i64::MIN), i128::from(u64::MAX)];
-            for n in bounds.into_iter().flat_map(|n| n - 2..=n + 2) {
-                check_recovery_integer(client, &file, kind, n).await;
-            }
+        let bounds = [i128::from(i64::MIN), i128::from(u64::MAX)];
+        for n in bounds.into_iter().flat_map(|n| n - 2..=n + 2) {
+            check_recovery_integer(client, &file, "set_auto_retry", n).await;
+            check_recovery_integer(client, &file, "set_auto_compaction", n).await;
         }
     })
     .await;

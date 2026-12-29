@@ -449,6 +449,7 @@ async fn run_turn(
         .hooks
         .prepare_request(
             PrepareRequestContext {
+                continuation: last_completed_turn.is_some(),
                 context: current_context,
                 model: &config.model,
                 thinking_level: effective_thinking(config),
