@@ -110,8 +110,8 @@ enum Backend {
         project: PathBuf,
     },
     Memory {
-        global: Option<String>,
-        project: Option<String>,
+        global: Map<String, Value>,
+        project: Map<String, Value>,
     },
 }
 
@@ -159,13 +159,13 @@ impl SettingsManager {
         Self::new(backend, global_load, project_load, trusted)
     }
 
-    /// Creates an in-memory manager whose global document is `settings`.
+    /// Creates an in-memory manager that keeps decoded values across edits
+    /// and reloads without passing them through a file encoding.
     #[must_use]
     pub fn in_memory(settings: Map<String, Value>) -> Self {
-        let text = to_string_pretty_exact(&Value::Object(settings)).unwrap_or_default();
         let backend = Backend::Memory {
-            global: Some(text),
-            project: None,
+            global: settings,
+            project: Map::new(),
         };
         let global_load = load_scope(&backend, SettingsScope::Global, None, true);
         let project_load = load_scope(&backend, SettingsScope::Project, None, true);
@@ -378,10 +378,8 @@ impl SettingsManager {
                     SettingsScope::Global => global,
                     SettingsScope::Project => project,
                 };
-                let current = parse_for_write(Path::new(""), slot.as_deref())?;
-                if let Some(merged) = merge(&current, snapshot) {
-                    *slot =
-                        Some(to_string_pretty_exact(&Value::Object(merged)).unwrap_or_default());
+                if let Some(merged) = merge(slot, snapshot) {
+                    *slot = merged;
                 }
                 Ok(())
             }
@@ -566,43 +564,25 @@ fn load_scope(
             errors: Vec::new(),
         };
     }
-    let text = match backend {
-        Backend::Memory { global, project } => {
-            let text = match scope {
-                SettingsScope::Global => global.as_deref(),
-                SettingsScope::Project => project.as_deref(),
-            };
-            text.map(str::to_owned)
-        }
+    let loaded = match backend {
+        Backend::Memory { global, project } => Ok(match scope {
+            SettingsScope::Global => global.clone(),
+            SettingsScope::Project => project.clone(),
+        }),
         Backend::Files { global, project } => {
             let file = match scope {
                 SettingsScope::Global => global,
                 SettingsScope::Project => project,
             };
-            match read_text_strict(file) {
-                Ok(text) => text,
-                Err(source) => {
-                    return LoadOutcome {
-                        document: Map::new(),
-                        failed: true,
-                        errors: vec![SettingsError {
-                            scope,
-                            path: path.map(Path::to_path_buf),
-                            kind: SettingsErrorKind::Read { source },
-                        }],
-                    };
-                }
-            }
+            read_text_strict(file)
+                .map_err(|source| SettingsErrorKind::Read { source })
+                .and_then(|text| match text.as_deref() {
+                    Some(text) if !text.is_empty() => parse_object_text(text),
+                    _ => Ok(Map::new()),
+                })
         }
     };
-    let Some(text) = text.filter(|text| !text.is_empty()) else {
-        return LoadOutcome {
-            document: Map::new(),
-            failed: false,
-            errors: Vec::new(),
-        };
-    };
-    match parse_object_text(&text) {
+    match loaded {
         Ok(document) => {
             let errors = legacy_keys(&document)
                 .into_iter()
@@ -1075,6 +1055,28 @@ mod tests {
             js_string(&serde_json::json!([null, {}, [1]])),
             ",[object Object],1"
         );
+    }
+
+    #[test]
+    fn memory_edits_preserve_decoded_numbers_through_reload() {
+        for exponent in 21..=308 {
+            let mut document =
+                parse_object_text(&format!(r#"{{"other":[{{"large":1e{exponent}}},2]}}"#)).unwrap();
+            document.insert("bounds".into(), serde_json::json!([u64::MAX, i64::MIN]));
+            let mut manager = SettingsManager::in_memory(document.clone());
+            manager.set_theme("dark").unwrap();
+            manager.set_retry_enabled(false).unwrap();
+            manager
+                .set_project_skill_paths(vec!["local".into()])
+                .unwrap();
+            manager.set_project_trusted(false);
+            manager.set_project_trusted(true);
+            manager.reload();
+            document.insert("theme".into(), Value::String("dark".into()));
+            document.insert("retry".into(), serde_json::json!({"enabled":false}));
+            assert_eq!(manager.global_settings(), &document);
+            assert_eq!(manager.skill_paths(), ["local"]);
+        }
     }
 
     #[test]
