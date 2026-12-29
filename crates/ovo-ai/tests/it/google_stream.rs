@@ -127,8 +127,8 @@ fn expected_responses(case: &Value) -> Vec<Value> {
     if case["sse"].is_string() || case["responses"][1]["sse"].is_string() {
         expected
             .push(serde_json::json!({"status":200,"headers":{"content-type":"text/event-stream"}}));
-    } else if case["name"] == "http-500-no-json" {
-        expected.push(serde_json::json!({"status":500,"headers":{}}));
+    } else if case["status"].is_number() && engine_error_text(&case["message"]["errorMessage"]) {
+        expected.push(serde_json::json!({"status":case["status"],"headers":{}}));
     }
     expected
 }
@@ -392,6 +392,39 @@ async fn google_retry_error_redacts_effective_key() {
         result.error_message.as_deref(),
         Some(r#"{"error":{"message":"busy <redacted> <redacted>"}}"#)
     );
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_header_names() {
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::default()));
+    let vectors = vector("vectors/ai/google-stream.json");
+    let marker = format!("name{}", std::process::id());
+    let key = format!("{marker}Q");
+    let sse = "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\r\n\r\n";
+    let mut reply =
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-{key}: foo\r\n")
+            .into_bytes();
+    reply.extend_from_slice(
+        b"X-Detail: caf\xe9\r\nSet-Cookie: a\r\nSet-Cookie: b\r\nX-Repeat: a\r\nX-Repeat: b\r\n",
+    );
+    reply.extend_from_slice(format!("Content-Length: {}\r\n\r\n{sse}", sse.len()).as_bytes());
+    let calls =
+        super::provider_retry::header_callbacks(&api, &vectors, "x-goog-api-key", &key, &reply)
+            .await;
+    assert_eq!(calls.len(), 2);
+    let sdk = &calls[1]["sdkHttpResponse"]["headers"];
+    assert_eq!(sdk["x-repeat"], "a, b");
+    assert_eq!(sdk["set-cookie"], "b");
+    for headers in [
+        &calls[1]["sdkHttpResponse"]["headers"],
+        &calls[0]["headers"],
+    ] {
+        assert_eq!(headers["x-detail"], "café");
+        assert!(
+            !headers.to_string().contains(&marker),
+            "normalized name leaked the key"
+        );
+    }
 }
 
 #[tokio::test]

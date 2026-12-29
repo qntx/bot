@@ -1885,6 +1885,47 @@
       }
     },
     {
+      "name": "http-429-malformed-json-with-retry",
+      "status": 429,
+      "headers": {
+        "retry-after": "61"
+      },
+      "body": "Internal error",
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Unexpected token 'I', \"Internal error\" is not valid JSON"
+      }
+    },
+    {
       "name": "http-429-retry-delay-over-cap-61",
       "responses": [
         {

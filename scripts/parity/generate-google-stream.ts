@@ -244,6 +244,13 @@ const CASES: Case[] = [
     status: 500,
     body: "Internal error",
   },
+  {
+    name: "http-429-malformed-json-with-retry",
+    status: 429,
+    headers: { "retry-after": "61" },
+    body: "Internal error",
+    maxRetries: 1,
+  },
   ...[61, 120].map((seconds) => ({
     name: `http-429-retry-delay-over-cap-${seconds}`,
     responses: [limited({ "retry-after": String(seconds) }), limited({}, "still busy")],

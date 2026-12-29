@@ -1874,10 +1874,10 @@ pub(crate) mod stream {
         format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
     };
     use crate::api::stream_support::{
-        ResponsePolicy, closed, header_pairs, notify_sdk_event, post_json,
+        ResponsePolicy, closed, fetch_headers, header_pairs, notify_sdk_event, post_json,
     };
     use crate::cost::calculate_cost;
-    use crate::http::client::{ErrorHeaders, HttpClient};
+    use crate::http::client::{HttpClient, ProtocolBody, SdkErrors};
     use crate::options::StreamOptions;
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
     use crate::types::content::{
@@ -2022,7 +2022,7 @@ pub(crate) mod stream {
             },
             base,
             signal,
-            ResponsePolicy::All(model, ErrorHeaders::StatusOnly),
+            ResponsePolicy::All(model, SdkErrors::StatusOnly),
         )
         .await;
         let response = match sent {
@@ -2038,26 +2038,10 @@ pub(crate) mod stream {
         };
         sender.start().await.map_err(|_| closed())?;
 
-        // The SDK attaches the response headers to every chunk it yields
-        // (`sdkHttpResponse` in `generateContentStreamInternal`): a plain
-        // object of the lowercase names in server order, multiples
-        // combined comma-space like fetch's `Headers`.
-        let mut header_map = serde_json::Map::new();
-        for (name, value) in response.headers() {
-            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            match header_map.get_mut(name.as_str()) {
-                Some(Value::String(existing)) => {
-                    existing.push_str(", ");
-                    existing.push_str(&text);
-                }
-                _ => {
-                    header_map.insert(name.as_str().to_owned(), Value::from(text));
-                }
-            }
-        }
-        let mut sdk_http_response = serde_json::Map::new();
-        sdk_http_response.insert("headers".into(), Value::Object(header_map));
-        let sdk_http_response = Value::Object(sdk_http_response);
+        // The SDK attaches the Fetch headers to every yielded chunk.
+        let sdk_http_response = serde_json::json!({
+            "headers": fetch_headers(response.headers(), sender.redactor())
+        });
 
         let mut state = StreamState::new(label, tool_counter);
         // The SDK's own segmentation (`processStreamResponse`): records end
@@ -2247,13 +2231,12 @@ pub(crate) mod stream {
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
     fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
-        let body = error.protocol_body().unwrap_or_default();
-        if error.json_content {
-            return match crate::json::from_str::<Value>(body) {
-                Ok(parsed) => crate::json::to_string(&parsed).unwrap_or_default(),
-                Err(parse_error) => parse_error.to_string(),
-            };
-        }
+        use secrecy::ExposeSecret as _;
+        let body = match error.protocol_body.as_ref() {
+            ProtocolBody::Text(body) => body.expose_secret(),
+            ProtocolBody::Json(Ok(message)) => return message.expose_secret().to_owned(),
+            ProtocolBody::Json(Err(parse_error)) => return parse_error.to_string(),
+        };
         let mut synthetic = serde_json::Map::new();
         let mut inner = serde_json::Map::new();
         inner.insert("message".into(), Value::from(body));

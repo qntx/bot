@@ -197,6 +197,72 @@ pub(super) fn capture_callbacks(options: &mut StreamOptions) -> Arc<Mutex<Vec<Va
     values
 }
 
+/// Serve exact HTTP/1 field bytes, including original casing, without a mock
+/// library normalizing them before they reach the transport.
+pub(super) async fn header_callbacks(
+    api: &dyn ChatApi,
+    vectors: &Value,
+    header: &str,
+    key: &str,
+    reply: &[u8],
+) -> Vec<Value> {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("listen: {e}"));
+    let (mut model, context) = fixture(vectors);
+    model.base_url = format!(
+        "http://{}",
+        listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("address: {e}"))
+    );
+    let mut options = StreamOptions::default();
+    options.api_key = Some("synthetic-base".into());
+    options.headers = Some(serde_json::Map::from_iter([(
+        header.into(),
+        Value::from(key),
+    )]));
+    options.max_retries = Some(1);
+    let callbacks = capture_callbacks(&mut options);
+    let stream = api.stream(&model, normalize_context(&context), options);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (socket, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|e| panic!("accept: {e}"));
+        let mut reader = BufReader::new(socket);
+        let expected = format!("{header}: {key}\r\n");
+        let mut found = false;
+        loop {
+            let mut line = Vec::new();
+            reader
+                .read_until(b'\n', &mut line)
+                .await
+                .unwrap_or_else(|e| panic!("read: {e}"));
+            assert!(!line.is_empty(), "incomplete request");
+            if line == b"\r\n" {
+                break;
+            }
+            found |= line == expected.as_bytes();
+        }
+        assert!(found, "missing effective request credential");
+        reader
+            .get_mut()
+            .write_all(reply)
+            .await
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        private_result(stream, &[key], &callbacks).await;
+    })
+    .await
+    .unwrap_or_else(|_| panic!("header callback stalled"));
+    callbacks
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// Slide the HTTP body limit across every byte of each encoded credential suffix.
 pub(super) fn cut_echoes(marker: &str) -> impl Iterator<Item = String> {
     ["+suffix", "%2Bsuffix", r"\u002Bsuffix"]

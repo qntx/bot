@@ -23,7 +23,7 @@ use crate::api::stream_support::{
     notify_sdk_event, post_json, publish_effort, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
-use crate::http::client::{ErrorHeaders, HttpClient, HttpError, SendError};
+use crate::http::client::{HttpClient, HttpError, SdkErrors, SendError};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -177,7 +177,7 @@ async fn run(
             },
             base,
             signal,
-            ResponsePolicy::All(model, ErrorHeaders::Fetch),
+            ResponsePolicy::All(model, SdkErrors::Fetch),
         )
         .await;
         match sent {
@@ -248,12 +248,12 @@ fn sdk_error_message(error: &HttpError) -> String {
     };
     let message = crate::json::from_str::<Value>(body).map_or_else(
         |_| body.to_owned(),
-        |parsed| match parsed.get("message") {
-            Some(Value::String(text)) if !text.is_empty() => text.clone(),
-            Some(other) if !other.is_null() && other != &Value::Bool(false) => {
-                crate::json::to_string(other).unwrap_or_default()
-            }
-            _ => crate::json::to_string(&parsed).unwrap_or_default(),
+        |parsed| match parsed
+            .get("message")
+            .filter(|value| crate::json::is_truthy(value))
+        {
+            Some(Value::String(text)) => text.clone(),
+            other => crate::json::to_string(other.unwrap_or(&parsed)).unwrap_or_default(),
         },
     );
     match (error.status, message.is_empty()) {

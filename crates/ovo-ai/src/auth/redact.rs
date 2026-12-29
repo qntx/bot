@@ -197,6 +197,35 @@ impl CredentialRedactor {
         forms.dedup_by(|a, b| a.0.expose_secret() == b.0.expose_secret());
     }
 
+    /// HTTP field names arrive ASCII-lowercased. Limit this equivalence to
+    /// names: a case change in a field value can be meaningful.
+    pub(crate) fn for_header_names(&self) -> Self {
+        let forms = self
+            .forms()
+            .iter()
+            .map(|(form, id)| {
+                (
+                    SecretString::from(form.expose_secret().to_ascii_lowercase()),
+                    *id,
+                )
+            })
+            .collect();
+        Self { forms: Some(forms) }
+    }
+
+    /// Fetch maps each wire byte to one character. A peer can echo either
+    /// the original credential or the UTF-8 bytes sent by the HTTP client.
+    pub(crate) fn for_fetch_values(&self) -> Self {
+        let mut fields = Self {
+            forms: Some(self.forms().to_vec()),
+        };
+        fields.extend(self.forms().iter().filter_map(|(form, id)| {
+            let text = form.expose_secret();
+            (!text.is_ascii()).then(|| (*id, text.bytes().map(char::from).collect::<String>()))
+        }));
+        fields
+    }
+
     /// Merge matches on the intact input. A bearer and its own token can
     /// nest; intersecting credentials cannot safely be edited in place.
     fn literals(&self, text: &str) -> Option<String> {

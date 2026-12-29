@@ -157,6 +157,58 @@ async fn anthropic_retry_error_redacts_effective_key() {
 }
 
 #[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_header_names() {
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    let vectors = vector("vectors/ai/anthropic-stream.json");
+    let marker = format!("name{}", std::process::id());
+    for letter in 'A'..='Z' {
+        let key = format!("{marker}{letter}");
+        let control = key.to_ascii_lowercase();
+        let reply = format!(
+            "HTTP/1.1 429 Busy\r\nRetry-After: 61\r\nX-{key}: foo\r\nX-Control: {control}\r\nContent-Length: 0\r\n\r\n"
+        );
+        let calls = super::provider_retry::header_callbacks(
+            &api,
+            &vectors,
+            "x-api-key",
+            &key,
+            reply.as_bytes(),
+        )
+        .await;
+        assert_eq!(calls.len(), 1);
+        let headers = calls[0]["headers"].as_object().unwrap();
+        assert!(
+            headers.keys().all(|name| !name.contains(&marker)),
+            "normalized name leaked the key"
+        );
+        assert!(
+            headers["x-control"] == control,
+            "ordinary values are case-sensitive"
+        );
+    }
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_fetch_bytes() {
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    let vectors = vector("vectors/ai/anthropic-stream.json");
+    let marker = format!("bytes{}", std::process::id());
+    let key = format!("{marker}é");
+    let mut reply = b"HTTP/1.1 429 Busy\r\nRetry-After: 61\r\nX-Detail: caf\xe9\r\n".to_vec();
+    reply.extend_from_slice(format!("X-Wire: {key}\r\nX-Latin: {marker}").as_bytes());
+    reply.extend_from_slice(b"\xe9\r\nContent-Length: 0\r\n\r\n");
+    let calls =
+        super::provider_retry::header_callbacks(&api, &vectors, "x-api-key", &key, &reply).await;
+    let headers = &calls[0]["headers"];
+    assert_eq!(headers["x-detail"], "café");
+    assert!(
+        !headers.to_string().contains(&marker),
+        "credential survived byte projection"
+    );
+    assert!(headers["x-wire"] == "<redacted>" && headers["x-latin"] == "<redacted>");
+}
+
+#[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key_after_disconnect() {
     let api = AnthropicMessagesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
     let vectors = vector("vectors/ai/anthropic-stream.json");
