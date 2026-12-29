@@ -828,7 +828,7 @@ async fn codex_uses_current_oauth() {
     }))
     .unwrap_or_else(|e| panic!("context: {e}"));
     let mut options = StreamOptions::default();
-    options.api_key = Some(secrecy::SecretString::from(String::from("caller-key")));
+    options.api_key = Some(super::codex::token("other-account").into());
     options.max_retries = Some(0);
 
     let requests_before = server.received_requests().await.unwrap_or_default().len();
@@ -861,6 +861,21 @@ async fn codex_uses_current_oauth() {
             .await;
         assert_eq!(message.stop_reason, StopReason::Error);
         assert_eq!(message.error_message.as_deref(), Some(expected));
+        if expected == "No API key for provider: openai-codex" {
+            let mut simple = SimpleStreamOptions::default();
+            simple.base = options.clone();
+            let result = models.complete_simple(&model, &context, Some(simple)).await;
+            assert_eq!(
+                result.stop_reason,
+                StopReason::Error,
+                "simple dispatch used the caller key"
+            );
+            assert_eq!(
+                result.error_message.as_deref(),
+                Some(expected),
+                "simple error"
+            );
+        }
     }
     assert_eq!(
         server.received_requests().await.unwrap_or_default().len(),

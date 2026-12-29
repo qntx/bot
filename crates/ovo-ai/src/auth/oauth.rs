@@ -106,6 +106,10 @@ pub(super) async fn refresh_access_token(
         }
         body.extend_from_slice(&chunk);
     }
+    // Serde also accepts positional arrays for a struct; this grant requires named fields.
+    if !body.trim_ascii_start().starts_with(b"{") {
+        return Err(failed());
+    }
     let token: TokenResponse = serde_json::from_slice(&body).map_err(|_| failed())?;
     let account = account_id(&token.access_token).ok_or_else(failed)?;
     let expires = token.expires_in.mul_add(1000.0, clock());

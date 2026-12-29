@@ -213,15 +213,8 @@ impl Models {
             context,
             auth_options,
             move |provider, applied, transcript, parts| {
-                let mut base = build_base_options(
-                    &applied,
-                    &transcript,
-                    options.as_ref(),
-                    parts
-                        .api_key
-                        .as_ref()
-                        .map(secrecy::ExposeSecret::expose_secret),
-                );
+                let mut base = build_base_options(&applied, &transcript, options.as_ref(), None);
+                base.api_key = parts.api_key;
                 base.headers = parts.headers;
                 base.env = parts.env;
                 base.identity = parts.identity;

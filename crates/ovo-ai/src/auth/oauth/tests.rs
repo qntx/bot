@@ -5,6 +5,8 @@ use wiremock::matchers::{body_string, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
+use crate::auth::resolve::{OAuthWindow, openai_codex_oauth, refresh_stored_oauth_credential};
+use crate::auth::{AuthError, Credential, CredentialStore, InMemoryCredentialStore};
 
 fn jwt(account: &str) -> String {
     let claims = json!({"https://api.openai.com/auth": {"chatgpt_account_id": account}});
@@ -29,7 +31,7 @@ fn response() -> Value {
     json!({"access_token": jwt("acct"), "refresh_token": "next", "expires_in": 3600})
 }
 
-async fn exchange(template: ResponseTemplate) -> Result<OAuthCredential, ModelsError> {
+async fn exchange(template: ResponseTemplate) -> Result<OAuthCredential, AuthError> {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth/token"))
@@ -46,16 +48,49 @@ async fn exchange(template: ResponseTemplate) -> Result<OAuthCredential, ModelsE
         key_order: vec![],
     };
     let clock: AuthClock = Arc::new(|| 1_800_000_000_000.0);
-    let result = refresh_access_token(
-        &HttpClient::new(crate::http::client::HttpClientConfig::default()),
-        credential,
+    let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let original = Credential::OAuth(credential);
+    let seed = original.clone();
+    store
+        .modify(
+            "openai-codex",
+            Box::new(move |_| Box::pin(async move { Ok(Some(seed)) })),
+        )
+        .await?;
+    let http = Arc::new(HttpClient::new(
+        crate::http::client::HttpClientConfig::default(),
+    ));
+    let mut oauth = openai_codex_oauth(&http, &clock);
+    let endpoint = format!("{}/oauth/token", server.uri());
+    let now = Arc::clone(&clock);
+    oauth.refresh = Arc::new(move |credential, signal| {
+        let http = Arc::clone(&http);
+        let endpoint = endpoint.clone();
+        let now = Arc::clone(&now);
+        Box::pin(
+            async move { refresh_access_token(&http, credential, &signal, &endpoint, &now).await },
+        )
+    });
+    let result = refresh_stored_oauth_credential(
+        Arc::clone(&store),
+        "openai-codex",
+        &oauth,
+        &OAuthWindow {
+            clock: &clock,
+            margin_ms: 0,
+        },
         &CancellationToken::new(),
-        &format!("{}/oauth/token", server.uri()),
-        &clock,
     )
     .await;
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
-    result
+    if result.is_err() {
+        assert_eq!(
+            store.read("openai-codex").await?,
+            Some(original),
+            "rejected response replaced the credential"
+        );
+    }
+    result.map(|value| value.expect("stored OAuth"))
 }
 
 /// parity: AI-AUTH-OAUTH
@@ -76,6 +111,7 @@ async fn oauth_rotation_transport() {
         ResponseTemplate::new(200).set_body_bytes(exact),
         ResponseTemplate::new(200),
         ResponseTemplate::new(200).set_body_string("{not-json"),
+        ResponseTemplate::new(200).set_body_json(json!([jwt("acct"), "next", 3600])),
         ResponseTemplate::new(307).insert_header("location", "/redirect"),
         ResponseTemplate::new(400).set_body_string("private-detail"),
         ResponseTemplate::new(503).set_body_json(response()),
