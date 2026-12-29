@@ -65,6 +65,13 @@ pub(crate) enum Item {
         index: usize,
         block: AssistantContentBlock,
     },
+    /// Append one provider signature fragment without cloning the thinking
+    /// block or the signature accumulated so far.
+    #[cfg(feature = "http")]
+    ThinkingSignatureAppend {
+        index: usize,
+        signature: String,
+    },
     /// Replace the live message wholesale (no wire event).
     Replace(Box<AssistantMessage>),
     /// `toolcall_start`: the consumer puts the call on its live block before
@@ -183,9 +190,9 @@ fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage)
 /// final `authorization`, `api-key`, `x-api-key`, `x-goog-api-key` and
 /// `cf-aig-authorization` values, other [credential headers](crate::auth::is_credential_header)
 /// and selected proxy credentials. This covers trimmed values, bearer and Basic
-/// tokens, form encoding and JSON string escaping. For pi-messages and Codex
-/// it includes both the prepared value and the UTF-8 interpretation of the
-/// transmitted bytes. Codex treats all final request headers as confidential
+/// tokens, form encoding and JSON string escaping. For pi-messages, Google
+/// Interactions and Codex it includes both the prepared value and the UTF-8
+/// interpretation of transmitted bytes. Codex treats all final headers as confidential
 /// and omits replay signatures containing echoes. Generated content and raw
 /// hooks are unchanged.
 ///
@@ -340,6 +347,26 @@ impl AssistantStreamSender {
         self.block_start(BlockKind::Thinking).await
     }
 
+    /// Open a thinking block whose authoritative initial fields are already
+    /// visible in `partial()` when the public `thinking_start` event is
+    /// yielded (upstream assigns them before pushing that event).
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    #[cfg(feature = "http")]
+    pub(crate) async fn thinking_start_with(
+        &mut self,
+        block: ThinkingContent,
+    ) -> Result<usize, StreamClosed> {
+        let index = self.open_block(BlockKind::Thinking);
+        self.patch_block(index, AssistantContentBlock::Thinking(block))
+            .await?;
+        self.emit(AssistantMessageEvent::ThinkingStart {
+            content_index: index,
+        })
+        .await?;
+        Ok(index)
+    }
+
     fn open_block(&mut self, kind: BlockKind) -> usize {
         self.check(self.started, "block start before start()");
         let index = self.next_index;
@@ -411,6 +438,28 @@ impl AssistantStreamSender {
         self.emit(AssistantMessageEvent::ThinkingDelta {
             content_index: index,
             delta: delta.to_owned(),
+        })
+        .await
+    }
+
+    /// Append one provider `thoughtSignature` fragment to the open thinking
+    /// block at `index` without a wire event, mirroring upstream's direct
+    /// assignment while moving only the new fragment through the channel.
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    #[cfg(feature = "http")]
+    pub(crate) async fn thinking_signature_append(
+        &mut self,
+        index: usize,
+        signature: &str,
+    ) -> Result<(), StreamClosed> {
+        self.check(
+            self.is_open(index, BlockKind::Thinking),
+            "thinking_signature_append for a non-open thinking block",
+        );
+        self.send(Item::ThinkingSignatureAppend {
+            index,
+            signature: signature.to_owned(),
         })
         .await
     }
