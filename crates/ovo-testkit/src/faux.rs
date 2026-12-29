@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/providers/faux.ts (MIT).
 //! `providers/faux.ts` — the scripted test provider.
 //!
 //! Streams queued `AssistantMessage` responses through the typed

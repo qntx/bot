@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/http-dispatcher.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/sdk.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/main.ts (MIT).
 //! Session assembly and runtime start.
 
 use std::ffi::OsString;

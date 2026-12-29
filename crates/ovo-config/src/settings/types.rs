@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/settings-manager.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/settings-schema.ts (MIT).
 //! Public typed views of settings values.
 
 use serde_json::{Map, Value};

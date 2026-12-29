@@ -21,7 +21,9 @@ directory and, on Unix, `/tmp`. Commands cannot use direct networking.
 Changing the search directory does not add a grant. Restarting or replacing
 the session picks up changes. Reloading settings leaves this policy intact.
 
-The local executor supports this on macOS. An unavailable sandbox, an
-executor without policy support or an invalid global setting blocks commands
-while leaving the session usable. Windows startup reports whether commands
-are unrestricted or blocked.
+The local executor supports sandboxing on macOS and Linux. Linux requires
+Landlock ABI 3 write restrictions and seccomp filtering. If the sandbox is
+unavailable, the executor cannot enforce the policy or the global setting is
+invalid, commands are blocked but the session remains usable. Windows refuses
+sandboxed commands and reports at startup whether commands are unrestricted
+or blocked.

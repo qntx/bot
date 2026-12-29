@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/file-mutation-queue.ts (MIT).
 //! Per-file serialization of mutation operations.
 
 use std::collections::HashMap;

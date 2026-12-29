@@ -1,3 +1,43 @@
+// Ported from earendil-works/pi packages/ai/src/providers/all.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/ant-ling.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/anthropic.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/azure.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/baseten.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/cerebras.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/deepseek.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/fireworks.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/github-copilot.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/google-vertex.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/google.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/groq.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/huggingface.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/kimi-coding.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/meta.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/minimax-cn.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/minimax.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/mistral.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/moonshotai-cn.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/moonshotai.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/nvidia.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/openai-codex.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/openai.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/opencode-go.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/opencode-headers.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/opencode.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/openrouter.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/qwen-token-plan-cn.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/qwen-token-plan-individual-cn.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/qwen-token-plan-individual.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/qwen-token-plan.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/together.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/vercel-ai-gateway.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/xai.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/xiaomi-token-plan-ams.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/xiaomi-token-plan-cn.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/xiaomi-token-plan-sgp.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/xiaomi.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/zai-coding-cn.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/zai.ts (MIT).
 //! The built-in providers ovo registers (upstream `providers/<id>.ts` and
 //! `builtinProviders` in `providers/all.ts`): the providers whose chat
 //! protocols ovo implements, each with its embedded catalog.

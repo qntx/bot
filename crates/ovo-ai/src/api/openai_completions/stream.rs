@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-completions-reasoning.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/api/openai-completions.ts (MIT).
 //! Streaming side of the openai-completions adapter (`stream` in
 //! `openai-completions.ts`) over the `OpenAI` SDK's chunk iteration.
 //!

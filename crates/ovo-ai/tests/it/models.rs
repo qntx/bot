@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/ai/test/model-types.test.ts (MIT).
+// Ported from earendil-works/pi packages/ai/test/models-entry.test.ts (MIT).
+// Ported from earendil-works/pi packages/ai/test/models-runtime.test.ts (MIT).
 //! `models-runtime.test.ts` + `model-types.test.ts` +
 //! `models-entry.test.ts` — the `Models` registry, refresh loop,
 //! auth resolution and provider dispatch.

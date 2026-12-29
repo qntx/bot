@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/model-runtime.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/provider-composer.ts (MIT).
 //! models.json provider composition.
 //!
 //! `provider-composer.ts` `composeApiKeyAuth`/`composeModelProvider` and

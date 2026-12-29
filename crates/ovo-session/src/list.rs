@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/session-manager.ts (MIT).
 //! Discovery header scan and session listing (`sm.ts` L599–742, L780–992,
 //! L1942–2025). All blocking `std::fs` I/O.
 

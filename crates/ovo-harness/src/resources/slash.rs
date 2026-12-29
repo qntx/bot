@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/slash-commands.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/modes/rpc/rpc-mode.ts (MIT).
 //! `core/slash-commands.ts` — the built-in slash-command catalog and the
 //! RPC `get_commands` assembly (rpc-mode.ts L689-L720).
 

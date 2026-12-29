@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-responses.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/compat-schema.ts (MIT).
 //! The `openai-responses` adapter (upstream `api/openai-responses.ts`).
 //!
 //! [`build_request`](crate::api::openai_responses::build_request) ports

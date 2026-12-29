@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-completions.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/compat-schema.ts (MIT).
 //! `detectCompat` and `getCompat`: the compat settings of an
 //! `openai-completions` model, detected from its provider and base URL and
 //! overridden by `model.compat`.

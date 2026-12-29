@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/powershell.ts (MIT).
 //! The `powershell` shell execution tool.
 
 use std::pin::Pin;

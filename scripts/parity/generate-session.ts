@@ -1,3 +1,19 @@
+// Ported from earendil-works/pi packages/coding-agent/test/sdk-session-manager.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-context-edit.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-cwd.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-file-invalid.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-id-readonly.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-info-modified-timestamp.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/build-context.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/custom-session-id.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/file-operations.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/labels.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/load-entries.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/migration.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/save-entry.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/tree-traversal.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/7497-session-discovery-symlink.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/8989-fork-compaction-label-boundary.test.ts (MIT).
 /// <reference types="node" />
 /* oxlint-disable no-await-in-loop -- scenarios and their steps run strictly in order */
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null and "no leaf" */

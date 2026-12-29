@@ -1,3 +1,11 @@
+// Ported from earendil-works/pi packages/coding-agent/test/branch-summarization.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/compaction-nested-calls.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/compaction-serialization.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/compaction-summary-reasoning.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/compaction.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-context-edit.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/6647-compaction-retries-transient-stream-drop.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/7048-compaction-truncated-summary.test.ts (MIT).
 /// <reference types="node" />
 /* oxlint-disable no-await-in-loop -- summarization cases run strictly in order */
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null and upstream's -1 / undefined */

@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-compaction.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/8328-zero-usage-auto-compaction.test.ts (MIT).
 //! Runtime compaction driver (`agent-session.ts` compaction paths).
 
 use std::path::PathBuf;

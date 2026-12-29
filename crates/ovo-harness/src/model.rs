@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/auth-guidance.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/model-resolver.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/model-resolver.test.ts (MIT).
 //! Model selection (`core/model-resolver.ts` and `core/auth-guidance.ts`).
 
 use ovo_ai::models::Models;

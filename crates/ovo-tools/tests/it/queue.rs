@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/test/file-mutation-queue.test.ts (MIT).
 //! `FileMutationQueue` behaviour tests (upstream test/file-mutation-queue.test.ts).
 //!
 //! parity: TOOLS-MUTATION-QUEUE

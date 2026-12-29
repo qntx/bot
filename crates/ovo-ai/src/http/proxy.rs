@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/node-http-proxy.ts (MIT).
 //! `node-http-proxy.ts`: `NO_PROXY` matching and proxy-URL selection —
 //! pure decisions; reqwest wiring is part B.
 

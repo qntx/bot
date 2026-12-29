@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-responses.ts (MIT).
 //! Streaming side of the openai-responses adapter: the adapter's `stream`
 //! (`openai-responses.ts`) over the shared Responses event fold.
 

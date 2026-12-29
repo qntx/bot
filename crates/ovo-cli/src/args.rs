@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/cli/agent-dir-arg.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/cli/args.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/agent-dir-arg.test.ts (MIT).
 //! `ca/cli/args.ts parseArgs` — the hand-written argument parser.
 //!
 //! A structural port of upstream `parseArgs` (L114-L321) restricted to the

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/provider-retry.ts (MIT).
 //! `HttpClient`: pooled `reqwest` clients (rustls with platform roots,
 //! HTTP/1.1 — pi's host dispatcher sets `allowH2: false`) shared by every
 //! adapter.

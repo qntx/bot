@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/session-manager.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/utils/paths.ts (MIT).
 //! Path resolution, encoding, and comparison helpers.
 //!
 //! Session identity paths are already resolved by callers. `resolve_host_path`

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/agent/test/agent.test.ts (MIT).
 //! Behaviour tests for the stateful `Agent` runtime.
 
 use std::sync::atomic::{AtomicUsize, Ordering};

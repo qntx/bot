@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/utils/frontmatter.ts (MIT).
 //! `utils/frontmatter.ts` — YAML frontmatter extraction with upstream's
 //! UTF-16 index arithmetic.
 

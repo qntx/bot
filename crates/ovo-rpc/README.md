@@ -6,10 +6,17 @@ Print, RPC and event-stream modes for ovo front ends.
 prompt ordering, text output, process signals, session disposal and — in JSON
 mode — the typed session-event records.
 
-`rpc::run_rpc_mode` handles concurrent read-only queries over injected byte
-streams. Requests can read session state, messages, usage, commands and branch
-history. Match replies by the optional string `id` because they can finish out
-of order. `jsonl::JsonlLines` retains partial records until LF or EOF.
+Give only trusted clients access to `rpc::run_rpc_mode`. It dispatches
+concurrent commands over injected byte streams. Clients can query session
+state, messages, usage, commands and branch history, change models and
+settings, compact history and queue prompts. Prompts can run tools, and
+`bash` executes shell commands directly.
+
+Keep reading events and replies while sending requests. Replies can finish out
+of order, so use the optional string `id` to distinguish overlapping commands.
+Close input to cancel active work and drain output through session disposal.
+
+`jsonl::JsonlLines` retains partial records until LF or EOF.
 `jsonl::JsonlEncoder` writes a single LF after each JSON value.
 
 Embedders must supply a startup future that yields during blocking work and

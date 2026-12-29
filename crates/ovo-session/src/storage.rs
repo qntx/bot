@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/session-export.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/session-manager.ts (MIT).
 //! Blocking filesystem storage for sessions.
 //!
 //! Every method performs blocking `std::fs` I/O on the calling thread.

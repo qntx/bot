@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/models.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/utils/openrouter-cost.ts (MIT).
 //! Catalog cost calculation and thinking-level support: upstream
 //! `models.ts` `calculateCost`, `getSupportedThinkingLevels`,
 //! `clampThinkingLevel`.

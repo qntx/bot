@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/utils/child-process.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/utils/shell.ts (MIT).
 //! Local shell-process executor.
 
 use std::collections::HashSet;

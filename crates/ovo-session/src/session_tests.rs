@@ -1,3 +1,10 @@
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/build-context.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/custom-session-id.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/labels.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/load-entries.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/save-entry.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/tree-traversal.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/8989-fork-compaction-label-boundary.test.ts (MIT).
 //! Unit tests for the in-memory session model, mirroring the upstream
 //! `session-manager/*.test.ts` cases that express in-memory.
 

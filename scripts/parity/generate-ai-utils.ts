@@ -1,3 +1,7 @@
+// Ported from earendil-works/pi packages/ai/test/context-estimate.test.ts (MIT).
+// Ported from earendil-works/pi packages/ai/test/openrouter-cost.test.ts (MIT).
+// Ported from earendil-works/pi packages/ai/test/overflow.test.ts (MIT).
+// Ported from earendil-works/pi packages/ai/test/retry.test.ts (MIT).
 /// <reference types="node" />
 import { writeFileSync } from "node:fs";
 

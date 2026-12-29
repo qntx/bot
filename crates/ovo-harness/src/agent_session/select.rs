@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
 //! Live model selection and recovery settings (pi 1.10 `agent-session.ts`).
 
 use ovo_ai::cost::{EXTENDED_THINKING_LEVELS, clamp_thinking_level, get_supported_thinking_levels};

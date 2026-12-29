@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/test/azure-models.test.ts (MIT).
 //! `AI-PROVIDERS-ALL`: the built-in providers against pi's
 //! `builtinProviders()`.
 

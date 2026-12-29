@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/test/session-manager/file-operations.test.ts (MIT).
 //! Storage unit tests over tempdirs: lazy flush, append-only writes,
 //! rollback, initialization, repair, fork, discovery, and listing.
 

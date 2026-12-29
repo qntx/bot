@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/skills.ts (MIT).
 //! `core/skills.ts` — skill records, spec validation, and the system-prompt
 //! rendering. Discovery and loading land with the filesystem step.
 

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-codex-responses.ts (MIT).
 //! Codex Responses SSE transport: compression, retries, event mapping and
 //! the shared Responses fold.
 

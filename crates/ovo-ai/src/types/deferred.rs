@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/types.ts (MIT).
 //! Durable handle for deferred (async) provider responses.
 
 use serde::{Deserialize, Serialize};

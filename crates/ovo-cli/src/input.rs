@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/cli/file-processor.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/cli/initial-message.ts (MIT).
 //! `ca/cli/file-processor.ts` + `ca/cli/initial-message.ts` — `@file`
 //! arguments, piped stdin, and the initial-message composition.
 

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-completions.ts (MIT).
 //! The `openai-completions` adapter (upstream `api/openai-completions.ts`).
 //!
 //! [`build_request`](crate::api::openai_completions::build_request) ports

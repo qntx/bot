@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/utils/shell.ts (MIT).
 //! Process execution interfaces used by shell tools.
 
 use std::ffi::OsString;

@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/auth/resolve.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/auth/types.ts (MIT).
 //! Auth data types — `auth/types.ts` port.
 
 use secrecy::SecretString;

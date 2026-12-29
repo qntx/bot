@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/headers.ts (MIT).
 //! `headers.ts`: header records and `providerHeadersToRecord`'s
 //! case-insensitive merge with `null` suppression.
 

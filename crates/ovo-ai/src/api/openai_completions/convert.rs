@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-completions-reasoning.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/api/openai-completions.ts (MIT).
 //! Message and tool conversion for Chat Completions (`convertMessages`,
 //! `convertTools`).
 
