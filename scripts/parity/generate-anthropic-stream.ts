@@ -558,8 +558,29 @@ function snapshotToolcallStart(stream: StreamResult): void {
   };
 }
 
+// Reproduce the same local clock on both sides of the cap. Keep real timers for retries.
+const zone = "Asia/Shanghai";
+process.env["TZ"] = zone;
+const nowMs = Date.parse("2022-11-06T00:49:37Z");
+Date.now = () => nowMs;
+const retryDates: Case[] = [
+  "Sun Nov  6 08:49:37 2022",
+  "Sun Nov  6 08:50:38 2022",
+  "Sun, 06 Nov 2022 08:49:37 GMT",
+  ...["00", "49", "50", "68", "99"].map((year) => `Sunday, 06-Nov-${year} 08:49:37 GMT`),
+].map((date) => ({
+  name: date,
+  maxRetries: 1,
+  responses: Array.from({ length: 2 }, () => ({
+    status: 429,
+    body: "busy",
+    headers: { "retry-after": date },
+  })),
+}));
+
 const results: Array<Record<string, unknown>> = [];
-for (const testCase of CASES) {
+const dateResults: Array<Record<string, unknown>> = [];
+for (const testCase of [...CASES, ...retryDates]) {
   const scripts = testCase.responses ?? [testCase];
   let requestCount = 0;
   // oxlint-disable-next-line require-await -- fetch must return a promise; the response is ready
@@ -634,7 +655,16 @@ for (const testCase of CASES) {
       delete diagnostic["timestamp"];
     }
   }
-  results.push({ ...testCase, events, providerEvents, responseCalls, requestCount, message });
+  if (retryDates.includes(testCase)) {
+    dateResults.push({
+      retryAfter: testCase.name,
+      utc: new Date(testCase.name).toUTCString(),
+      requestCount,
+      error: message["errorMessage"],
+    });
+  } else {
+    results.push({ ...testCase, events, providerEvents, responseCalls, requestCount, message });
+  }
 }
 
 const document = {
@@ -646,7 +676,8 @@ const document = {
   model: MODEL,
   context: CONTEXT,
   cases: results,
+  retryDates: { zone, nowMs, cases: dateResults },
 };
 const target = "vectors/ai/anthropic-stream.json";
 writeFileSync(target, `${JSON.stringify(document, null, 2)}\n`);
-console.log(`${target}: ${results.length} cases`);
+console.log(`${target}: ${results.length} stream cases, ${dateResults.length} retry dates`);

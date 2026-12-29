@@ -217,7 +217,11 @@ impl ResponsePolicy<'_> {
             Self::Stream {
                 errors: ErrorHeaders::Fetch,
                 ..
-            } => HeaderRecord::fetch_retry_hints(response.headers()),
+            } => tokio::select! {
+                biased;
+                hints = HeaderRecord::fetch_retry_hints(response.headers()) => hints,
+                () = token.cancelled() => return Err(SendError::Aborted),
+            },
             Self::Default { .. } => header_record(response.headers()),
         };
         if let Self::Default {
@@ -703,11 +707,18 @@ fn header_record(headers: &HeaderMap) -> HeaderRecord {
     HeaderRecord::from_record(&map)
 }
 
+#[cfg(test)]
+mod retry_dates;
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "milliseconds since the epoch stay below 2^53"
 )]
 pub(crate) fn now_ms() -> f64 {
+    #[cfg(test)]
+    if let Some(now) = retry_dates::NOW_MS.get() {
+        return *now;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or_default(|elapsed| elapsed.as_millis() as f64)

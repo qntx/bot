@@ -5387,5 +5387,59 @@
         "rawStopReason": "end_turn"
       }
     }
-  ]
+  ],
+  "retryDates": {
+    "zone": "Asia/Shanghai",
+    "nowMs": 1667695777000,
+    "cases": [
+      {
+        "retryAfter": "Sun Nov  6 08:49:37 2022",
+        "utc": "Sun, 06 Nov 2022 00:49:37 GMT",
+        "requestCount": 2,
+        "error": "429 busy"
+      },
+      {
+        "retryAfter": "Sun Nov  6 08:50:38 2022",
+        "utc": "Sun, 06 Nov 2022 00:50:38 GMT",
+        "requestCount": 1,
+        "error": "Server requested 61s retry delay (max: 60s). 429 busy"
+      },
+      {
+        "retryAfter": "Sun, 06 Nov 2022 08:49:37 GMT",
+        "utc": "Sun, 06 Nov 2022 08:49:37 GMT",
+        "requestCount": 1,
+        "error": "Server requested 28800s retry delay (max: 60s). 429 busy"
+      },
+      {
+        "retryAfter": "Sunday, 06-Nov-00 08:49:37 GMT",
+        "utc": "Mon, 06 Nov 2000 08:49:37 GMT",
+        "requestCount": 2,
+        "error": "429 busy"
+      },
+      {
+        "retryAfter": "Sunday, 06-Nov-49 08:49:37 GMT",
+        "utc": "Sat, 06 Nov 2049 08:49:37 GMT",
+        "requestCount": 1,
+        "error": "Server requested 852105600s retry delay (max: 60s). 429 busy"
+      },
+      {
+        "retryAfter": "Sunday, 06-Nov-50 08:49:37 GMT",
+        "utc": "Mon, 06 Nov 1950 08:49:37 GMT",
+        "requestCount": 2,
+        "error": "429 busy"
+      },
+      {
+        "retryAfter": "Sunday, 06-Nov-68 08:49:37 GMT",
+        "utc": "Wed, 06 Nov 1968 08:49:37 GMT",
+        "requestCount": 2,
+        "error": "429 busy"
+      },
+      {
+        "retryAfter": "Sunday, 06-Nov-99 08:49:37 GMT",
+        "utc": "Sat, 06 Nov 1999 08:49:37 GMT",
+        "requestCount": 2,
+        "error": "429 busy"
+      }
+    ]
+  }
 }

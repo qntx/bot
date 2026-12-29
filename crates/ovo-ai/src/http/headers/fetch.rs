@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use jiff::fmt::strtime;
+use jiff::tz::TimeZone;
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 
@@ -33,26 +35,27 @@ pub(crate) fn fetch_value(headers: &HeaderMap, name: &str) -> Option<String> {
 impl HeaderRecord {
     /// Read only the original Fetch retry fields. In particular, callback
     /// masking must not change a server delay or retry veto.
-    pub(crate) fn fetch_retry_hints(headers: &HeaderMap) -> Self {
-        let entries = ["retry-after-ms", "retry-after", "x-should-retry"]
-            .into_iter()
-            .filter_map(|name| {
-                let value = fetch_value(headers, name)?;
-                let hint = if name == "x-should-retry" {
-                    value
-                } else {
-                    delay_prefix(&value, name == "retry-after")?
-                };
-                Some((name.to_owned(), hint))
-            })
-            .collect();
-        Self { entries }
+    pub(crate) async fn fetch_retry_hints(headers: &HeaderMap) -> Self {
+        let mut hints = Self::default();
+        for name in ["retry-after-ms", "retry-after", "x-should-retry"] {
+            let Some(value) = fetch_value(headers, name) else {
+                continue;
+            };
+            let hint = if name == "x-should-retry" {
+                Some(value)
+            } else {
+                delay_prefix(&value, name == "retry-after").await
+            };
+            if let Some(hint) = hint {
+                hints.entries.push((name.to_owned(), hint));
+            }
+        }
+        hints
     }
 }
 
-/// `Number.parseFloat` takes the longest decimal prefix, including on joined
-/// headers. Normalize legacy HTTP dates to the common retry parser's IMF format.
-fn delay_prefix(value: &str, seconds: bool) -> Option<String> {
+/// `Number.parseFloat` takes the longest decimal prefix, including on joined headers.
+async fn delay_prefix(value: &str, seconds: bool) -> Option<String> {
     static DECIMAL: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
         regex::Regex::new(r"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?").ok()
     });
@@ -60,14 +63,40 @@ fn delay_prefix(value: &str, seconds: bool) -> Option<String> {
         if !seconds {
             return None;
         }
-        return httpdate::parse_http_date(value)
-            .map(httpdate::fmt_http_date)
-            .ok()
-            .or_else(|| value.contains(',').then(|| value.to_owned()));
+        return retry_date(value).await;
     };
     let number = prefix.as_str().parse::<f64>().ok()?;
     let millis = if seconds { number * 1000.0 } else { number };
     millis.is_finite().then(|| prefix.as_str().to_owned())
+}
+
+/// Node's `Date.parse` ignores the weekday, pivots short years at 50, and
+/// reads a zone-less clock in local time. Pass the resulting instant to the
+/// shared retry policy as IMF-fixdate, without changing callback headers.
+async fn retry_date(value: &str) -> Option<String> {
+    let gmt = value
+        .rsplit_once(' ')
+        .filter(|(_, zone)| zone.eq_ignore_ascii_case("GMT"));
+    let date = gmt.map_or(value, |(date, _)| date);
+    let mut fields = strtime::parse("%a, %d %b %Y %T", date)
+        .or_else(|_| strtime::parse("%A, %d-%b-%Y %T", date))
+        .or_else(|_| strtime::parse("%a %b %e %T %Y", date))
+        .ok()?;
+    fields.set_weekday(None);
+    let year = fields.year()?;
+    if (0..100).contains(&year) {
+        fields
+            .set_year(Some(year + if year < 50 { 2000 } else { 1900 }))
+            .ok()?;
+    }
+    let local = fields.to_datetime().ok()?;
+    let zone = if gmt.is_some() {
+        TimeZone::UTC
+    } else {
+        // System zone discovery may read the host's zoneinfo files.
+        tokio::task::spawn_blocking(TimeZone::system).await.ok()?
+    };
+    strtime::format("%a, %d %b %Y %T GMT", zone.to_timestamp(local).ok()?).ok()
 }
 
 /// Fetch validates every write, even if a later operation removes that name.
