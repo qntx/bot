@@ -282,7 +282,7 @@ pub(crate) fn snapshot(root: &Path) -> Vec<Value> {
 }
 
 pub(crate) fn hex_sha256_bytes(bytes: &[u8]) -> String {
-    format!("{:x}", sha2::Sha256::digest(bytes))
+    hex::encode(sha2::Sha256::digest(bytes))
 }
 
 pub(crate) fn normalize(value: &Value, root: &str) -> Value {
