@@ -23,6 +23,7 @@ mod tests {
         local: Arc<dyn Provider>,
         started: mpsc::UnboundedSender<RefreshModelsContext>,
         fail: bool,
+        replace: std::sync::Mutex<Option<std::sync::Weak<ovo_ai::models::Models>>>,
     }
 
     impl Provider for Dynamic {
@@ -42,6 +43,12 @@ mod tests {
             self.local.get_all_models()
         }
         fn refresh_models(&self) -> Option<&dyn RefreshModels> {
+            if let Some(registry) = self.replace.lock().expect("registration").take() {
+                registry
+                    .upgrade()
+                    .expect("registry")
+                    .set_provider(Arc::clone(&self.local));
+            }
             Some(self)
         }
         fn stream(
@@ -82,6 +89,7 @@ mod tests {
     enum End {
         Deadline,
         Replacement,
+        BeforeRegistration,
         Shutdown,
         Offline,
         Failure,
@@ -109,6 +117,9 @@ mod tests {
             local: Arc::clone(&local),
             started,
             fail: end == End::Failure,
+            replace: std::sync::Mutex::new(
+                (end == End::BeforeRegistration).then(|| Arc::downgrade(session.models())),
+            ),
         }));
         let refresh = if end == End::Offline {
             CatalogRefresh::Offline
@@ -134,8 +145,20 @@ mod tests {
             }
             let context = tokio::time::timeout(Duration::from_secs(1), observed.recv())
                 .await
-                .expect("scheduled")
-                .expect("network phase");
+                .expect("scheduled");
+            if end == End::BeforeRegistration {
+                assert!(context.is_none(), "retired provider refreshed");
+                assert!(Arc::ptr_eq(
+                    &session
+                        .models()
+                        .get_provider(local.id())
+                        .expect("replacement"),
+                    &local
+                ));
+                drop(client);
+                return None;
+            }
+            let context = context.expect("network phase");
             assert!(!context.signal.is_cancelled());
             assert_eq!(
                 session.available_models().await.expect("local").as_slice(),
@@ -176,6 +199,7 @@ mod tests {
             End::Deadline,
             End::Shutdown,
             End::Replacement,
+            End::BeforeRegistration,
             End::Failure,
         ] {
             check(end).await;

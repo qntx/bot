@@ -191,11 +191,24 @@ impl std::fmt::Debug for CreateModelsOptions {
             .finish_non_exhaustive()
     }
 }
+#[derive(Default)]
+struct Providers {
+    entries: Vec<Registration>,
+    generation: u64,
+}
+
+struct Registration {
+    id: String,
+    provider: Arc<dyn Provider>,
+    generation: u64,
+    controller: Option<tokio_util::sync::DropGuard>,
+}
+
 /// `Registry` — the shared state every `Models` handle reads and
 /// mutates; `withClientIdentity` wrappers alias it.
 pub(super) struct Registry {
     /// `providers` — insertion-ordered like upstream's `Map`.
-    pub(super) providers: RwLock<Vec<Arc<dyn Provider>>>,
+    providers: RwLock<Providers>,
     /// `credentials`.
     pub(super) credentials: Arc<dyn CredentialStore>,
     /// `modelsStore`.
@@ -207,10 +220,6 @@ pub(super) struct Registry {
     /// Credential-file reads.
     #[cfg(feature = "http")]
     pub(super) file_read: Arc<dyn FileRead>,
-    /// Per-provider refresh generation — a supersede bumps it.
-    pub(super) refresh_generations: Mutex<HashMap<String, u64>>,
-    /// Per-provider linked `AbortSignal.any` tokens.
-    pub(super) refresh_controllers: Mutex<HashMap<String, CancellationToken>>,
     /// Per-provider publication serialization chain.
     pub(super) publication_chains: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -238,7 +247,7 @@ impl std::fmt::Debug for Models {
 pub fn create_models(options: CreateModelsOptions) -> Arc<Models> {
     Arc::new(Models {
         registry: Arc::new(Registry {
-            providers: RwLock::new(Vec::new()),
+            providers: RwLock::default(),
             credentials: options
                 .credentials
                 .map_or_else(default_credentials, Arc::from),
@@ -251,8 +260,6 @@ pub fn create_models(options: CreateModelsOptions) -> Arc<Models> {
                 .map_or_else(default_file_exists, Arc::from),
             #[cfg(feature = "http")]
             file_read: options.file_read.map_or_else(default_file_read, Arc::from),
-            refresh_generations: Mutex::new(HashMap::new()),
-            refresh_controllers: Mutex::new(HashMap::new()),
             publication_chains: Mutex::new(HashMap::new()),
         }),
         identity: options.identity,
@@ -298,6 +305,58 @@ pub fn with_client_identity(models: &Models, identity: ClientIdentity) -> Arc<Mo
     })
 }
 
+impl Registry {
+    fn providers(&self) -> std::sync::RwLockWriteGuard<'_, Providers> {
+        self.providers
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    // Hook discovery runs outside the lock and can itself replace the provider.
+    pub(super) fn claim_refresh(
+        &self,
+        provider: &Arc<dyn Provider>,
+        signal: &CancellationToken,
+    ) -> Option<u64> {
+        let mut providers = self.providers();
+        let Providers {
+            entries,
+            generation,
+        } = &mut *providers;
+        let slot = entries
+            .iter_mut()
+            .find(|slot| Arc::ptr_eq(&slot.provider, provider))?;
+        *generation += 1;
+        slot.generation = *generation;
+        let old = slot.controller.replace(signal.clone().drop_guard());
+        let claimed = slot.generation;
+        drop(providers);
+        drop(old);
+        Some(claimed)
+    }
+
+    pub(super) fn is_current(&self, id: &str, generation: u64) -> bool {
+        self.providers
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .iter()
+            .any(|slot| slot.id == id && slot.generation == generation)
+    }
+
+    pub(super) fn finish_refresh(&self, id: &str, generation: u64) {
+        let mut providers = self.providers();
+        if let Some(slot) = providers
+            .entries
+            .iter_mut()
+            .find(|slot| slot.id == id && slot.generation == generation)
+            && let Some(controller) = slot.controller.take()
+        {
+            drop(controller.disarm());
+        }
+    }
+}
+
 impl Models {
     /// The registry's ambient auth environment, for built-in providers
     /// whose adapters continue auth resolution after dispatch.
@@ -315,60 +374,35 @@ impl Models {
 
     /// `setProvider` — upsert/replace by `provider.id`.
     pub fn set_provider(&self, provider: Arc<dyn Provider>) {
-        self.supersede_provider_refresh(provider.id());
-        // JS `Map.set` keeps the entry's position on replace.
-        let mut providers = self
-            .registry
-            .providers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match providers.iter().position(|p| p.id() == provider.id()) {
-            Some(index) => {
-                if let Some(slot) = providers.get_mut(index) {
-                    *slot = provider;
-                }
-            }
-            None => providers.push(provider),
+        let next = Registration {
+            id: provider.id().to_owned(),
+            provider,
+            generation: 0,
+            controller: None,
+        };
+        let mut providers = self.registry.providers();
+        // Keep insertion order and retire the old provider outside the lock.
+        if let Some(slot) = providers.entries.iter_mut().find(|slot| slot.id == next.id) {
+            let old = std::mem::replace(slot, next);
+            drop(providers);
+            drop(old);
+        } else {
+            providers.entries.push(next);
         }
     }
     /// `deleteProvider`.
     pub fn delete_provider(&self, id: &str) {
-        self.supersede_provider_refresh(id);
-        self.registry
-            .providers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|p| p.id() != id);
+        let mut providers = self.registry.providers();
+        if let Some(index) = providers.entries.iter().position(|slot| slot.id == id) {
+            let old = providers.entries.remove(index);
+            drop(providers);
+            drop(old);
+        }
     }
     /// `clearProviders`.
     pub fn clear_providers(&self) {
-        let ids: Vec<String> = {
-            let providers = self
-                .registry
-                .providers
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let controllers = self
-                .registry
-                .refresh_controllers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            providers
-                .iter()
-                .map(|p| p.id().to_owned())
-                .chain(controllers.keys().cloned())
-                .collect::<std::collections::HashSet<_>>()
-                .into_iter()
-                .collect()
-        };
-        for id in ids {
-            self.supersede_provider_refresh(&id);
-        }
-        self.registry
-            .providers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        let retired = std::mem::take(&mut self.registry.providers().entries);
+        drop(retired);
     }
     /// `getProviders()`.
     #[must_use]
@@ -377,7 +411,10 @@ impl Models {
             .providers
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .entries
+            .iter()
+            .map(|slot| Arc::clone(&slot.provider))
+            .collect()
     }
     /// `getProvider(id)`.
     #[must_use]
@@ -386,9 +423,10 @@ impl Models {
             .providers
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
             .iter()
-            .find(|p| p.id() == id)
-            .cloned()
+            .find(|slot| slot.id == id)
+            .map(|slot| Arc::clone(&slot.provider))
     }
     /// `getModels(provider?)` — best-effort (upstream swallows
     /// throwing providers; ours can't throw, matching that).

@@ -75,16 +75,7 @@ async fn publish_one(
     );
     let body = async {
         let _guard = chain.lock().await;
-        let live = || {
-            !signal.is_cancelled()
-                && registry
-                    .refresh_generations
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(provider_id.as_str())
-                    .copied()
-                    == Some(generation)
-        };
+        let live = || !signal.is_cancelled() && registry.is_current(&provider_id, generation);
         if !live() {
             return Ok(false);
         }
@@ -125,29 +116,6 @@ async fn publish_one(
     result
 }
 impl Models {
-    pub(super) fn supersede_provider_refresh(&self, provider_id: &str) -> u64 {
-        let generation = {
-            let mut generations = self
-                .registry
-                .refresh_generations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let generation = generations.get(provider_id).map_or(0, |g| *g) + 1;
-            generations.insert(provider_id.to_owned(), generation);
-            generation
-        };
-        {
-            let mut controllers = self
-                .registry
-                .refresh_controllers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(previous) = controllers.remove(provider_id) {
-                previous.cancel();
-            }
-        }
-        generation
-    }
     /// `refresh(options)` — offline restore then network refresh for
     /// dynamic providers; errors collect per-provider.
     ///
@@ -172,72 +140,29 @@ impl Models {
         // Only providers with a `refreshModels` hook run — static
         // providers get no generation bump, controller, or store
         // read (upstream `fetchModels ? … : undefined`).
-        let refreshable: Vec<Arc<dyn Provider>> = self
+        let refreshable: Vec<_> = self
             .get_providers()
             .into_iter()
             .filter(|p| selected.as_ref().is_none_or(|s| s.contains(p.id())))
             .filter(|p| p.refresh_models().is_some())
+            .filter_map(|provider| {
+                let signal = caller.child_token();
+                let generation = self.registry.claim_refresh(&provider, &signal)?;
+                Some((provider, generation, signal))
+            })
             .collect();
-        // `AbortSignal.any([callerSignal, controller.signal])` — a
-        // child token is cancelled by either. Generations and
-        // controllers are set up before the concurrent run.
-        let mut signals = Vec::with_capacity(refreshable.len());
-        for provider in &refreshable {
-            let signal = caller.child_token();
-            let generation = self.supersede_provider_refresh(provider.id());
-            self.registry
-                .refresh_controllers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(provider.id().to_owned(), signal.clone());
-            signals.push((generation, signal));
-        }
-        let operations =
-            refreshable
-                .iter()
-                .zip(&signals)
-                .map(|(provider, (generation, signal))| {
-                    self.refresh_operation(
-                        provider,
-                        allow_network,
-                        options.force,
-                        *generation,
-                        signal,
-                    )
-                });
-        // Upstream races the whole join against the caller signal.
-        let join = futures::future::join_all(operations);
-        tokio::select! {
-            outcomes = join => {
-                for ((provider, (generation, signal)), outcome) in
-                    refreshable.iter().zip(&signals).zip(outcomes)
-                {
-                    // Cleanup is generation-checked — a supersede
-                    // bumps it and owns the new controller slot.
-                    let still_mine = self
-                        .registry
-                        .refresh_generations
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get(provider.id())
-                        .copied()
-                        == Some(*generation);
-                    if still_mine {
-                        self.registry
-                            .refresh_controllers
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .remove(provider.id());
-                    }
-                    // A cancellation is not a provider error.
-                    if let Err(error) = outcome
-                        && !signal.is_cancelled()
-                    {
-                        errors.insert(provider.id().to_owned(), error);
-                    }
-                }
+        let operations = refreshable.iter().map(|(provider, generation, signal)| {
+            self.refresh_operation(provider, allow_network, options.force, *generation, signal)
+        });
+        // Each operation races its linked signal, including caller cancellation.
+        let outcomes = futures::future::join_all(operations).await;
+        for ((provider, generation, signal), outcome) in refreshable.iter().zip(outcomes) {
+            self.registry.finish_refresh(provider.id(), *generation);
+            if let Err(error) = outcome
+                && !signal.is_cancelled()
+            {
+                errors.insert(provider.id().to_owned(), error);
             }
-            () = caller.cancelled() => {}
         }
         ModelsRefreshResult {
             aborted: caller.is_cancelled(),
@@ -258,13 +183,10 @@ impl Models {
     ) -> Result<(), ModelsError> {
         // Upstream races the *whole* operation against the linked
         // signal — a cancel resolves `Ok(())` and cleanup always runs.
-        let body = async {
-            self.refresh_operation_body(provider, allow_network, force, generation, signal)
-                .await
-        };
         tokio::select! {
-            result = body => result,
+            biased;
             () = signal.cancelled() => Ok(()),
+            result = self.refresh_operation_body(provider, allow_network, force, generation, signal) => result,
         }
     }
     /// The refresh body — credential read, offline phase, credential
@@ -341,7 +263,7 @@ impl Models {
         let Some(hook) = provider.refresh_models() else {
             return Ok(());
         };
-        let run = hook.refresh(RefreshModelsContext {
+        let context = RefreshModelsContext {
             credential,
             stored,
             publish,
@@ -349,10 +271,12 @@ impl Models {
             force: if allow_network { force } else { None },
             signal: signal.clone(),
             base_url: provider.base_url().map(str::to_owned),
-        });
+        };
+        // Provider callbacks above may have replaced this registration.
         tokio::select! {
-            result = run => result,
+            biased;
             () = signal.cancelled() => Ok(()),
+            result = async { hook.refresh(context).await } => result,
         }
     }
     /// `resolveRefreshCredential` (models.ts:626-652): an unexpired
@@ -445,15 +369,10 @@ mod tests {
     #[tokio::test]
     async fn superseded_publication_returns_false_without_writing() {
         let models = create_models(CreateModelsOptions::default());
-        let signal = CancellationToken::new();
-        let publish = models.publish_for("p", 1, signal);
+        let generation = register(&models);
+        let publish = models.publish_for("static", generation, CancellationToken::new());
         // Bump the generation without touching the publish's token.
-        models
-            .registry
-            .refresh_generations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(String::from("p"), 2);
+        register(&models);
         let result = publish(ModelsPublication {
             persist: PersistAction::Write(ModelsStoreEntry {
                 models: Vec::new(),
@@ -469,7 +388,7 @@ mod tests {
             !result.unwrap_or(true),
             "superseded publish must return false"
         );
-        let entry = models.registry.store.read("p", None).await;
+        let entry = models.registry.store.read("static", None).await;
         assert!(entry.is_ok(), "{entry:?}");
         assert!(
             entry.ok().flatten().is_none(),
@@ -482,6 +401,26 @@ mod tests {
         auth: ProviderAuth,
         models: Arc<[Model]>,
         all_models: Arc<[AnyModel]>,
+    }
+
+    fn refreshing_provider() -> Arc<dyn Provider> {
+        Arc::new(Refreshing {
+            auth: ProviderAuth {
+                api_key: None,
+                oauth: None,
+            },
+            models: Vec::<Model>::new().into(),
+            all_models: Vec::<AnyModel>::new().into(),
+        })
+    }
+
+    fn register(models: &Models) -> u64 {
+        let provider = refreshing_provider();
+        models.set_provider(Arc::clone(&provider));
+        models
+            .registry
+            .claim_refresh(&provider, &CancellationToken::new())
+            .expect("registered")
     }
 
     impl Provider for Refreshing {
@@ -599,14 +538,9 @@ mod tests {
             })),
             ..CreateModelsOptions::default()
         });
-        models
-            .registry
-            .refresh_generations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(String::from("p"), 1);
+        let generation = register(&models);
         let publish = |tag: u8| {
-            models.publish_for("p", 1, CancellationToken::new())(ModelsPublication {
+            models.publish_for("static", generation, CancellationToken::new())(ModelsPublication {
                 persist: PersistAction::Unchanged,
                 update: Some(Box::new(push_tag(Arc::clone(&order), tag))),
             })
@@ -624,15 +558,16 @@ mod tests {
             vec![1, 2, 3]
         );
         // A store-error publication also clears its tail.
-        let failing = models.publish_for("p", 1, CancellationToken::new())(ModelsPublication {
-            persist: PersistAction::Write(ModelsStoreEntry {
-                models: Vec::new(),
-                checked_at: Some(0),
-                last_modified: None,
-                etag: None,
-            }),
-            update: None,
-        });
+        let failing =
+            models.publish_for("static", generation, CancellationToken::new())(ModelsPublication {
+                persist: PersistAction::Write(ModelsStoreEntry {
+                    models: Vec::new(),
+                    checked_at: Some(0),
+                    last_modified: None,
+                    etag: None,
+                }),
+                update: None,
+            });
         let result = failing.await;
         assert!(result.is_err(), "{result:?}");
         assert!(
@@ -650,14 +585,7 @@ mod tests {
     #[tokio::test]
     async fn publication_chains_clear_after_refresh_settles() {
         let models = create_models(CreateModelsOptions::default());
-        models.set_provider(Arc::new(Refreshing {
-            auth: ProviderAuth {
-                api_key: None,
-                oauth: None,
-            },
-            models: Vec::<Model>::new().into(),
-            all_models: Vec::<AnyModel>::new().into(),
-        }));
+        models.set_provider(refreshing_provider());
         let result = models.refresh(ModelsRefreshOptions::default()).await;
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert!(
