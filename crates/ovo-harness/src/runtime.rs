@@ -314,8 +314,14 @@ impl AgentSessionRuntime {
     /// results) is persisted to the outgoing session, then flush and join
     /// the writer (upstream abort + dispose). Returns the manager the
     /// writer owned.
-    async fn teardown(session: &Arc<AgentSession>) -> Option<SessionManager> {
-        session.close_with_manager().await
+    async fn teardown(&self) -> Option<SessionManager> {
+        let manager = self.session.close_with_manager().await;
+        // Each replacement builds a new overlay. Drain the outgoing one
+        // before losing its owner, not just on final process exit.
+        if let Some(credentials) = &self.credentials {
+            drop(credentials.settled().await);
+        }
+        manager
     }
 
     async fn apply(
@@ -370,7 +376,7 @@ impl AgentSessionRuntime {
             )?;
             SessionManager::in_memory(session)
         };
-        Self::teardown(&self.session).await;
+        self.teardown().await;
         let cwd = self.cwd.clone();
         self.apply(cwd, manager).await
     }
@@ -407,7 +413,7 @@ impl AgentSessionRuntime {
             options
         })?;
         assert_session_cwd_exists(&manager, &self.cwd.to_string_lossy())?;
-        Self::teardown(&self.session).await;
+        self.teardown().await;
         let factory_cwd = PathBuf::from(manager.session().cwd());
         self.apply(factory_cwd, manager).await
     }
@@ -477,7 +483,7 @@ impl AgentSessionRuntime {
                     &cwd_string,
                     create_options(custom_dir, previous_file.as_ref()),
                 )?;
-                Self::teardown(&self.session).await;
+                self.teardown().await;
                 let cwd = self.cwd.clone();
                 self.apply(cwd, manager).await?;
                 return Ok(selected_text);
@@ -497,7 +503,7 @@ impl AgentSessionRuntime {
                 options
             })?;
             manager.create_branched_session(&target)?;
-            Self::teardown(&self.session).await;
+            self.teardown().await;
             let factory_cwd = PathBuf::from(manager.session().cwd());
             self.apply(factory_cwd, manager).await?;
             return Ok(selected_text);
@@ -506,7 +512,8 @@ impl AgentSessionRuntime {
         // In-memory: the aborted turn is persisted to the shared manager
         // first; the branch then drops it again because it is not on the
         // forked path (#8724).
-        let mut manager = Self::teardown(&self.session)
+        let mut manager = self
+            .teardown()
             .await
             .ok_or(RuntimeError::Write(WriteError::Closed))?;
         if let Some(target) = target {
@@ -610,22 +617,17 @@ impl AgentSessionRuntime {
             }
             return Err(RuntimeError::MissingSessionCwd(error));
         }
-        Self::teardown(&self.session).await;
+        self.teardown().await;
         let factory_cwd = PathBuf::from(manager.session().cwd());
         self.apply(factory_cwd, manager).await
     }
 
-    /// parity: AI-AUTH-OAUTH
-    ///
     /// Dispose the session for process exit: abort, flush, and join the
     /// writer, then drain pending credential mutations — an OAuth
     /// refresh may already have spent the single-use refresh token, so
     /// exiting before its result is written would leave only the spent
     /// token in `auth.json` (upstream `settleCredentialWrites`).
     pub async fn dispose(self) {
-        Self::teardown(&self.session).await;
-        if let Some(credentials) = &self.credentials {
-            drop(credentials.settled().await);
-        }
+        self.teardown().await;
     }
 }

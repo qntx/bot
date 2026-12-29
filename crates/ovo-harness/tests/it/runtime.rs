@@ -60,14 +60,23 @@ struct TestFactory {
     models: Arc<ovo_ai::models::Models>,
     package_dir: PathBuf,
     diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
+    credentials: Arc<ovo_ai::auth::store::RuntimeCredentials>,
 }
 
 impl TestFactory {
     fn plain(faux: &FauxProvider, package_dir: &Path) -> Arc<Self> {
-        let models = create_models(CreateModelsOptions::default());
+        let credentials = Arc::new(ovo_ai::auth::store::RuntimeCredentials::new(Box::new(
+            ovo_ai::auth::store::InMemoryCredentialStore::new(),
+        )));
+        let mut options = CreateModelsOptions::default();
+        options.credentials = Some(Arc::<ovo_ai::auth::store::RuntimeCredentials>::clone(
+            &credentials,
+        ));
+        let models = create_models(options);
         models.set_provider(Arc::clone(&faux.provider));
         Arc::new(Self {
             models,
+            credentials,
             package_dir: package_dir.to_path_buf(),
             diagnostics: Arc::new(Mutex::new(Vec::new())),
         })
@@ -91,7 +100,8 @@ impl SessionFactory for TestFactory {
             );
             let diagnostics = self.diagnostics.lock().expect("diagnostics").clone();
             match AgentSession::new(options, request.manager).await {
-                Ok(session) => Ok(CreatedSession::new(session, diagnostics)),
+                Ok(session) => Ok(CreatedSession::new(session, diagnostics)
+                    .with_credentials(Arc::clone(&self.credentials))),
                 Err(error) => {
                     let boxed: FactoryError = Box::new(error);
                     Err(boxed)
@@ -397,6 +407,57 @@ async fn replacement_settles_active_response() {
         "the outgoing session settled before replacement"
     );
     runtime.dispose().await;
+}
+
+/// parity: AI-AUTH-OAUTH
+#[tokio::test(start_paused = true)]
+async fn oauth_drain_on_replacement_and_dispose() {
+    use ovo_ai::auth::store::CredentialStore as _;
+    for replace in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path();
+        let store = SessionStore::new(cwd.join("agent"), sources());
+        let manager = store
+            .create(&cwd.to_string_lossy(), CreateOptions::default())
+            .unwrap();
+        let factory = TestFactory::plain(&provider(), cwd);
+        let credentials = Arc::clone(&factory.credentials);
+        let mut runtime = start_runtime(store, factory, manager, cwd).await;
+        let (release, pending) = tokio::sync::oneshot::channel();
+        let write = credentials.modify(
+            "rotating",
+            Box::new(move |_| {
+                Box::pin(async move {
+                    pending.await.unwrap();
+                    Ok(None)
+                })
+            }),
+        );
+        tokio::pin!(write);
+        assert!(futures::poll!(&mut write).is_pending());
+        let close = async move {
+            if replace {
+                runtime.new_session(None).await.unwrap();
+                Some(runtime)
+            } else {
+                runtime.dispose().await;
+                None
+            }
+        };
+        tokio::pin!(close);
+        // Paused time advances only when the runtime is idle. The outgoing
+        // session must not be released until the pending write can finish.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), &mut close)
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+        write.await.unwrap();
+        if let Some(next) = close.await {
+            next.dispose().await;
+        }
+    }
 }
 
 /// Upstream #9124 (`9124-runtime-dispose-tool-settlement.test.ts`
