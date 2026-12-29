@@ -10,9 +10,9 @@ authors.workspace      = true
 readme                 = "README.md"
 
 [dependencies]
-ovo-ai              = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
-ovo-config          = { path = "../ovo-config", version = "=0.10.0", default-features = false }
-ovo-tools           = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
+ovo-ai              = { workspace = true }
+ovo-config          = { workspace = true }
+ovo-tools           = { workspace = true }
 bytes.workspace     = true
 futures.workspace   = true
 rmcp.workspace      = true

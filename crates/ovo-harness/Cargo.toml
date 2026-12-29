@@ -12,12 +12,12 @@ authors.workspace      = true
 readme = "README.md"
 
 [dependencies]
-ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = false, features = ["runtime"] }
-ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = false, features = ["runtime"] }
-ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
-ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
-ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = false }
-ovo-ext     = { path = "../ovo-ext", version = "=0.10.0" }
+ovo-ai      = { workspace = true, features = ["runtime"] }
+ovo-agent   = { workspace = true, features = ["runtime"] }
+ovo-session = { workspace = true }
+ovo-tools   = { workspace = true }
+ovo-config  = { workspace = true }
+ovo-ext     = { workspace = true }
 globset     = { workspace = true }
 ignore      = { workspace = true }
 yaml-rust2  = { workspace = true }
@@ -42,8 +42,8 @@ name = "it"
 path = "tests/it/main.rs"
 
 [dev-dependencies]
-ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
-ovo-ai      = { path = "../ovo-ai", version = "=0.10.0" }
+ovo-testkit = { workspace = true }
+ovo-ai      = { workspace = true, default-features = true }
 wiremock    = { workspace = true }
 proptest    = { workspace = true }
 tokio       = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "test-util"] }

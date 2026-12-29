@@ -16,8 +16,8 @@ default = []
 fuzzing = []
 
 [dependencies]
-ovo-ai     = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
-ovo-schema = { path = "../ovo-schema", version = "=0.10.0", default-features = false }
+ovo-ai     = { workspace = true }
+ovo-schema = { workspace = true }
 hex        = { workspace = true }
 regex      = { workspace = true }
 same-file  = { workspace = true }
@@ -35,8 +35,8 @@ name = "it"
 path = "tests/it/main.rs"
 
 [dev-dependencies]
-ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = false, features = ["host"] }
-ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
+ovo-ai      = { workspace = true, features = ["host"] }
+ovo-testkit = { workspace = true }
 proptest    = { workspace = true }
 tempfile    = { workspace = true }
 tokio       = { workspace = true, features = ["rt"] }

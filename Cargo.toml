@@ -12,6 +12,19 @@ repository   = "https://github.com/qntx/bot"
 authors      = ["QNTX <https://qntx.org>"]
 
 [workspace.dependencies]
+ovo-agent   = { path = "crates/ovo-agent", version = "=0.10.0", default-features = false }
+ovo-ai      = { path = "crates/ovo-ai", version = "=0.10.0", default-features = false }
+ovo-config  = { path = "crates/ovo-config", version = "=0.10.0", default-features = false }
+ovo-ext     = { path = "crates/ovo-ext", version = "=0.10.0" }
+ovo-harness = { path = "crates/ovo-harness", version = "=0.10.0" }
+ovo-host    = { path = "crates/ovo-host", version = "=0.10.0" }
+ovo-mcp     = { path = "crates/ovo-mcp", version = "=0.10.0" }
+ovo-rpc     = { path = "crates/ovo-rpc", version = "=0.10.0" }
+ovo-schema  = { path = "crates/ovo-schema", version = "=0.10.0", default-features = false }
+ovo-session = { path = "crates/ovo-session", version = "=0.10.0", default-features = false }
+ovo-testkit = { path = "crates/ovo-testkit", version = "=0.10.0" }
+ovo-tools   = { path = "crates/ovo-tools", version = "=0.10.0", default-features = false }
+
 tauri                  = "2.12"
 tauri-build            = "2.7"
 tauri-specta           = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }

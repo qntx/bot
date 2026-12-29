@@ -10,9 +10,9 @@ authors.workspace      = true
 readme                 = "README.md"
 
 [dependencies]
-ovo-ai               = { path = "../ovo-ai", version = "=0.10.0", default-features = false, features = ["runtime"] }
-ovo-agent            = { path = "../ovo-agent", version = "=0.10.0", default-features = false, features = ["runtime"] }
-ovo-session          = { path = "../ovo-session", version = "=0.10.0", default-features = false }
+ovo-ai               = { workspace = true, features = ["runtime"] }
+ovo-agent            = { workspace = true, features = ["runtime"] }
+ovo-session          = { workspace = true }
 tokio                = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 tokio-util.workspace = true
 serde_json.workspace = true

@@ -61,12 +61,19 @@ Never edit `bindings.gen.ts` by hand; `cargo test` fails when it drifts.
 
 `@qntx/ovo` and the Cargo workspace share one lockstep version. `bun run release`
 runs `bumpp` (`bump.config.ts`), which bumps `packages/ovo/package.json` and the
-Cargo workspace version together, refreshes `Cargo.lock`, and opens a
-`release/v<version>` pull request. `scripts/check-version.ts` (part of `bun run
-lint`) guards against drift: every published package version must equal
-`[workspace.package].version`, every workspace member crate inherits
-`version.workspace = true`, internal `crates/` path dependencies must pin
-`=<version>`, and the version string may appear nowhere else in `Cargo.toml`.
+Cargo workspace version together, refreshes `Cargo.lock`, `fuzz/Cargo.lock` and
+`bun.lock`, then opens a `release/v<version>` pull request. If a refresh or
+version check fails, inspect the working tree before retrying.
+
+`bun scripts/check-version.ts` also runs in lint. Published packages match
+`[workspace.package].version`, member crates inherit `version.workspace = true`,
+and internal dependencies inherit exact `=<version>` pins from
+`[workspace.dependencies]`. Keep the version string out of the rest of the root
+`Cargo.toml`: bumpp rewrites every occurrence.
+
+After the PR merges into `main`, verify the merge SHA and manually create and
+push `v<version>` at that commit, not at the current branch tip. The release
+workflow checks the new tag against the merged PR. It does not publish packages.
 
 ## Commits
 

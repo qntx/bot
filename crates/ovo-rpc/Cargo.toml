@@ -15,10 +15,10 @@ readme = "README.md"
 specta = ["dep:specta", "dep:specta-serde", "dep:specta-typescript", "ovo-ai/specta", "ovo-agent/specta", "ovo-harness/specta"]
 
 [dependencies]
-ovo-ai            = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
-ovo-agent         = { path = "../ovo-agent", version = "=0.10.0", default-features = false }
-ovo-tools         = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
-ovo-harness       = { path = "../ovo-harness", version = "=0.10.0" }
+ovo-ai            = { workspace = true }
+ovo-agent         = { workspace = true }
+ovo-tools         = { workspace = true }
+ovo-harness       = { workspace = true }
 futures           = { workspace = true }
 serde             = { workspace = true }
 serde_json        = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
@@ -33,12 +33,12 @@ tokio-util        = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
-ovo-ext     = { path = "../ovo-ext", version = "=0.10.0" }
-ovo-host    = { path = "../ovo-host", version = "=0.10.0" }
+ovo-ext     = { workspace = true }
+ovo-host    = { workspace = true }
 tokio       = { workspace = true, features = ["test-util"] }
-ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
-ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = false }
-ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
+ovo-testkit = { workspace = true }
+ovo-config  = { workspace = true }
+ovo-session = { workspace = true }
 tempfile    = { workspace = true }
 
 [[test]]

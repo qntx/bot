@@ -12,8 +12,8 @@ authors.workspace      = true
 readme = "README.md"
 
 [dependencies]
-ovo-ai     = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
-ovo-schema = { path = "../ovo-schema", version = "=0.10.0", optional = true }
+ovo-ai     = { workspace = true }
+ovo-schema = { workspace = true, default-features = true, optional = true }
 futures    = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 serde      = { workspace = true }
@@ -36,7 +36,7 @@ path = "tests/it/main.rs"
 [dev-dependencies]
 tokio       = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "test-util"] }
 proptest    = { workspace = true }
-ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
+ovo-testkit = { workspace = true }
 
 [lints]
 workspace = true

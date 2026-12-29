@@ -49,7 +49,7 @@ rustix = { workspace = true, features = ["process"], optional = true }
 
 [dev-dependencies]
 log                = "0.4"
-ovo-testkit        = { path = "../ovo-testkit", version = "=0.10.0" }
+ovo-testkit        = { workspace = true }
 tempfile           = "3"
 wiremock           = { workspace = true }
 tokio              = { workspace = true, features = ["test-util", "macros", "rt"] }
