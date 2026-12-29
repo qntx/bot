@@ -254,6 +254,69 @@ async fn google_stream_replays_upstream_events() {
     }
 }
 
+#[tokio::test]
+async fn google_retries_unconfirmed_json_without_an_idle_timeout() {
+    use std::time::Duration;
+
+    use ovo_ai::types::content::StopReason;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(listener: &TcpListener, response: &str) -> TcpStream {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut method = [0; 4];
+        socket.read_exact(&mut method).await.unwrap();
+        assert_eq!(&method, b"POST");
+        socket.write_all(response.as_bytes()).await.unwrap();
+        socket
+    }
+
+    let vectors = vector("vectors/ai/google-stream.json");
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "http-429-valid-json-then-success")
+        .unwrap();
+    let sse = case["responses"][1]["sse"].as_str().unwrap();
+    let success = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse}",
+        sse.len()
+    );
+    let context: Context = serde_json::from_value(vectors["context"].clone()).unwrap();
+    let mut model: Model = serde_json::from_value(vectors["model"].clone()).unwrap();
+    let mut config = HttpClientConfig::default();
+    config.idle_timeout = None;
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::new(config)));
+    // Neither a valid nor a malformed prefix is a confirmed JSON body without EOF.
+    for chunk in ["2\r\n{}\r\n", "1\r\n{\r\n", ""] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        model.base_url = format!("http://{}", listener.local_addr().unwrap());
+        let held = format!(
+            "HTTP/1.1 429 Limited\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{chunk}"
+        );
+        let serve = async {
+            let first = reply(&listener, &held).await;
+            let second = reply(&listener, &success).await;
+            (first, second)
+        };
+        let mut options = StreamOptions::default();
+        options.api_key = Some("google-test-key".into());
+        let calls = super::provider_retry::observe(case, &mut options);
+        let mut stream = api.stream(&model, normalize_context(&context), options);
+        let (_sockets, result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(serve, async {
+                while stream.next().await.is_some() {}
+                stream.result().await
+            })
+        })
+        .await
+        .unwrap_or_else(|_| panic!("stalled with callbacks {:?}", calls.lock().unwrap()));
+        assert_eq!(*calls.lock().unwrap(), expected_responses(case));
+        assert_eq!(result.stop_reason, StopReason::Stop);
+    }
+}
+
 /// The registered upstream deviation: the tool-call id counter belongs to
 /// the adapter instance, so two streams through one adapter do not both
 /// mint `<name>_<ts>_1`.

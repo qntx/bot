@@ -397,6 +397,7 @@ async fn anthropic_stream_replays_upstream_events() {
         if case["abort"] == "on-success" {
             super::provider_retry::pending_response(&api, &model, &context).await;
         }
+        options.max_retry_delay_ms = case["maxRetryDelayMs"].as_f64();
         let calls = super::provider_retry::observe(case, &mut options);
         let provider_events = super::provider_retry::capture_events(&mut options);
         let case_context = if let Some(value) = case.get("context") {

@@ -153,6 +153,7 @@ type Case = ScriptedResponse & {
   context?: unknown;
   responses?: ScriptedResponse[];
   maxRetries?: number;
+  maxRetryDelayMs?: number | undefined;
   abort?: "before" | "on-response" | "on-success";
 };
 
@@ -331,8 +332,13 @@ const CASES: Case[] = [
     { name: "retry-after", values: ["61", "0"] },
     { name: "retry-after-ms", values: ["+6.1e4ms", "0"] },
     { name: "x-should-retry", values: ["true", "false"] },
-  ].map(({ name, values }) => ({
-    name: `http-429-repeated-${name}`,
+    { name: "retry-after", values: ["2592000", "0"], cap: 0 },
+    { name: "retry-after", values: ["1e20", "0"], cap: 0 },
+    { name: "retry-after-ms", values: ["2147483648", "0"], cap: 0 },
+    { name: "retry-after", values: ["2592000", "0"], cap: 60000 },
+  ].map(({ name, values, cap }) => ({
+    name: `http-429-repeated-${name}${cap === undefined ? "" : `-${values.join("-")}-cap-${cap}`}`,
+    maxRetryDelayMs: cap,
     responses: [
       { status: 429, headers: { [name]: values }, body: JSON.stringify({ message: "busy" }) },
       { sse: [start(), messageDelta("end_turn"), stop].join("") },
@@ -561,6 +567,9 @@ for (const testCase of CASES) {
     {
       apiKey: testCase.apiKey ?? "sk-ant-api03-test",
       maxRetries: testCase.maxRetries ?? 0,
+      ...(testCase.maxRetryDelayMs === undefined
+        ? {}
+        : { maxRetryDelayMs: testCase.maxRetryDelayMs }),
       fetch,
       signal: controller.signal,
       ...(testCase.claudeCodeToolNames === undefined

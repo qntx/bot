@@ -169,6 +169,26 @@ impl ResponsePolicy<'_> {
             .is_some_and(|mime| mime.contains("application/json"))
     }
 
+    /// Timer coercion must follow the cap check, which uses the full server delay.
+    async fn backoff(&self, delay_ms: f64, token: &CancellationToken) -> Result<(), SendError> {
+        let delay = if let Self::Stream {
+            errors: ErrorHeaders::Fetch,
+            ..
+        } = self
+        {
+            node_timeout(delay_ms)
+        } else {
+            let Ok(delay) = Duration::try_from_secs_f64(delay_ms.max(0.0) / 1000.0) else {
+                return Ok(());
+            };
+            delay
+        };
+        tokio::select! {
+            () = tokio::time::sleep(delay) => Ok(()),
+            () = token.cancelled() => Err(SendError::Aborted),
+        }
+    }
+
     /// Observe the original response, never reusing a display projection for retry.
     async fn received(
         &self,
@@ -530,7 +550,7 @@ impl HttpClient {
                 }
             };
             retries_remaining = retries_remaining.saturating_sub(1);
-            backoff(delay_ms, token).await?;
+            responses.backoff(delay_ms, token).await?;
             attempt += 1;
         }
     }
@@ -643,16 +663,17 @@ async fn send_once(
     }
 }
 
-/// The backoff sleep, cancelled by `token`.
-async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendError> {
-    let delay = delay_ms.max(0.0);
-    if !delay.is_finite() {
-        return Ok(());
-    }
-    tokio::select! {
-        () = tokio::time::sleep(Duration::from_secs_f64(delay / 1000.0)) => Ok(()),
-        () = token.cancelled() => Err(SendError::Aborted),
-    }
+/// Node's `setTimeout` range coercion: non-numbers, values below 1 ms and
+/// values outside the signed 32-bit range become a 1 ms timer. pi's `sleep`
+/// inherits that behavior from the pinned runtime.
+pub(crate) fn node_timeout(delay_ms: f64) -> Duration {
+    const NODE_MAX_TIMEOUT_MS: f64 = 2_147_483_647.0;
+    let delay_ms = if (1.0..=NODE_MAX_TIMEOUT_MS).contains(&delay_ms) {
+        delay_ms
+    } else {
+        1.0
+    };
+    Duration::from_secs_f64(delay_ms / 1000.0)
 }
 
 /// The same case-insensitive last writes govern every attempt and its error.
@@ -721,10 +742,14 @@ impl ErrorBody {
     }
 }
 
-/// Unrelated transports with an idle timeout retain their own read deadline.
+/// When the one-second completion budget starts for an error response.
 pub(crate) enum EofProbe {
+    /// Rely on the transport's own read deadline.
     Transport,
+    /// Only wait for EOF at the byte cap.
     Diagnostic,
+    /// A retry must not wait indefinitely for even the first body byte.
+    Provisional,
 }
 
 pub(crate) async fn whole_error_body(
@@ -733,15 +758,19 @@ pub(crate) async fn whole_error_body(
     probe: EofProbe,
 ) -> Result<ErrorBody, SendError> {
     let mut out = Vec::new();
-    // Start the timer on the first poll at the cap; empty frames cannot reset it.
+    // The first enabled poll starts one budget; later chunks cannot reset it.
     let mut deadline = std::pin::pin!(async { tokio::time::sleep(Duration::from_secs(1)).await });
     loop {
+        let bounded = match probe {
+            EofProbe::Transport => false,
+            EofProbe::Diagnostic => out.len() == MAX_ERROR_BODY_BYTES,
+            EofProbe::Provisional => true,
+        };
         let next = tokio::select! {
             biased;
             () = token.cancelled() => return Err(SendError::Aborted),
             next = response.chunk() => next.map_err(SendError::Request)?,
-            () = &mut deadline,
-                if matches!(probe, EofProbe::Diagnostic) && out.len() == MAX_ERROR_BODY_BYTES => return Ok(ErrorBody::Unconfirmed),
+            () = &mut deadline, if bounded => return Ok(ErrorBody::Unconfirmed),
         };
         let Some(chunk) = next else {
             return Ok(ErrorBody::Complete(
@@ -793,7 +822,11 @@ impl HttpClient {
         let wire = match responses {
             ResponsePolicy::Default { .. } => self.read_error_body(&mut response, token).await?,
             ResponsePolicy::Stream { .. } => {
-                match whole_error_body(&mut response, token, EofProbe::Diagnostic).await {
+                let probe = match (&outcome, self.config.idle_timeout) {
+                    (Outcome::Wait(_), None) => EofProbe::Provisional,
+                    _ => EofProbe::Diagnostic,
+                };
+                match whole_error_body(&mut response, token, probe).await {
                     Ok(ErrorBody::Complete(body)) if parse_json => {
                         parsed = Some(crate::json::from_str::<Value>(
                             body.strip_prefix('\u{feff}').unwrap_or(&body),
