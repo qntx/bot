@@ -364,6 +364,50 @@ async fn abort_retry_does_not_wait_for_stdout() {
     assert_eq!(errors, Vec::<String>::new());
 }
 
+async fn check_recovery_integer(client: &mut Client, file: &std::path::Path, kind: &str, n: i128) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let text = format!(
+        r#"{{"unrelated":[{{"n":{n}}}],"quoted":"\"18446744073709551617\"","decimal":1.25e-5}}"#
+    );
+    std::fs::write(file, &text).expect("fixture");
+    let mode = || {
+        std::fs::metadata(file)
+            .expect("metadata")
+            .permissions()
+            .mode()
+    };
+    let before = mode();
+    let reply = client.command(json!({"type":kind,"enabled":false})).await;
+    let saved = std::fs::read_to_string(file).expect("settings");
+    if i64::try_from(n).is_ok() || u64::try_from(n).is_ok() {
+        assert_eq!(reply["success"], true);
+        assert!(saved.contains(&format!(r#""n": {n}"#)));
+        assert_eq!(mode() & 0o077, 0);
+    } else {
+        assert_eq!(reply["error"], "Failed to save setting");
+        assert_eq!(saved, text);
+        assert_eq!(mode(), before);
+    }
+}
+
+#[tokio::test]
+async fn recovery_edits_preserve_or_refuse_boundary_integers() {
+    let dir = tempfile::tempdir().expect("temp");
+    let file = dir.path().join("agent/settings.json");
+    let host = Host::memory(dir.path()).await;
+    std::fs::create_dir_all(file.parent().expect("agent")).expect("dir");
+    exercise(host, async move |client| {
+        for kind in ["set_auto_retry", "set_auto_compaction"] {
+            let bounds = [i128::from(i64::MIN), i128::from(u64::MAX)];
+            for n in bounds.into_iter().flat_map(|n| n - 2..=n + 2) {
+                check_recovery_integer(client, &file, kind, n).await;
+            }
+        }
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn recovery_settings_survive_restart_and_report_failed_writes() {
     use std::os::unix::fs::PermissionsExt as _;

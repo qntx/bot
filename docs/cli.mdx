@@ -102,8 +102,10 @@ History queries include other branches. Treat stdout as private session data.
   and returns the saved summary and cut point. `abort` can cancel it.
 - `set_auto_compaction` and `set_auto_retry` take a boolean `enabled` and save
   global settings. Project overrides still apply. A failed save returns an
-  error but leaves the live edit in place. `abort_retry` cancels only a pending
-  retry delay, without changing future retry settings.
+  error but leaves the live edit in place. A settings file with an integer
+  outside the signed or unsigned 64-bit ranges is left untouched rather than
+  rounded. `abort_retry` cancels only a pending retry delay, without changing
+  future retry settings.
 
 Model and thinking changes are recorded in the session, not written to global
 model defaults. A failed history write does not undo a live change. Wait for

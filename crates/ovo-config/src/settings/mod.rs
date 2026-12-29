@@ -16,7 +16,7 @@ pub use document::{
     SettingsError, SettingsErrorKind, SettingsScope, SettingsValueError, SettingsWriteError,
 };
 pub(crate) use document::{mark, mark_nested, persist_merge};
-use ovo_ai::json::{from_str, to_string_pretty_exact};
+use ovo_ai::json::{from_str_exact, to_string_pretty_exact};
 use serde_json::{Map, Value};
 pub use types::*;
 
@@ -440,7 +440,7 @@ impl SettingsManager {
 }
 
 pub(crate) fn parse_object_text(text: &str) -> Result<Map<String, Value>, SettingsErrorKind> {
-    let value = from_str::<Value>(text).map_err(SettingsErrorKind::Parse)?;
+    let value = from_str_exact(text).map_err(SettingsErrorKind::Parse)?;
     match value {
         Value::Object(object) => Ok(object),
         _ => Err(SettingsErrorKind::NotAnObject),
@@ -784,6 +784,7 @@ pub(crate) fn js_string(value: &Value) -> String {
 mod tests {
     use std::fs;
 
+    use ovo_ai::json::from_str;
     use proptest::prelude::*;
 
     use super::*;

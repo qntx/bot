@@ -202,6 +202,33 @@ pub fn to_string_pretty_exact<T: ?Sized + Serialize>(value: &T) -> Result<String
     })
 }
 
+/// Read a persisted document for editing with [`to_string_pretty_exact`].
+///
+/// # Errors
+/// In addition to [`from_str`] errors, reject integer literals outside the
+/// range `serde_json::Value` can retain without conversion to floating point.
+pub fn from_str_exact(text: &str) -> Result<serde_json::Value, JsonError> {
+    // The parser has already checked the grammar. Inspect the original tokens
+    // because after parsing an overflowing integer is indistinguishable from
+    // a legitimate decimal or exponent. Skip quoted keys and values together.
+    static TOKENS: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#""(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#));
+    let value = from_str(text)?;
+    let tokens = TOKENS
+        .as_ref()
+        .map_err(|error| JsonError(serde::de::Error::custom(error)))?;
+    for token in tokens.find_iter(text).map(|m| m.as_str()) {
+        if !token.starts_with('"')
+            && !token.contains(['.', 'e', 'E'])
+            && token.parse::<u64>().is_err()
+            && token.parse::<i64>().is_err()
+        {
+            return Err(JsonError(serde::de::Error::custom("integer out of range")));
+        }
+    }
+    Ok(value)
+}
+
 /// Deserialize `text` the way `JSON.parse` would, minus the documented
 /// `input-limits` cases.
 ///
