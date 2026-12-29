@@ -147,17 +147,16 @@ impl CredentialStore for AuthStoreCredentials {
             let (change_tx, change_rx) = oneshot::channel::<
                 ovo_ai::provider::BoxFuture<'static, Result<Option<Credential>, AuthError>>,
             >();
-            let task = tokio::task::spawn_blocking(move || {
-                store.modify(&provider, move |current| {
-                    if current_tx.send(current).is_err() {
-                        return Ok(None);
-                    }
-                    let Ok(change) = change_rx.blocking_recv() else {
-                        return Ok(None);
-                    };
-                    handle.block_on(change).map_err(AuthStoreError::Rejected)
-                })
-            });
+            let apply = move |current| {
+                if current_tx.send(current).is_err() {
+                    return Ok(None);
+                }
+                let Ok(change) = change_rx.blocking_recv() else {
+                    return Ok(None);
+                };
+                handle.block_on(change).map_err(AuthStoreError::Rejected)
+            };
+            let task = tokio::task::spawn_blocking(move || store.modify(&provider, apply));
             if let Ok(current) = current_rx.await {
                 drop(change_tx.send(f(current)));
             }
