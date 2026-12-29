@@ -25,13 +25,36 @@ struct Schedule {
 /// parity: AI-AUTH-OAUTH
 pub(super) async fn replay() {
     for case in ovo_testkit::support::vector_cases("vectors/ai/auth-oauth.json") {
-        let schedule: Schedule = serde_json::from_value(case).unwrap();
-        let actual = run(&schedule).await;
+        let schedule: Schedule =
+            serde_json::from_value(case).unwrap_or_else(|error| panic!("rotation vector: {error}"));
+        let actual = run(&schedule)
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", schedule.name));
         assert_eq!(actual, schedule.expected, "{}", schedule.name);
     }
 }
 
-async fn run(schedule: &Schedule) -> Value {
+async fn mutate(rig: &Rig, next: &Next) -> Result<(), AuthError> {
+    match next {
+        Next::Delete => rig.models.logout(PROVIDER).await?,
+        Next::Switch => {
+            rig.models
+                .login(
+                    PROVIDER,
+                    Credential::OAuth(oauth_credential("other", "synthetic", NOW + 3_600_000.0)),
+                )
+                .await?
+        }
+        Next::Repeat | Next::Restart => {
+            rig.store
+                .modify(PROVIDER, Box::new(|_| Box::pin(async { Ok(None) })))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn run(schedule: &Schedule) -> Result<Value, AuthError> {
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let step = if schedule.stop {
@@ -59,32 +82,16 @@ async fn run(schedule: &Schedule) -> Value {
             result = &mut request => panic!("expected in-flight rotation: {result:?}"),
         }
         assert_eq!(
-            request.await.unwrap_err().to_string(),
-            "This operation was aborted"
+            request.await.err().map(|error| error.to_string()),
+            Some(String::from("This operation was aborted")),
+            "{}: stopped caller",
+            schedule.name
         );
         Some(String::from("stopped"))
     } else {
-        resolved_access(rig.resolve().await.unwrap())
+        resolved_access(rig.resolve().await?)
     };
-    let mutation = async {
-        match schedule.next {
-            Next::Delete => rig.models.logout(PROVIDER).await.unwrap(),
-            Next::Switch => rig
-                .models
-                .login(
-                    PROVIDER,
-                    Credential::OAuth(oauth_credential("other", "synthetic", NOW + 3_600_000.0)),
-                )
-                .await
-                .unwrap(),
-            Next::Repeat | Next::Restart => {
-                rig.store
-                    .modify(PROVIDER, Box::new(|_| Box::pin(async { Ok(None) })))
-                    .await
-                    .unwrap();
-            }
-        }
-    };
+    let mutation = mutate(&rig, &schedule.next);
     tokio::pin!(mutation);
     if schedule.stop {
         assert!(
@@ -93,25 +100,20 @@ async fn run(schedule: &Schedule) -> Value {
         );
         release.notify_one();
     }
-    mutation.await;
-    let stored = match rig.store.read(PROVIDER).await.unwrap() {
+    mutation.await?;
+    let stored = match rig.store.read(PROVIDER).await? {
         Some(Credential::OAuth(token)) => Some(access_of(&token)),
         None => None,
-        _ => panic!("unexpected credential kind"),
+        _ => {
+            return Err(AuthError::InvalidData(String::from(
+                "unexpected credential kind",
+            )));
+        }
     };
-    let restarted;
-    let models = if matches!(schedule.next, Next::Restart) {
-        restarted = Rig::with_store(Vec::new(), Arc::clone(&rig.store));
-        &restarted
-    } else {
-        &rig
-    };
-    let repeat = resolved_access(models.resolve().await.unwrap());
-    let exchanges = rig.scripted.count()
-        + if matches!(schedule.next, Next::Restart) {
-            models.scripted.count()
-        } else {
-            0
-        };
-    json!({"first": first, "stored": stored, "repeat": repeat, "exchanges": exchanges})
+    let restarted = matches!(schedule.next, Next::Restart)
+        .then(|| Rig::with_store(Vec::new(), Arc::clone(&rig.store)));
+    let repeat = resolved_access(restarted.as_ref().unwrap_or(&rig).resolve().await?);
+    let exchanges =
+        rig.scripted.count() + restarted.as_ref().map_or(0, |fresh| fresh.scripted.count());
+    Ok(json!({"first": first, "stored": stored, "repeat": repeat, "exchanges": exchanges}))
 }

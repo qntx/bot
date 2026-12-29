@@ -2,7 +2,9 @@
 
 #[cfg(all(unix, feature = "host"))]
 use std::collections::HashSet;
+#[cfg(feature = "host")]
 use std::future::Future;
+#[cfg(feature = "host")]
 use std::pin::Pin;
 use std::sync::Arc;
 #[cfg(all(unix, feature = "host"))]

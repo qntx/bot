@@ -5084,7 +5084,10 @@ async fn oauth_rotation_cancel_before_mutation() {
         .unwrap_or_else(|join_error| panic!("cancelled task join: {join_error}"));
     assert!(outcome.is_err(), "the cancelled resolution errors");
     release.notify_one();
-    store.settled().await.unwrap();
+    store
+        .settled()
+        .await
+        .unwrap_or_else(|error| panic!("drain: {error}"));
     assert_eq!(
         rig.scripted.count(),
         0,
@@ -5140,7 +5143,7 @@ async fn oauth_rotation_cancel_after_dispatch() {
     rig.store
         .modify("rotating", Box::new(|_| Box::pin(async { Ok(None) })))
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("wait for detached exchange: {error}"));
     assert_eq!(
         rig.scripted.count(),
         1,
@@ -5368,7 +5371,11 @@ fn oauth_rotation_exchange_timeout() {
         "timeout text"
     );
     assert_eq!(outcome.1, 1, "the exchange was entered once");
-    assert_eq!(outcome.2, std::time::Duration::from_secs(15));
+    assert_eq!(
+        outcome.2,
+        std::time::Duration::from_secs(15),
+        "exchange deadline"
+    );
 }
 
 /// A store whose `modify` fails surfaces `Auth`, with the cause
