@@ -119,7 +119,13 @@ pub enum SettingsWriteError {
         path: PathBuf,
         /// Parse error.
         #[source]
-        source: JsonError,
+        source: serde_json::Error,
+    },
+    /// A number parsed as a float may have lost integer precision.
+    #[error("cannot safely rewrite a large floating-point number in settings file {path}")]
+    UnsafeNumber {
+        /// Settings file.
+        path: PathBuf,
     },
     /// The current file is not a JSON object.
     #[error("settings file {path} is not an object")]
@@ -240,24 +246,6 @@ fn is_modifier_value(value: &Value) -> bool {
         .is_some_and(|entry| entry.starts_with('+') || entry.starts_with('-'))
 }
 
-/// Adds a key to an insertion-ordered modified set.
-pub(crate) fn mark(set: &mut Vec<String>, key: &str) {
-    if !set.iter().any(|item| item == key) {
-        set.push(key.to_owned());
-    }
-}
-
-/// Adds a nested key to an insertion-ordered modified map.
-pub(crate) fn mark_nested(set: &mut Vec<(String, Vec<String>)>, key: &str, nested: &str) {
-    if let Some((_, keys)) = set.iter_mut().find(|(item, _)| item == key) {
-        if !keys.iter().any(|item| item == nested) {
-            keys.push(nested.to_owned());
-        }
-    } else {
-        set.push((key.to_owned(), vec![nested.to_owned()]));
-    }
-}
-
 /// Merges insertion-ordered modified fields into the object read from disk.
 pub(crate) fn persist_merge(
     current: &Map<String, Value>,
@@ -272,13 +260,19 @@ pub(crate) fn persist_merge(
             .iter()
             .find(|(key, _)| key == field)
             .map(|(_, keys)| keys);
-        if let (Some(keys), Some(Value::Object(in_memory))) = (nested, value) {
+        if let Some(keys) = nested {
             let mut merged_nested = match current.get(field) {
                 Some(Value::Object(object)) => object.clone(),
                 _ => Map::new(),
             };
-            merge_nested_keys(&mut merged_nested, in_memory, keys);
-            merged.insert(field.clone(), Value::Object(merged_nested));
+            let removed =
+                merge_nested_keys(&mut merged_nested, value.and_then(Value::as_object), keys);
+            // The last local key need not be the last key on disk.
+            if merged_nested.is_empty() && removed {
+                merged.shift_remove(field);
+            } else if !merged_nested.is_empty() {
+                merged.insert(field.clone(), Value::Object(merged_nested));
+            }
         } else if let Some(value) = value {
             merged.insert(field.clone(), value.clone());
         } else {
@@ -290,17 +284,21 @@ pub(crate) fn persist_merge(
 
 fn merge_nested_keys(
     merged: &mut Map<String, Value>,
-    in_memory: &Map<String, Value>,
+    in_memory: Option<&Map<String, Value>>,
     keys: &[String],
-) {
+) -> bool {
+    let mut removed = false;
     for key in keys {
-        match in_memory.get(key) {
+        match in_memory.and_then(|object| object.get(key)) {
             Some(value) => {
                 merged.insert(key.clone(), value.clone());
             }
             None => {
-                merged.shift_remove(key);
+                if merged.shift_remove(key).is_some() {
+                    removed = true;
+                }
             }
         }
     }
+    removed
 }

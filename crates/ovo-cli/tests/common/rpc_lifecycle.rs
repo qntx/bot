@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
+#[path = "rpc_commands.rs"]
+mod commands;
+
 #[path = "rpc_repairs.rs"]
 mod repairs;
 
@@ -111,7 +114,10 @@ impl Host {
     async fn run(self, input: impl AsyncRead + Unpin, output: Output, expected: u8) -> Vec<String> {
         let mut errors = Vec::new();
         let code = Box::pin(run_rpc_mode(
-            std::future::ready(Startup::Session(self.runtime)),
+            std::future::ready(Startup::Session(
+                self.runtime,
+                ovo_rpc::rpc::CatalogRefresh::Offline,
+            )),
             self.executor,
             tokio::runtime::Handle::current(),
             input,
@@ -495,25 +501,29 @@ async fn check_barrier(success: bool, mut parked: tokio::sync::watch::Receiver<(
 }
 
 fn hold_model(faux: &FauxProvider) -> oneshot::Receiver<()> {
+    let (step, entry) = held_step();
+    faux.set_responses(vec![step]);
+    entry
+}
+
+fn held_step() -> (FauxResponseStep, oneshot::Receiver<()>) {
     let (entered, entry) = oneshot::channel();
     let notify = std::sync::Mutex::new(Some(entered));
-    faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
-        move |_, options, _, _| {
-            notify
-                .lock()
-                .expect("notify")
-                .take()
-                .expect("one call")
-                .send(())
-                .expect("entry");
-            let signal = options.base.signal.clone().expect("cancellation");
-            Box::pin(async move {
-                signal.cancelled().await;
-                Err("cancelled".into())
-            })
-        },
-    ))]);
-    entry
+    let step = FauxResponseStep::Factory(Box::new(move |_, options, _, _| {
+        notify
+            .lock()
+            .expect("notify")
+            .take()
+            .expect("one call")
+            .send(())
+            .expect("entry");
+        let signal = options.base.signal.clone().expect("cancellation");
+        Box::pin(async move {
+            signal.cancelled().await;
+            Err("cancelled".into())
+        })
+    }));
+    (step, entry)
 }
 
 #[tokio::test]
@@ -1629,12 +1639,16 @@ async fn eof_cancels_before_stdout_resumes() {
 async fn pipe_failure_settles_live_shell() {
     let dir = tempfile::tempdir().expect("temp");
     for read in [true, false] {
-        check_pipe_failure(dir.path(), read).await;
+        for probing in [false, true] {
+            check_pipe_failure(dir.path(), read, probing).await;
+        }
     }
 }
 
-async fn check_pipe_failure(root: &Path, read: bool) {
+async fn check_pipe_failure(root: &Path, read: bool, probing: bool) {
     let host = Host::memory(root).await;
+    host.hold.store(probing, Ordering::SeqCst);
+    let probes = Arc::clone(&host.probes);
     let session = Arc::clone(host.runtime.session());
     let (mut client, input, mut output) = pipes();
     let (open, gate) = oneshot::channel();
@@ -1651,6 +1665,10 @@ async fn check_pipe_failure(root: &Path, read: bool) {
             .trim()
             .parse()
             .expect("group");
+        if probing {
+            client.send(json!({"type":"get_available_models"})).await;
+            probes.acquire().await.expect("credential probe").forget();
+        }
         if read {
             open.send(()).expect("ack");
             client.input.shutdown().await.expect("fail read");

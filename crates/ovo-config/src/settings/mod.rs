@@ -12,10 +12,10 @@ mod types;
 use std::path::{Path, PathBuf};
 
 use document::deep_merge;
+pub(crate) use document::persist_merge;
 pub use document::{
     SettingsError, SettingsErrorKind, SettingsScope, SettingsValueError, SettingsWriteError,
 };
-pub(crate) use document::{mark, mark_nested, persist_merge};
 use ovo_ai::json::{from_str, to_string_pretty_exact};
 use serde_json::{Map, Value};
 pub use types::*;
@@ -110,12 +110,13 @@ enum Backend {
         project: PathBuf,
     },
     Memory {
-        global: Option<String>,
-        project: Option<String>,
+        global: Map<String, Value>,
+        project: Map<String, Value>,
     },
 }
 
 /// Settings manager holding global, project, and effective documents.
+/// A failed save leaves its edit live, but later saves persist only their own keys.
 ///
 /// A JSON value of the wrong type is treated as absent by typed accessors,
 /// matching the documented `settings-ill-typed` behavior. Legacy settings
@@ -129,10 +130,6 @@ pub struct SettingsManager {
     project: Map<String, Value>,
     effective: Map<String, Value>,
     trusted: bool,
-    modified_global: Vec<String>,
-    nested_global: Vec<(String, Vec<String>)>,
-    modified_project: Vec<String>,
-    nested_project: Vec<(String, Vec<String>)>,
     global_load_error: bool,
     project_load_error: bool,
     errors: Vec<SettingsError>,
@@ -162,13 +159,13 @@ impl SettingsManager {
         Self::new(backend, global_load, project_load, trusted)
     }
 
-    /// Creates an in-memory manager whose global document is `settings`.
+    /// Creates an in-memory manager that keeps decoded values across edits
+    /// and reloads without passing them through a file encoding.
     #[must_use]
     pub fn in_memory(settings: Map<String, Value>) -> Self {
-        let text = to_string_pretty_exact(&Value::Object(settings)).unwrap_or_default();
         let backend = Backend::Memory {
-            global: Some(text),
-            project: None,
+            global: settings,
+            project: Map::new(),
         };
         let global_load = load_scope(&backend, SettingsScope::Global, None, true);
         let project_load = load_scope(&backend, SettingsScope::Project, None, true);
@@ -190,10 +187,6 @@ impl SettingsManager {
             project: project_load.document,
             effective,
             trusted,
-            modified_global: Vec::new(),
-            nested_global: Vec::new(),
-            modified_project: Vec::new(),
-            nested_project: Vec::new(),
             global_load_error: global_load.failed,
             project_load_error: project_load.failed,
             errors,
@@ -230,8 +223,6 @@ impl SettingsManager {
             return;
         }
         self.trusted = trusted;
-        self.modified_project.clear();
-        self.nested_project.clear();
         if !trusted {
             self.project = Map::new();
             self.project_load_error = false;
@@ -262,10 +253,6 @@ impl SettingsManager {
             self.global_load_error = false;
         }
         self.errors.extend(loaded.errors);
-        self.modified_global.clear();
-        self.nested_global.clear();
-        self.modified_project.clear();
-        self.nested_project.clear();
         let project_path = self.path(SettingsScope::Project);
         let project_load = load_scope(
             &self.backend,
@@ -310,13 +297,20 @@ impl SettingsManager {
         key: &str,
         value: Option<Value>,
     ) -> Result<(), SettingsWriteError> {
+        let removing = value.is_none();
         if let Some(value) = value {
             self.global.insert(key.to_owned(), value);
         } else {
             self.global.shift_remove(key);
         }
-        mark(&mut self.modified_global, key);
-        self.save_global()
+        let key = key.to_owned();
+        self.save(SettingsScope::Global, move |current, snapshot| {
+            if removing && !current.contains_key(&key) {
+                return None;
+            }
+            let fields = [key];
+            Some(persist_merge(current, snapshot, &fields, &[]))
+        })
     }
 
     pub(crate) fn set_global_nested(
@@ -332,9 +326,11 @@ impl SettingsManager {
         if let Some(Value::Object(object)) = self.global.get_mut(key) {
             object.insert(nested.to_owned(), value);
         }
-        mark(&mut self.modified_global, key);
-        mark_nested(&mut self.nested_global, key, nested);
-        self.save_global()
+        self.persist(
+            SettingsScope::Global,
+            &[key.to_owned()],
+            &[(key.to_owned(), vec![nested.to_owned()])],
+        )
     }
 
     pub(crate) fn set_project_value(
@@ -346,86 +342,45 @@ impl SettingsManager {
             return Err(SettingsWriteError::Untrusted);
         }
         self.project.insert(key.to_owned(), value);
-        mark(&mut self.modified_project, key);
-        self.save_project()
-    }
-
-    pub(crate) fn save_global(&mut self) -> Result<(), SettingsWriteError> {
-        self.recompute();
-        if self.global_load_error {
-            return Err(SettingsWriteError::NotLoaded {
-                scope: SettingsScope::Global,
-                path: self.path(SettingsScope::Global),
-            });
-        }
-        let fields = self.modified_global.clone();
-        let nested = self.nested_global.clone();
-        let result = self.persist(
-            SettingsScope::Global,
-            &self.global.clone(),
-            &fields,
-            &nested,
-        );
-        if result.is_ok() {
-            self.modified_global.clear();
-            self.nested_global.clear();
-        }
-        result
-    }
-
-    fn save_project(&mut self) -> Result<(), SettingsWriteError> {
-        self.recompute();
-        if self.project_load_error {
-            return Err(SettingsWriteError::NotLoaded {
-                scope: SettingsScope::Project,
-                path: self.path(SettingsScope::Project),
-            });
-        }
-        let fields = self.modified_project.clone();
-        let nested = self.nested_project.clone();
-        let result = self.persist(
-            SettingsScope::Project,
-            &self.project.clone(),
-            &fields,
-            &nested,
-        );
-        if result.is_ok() {
-            self.modified_project.clear();
-            self.nested_project.clear();
-        }
-        result
+        self.persist(SettingsScope::Project, &[key.to_owned()], &[])
     }
 
     fn persist(
         &mut self,
         scope: SettingsScope,
-        snapshot: &Map<String, Value>,
         fields: &[String],
         nested: &[(String, Vec<String>)],
     ) -> Result<(), SettingsWriteError> {
+        self.save(scope, |current, snapshot| {
+            Some(persist_merge(current, snapshot, fields, nested))
+        })
+    }
+
+    fn save(
+        &mut self,
+        scope: SettingsScope,
+        merge: impl FnOnce(&Map<String, Value>, &Map<String, Value>) -> Option<Map<String, Value>>,
+    ) -> Result<(), SettingsWriteError> {
+        self.recompute();
+        let (snapshot, load_error) = match scope {
+            SettingsScope::Global => (&self.global, self.global_load_error),
+            SettingsScope::Project => (&self.project, self.project_load_error),
+        };
+        if load_error {
+            return Err(SettingsWriteError::NotLoaded {
+                scope,
+                path: self.path(scope),
+            });
+        }
         match &mut self.backend {
             Backend::Memory { global, project } => {
                 let slot = match scope {
                     SettingsScope::Global => global,
                     SettingsScope::Project => project,
                 };
-                let current = slot
-                    .as_deref()
-                    .filter(|text| !text.is_empty())
-                    .map(parse_object_text)
-                    .transpose()
-                    .map_err(|kind| match kind {
-                        SettingsErrorKind::Parse(source) => SettingsWriteError::Parse {
-                            path: PathBuf::new(),
-                            source,
-                        },
-                        _ => SettingsWriteError::NotAnObject {
-                            path: PathBuf::new(),
-                        },
-                    })?
-                    .unwrap_or_default();
-                let merged = persist_merge(&current, snapshot, fields, nested);
-                *slot = Some(to_string_pretty_exact(&Value::Object(merged)).unwrap_or_default());
+                if let Some(merged) = merge(slot, snapshot) {
+                    *slot = merged;
+                }
                 Ok(())
             }
             Backend::Files { global, project } => {
@@ -433,7 +388,7 @@ impl SettingsManager {
                     SettingsScope::Global => &*global,
                     SettingsScope::Project => &*project,
                 };
-                persist_file(path, snapshot, fields, nested)
+                persist_file(path, |current| merge(current, snapshot))
             }
         }
     }
@@ -609,43 +564,25 @@ fn load_scope(
             errors: Vec::new(),
         };
     }
-    let text = match backend {
-        Backend::Memory { global, project } => {
-            let text = match scope {
-                SettingsScope::Global => global.as_deref(),
-                SettingsScope::Project => project.as_deref(),
-            };
-            text.map(str::to_owned)
-        }
+    let loaded = match backend {
+        Backend::Memory { global, project } => Ok(match scope {
+            SettingsScope::Global => global.clone(),
+            SettingsScope::Project => project.clone(),
+        }),
         Backend::Files { global, project } => {
             let file = match scope {
                 SettingsScope::Global => global,
                 SettingsScope::Project => project,
             };
-            match read_text_strict(file) {
-                Ok(text) => text,
-                Err(source) => {
-                    return LoadOutcome {
-                        document: Map::new(),
-                        failed: true,
-                        errors: vec![SettingsError {
-                            scope,
-                            path: path.map(Path::to_path_buf),
-                            kind: SettingsErrorKind::Read { source },
-                        }],
-                    };
-                }
-            }
+            read_text_strict(file)
+                .map_err(|source| SettingsErrorKind::Read { source })
+                .and_then(|text| match text.as_deref() {
+                    Some(text) if !text.is_empty() => parse_object_text(text),
+                    _ => Ok(Map::new()),
+                })
         }
     };
-    let Some(text) = text.filter(|text| !text.is_empty()) else {
-        return LoadOutcome {
-            document: Map::new(),
-            failed: false,
-            errors: Vec::new(),
-        };
-    };
-    match parse_object_text(&text) {
+    match loaded {
         Ok(document) => {
             let errors = legacy_keys(&document)
                 .into_iter()
@@ -673,11 +610,46 @@ fn load_scope(
     }
 }
 
+// Loading follows pi's JSON.parse semantics. A rewrite must not replace a
+// lone surrogate or persist an integer that overflowed i64/u64 as a float.
+fn parse_for_write(
+    path: &Path,
+    text: Option<&str>,
+) -> Result<Map<String, Value>, SettingsWriteError> {
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return Ok(Map::new());
+    };
+    let value = serde_json::from_str(text).map_err(|source| SettingsWriteError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let Value::Object(document) = value else {
+        return Err(SettingsWriteError::NotAnObject {
+            path: path.to_path_buf(),
+        });
+    };
+    if document.values().any(unsafe_number) {
+        return Err(SettingsWriteError::UnsafeNumber {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(document)
+}
+
+fn unsafe_number(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(unsafe_number),
+        Value::Object(fields) => fields.values().any(unsafe_number),
+        Value::Number(n) if n.is_f64() => n
+            .as_f64()
+            .is_some_and(|v| v.abs() > 9_007_199_254_740_991.0),
+        _ => false,
+    }
+}
+
 fn persist_file(
     path: &Path,
-    snapshot: &Map<String, Value>,
-    fields: &[String],
-    nested: &[(String, Vec<String>)],
+    merge: impl FnOnce(&Map<String, Value>) -> Option<Map<String, Value>>,
 ) -> Result<(), SettingsWriteError> {
     if let Some(parent) = path.parent() {
         ensure_dir(parent, DirMode::Private).map_err(|source| SettingsWriteError::Write {
@@ -691,19 +663,10 @@ fn persist_file(
         path: path.to_path_buf(),
         source,
     })?;
-    let current = match existing.as_deref() {
-        None | Some("") => Map::new(),
-        Some(text) => parse_object_text(text).map_err(|kind| match kind {
-            SettingsErrorKind::Parse(source) => SettingsWriteError::Parse {
-                path: path.to_path_buf(),
-                source,
-            },
-            _ => SettingsWriteError::NotAnObject {
-                path: path.to_path_buf(),
-            },
-        })?,
+    let current = parse_for_write(path, existing.as_deref())?;
+    let Some(merged) = merge(&current) else {
+        return Ok(());
     };
-    let merged = persist_merge(&current, snapshot, fields, nested);
     let text = to_string_pretty_exact(&Value::Object(merged)).map_err(|error| {
         SettingsWriteError::Write {
             path: path.to_path_buf(),
@@ -809,7 +772,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_error_keeps_the_modified_set() {
+    fn write_error_keeps_only_the_live_edit() {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir().unwrap();
@@ -822,11 +785,263 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         manager.set_collapse_changelog(true).unwrap();
         let written: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(
-            written.get("theme"),
-            Some(&Value::String("dark".to_owned()))
-        );
+        assert_eq!(manager.theme().as_deref(), Some("dark"));
+        assert!(written.get("theme").is_none());
         assert_eq!(written.get("collapseChangelog"), Some(&Value::Bool(true)));
+        manager.set_theme("dark").unwrap();
+        let resaved: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(resaved.get("theme").and_then(Value::as_str), Some("dark"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicit_opt_in_retry_commits_the_first_tracking_id() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for competing in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let file = temp.path().join("agent/settings.json");
+            fs::create_dir_all(temp.path().join("agent")).unwrap();
+            let original = r#"{"keep":18446744073709551615}"#;
+            fs::write(&file, original).unwrap();
+            let mut first = manager(temp.path());
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).unwrap();
+            assert!(first.set_enable_analytics(true, || "first".into()).is_err());
+            assert_eq!(first.tracking_id().as_deref(), Some("first"));
+            assert_eq!(fs::read_to_string(&file).unwrap(), original);
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o400);
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            first.set_theme("dark").unwrap();
+            let unrelated = manager(temp.path());
+            assert!(!unrelated.enable_analytics());
+            assert_eq!(unrelated.tracking_id(), None);
+            let expected = if competing {
+                manager(temp.path())
+                    .set_enable_analytics(true, || "other".into())
+                    .unwrap();
+                "other"
+            } else {
+                "first"
+            };
+            first
+                .set_enable_analytics(true, || "replacement".into())
+                .unwrap();
+            assert_eq!(first.tracking_id().as_deref(), Some(expected));
+            first.reload();
+            assert!(first.enable_analytics());
+            assert_eq!(first.tracking_id().as_deref(), Some(expected));
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert_eq!(saved.get("keep").and_then(Value::as_u64), Some(u64::MAX));
+        }
+    }
+
+    #[test]
+    fn stale_managers_adopt_the_first_persisted_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut first = manager(temp.path());
+        let mut other = manager(temp.path());
+        first
+            .set_enable_analytics(true, || "tracking".into())
+            .unwrap();
+        first.device_id_or_create(|| "device".into()).unwrap();
+        other.set_enable_analytics(true, || "late".into()).unwrap();
+        assert_eq!(other.tracking_id().as_deref(), Some("tracking"));
+        assert_eq!(
+            other.device_id_or_create(|| "late".into()).unwrap(),
+            "device"
+        );
+        first.reload();
+        assert_eq!(first.tracking_id().as_deref(), Some("tracking"));
+        assert_eq!(
+            first.device_id_or_create(|| "late".into()).unwrap(),
+            "device"
+        );
+    }
+
+    #[test]
+    fn explicit_retry_persists_device_creation() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut first = manager(temp.path());
+        let file = first.path(SettingsScope::Global).unwrap();
+        fs::create_dir_all(temp.path().join("agent")).unwrap();
+        fs::write(&file, "{").unwrap();
+        assert!(first.device_id_or_create(|| "first".into()).is_err());
+        fs::write(&file, "{}").unwrap();
+        let device = first.device_id_or_create(|| "retry".into()).unwrap();
+        first.reload();
+        assert_eq!(
+            first
+                .global_settings()
+                .get("deviceId")
+                .and_then(Value::as_str),
+            Some(device.as_str())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ill_typed_thinking_levels_survive_absent_removal_verbatim() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("agent")).unwrap();
+        let file = temp.path().join("agent/settings.json");
+        let original = r#"{"modelThinkingLevels":[{"p/b":"high"}],"theme":"light"}"#;
+        fs::write(&file, original).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        let mut manager = manager(temp.path());
+        manager.remove_model_thinking_level("p", "a").unwrap();
+        manager.reload();
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+        let saved: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(saved.get("modelThinkingLevels").is_some());
+        assert_eq!(saved.get("theme").and_then(Value::as_str), Some("light"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn absent_model_thinking_level_leaves_real_maps_verbatim() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for original in [
+            r#"{"modelThinkingLevels":{"p/b":"high"},"theme":"light"}"#,
+            r#"{"modelThinkingLevels":{},"theme":"light"}"#,
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            fs::create_dir_all(temp.path().join("agent")).unwrap();
+            let file = temp.path().join("agent/settings.json");
+            fs::write(&file, original).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+            let mut manager = manager(temp.path());
+            manager.remove_model_thinking_level("p", "a").unwrap();
+            manager.reload();
+            assert_eq!(fs::read_to_string(&file).unwrap(), original);
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+        }
+    }
+
+    #[test]
+    fn removing_last_model_thinking_level_deletes_only_the_container() {
+        use ovo_ai::types::model::ModelThinkingLevel;
+
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("agent")).unwrap();
+        let file = temp.path().join("agent/settings.json");
+        fs::write(
+            &file,
+            r#"{"modelThinkingLevels":{"p/a":"low"},"theme":"light"}"#,
+        )
+        .unwrap();
+        let mut manager = manager(temp.path());
+        assert_eq!(
+            manager.model_thinking_level("p", "a"),
+            Some(ModelThinkingLevel::Low)
+        );
+        manager.remove_model_thinking_level("p", "a").unwrap();
+        let saved: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({"theme":"light"}));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn absent_top_level_removal_leaves_file_verbatim() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("agent")).unwrap();
+        let file = temp.path().join("agent/settings.json");
+        let original = r#"{"theme":"light"}"#;
+        fs::write(&file, original).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        let mut manager = manager(temp.path());
+        manager.set_shell_path(None).unwrap();
+        manager.reload();
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    #[test]
+    fn explicit_retry_persists_top_level_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut first = manager(temp.path());
+        first.set_shell_path(Some("/bin/sh")).unwrap();
+        let file = first.path(SettingsScope::Global).unwrap();
+        let original = fs::read(&file).unwrap();
+        fs::write(&file, "{").unwrap();
+        assert!(first.set_shell_path(None).is_err());
+        fs::write(&file, original).unwrap();
+        first.set_shell_path(None).unwrap();
+        first.reload();
+        assert_eq!(first.shell_path(temp.path()), None);
+        let saved: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(saved.get("shellPath").is_none());
+    }
+
+    #[test]
+    fn explicit_retry_persists_last_key_removal() {
+        use ovo_ai::types::model::ModelThinkingLevel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut first = manager(temp.path());
+        first
+            .set_model_thinking_level("p", "a", ModelThinkingLevel::Low)
+            .unwrap();
+        let file = first.path(SettingsScope::Global).unwrap();
+        let original = fs::read(&file).unwrap();
+        fs::write(&file, "{").unwrap();
+        assert!(first.remove_model_thinking_level("p", "a").is_err());
+        fs::write(&file, original).unwrap();
+        first.remove_model_thinking_level("p", "a").unwrap();
+        first.reload();
+        assert_eq!(first.model_thinking_level("p", "a"), None);
+    }
+
+    #[test]
+    fn project_save_never_replays_a_refused_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut manager = manager(temp.path());
+        let file = manager.path(SettingsScope::Project).unwrap();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "{").unwrap();
+        assert!(
+            manager
+                .set_project_skill_paths(vec!["local".into()])
+                .is_err()
+        );
+        fs::write(&file, r#"{"skills":["other"]}"#).unwrap();
+        manager
+            .set_project_extension_paths(vec!["ext".into()])
+            .unwrap();
+        assert_eq!(manager.skill_paths(), ["local"]);
+        let written: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({"skills":["other"],"extensions":["ext"]})
+        );
+    }
+
+    #[test]
+    fn removing_the_last_local_preference_preserves_other_writers() {
+        use ovo_ai::types::model::ModelThinkingLevel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut first = manager(temp.path());
+        first
+            .set_model_thinking_level("p", "a", ModelThinkingLevel::Low)
+            .unwrap();
+        let mut second = manager(temp.path());
+        second
+            .set_model_thinking_level("p", "b", ModelThinkingLevel::High)
+            .unwrap();
+        first.remove_model_thinking_level("p", "a").unwrap();
+        let reopened = manager(temp.path());
+        assert_eq!(reopened.model_thinking_level("p", "a"), None);
+        assert_eq!(
+            reopened.model_thinking_level("p", "b"),
+            Some(ModelThinkingLevel::High)
+        );
     }
 
     #[test]
@@ -840,6 +1055,28 @@ mod tests {
             js_string(&serde_json::json!([null, {}, [1]])),
             ",[object Object],1"
         );
+    }
+
+    #[test]
+    fn memory_edits_preserve_decoded_numbers_through_reload() {
+        for exponent in 21..=308 {
+            let mut document =
+                parse_object_text(&format!(r#"{{"other":[{{"large":1e{exponent}}},2]}}"#)).unwrap();
+            document.insert("bounds".into(), serde_json::json!([u64::MAX, i64::MIN]));
+            let mut manager = SettingsManager::in_memory(document.clone());
+            manager.set_theme("dark").unwrap();
+            manager.set_retry_enabled(false).unwrap();
+            manager
+                .set_project_skill_paths(vec!["local".into()])
+                .unwrap();
+            manager.set_project_trusted(false);
+            manager.set_project_trusted(true);
+            manager.reload();
+            document.insert("theme".into(), Value::String("dark".into()));
+            document.insert("retry".into(), serde_json::json!({"enabled":false}));
+            assert_eq!(manager.global_settings(), &document);
+            assert_eq!(manager.skill_paths(), ["local"]);
+        }
     }
 
     #[test]

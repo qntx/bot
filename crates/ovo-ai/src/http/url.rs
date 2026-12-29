@@ -1,17 +1,32 @@
 //! URL forms that are safe to store or print.
 
-/// Remove URL components commonly used for credentials before a target is
-/// written to Debug output or a stored diagnostic. The transport URL itself
-/// is never rewritten here.
-pub(crate) fn redact_url_for_diagnostics(raw: &str) -> String {
-    if let Ok(mut url) = url::Url::parse(raw)
-        && url.host_str().is_some()
+/// Project an HTTP endpoint without userinfo, query or fragment. Return
+/// `None` when the endpoint cannot be safely separated into components.
+#[must_use]
+pub fn public_endpoint(raw: &str) -> Option<String> {
+    let mut url = url::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    if url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
     {
-        url.set_query(None);
-        url.set_fragment(None);
-        let _username_result = url.set_username("");
-        let _password_result = url.set_password(None);
-        return url.to_string();
+        // Keep clean catalog values byte-for-byte, including a bare origin.
+        return Some(raw.to_owned());
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    Some(url.into())
+}
+
+#[cfg(feature = "http")]
+pub(crate) fn redact_url_for_diagnostics(raw: &str) -> String {
+    if let Some(endpoint) = public_endpoint(raw) {
+        return endpoint;
     }
     if raw.contains('@') {
         return String::from("[redacted URL]");
