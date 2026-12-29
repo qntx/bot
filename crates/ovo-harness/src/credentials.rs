@@ -144,17 +144,16 @@ impl CredentialStore for AuthStoreCredentials {
             let provider = provider_id.to_owned();
             let handle = tokio::runtime::Handle::current();
             let (current_tx, current_rx) = oneshot::channel();
-            let (change_tx, change_rx) = oneshot::channel::<
-                ovo_ai::provider::BoxFuture<'static, Result<Option<Credential>, AuthError>>,
-            >();
+            let (change_tx, change_rx) = oneshot::channel();
+            let run = move |change: ovo_ai::provider::BoxFuture<
+                'static,
+                Result<Option<Credential>, AuthError>,
+            >| { handle.block_on(change).map_err(AuthStoreError::Rejected) };
             let apply = move |current| {
-                if current_tx.send(current).is_err() {
-                    return Ok(None);
-                }
-                let Ok(change) = change_rx.blocking_recv() else {
-                    return Ok(None);
-                };
-                handle.block_on(change).map_err(AuthStoreError::Rejected)
+                // The waiter owns both channel ends. If it disappears before
+                // dispatch, the closed change channel means no write.
+                drop(current_tx.send(current));
+                change_rx.blocking_recv().map_or(Ok(None), run)
             };
             let task = tokio::task::spawn_blocking(move || store.modify(&provider, apply));
             if let Ok(current) = current_rx.await {
