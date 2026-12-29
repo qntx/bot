@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use ovo_ai::auth::config_value::{CommandCache, CommandRunner, resolve_config_value};
 use ovo_ai::auth::env::{Env, OverlayEnv};
-use ovo_ai::auth::store::{CredentialStore, ModifyFn};
+use ovo_ai::auth::store::{Change, CredentialStore, Transaction};
 use ovo_ai::auth::types::{AuthError, Credential, CredentialInfo};
 use ovo_ai::models_error::ModelsErrorCode;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -128,37 +128,27 @@ impl CredentialStore for AuthStoreCredentials {
         })
     }
 
-    fn modify<'a>(
+    fn transact<'a>(
         &'a self,
         provider_id: &'a str,
-        f: ModifyFn<'a>,
+        f: Transaction,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async move {
             use ovo_config::auth::AuthStoreError;
-            use tokio::sync::oneshot;
 
-            // `f` may borrow the caller, but the future it returns is owned.
-            // Hand that future back to the blocking transaction so the lock
-            // covers the authoritative read, async exchange and atomic write.
+            // Keep the pi lock through reservation, exchange and commit.
             let store = Arc::clone(&self.store);
             let provider = provider_id.to_owned();
             let handle = tokio::runtime::Handle::current();
-            let (current_tx, current_rx) = oneshot::channel();
-            let (change_tx, change_rx) = oneshot::channel();
-            let run = move |change: ovo_ai::provider::BoxFuture<
-                'static,
-                Result<Option<Credential>, AuthError>,
-            >| { handle.block_on(change).map_err(AuthStoreError::Rejected) };
-            let apply = move |current| {
-                // The waiter owns both channel ends. If it disappears before
-                // dispatch, the closed change channel means no write.
-                drop(current_tx.send(current));
-                change_rx.blocking_recv().map_or(Ok(None), run)
+            let apply = move |current, reserve: &dyn Fn() -> Result<(), AuthStoreError>| {
+                let write = match f(current)? {
+                    Change::Unchanged => return Ok(None),
+                    Change::Update(write) => write,
+                    Change::Exchange(write) => reserve().map(|()| write)?,
+                };
+                handle.block_on(write).map_err(AuthStoreError::Rejected)
             };
-            let task = tokio::task::spawn_blocking(move || store.modify(&provider, apply));
-            if let Ok(current) = current_rx.await {
-                drop(change_tx.send(f(current)));
-            }
+            let task = tokio::task::spawn_blocking(move || store.transact(&provider, apply));
             task.await
                 .map_err(|_| {
                     AuthError::models(ModelsErrorCode::Auth, "Credential store task failed")

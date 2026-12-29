@@ -16,6 +16,8 @@ use crate::storage::{
     read_text_strict, write_atomic,
 };
 
+mod pending;
+
 /// OAuth usability for a point in time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -275,19 +277,25 @@ impl AuthStore {
         Ok((document, lock))
     }
 
+    fn verify(&self, lock: &FileLock) -> Result<(), AuthStoreError> {
+        lock.verify().map_err(|source| AuthStoreError::Lock {
+            path: self.path.clone(),
+            source,
+        })
+    }
+
     fn write_document(
         &self,
+        provider: &str,
         document: &Map<String, Value>,
         lock: &FileLock,
     ) -> Result<(), AuthStoreError> {
         let text = serialize_document(document).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
-        lock.verify().map_err(|source| AuthStoreError::Lock {
-            path: self.path.clone(),
-            source,
-        })?;
-        write_atomic(&self.path, &text, self.write_mode).map_err(|source| self.io(source))
+        self.verify(lock)?;
+        write_atomic(&self.path, &text, self.write_mode).map_err(|source| self.io(source))?;
+        self.clear_pending(lock, provider)
     }
 
     /// Reads one unresolved credential.
@@ -330,18 +338,34 @@ impl AuthStore {
         provider: &str,
         f: impl FnOnce(Option<Credential>) -> Result<Option<Credential>, AuthStoreError>,
     ) -> Result<Option<Credential>, AuthStoreError> {
+        self.transact(provider, |current, _| f(current))
+    }
+
+    /// Run a locked change with a reservation for single-use grants. Call
+    /// `reserve` after rechecking the credential, before dispatching. A failed
+    /// exchange leaves the reservation in place until replacement or removal.
+    ///
+    /// # Errors
+    /// Returns a storage or callback error, including a pending reservation
+    /// when the same generation might already have been consumed.
+    pub fn transact(
+        &self,
+        provider: &str,
+        f: impl FnOnce(
+            Option<Credential>,
+            &dyn Fn() -> Result<(), AuthStoreError>,
+        ) -> Result<Option<Credential>, AuthStoreError>,
+    ) -> Result<Option<Credential>, AuthStoreError> {
         let (mut document, lock) = self.load_locked()?;
-        let current = document
-            .get(provider)
-            .map(|value| credential(provider, value))
-            .transpose()?;
-        let Some(next) = f(current.clone())? else {
+        let current = read_credential(&document, provider)?;
+        let reserve = || self.reserve(&lock, provider, current.as_ref());
+        let Some(next) = f(current.clone(), &reserve)? else {
             return Ok(current);
         };
         insert_credential(&mut document, provider, &next).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
-        self.write_document(&document, &lock)?;
+        self.write_document(provider, &document, &lock)?;
         Ok(Some(next))
     }
 
@@ -361,7 +385,7 @@ impl AuthStore {
     pub fn remove(&self, provider: &str) -> Result<(), AuthStoreError> {
         let (mut document, lock) = self.load_locked()?;
         document.shift_remove(provider);
-        self.write_document(&document, &lock)
+        self.write_document(provider, &document, &lock)
     }
 }
 
@@ -725,6 +749,52 @@ mod tests {
         }
         assert_eq!(std::fs::metadata(&path).unwrap().permissions(), permissions);
         assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn oauth_failed_commit_keeps_the_reservation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let store = AuthStore::new(&path).owner_only();
+        store.set("p", Credential::OAuth(oauth(0.0))).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let result = store.transact("p", |_, reserve| {
+            reserve()?;
+            Ok(Some(Credential::OAuth(oauth(f64::NAN))))
+        });
+        assert!(result.is_err(), "serialized an unusable credential");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let marker = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|file| file.extension().is_some_and(|ext| ext == "pending"))
+            .expect("pending generation");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&marker).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let reopened = AuthStore::new(&path);
+        let retry = || {
+            reopened.transact("p", |_, reserve| {
+                reserve()?;
+                Ok(None)
+            })
+        };
+        assert!(matches!(
+            retry(),
+            Err(AuthStoreError::Rejected(
+                ovo_ai::auth::AuthError::RefreshPending
+            ))
+        ));
+        std::fs::write(&marker, "truncated").unwrap();
+        assert!(matches!(retry(), Err(AuthStoreError::Io { .. })));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        reopened.remove("p").unwrap();
+        assert!(!marker.exists(), "logout must clear the pending grant");
     }
 
     #[test]

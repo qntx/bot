@@ -40,16 +40,15 @@ async fn exchange(template: ResponseTemplate) -> Result<OAuthCredential, AuthErr
         .respond_with(template)
         .expect(1)
         .mount(&server).await;
-    let credential = OAuthCredential {
+    let original = Credential::OAuth(OAuthCredential {
         access: "old".into(),
         refresh: "old+&".into(),
         expires: 0.0,
         extra: serde_json::Map::from_iter([("future".to_owned(), json!({"nested": 42}))]),
         key_order: vec![],
-    };
+    });
     let clock: AuthClock = Arc::new(|| 1_800_000_000_000.0);
     let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
-    let original = Credential::OAuth(credential);
     let seed = original.clone();
     store
         .modify(

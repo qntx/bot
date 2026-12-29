@@ -301,10 +301,10 @@ impl CredentialStore for DenyStore {
             ))
         })
     }
-    fn modify<'a>(
+    fn transact<'a>(
         &'a self,
         _id: &'a str,
-        _f: ovo_ai::auth::store::ModifyFn<'a>,
+        _f: ovo_ai::auth::store::Transaction,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async {
             Err(AuthError::models(
@@ -831,7 +831,6 @@ async fn codex_uses_current_oauth() {
     options.api_key = Some(super::codex::token("other-account").into());
     options.max_retries = Some(0);
 
-    let requests_before = server.received_requests().await.unwrap_or_default().len();
     for (credential, expected) in [
         (None, "Provider is not configured: openai-codex"),
         (
@@ -879,7 +878,7 @@ async fn codex_uses_current_oauth() {
     }
     assert_eq!(
         server.received_requests().await.unwrap_or_default().len(),
-        requests_before,
+        0,
         "missing/wrong/stale credentials produced HTTP"
     );
 

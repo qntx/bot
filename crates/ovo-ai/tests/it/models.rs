@@ -1788,10 +1788,10 @@ impl CredentialStore for FailingStore {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>> {
         Box::pin(async { Ok(Vec::new()) })
     }
-    fn modify<'a>(
+    fn transact<'a>(
         &'a self,
         _id: &'a str,
-        _f: ovo_ai::auth::store::ModifyFn<'a>,
+        _f: ovo_ai::auth::store::Transaction,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async { Err(AuthError::models(ModelsErrorCode::Auth, "disk on fire")) })
     }
@@ -4120,10 +4120,10 @@ async fn credential_read_failure_surfaces_in_check_auth() {
         {
             Box::pin(async { Ok(Vec::new()) })
         }
-        fn modify<'a>(
+        fn transact<'a>(
             &'a self,
             _provider_id: &'a str,
-            _f: ovo_ai::auth::store::ModifyFn<'a>,
+            _f: ovo_ai::auth::store::Transaction,
         ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>
         {
             Box::pin(async { Ok(None) })
@@ -4919,9 +4919,26 @@ async fn oauth_rotation_failed_refresh() {
         "stale-access",
         "the failed rotation never overwrites the stored credential"
     );
+    let Err(repeated) = rig.resolve().await else {
+        panic!("uncertain grant requires recovery");
+    };
+    assert_eq!(
+        repeated.code,
+        ModelsErrorCode::Oauth,
+        "recovery classification"
+    );
+    assert!(
+        repeated.to_string().contains("sign in again"),
+        "missing recovery action"
+    );
+    assert_eq!(
+        rig.scripted.count(),
+        1,
+        "uncertain grant replayed in memory"
+    );
 }
 
-/// A store decorator whose first `modify` deletes the provider entry
+/// A store decorator whose first transaction deletes the provider entry
 /// before delegating: the deletion lands between the optimistic expiry
 /// check and the locked recheck.
 struct DeletingStore {
@@ -4943,16 +4960,16 @@ impl CredentialStore for DeletingStore {
         self.inner.list()
     }
 
-    fn modify<'a>(
+    fn transact<'a>(
         &'a self,
         provider_id: &'a str,
-        f: ovo_ai::auth::store::ModifyFn<'a>,
+        f: ovo_ai::auth::store::Transaction,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async move {
             if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 self.inner.delete(provider_id).await?;
             }
-            self.inner.modify(provider_id, f).await
+            self.inner.transact(provider_id, f).await
         })
     }
 
@@ -4997,7 +5014,7 @@ async fn oauth_rotation_deletion_leaves_none() {
     );
 }
 
-/// A store decorator whose `modify` waits before the inner lock: a
+/// A store decorator whose transaction waits before the inner lock: a
 /// cancelled caller is guaranteed to cancel before the mutation runs.
 struct SlowLockStore {
     inner: InMemoryCredentialStore,
@@ -5019,15 +5036,15 @@ impl CredentialStore for SlowLockStore {
         self.inner.list()
     }
 
-    fn modify<'a>(
+    fn transact<'a>(
         &'a self,
         provider_id: &'a str,
-        f: ovo_ai::auth::store::ModifyFn<'a>,
+        f: ovo_ai::auth::store::Transaction,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async move {
             self.entered.notify_one();
             self.release.notified().await;
-            self.inner.modify(provider_id, f).await
+            self.inner.transact(provider_id, f).await
         })
     }
 
@@ -5402,10 +5419,10 @@ async fn oauth_rotation_store_errors_are_auth() {
         {
             self.inner.list()
         }
-        fn modify<'a>(
+        fn transact<'a>(
             &'a self,
             _provider_id: &'a str,
-            _f: ovo_ai::auth::store::ModifyFn<'a>,
+            _f: ovo_ai::auth::store::Transaction,
         ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>
         {
             Box::pin(async {

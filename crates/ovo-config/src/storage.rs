@@ -163,6 +163,11 @@ fn sync_dir(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Check an existing target without truncating it, including before an irreversible operation.
+pub(crate) fn check_writable(path: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).open(path).map(drop)
+}
+
 /// Replace a file atomically. Hard links to the old inode keep the old
 /// contents, unlike upstream's in-place write.
 pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Result<()> {
@@ -177,7 +182,7 @@ pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Resul
 
     let exists = fs::metadata(&target).is_ok();
     if exists {
-        OpenOptions::new().write(true).open(&target)?;
+        check_writable(&target)?;
     }
 
     let mut options = OpenOptions::new();
@@ -496,10 +501,6 @@ impl FileLock {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by later trust and auth modules")
-    )]
     pub(crate) fn path(&self) -> &Path {
         &self.lock
     }

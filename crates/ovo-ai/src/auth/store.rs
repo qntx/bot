@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio_util::task::TaskTracker;
 
 use crate::auth::types::{AuthError, Credential, CredentialInfo};
@@ -17,17 +17,39 @@ use crate::provider::BoxFuture;
 /// unchanged). A rejection propagates out of `modify` without writing,
 /// so a failed OAuth rotation or a cancelled caller never replaces
 /// the stored entry.
-pub type ModifyFn<'a> = Box<
-    dyn FnOnce(Option<Credential>) -> BoxFuture<'static, Result<Option<Credential>, AuthError>>
-        + Send
-        + 'a,
->;
+pub type ModifyFn<'a> = Box<dyn FnOnce(Option<Credential>) -> WriteFuture + Send + 'a>;
+
+/// The owned part of a change, driven to completion by the transaction.
+pub type WriteFuture = BoxFuture<'static, Result<Option<Credential>, AuthError>>;
+
+/// Decision made against the locked credential, before any exchange begins.
+pub enum Change {
+    /// No longer due, deleted, or replaced by another kind.
+    Unchanged,
+    /// An ordinary edit that does not spend the stored grant.
+    Update(WriteFuture),
+    /// Reserve the generation before polling this future. Leave it reserved
+    /// on failure, including failure to persist a successful exchange.
+    Exchange(WriteFuture),
+}
+
+impl std::fmt::Debug for Change {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unchanged => "Unchanged",
+            Self::Update(_) => "Update",
+            Self::Exchange(_) => "Exchange",
+        })
+    }
+}
+
+/// Synchronous locked recheck returning an owned operation.
+pub type Transaction = Box<dyn FnOnce(Option<Credential>) -> Result<Change, AuthError> + Send>;
 
 /// `CredentialStore` (`auth/types.ts`): app-owned credential storage.
 ///
-/// Keyed by `Provider.id`, one credential per provider. `modify` is
-/// the only write path — a serialized read-modify-write per provider
-/// so OAuth refresh cannot double-rotate a token.
+/// Keyed by `Provider.id`, one credential per provider. All mutations are
+/// serialized per provider, including login, renewal and deletion.
 pub trait CredentialStore: Send + Sync {
     /// `read`: the stored credential (possibly expired), `None` for
     /// missing entries; errors only on storage failure.
@@ -50,7 +72,43 @@ pub trait CredentialStore: Send + Sync {
         &'a self,
         provider_id: &'a str,
         f: ModifyFn<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>;
+    ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+        // Only the caller can invoke a borrowing callback. Once it hands
+        // over the owned future the transaction no longer needs the caller.
+        let (current_tx, current_rx) = oneshot::channel();
+        let (change_tx, change_rx) = oneshot::channel::<WriteFuture>();
+        let dispatch = async move {
+            if let Ok(current) = current_rx.await {
+                drop(change_tx.send(f(current)));
+            }
+        };
+        let write = async move {
+            match change_rx.await {
+                Ok(change) => change.await,
+                Err(_) => Ok(None),
+            }
+        };
+        let transaction = self.transact(
+            provider_id,
+            Box::new(move |current| {
+                drop(current_tx.send(current));
+                Ok(Change::Update(Box::pin(write)))
+            }),
+        );
+        Box::pin(async move {
+            let (result, ()) = tokio::join!(transaction, dispatch);
+            result
+        })
+    }
+
+    /// Run the recheck under the write lock, reserve any single-use exchange
+    /// before dispatch, and hold the lock through the commit. A repeated
+    /// reservation must fail with [`AuthError::RefreshPending`].
+    fn transact<'a>(
+        &'a self,
+        provider_id: &'a str,
+        f: Transaction,
+    ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>>;
 
     /// `delete`: remove a credential; serialized against `modify`.
     fn delete<'a>(
@@ -64,8 +122,13 @@ pub trait CredentialStore: Send + Sync {
 /// see the last committed credential while an exchange is in flight.
 #[derive(Default)]
 pub struct InMemoryCredentialStore {
-    credentials: Mutex<HashMap<String, Credential>>,
+    credentials: Mutex<HashMap<String, Stored>>,
     writers: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
+}
+
+struct Stored {
+    credential: Credential,
+    pending: bool,
 }
 
 impl std::fmt::Debug for InMemoryCredentialStore {
@@ -80,6 +143,22 @@ impl InMemoryCredentialStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn reserve(entry: Option<&mut Stored>) -> Result<(), AuthError> {
+        let Some(
+            entry @ Stored {
+                credential: Credential::OAuth(_),
+                ..
+            },
+        ) = entry
+        else {
+            return Err(AuthError::InvalidData("missing OAuth credential".into()));
+        };
+        if std::mem::replace(&mut entry.pending, true) {
+            return Err(AuthError::RefreshPending);
+        }
+        Ok(())
     }
 
     async fn writer(&self, provider_id: &str) -> Result<OwnedSemaphorePermit, AuthError> {
@@ -107,7 +186,14 @@ impl CredentialStore for InMemoryCredentialStore {
         &'a self,
         provider_id: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
-        Box::pin(async move { Ok(self.credentials.lock().await.get(provider_id).cloned()) })
+        Box::pin(async move {
+            Ok(self
+                .credentials
+                .lock()
+                .await
+                .get(provider_id)
+                .map(|entry| entry.credential.clone()))
+        })
     }
 
     fn list(
@@ -119,33 +205,41 @@ impl CredentialStore for InMemoryCredentialStore {
                 .lock()
                 .await
                 .iter()
-                .map(|(provider_id, credential)| CredentialInfo {
+                .map(|(provider_id, entry)| CredentialInfo {
                     provider_id: provider_id.clone(),
-                    type_: credential.type_tag(),
+                    type_: entry.credential.type_tag(),
                 })
                 .collect())
         })
     }
 
-    fn modify<'a>(
+    fn transact<'a>(
         &'a self,
         provider_id: &'a str,
-        f: ModifyFn<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        f: Transaction,
+    ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
         Box::pin(async move {
             let _writer = self.writer(provider_id).await?;
-            let current = self.credentials.lock().await.get(provider_id).cloned();
-            let next = f(current.clone()).await?;
-            match next {
-                Some(credential) => {
-                    self.credentials
-                        .lock()
-                        .await
-                        .insert(provider_id.to_owned(), credential.clone());
-                    Ok(Some(credential))
+            let current = self.read(provider_id).await?;
+            let write = match f(current.clone())? {
+                Change::Unchanged => return Ok(current),
+                Change::Update(write) => write,
+                Change::Exchange(write) => {
+                    Self::reserve(self.credentials.lock().await.get_mut(provider_id))?;
+                    write
                 }
-                None => Ok(current),
-            }
+            };
+            let Some(credential) = write.await? else {
+                return Ok(current);
+            };
+            self.credentials.lock().await.insert(
+                provider_id.to_owned(),
+                Stored {
+                    credential: credential.clone(),
+                    pending: false,
+                },
+            );
+            Ok(Some(credential))
         })
     }
 
@@ -164,8 +258,8 @@ impl CredentialStore for InMemoryCredentialStore {
 /// `RuntimeCredentials` (`runtime-credentials.ts`): non-persistent
 /// per-run api-key overlay over any store.
 pub struct RuntimeCredentials {
-    store: Box<dyn CredentialStore>,
-    overrides: Mutex<HashMap<String, String>>,
+    store: Arc<dyn CredentialStore>,
+    overrides: Arc<Mutex<HashMap<String, String>>>,
     pending: TaskTracker,
 }
 
@@ -180,8 +274,8 @@ impl RuntimeCredentials {
     #[must_use]
     pub fn new(store: Box<dyn CredentialStore>) -> Self {
         Self {
-            store,
-            overrides: Mutex::new(HashMap::new()),
+            store: Arc::from(store),
+            overrides: Arc::default(),
             pending: TaskTracker::new(),
         }
     }
@@ -204,16 +298,31 @@ impl RuntimeCredentials {
         self.overrides.lock().await.contains_key(provider_id)
     }
 
+    async fn run<T: Send + 'static>(
+        &self,
+        operation: impl Future<Output = Result<T, AuthError>> + Send + 'static,
+    ) -> Result<T, AuthError> {
+        let failed = || {
+            AuthError::models(
+                crate::models_error::ModelsErrorCode::Auth,
+                "Credential transaction task failed",
+            )
+        };
+        let handle = tokio::runtime::Handle::try_current().map_err(|_| failed())?;
+        self.pending
+            .spawn_on(operation, &handle)
+            .await
+            .map_err(|_| failed())?
+    }
+
     /// Resolves when every modification started so far is written or
     /// failed. An OAuth refresh may already have spent the single-use
     /// refresh token, so exiting before its result is written would
     /// leave only the spent token in auth.json (upstream `settled`,
     /// #11692).
     ///
-    /// The modification must be driven to completion for this to
-    /// observe it: the OAuth rotation dispatch owns its `modify`
-    /// future inside a spawned task, exactly so a cancelled requester
-    /// cannot end the write early.
+    /// Dropping a waiter does not detach the operation from this drain.
+    /// Before dispatch a dropped `modify` waiter cancels its callback.
     ///
     /// # Errors
     /// Never fails; the `Result` reserves the failure channel for
@@ -269,14 +378,15 @@ impl CredentialStore for RuntimeCredentials {
         })
     }
 
-    fn modify<'a>(
+    fn transact<'a>(
         &'a self,
         provider_id: &'a str,
-        f: ModifyFn<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        f: Transaction,
+    ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
         Box::pin(async move {
-            let _pending = self.pending.token();
-            self.store.modify(provider_id, f).await
+            let store = Arc::clone(&self.store);
+            let id = provider_id.to_owned();
+            self.run(async move { store.transact(&id, f).await }).await
         })
     }
 
@@ -285,10 +395,15 @@ impl CredentialStore for RuntimeCredentials {
         provider_id: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
         Box::pin(async move {
-            let _pending = self.pending.token();
-            self.store.delete(provider_id).await?;
-            self.overrides.lock().await.remove(provider_id);
-            Ok(())
+            let store = Arc::clone(&self.store);
+            let overrides = Arc::clone(&self.overrides);
+            let id = provider_id.to_owned();
+            self.run(async move {
+                store.delete(&id).await?;
+                overrides.lock().await.remove(&id);
+                Ok(())
+            })
+            .await
         })
     }
 }

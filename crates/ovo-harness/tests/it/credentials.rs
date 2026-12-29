@@ -11,7 +11,7 @@ use ovo_ai::auth::env::MapEnv;
 use ovo_ai::auth::resolve::{
     AuthResolutionOverrides, OAuthAuth, OauthRefresh, ProcessCommandRunner,
 };
-use ovo_ai::auth::store::{CredentialStore, ModifyFn, RuntimeCredentials};
+use ovo_ai::auth::store::{CredentialStore, RuntimeCredentials, Transaction};
 use ovo_ai::auth::types::{
     ApiKeyCredential, AuthError, Credential, CredentialInfo, ModelAuth, OAuthCredential,
 };
@@ -175,12 +175,12 @@ impl CredentialStore for ReadBarrier {
     fn list(&self) -> BoxFuture<'_, Result<Vec<CredentialInfo>, AuthError>> {
         self.0.list()
     }
-    fn modify<'a>(
+    fn transact<'a>(
         &'a self,
         id: &'a str,
-        f: ModifyFn<'a>,
+        f: Transaction,
     ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
-        self.0.modify(id, f)
+        self.0.transact(id, f)
     }
     fn delete<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), AuthError>> {
         self.0.delete(id)
@@ -191,6 +191,8 @@ async fn race_child(dir: &Path) {
     let overlay = Arc::new(RuntimeCredentials::new(Box::new(ReadBarrier(
         file_credentials(dir),
     ))));
+    let expected = std::env::var(EXPECTED).expect("expected result");
+    let lost = matches!(expected.as_str(), "lost" | "pending");
     let marker = dir.join("exchanged");
     let models = models(
         Arc::clone(&overlay),
@@ -202,6 +204,23 @@ async fn race_child(dir: &Path) {
                     "original-refresh",
                     "wrong generation"
                 );
+                if lost {
+                    tokio::task::spawn_blocking(move || {
+                        use std::io::Write as _;
+                        std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(marker)?
+                            .write_all(b"x")
+                    })
+                    .await
+                    .expect("exchange task")
+                    .expect("record exchange");
+                    return Err(ovo_ai::models_error::ModelsError::new(
+                        ModelsErrorCode::Oauth,
+                        "private reply",
+                    ));
+                }
                 // The local double accepts each single-use generation exactly once.
                 tokio::task::spawn_blocking(move || std::fs::File::create_new(marker))
                     .await
@@ -213,13 +232,33 @@ async fn race_child(dir: &Path) {
     );
     let resolved = models
         .get_auth(ProviderOrModel::Id(ID), &AuthResolutionOverrides::default())
-        .await
-        .expect("child resolution");
+        .await;
     overlay.settled().await.expect("child drain");
-    let access = resolved.and_then(|result| result.auth.api_key);
+    if lost {
+        let error = resolved.expect_err("lost response");
+        assert_eq!(
+            error.code,
+            ModelsErrorCode::Oauth,
+            "lost reply classification"
+        );
+        if expected == "pending" {
+            assert_eq!(
+                error.to_string(),
+                "OAuth refresh outcome unknown for rotating; sign in again",
+                "missing recovery action"
+            );
+        }
+        for secret in ["private reply", "original-refresh"] {
+            assert!(!format!("{error:?}").contains(secret), "cause escaped");
+        }
+        return;
+    }
+    let access = resolved
+        .expect("child resolution")
+        .and_then(|result| result.auth.api_key);
     assert_eq!(
         access.as_ref().map_or("none", |key| key.expose_secret()),
-        std::env::var(EXPECTED).expect("expected result"),
+        expected,
         "child access"
     );
 }
@@ -387,6 +426,240 @@ async fn race_drain_after_cancellation() {
         rotated.refresh.expose_secret(),
         "rotated-refresh",
         "drained rotation"
+    );
+}
+
+#[tokio::test]
+async fn oauth_lost_reply() {
+    let temp = tempfile::tempdir().expect("lost reply directory");
+    let dir = temp.path();
+    let path = dir.join("auth.json");
+    let store = AuthStore::new(&path);
+    seed(&store, 0);
+    let before = std::fs::read(&path).expect("seed bytes");
+    let (mut a, mut b) = tokio::join!(waiting_child(dir, "lost"), waiting_child(dir, "lost"));
+    let (a, b) = tokio::join!(a.wait(), b.wait());
+    assert!(
+        a.expect("first").success() && b.expect("second").success(),
+        "concurrent loss"
+    );
+    let mut restarted = waiting_child(dir, "pending").await;
+    assert!(
+        restarted.wait().await.expect("restart").success(),
+        "restart after loss"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("exchanged")).expect("grant uses"),
+        b"x",
+        "spent grant replayed"
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("after loss"),
+        before,
+        "uncertain exchange replaced credential"
+    );
+    let overlay = Arc::new(RuntimeCredentials::new(Box::new(file_credentials(dir))));
+    let recovered = models(
+        overlay,
+        Arc::new(|current, _| {
+            assert_eq!(
+                current.refresh.expose_secret(),
+                "new-refresh",
+                "wrong login"
+            );
+            Box::pin(async { Ok(token("recovered", 3_600_000)) })
+        }),
+    );
+    recovered
+        .login(ID, Credential::OAuth(token("new", 0)))
+        .await
+        .expect("new login");
+    recovered
+        .get_auth(ProviderOrModel::Id(ID), &AuthResolutionOverrides::default())
+        .await
+        .expect("login unblocks rotation");
+    let mut restart = waiting_child(dir, "recovered").await;
+    assert!(
+        restart.wait().await.expect("recovered").success(),
+        "recovery was not persisted"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn oauth_read_only_preflight() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let temp = tempfile::tempdir().expect("read-only directory");
+    let path = temp.path().join("auth.json");
+    seed(&AuthStore::new(&path), 0);
+    let before = std::fs::read(&path).expect("seed bytes");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).expect("read-only");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&calls);
+    let overlay = Arc::new(RuntimeCredentials::new(Box::new(file_credentials(
+        temp.path(),
+    ))));
+    let models = models(
+        overlay,
+        Arc::new(move |_, _| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(token("rotated", 3_600_000)) })
+        }),
+    );
+    let result = models
+        .get_auth(ProviderOrModel::Id(ID), &AuthResolutionOverrides::default())
+        .await;
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        0,
+        "spent grant on read-only file"
+    );
+    assert_eq!(
+        result.expect_err("unwritable").code,
+        ModelsErrorCode::Auth,
+        "permission error"
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("unchanged"),
+        before,
+        "changed bytes"
+    );
+    assert_eq!(
+        std::fs::metadata(&path).expect("mode").permissions().mode() & 0o777,
+        0o400,
+        "changed mode"
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("restore mode");
+    models
+        .get_auth(ProviderOrModel::Id(ID), &AuthResolutionOverrides::default())
+        .await
+        .expect("safe retry");
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "preflight burned grant");
+}
+
+#[tokio::test]
+async fn oauth_invalid_callback_expiry() {
+    for expires in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let temp = tempfile::tempdir().expect("invalid expiry directory");
+        let path = temp.path().join("auth.json");
+        let store = AuthStore::new(&path);
+        seed(&store, 0);
+        let before = std::fs::read(&path).expect("seed bytes");
+        let overlay = Arc::new(RuntimeCredentials::new(Box::new(file_credentials(
+            temp.path(),
+        ))));
+        let models = models(
+            overlay,
+            Arc::new(move |_, _| {
+                Box::pin(async move {
+                    Ok(OAuthCredential {
+                        expires,
+                        ..token("bad", 0)
+                    })
+                })
+            }),
+        );
+        let error = models
+            .get_auth(ProviderOrModel::Id(ID), &AuthResolutionOverrides::default())
+            .await
+            .expect_err("invalid expiry");
+        assert_eq!(
+            error.code,
+            ModelsErrorCode::Oauth,
+            "invalid expiry classification"
+        );
+        assert_eq!(
+            error.to_string(),
+            "OAuth refresh failed for rotating",
+            "uniform error"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("after refusal"),
+            before,
+            "invalid expiry persisted"
+        );
+        assert!(
+            store.read(ID).expect("valid document").is_some(),
+            "lost entry"
+        );
+    }
+}
+
+#[tokio::test]
+async fn oauth_dropped_delete_waiter() {
+    dropped_waiter(true).await;
+}
+
+#[tokio::test]
+async fn oauth_dropped_modify_waiter() {
+    dropped_waiter(false).await;
+}
+
+async fn dropped_waiter(delete: bool) {
+    let temp = tempfile::tempdir().expect("drain directory");
+    let store = AuthStore::new(&temp.path().join("auth.json"));
+    seed(&store, 0);
+    let overlay = RuntimeCredentials::new(Box::new(file_credentials(temp.path())));
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let blocker = file_credentials(temp.path());
+    let owner: &dyn CredentialStore = if delete { &blocker } else { &overlay };
+    let mut change = owner.modify(
+        ID,
+        Box::new(move |_| {
+            Box::pin(async move {
+                entered.send(()).expect("notify");
+                gate.await.expect("release");
+                Ok(Some(key()))
+            })
+        }),
+    );
+    tokio::select! {
+        result = ready => result.expect("entered"),
+        result = &mut change => panic!("premature result: {result:?}"),
+    }
+    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if delete {
+        overlay.set_runtime_api_key(ID, "overlay").await;
+        let mut removal = overlay.delete(ID);
+        assert!(
+            futures::poll!(&mut removal).is_pending(),
+            "delete bypassed lock"
+        );
+    } else {
+        let invoked = Arc::clone(&called);
+        let mut waiting = overlay.modify(
+            ID,
+            Box::new(move |_| {
+                invoked.store(true, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Ok(None) })
+            }),
+        );
+        assert!(
+            futures::poll!(&mut waiting).is_pending(),
+            "blocked edit bypassed lock"
+        );
+    }
+    drop(change);
+    let drain = overlay.settled();
+    tokio::pin!(drain);
+    let pending = futures::poll!(&mut drain).is_pending();
+    release.send(()).expect("release callback");
+    assert!(pending, "drain finished before commit");
+    drain.await.expect("settled");
+    assert!(
+        !called.load(std::sync::atomic::Ordering::SeqCst),
+        "called a dropped waiter"
+    );
+    assert!(
+        !overlay.has_runtime_api_key(ID).await,
+        "detached delete retained override"
+    );
+    assert_eq!(
+        store.read(ID).expect("committed"),
+        (!delete).then(key),
+        "detached write"
     );
 }
 

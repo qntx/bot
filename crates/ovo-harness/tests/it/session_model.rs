@@ -8,7 +8,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use futures::{FutureExt, Stream, StreamExt};
 use ovo_ai::auth::{
-    AuthError, Credential, CredentialInfo, CredentialStore, InMemoryCredentialStore, ModifyFn,
+    AuthError, Credential, CredentialInfo, CredentialStore, InMemoryCredentialStore, Transaction,
 };
 use ovo_ai::types::content::ImageContent;
 use ovo_harness::{
@@ -2048,12 +2048,12 @@ impl CredentialStore for Credentials {
         self.store.list()
     }
 
-    fn modify<'a>(
+    fn transact<'a>(
         &'a self,
         id: &'a str,
-        f: ModifyFn<'a>,
+        f: Transaction,
     ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
-        self.store.modify(id, f)
+        self.store.transact(id, f)
     }
 
     fn delete<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), AuthError>> {

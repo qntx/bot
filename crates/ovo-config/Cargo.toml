@@ -21,6 +21,7 @@ ovo-schema = { path = "../ovo-schema", version = "=0.10.0", default-features = f
 regex      = { workspace = true }
 secrecy    = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+sha2       = { workspace = true }
 thiserror  = { workspace = true }
 url        = { workspace = true }
 
@@ -35,7 +36,6 @@ path = "tests/it/main.rs"
 ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = false, features = ["host"] }
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
 proptest    = { workspace = true }
-sha2        = { workspace = true }
 tempfile    = { workspace = true }
 tokio       = { workspace = true, features = ["rt"] }
 

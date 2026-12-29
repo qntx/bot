@@ -127,7 +127,7 @@ impl Credential {
     reason = "the finite, integral, safe-range checks above make these casts exact"
 )]
 fn expires_value(expires: f64) -> Value {
-    if expires.is_finite() && expires.fract() == 0.0 && expires.abs() <= 9_007_199_254_740_991.0 {
+    if expires.fract() == 0.0 && expires.abs() <= 9_007_199_254_740_991.0 {
         if expires >= 0.0 {
             Value::from(expires as u64)
         } else {
@@ -159,6 +159,9 @@ impl Serialize for Credential {
                 map.serialize(serializer)
             }
             Self::OAuth(c) => {
+                if !c.expires.is_finite() {
+                    return Err(serde::ser::Error::custom("invalid OAuth expiry"));
+                }
                 let mut values = Map::new();
                 values.insert(String::from("type"), Value::from("oauth"));
                 values.insert(
@@ -271,6 +274,10 @@ pub enum AuthError {
     /// Store or resolution failure.
     #[error("{0}")]
     Models(#[from] ModelsError),
+    /// A prior exchange may have consumed this generation. Only a new login
+    /// can recover it when the provider has no status lookup.
+    #[error("OAuth refresh outcome unknown; sign in again")]
+    RefreshPending,
     /// IO failure in the file store.
     #[error("auth storage io failed: {0}")]
     Io(#[from] std::io::Error),

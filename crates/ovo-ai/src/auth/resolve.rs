@@ -496,39 +496,26 @@ impl OAuthWindow<'_> {
     }
 }
 
-/// The locked half of [`refresh_stored_oauth_credential`]: inspect the
-/// stored credential, run the exchange when rotation is still needed,
-/// and return the write decision.
-async fn rotate_locked(
-    oauth: &OAuthAuth,
-    caller: &tokio_util::sync::CancellationToken,
-    window: &OAuthWindow<'_>,
-    provider_id: &str,
-    current: Option<Credential>,
+/// Only polled once the store has reserved the single-use generation.
+async fn exchange_grant(
+    refresh: OauthRefresh,
+    current: OAuthCredential,
 ) -> Result<Option<Credential>, AuthError> {
-    if caller.is_cancelled() {
-        return Err(aborted_error());
-    }
-    // A delete or new login under us is authoritative: the interrupted
-    // caller must not overwrite it.
-    let Some(Credential::OAuth(current)) = current else {
-        return Ok(None);
-    };
-    if !window.due(&current) {
-        return Ok(None);
-    }
     // Enforce the deadline even if a provider stops polling its signal
     // (for example after response headers). Persistence is outside it.
     let timeout = tokio_util::sync::CancellationToken::new();
     let limit = std::time::Duration::from_millis(OAUTH_REFRESH_TIMEOUT_MS);
     let extra = current.extra.clone();
-    let exchange = (oauth.refresh)(current, timeout.clone());
-    let Ok(Ok(mut refreshed)) = tokio::time::timeout(limit, exchange).await else {
-        timeout.cancel();
-        return Err(AuthError::models(
-            ModelsErrorCode::Oauth,
-            format!("OAuth refresh failed for {provider_id}"),
-        ));
+    let exchange = refresh(current, timeout.clone());
+    let mut refreshed = match tokio::time::timeout(limit, exchange).await {
+        Ok(Ok(next)) if next.expires.is_finite() => next,
+        _ => {
+            timeout.cancel();
+            return Err(AuthError::models(
+                ModelsErrorCode::Oauth,
+                "OAuth refresh failed",
+            ));
+        }
     };
     for (key, value) in extra {
         refreshed.extra.entry(key).or_insert(value);
@@ -557,7 +544,7 @@ pub(crate) async fn refresh_stored_oauth_credential(
     signal: &tokio_util::sync::CancellationToken,
 ) -> Result<Option<OAuthCredential>, AuthError> {
     let provider_owned = provider_id.to_owned();
-    let oauth = oauth.clone();
+    let refresh = Arc::clone(&oauth.refresh);
     let clock = Arc::clone(window.clock);
     let margin_ms = window.margin_ms;
     // Dropping the waiter before callback entry is cancellation too.
@@ -570,17 +557,23 @@ pub(crate) async fn refresh_stored_oauth_credential(
         )
     })?;
     let task = runtime.spawn(async move {
-        let provider = provider_owned.clone();
-        let change: super::store::ModifyFn<'_> = Box::new(move |current| {
-            Box::pin(async move {
-                let recheck = OAuthWindow {
-                    clock: &clock,
-                    margin_ms,
-                };
-                rotate_locked(&oauth, &caller, &recheck, &provider, current).await
-            })
+        use super::store::{Change, Transaction};
+        let change: Transaction = Box::new(move |current| {
+            if caller.is_cancelled() {
+                return Err(aborted_error());
+            }
+            let recheck = OAuthWindow {
+                clock: &clock,
+                margin_ms,
+            };
+            match current {
+                Some(Credential::OAuth(current)) if recheck.due(&current) => {
+                    Ok(Change::Exchange(Box::pin(exchange_grant(refresh, current))))
+                }
+                _ => Ok(Change::Unchanged),
+            }
         });
-        credentials.modify(&provider_owned, change).await
+        credentials.transact(&provider_owned, change).await
     });
     // Both auth_for and the catalog refresh race their own signal. Dropping
     // this join detaches the task; only callback entry consults the caller.
@@ -593,6 +586,10 @@ pub(crate) async fn refresh_stored_oauth_credential(
             )
         })?
         .map_err(|error| match error {
+            AuthError::RefreshPending => AuthError::models(
+                ModelsErrorCode::Oauth,
+                format!("OAuth refresh outcome unknown for {provider_id}; sign in again"),
+            ),
             AuthError::Models(cause) if cause.code == ModelsErrorCode::Oauth => AuthError::models(
                 ModelsErrorCode::Oauth,
                 format!("OAuth refresh failed for {provider_id}"),
