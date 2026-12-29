@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use ovo_ai::types::model::Model;
-use ovo_rpc::rpc::Startup;
+use ovo_rpc::rpc::{CatalogRefresh, Startup};
 use ovo_session::SystemSources;
 
 use crate::args::{AgentDirArg, Args, DiagnosticKind, Mode};
@@ -385,7 +385,8 @@ async fn run_session(
         Arc::<ovo_tools::LocalExecutor>::clone(&executor);
     #[cfg(unix)]
     let commands = Arc::clone(&host.command_runner);
-    let startup = start_session(host, host_executor, args.list_models.clone());
+    let refresh = catalog_refresh(args.offline, std::env::var("OVO_OFFLINE").ok().as_deref());
+    let startup = start_session(host, host_executor, args.list_models.clone(), refresh);
     let prompts = match input {
         Input::Prompts(prompts) => prompts,
         Input::Rpc { signals, output } => {
@@ -428,7 +429,7 @@ async fn run_session(
         }
     };
     let runtime = match startup.await {
-        Startup::Session(runtime) => runtime,
+        Startup::Session(runtime, _) => runtime,
         Startup::Failure => return Ok(ExitCode::FAILURE),
         Startup::Listing(text) => {
             stdout_write(&text);
@@ -453,10 +454,23 @@ async fn run_session(
     Ok(ExitCode::from(outcome.exit_code))
 }
 
+fn catalog_refresh(offline: bool, env: Option<&str>) -> CatalogRefresh {
+    if offline
+        || env.is_some_and(|value| {
+            value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
+        })
+    {
+        CatalogRefresh::Offline
+    } else {
+        CatalogRefresh::Background
+    }
+}
+
 async fn start_session(
     host: ovo_host::HostOptions,
     executor: Arc<dyn ovo_tools::Executor>,
     list: Option<crate::args::ListModels>,
+    refresh: CatalogRefresh,
 ) -> Startup {
     // The callback owns warnings. Terminal errors are also the returned
     // value, so print that value once after startup fails.
@@ -498,7 +512,7 @@ async fn start_session(
         stderr_line(&format!("Warning: {fallback}"));
     }
 
-    Startup::Session(runtime)
+    Startup::Session(runtime, refresh)
 }
 
 /// RPC stdin and pending writes can block runtime teardown indefinitely.
@@ -619,6 +633,18 @@ fn host_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_flag_and_environment() {
+        let args = crate::args::parse_args(&["--offline".into()]);
+        assert_eq!(catalog_refresh(args.offline, None), CatalogRefresh::Offline);
+        for value in ["1", "TrUe", "YES"] {
+            assert_eq!(catalog_refresh(false, Some(value)), CatalogRefresh::Offline);
+        }
+        for value in [None, Some("0"), Some("false"), Some("no")] {
+            assert_eq!(catalog_refresh(false, value), CatalogRefresh::Background);
+        }
+    }
 
     #[test]
     fn only_json_forces_print_with_two_terminals() {

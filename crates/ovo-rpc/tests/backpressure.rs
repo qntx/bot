@@ -182,7 +182,10 @@ mod tests {
         let (commands, input) = tokio::io::duplex(64);
         let (reader, output) = tokio::io::duplex(32);
         let server = run_rpc_mode(
-            std::future::ready(Startup::Session(runtime)),
+            std::future::ready(Startup::Session(
+                runtime,
+                ovo_rpc::rpc::CatalogRefresh::Offline,
+            )),
             executor,
             tokio::runtime::Handle::current(),
             input,

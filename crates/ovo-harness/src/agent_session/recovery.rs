@@ -353,12 +353,11 @@ pub(super) async fn post_run_loop(
     agent: Arc<Agent>,
     shared: Arc<Shared>,
     mut handle: ovo_agent::RunHandle,
-    context_window: u64,
     outcome: oneshot::Sender<Result<(), PromptError>>,
 ) {
     let mut projection = BashProjection::Unchanged;
     let result = 'runs: loop {
-        let mut decision = post_run_step(&agent, &shared, &mut handle, context_window)
+        let mut decision = post_run_step(&agent, &shared, &mut handle)
             .await
             .map_err(PromptError::Settings);
         loop {
@@ -413,7 +412,6 @@ async fn post_run_step(
     agent: &Arc<Agent>,
     shared: &Arc<Shared>,
     handle: &mut ovo_agent::RunHandle,
-    context_window: u64,
 ) -> Result<PostRun, SessionSettingsError> {
     handle.await;
     if shared.lock().persist_error.is_some() {
@@ -421,13 +419,7 @@ async fn post_run_step(
     }
     let aborted = shared.lock().run_token.is_cancelled();
     if aborted {
-        let cancelled_attempt = {
-            let mut state = shared.lock();
-            let cancelled_attempt = state.retry_attempt;
-            state.retry_attempt = 0;
-            drop(state);
-            cancelled_attempt
-        };
+        let cancelled_attempt = std::mem::take(&mut shared.lock().retry_attempt);
         if cancelled_attempt > 0 {
             shared.emit(&SessionEvent::AutoRetryEnd {
                 success: false,
@@ -440,6 +432,7 @@ async fn post_run_step(
 
     let assistant = shared.lock().run_last_assistant.take();
     let retry = shared.retry_config();
+    let context_window = shared.context_window();
     let retryable = retry.enabled
         && assistant.as_ref().is_some_and(|assistant| {
             !is_context_overflow(assistant, Some(context_window))
@@ -518,13 +511,20 @@ async fn post_run_step(
     }
     let delay_ms = retry_delay(retry_attempt, retry);
     let cancel = Arc::new(tokio::sync::Notify::new());
-    shared.lock().retry_cancel = Some(Arc::clone(&cancel));
-    shared.emit(&SessionEvent::AutoRetryStart {
-        attempt: retry_attempt,
-        max_attempts: retry.max_retries,
-        delay_ms,
-        error_message,
-    });
+    {
+        // A successful abort_retry must always follow a visible start.
+        let mut state = shared.lock();
+        state.retry_cancel = Some(Arc::clone(&cancel));
+        state.push(
+            &SessionEvent::AutoRetryStart {
+                attempt: retry_attempt,
+                max_attempts: retry.max_retries,
+                delay_ms,
+                error_message,
+            },
+            std::iter::empty(),
+        );
+    }
     if let Some(assistant) = assistant.as_ref() {
         omit_recovery_attempt(shared, assistant, Omission::Retry).await;
     }
@@ -553,15 +553,18 @@ async fn retry_backoff(
     let delay_ms = retry_delay(attempt, retry);
     let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
     tokio::pin!(sleep);
-    let mut cancelled = pre_aborted
+    let cancelled = pre_aborted
         || tokio::select! {
             () = &mut sleep => false,
             () = cancel.notified() => true,
         };
-    shared.lock().retry_cancel = None;
-    // An abort that lands after the backoff completes must still cancel
-    // the retry rather than continue the run.
-    cancelled = cancelled || shared.lock().run_token.is_cancelled();
+    // A cancellation can take the handle as the timer fires. Retire it
+    // under the same lock so either the timer or the abort wins, never both.
+    let cancelled = {
+        let mut state = shared.lock();
+        let claimed = state.retry_cancel.take().is_none();
+        cancelled || claimed || state.run_token.is_cancelled()
+    };
     if cancelled {
         {
             let mut state = shared.lock();

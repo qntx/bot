@@ -29,8 +29,8 @@ positional messages, `@file`, `--`, `--model <pattern>` (`provider/id`,
 parsing, last one wins), `--mode <mode>` (`text`, `json`, or `rpc`; the last
 valid value wins), `--models <patterns>` (model scope overrides
 `enabledModels`), `--list-models [search]`, `--exclude-tools/-xt <list>`,
-`--approve/-a`, `--no-approve/-na` (project trust override), `--version`,
-`--help`. Any other pi flag or subcommand is rejected with a message naming
+`--approve/-a`, `--no-approve/-na` (project trust override), `--offline`
+(skip the RPC catalog refresh), `--version`, `--help`. Any other pi flag or subcommand is rejected with a message naming
 it. In text mode without `-p` (and with a terminal on stdin and stdout) `ovo` exits with
 "Interactive mode is not available in ovo yet". Exit codes: 0 success; 1 for
 an error or aborted response, a truncated response, or invalid arguments;
@@ -44,6 +44,11 @@ It uses the usual model selection and requires a configured model. State
 queries read the current session offline, without contacting the provider.
 Positional messages are ignored and `@file` arguments are rejected.
 
+At RPC startup, dynamic providers can refresh their model catalogs in the
+background for up to 15 seconds. Local results remain available if refresh
+fails. `--offline` or `OVO_OFFLINE` set to `1`, `true` or `yes` (case-insensitive)
+skips this refresh. It does not prevent prompts or compaction from contacting a model.
+
 ```sh
 printf '%s\n' '{"type":"get_state","id":"q1"}' | ovo --mode rpc --no-session
 ```
@@ -51,7 +56,7 @@ printf '%s\n' '{"type":"get_state","id":"q1"}' | ovo --mode rpc --no-session
 Each response is one JSON object followed by LF. Split on LF only and read
 stdout continuously. There is no greeting or session header. A successful
 response has `type: "response"`, the original `command`, `success: true` and
-a `data` object when the command returns a value. The optional string `id` is echoed exactly, including
+a `data` field when the command returns a value. The optional string `id` is echoed exactly, including
 the empty string. Commands may finish
 out of order. To correlate overlapping commands, give each a distinct id
 and match it in the response. Failures carry `success: false` and `error`. Malformed
@@ -61,8 +66,8 @@ server ignores unmatched `extension_ui_response` records. Diagnostics go to stde
 At 256 in-flight commands, a query-only stream waits for a free slot. With
 other work in flight, excess requests fail with `Too many in-flight commands`
 so the server can still read cancellation commands.
-The server reserves one additional slot each for `abort` and `abort_bash`.
-Repeating one cannot prevent the other from cancelling work.
+The server reserves one additional slot each for `abort`, `abort_bash` and
+`abort_retry`. Repeating one cannot occupy the others' slots.
 
 | Query                     | Response data                                                                                                                                                                                                                 |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -76,6 +81,48 @@ Repeating one cannot prevent the other from cancelling work.
 | `get_tree`                | A nested `tree` of entries, children and optional label metadata, plus nullable `leafId`.                                                                                                                                     |
 
 History queries include other branches. Treat stdout as private session data.
+
+### Models and recovery
+
+- `get_available_models` returns `models` in registry order. Unlike pi 1.10's
+  cached snapshot, ovo checks local credentials on every query. Adding or
+  removing a credential changes the next result. Start a new host when switching accounts.
+  Availability is not a live authentication test: a stored OpenAI Codex OAuth
+  credential can list models even when the token needs to be refreshed.
+  All RPC model results omit headers and strip userinfo, query strings and
+  fragments from `baseUrl`. Invalid or non-HTTP endpoints appear as `[redacted URL]`.
+  Requests still use the configured endpoint.
+- `set_model` takes an exact `provider` and `modelId` and returns the selected
+  model. `cycle_model` advances through available members of `--models` or the
+  configured scope, otherwise through all available models. It wraps and returns
+  `model`, `thinkingLevel` and `isScoped`, or `data: null` if there is no next model.
+- `get_available_thinking_levels` returns `levels`. `set_thinking_level` takes
+  `level`; `cycle_thinking_level` returns the next `level`, wrapping forward,
+  or `data: null` on a nonreasoning model. On a model switch, an explicit
+  cycle level wins over per-model settings, the global default and the previous
+  level, in that order. The model clamps the result. Only effective changes
+  emit `thinking_level_changed`.
+- `compact` accepts optional `customInstructions`. It cancels and waits for
+  active work, including a previous compaction, then streams compaction events
+  and returns the saved summary and cut point. `abort` can cancel it.
+- `set_auto_compaction` and `set_auto_retry` take a boolean `enabled` and save
+  global settings. Project overrides still apply. A failed save returns an
+  error but leaves the live edit in place. Saving another setting does not
+  retry the failed edit. Send the original setter again to persist it.
+  A file with a lone surrogate escape
+  or a floating-point value outside the safe integer range can still supply
+  settings, but ovo refuses to rewrite it. `abort_retry` cancels only a pending
+  retry delay, without changing future retry settings.
+
+Model and thinking changes are recorded in the session, not written to global
+model defaults. A failed history write does not undo a live change. Wait for
+success before sending a prompt that must use the new selection. Switching
+models does not interrupt an in-flight request. Its reply stays attributed
+to the original model. When a reply arrives after a switch, ovo records
+`preserveModel: true` on that JSONL entry so restarting ovo immediately after
+the reply still restores the new selection. The next turn or summary attempt
+uses that selection, even within the same run. Setters other than `set_model`
+and the abort commands omit `data` on success.
 
 ### Prompts and queues
 
@@ -184,13 +231,14 @@ default: the directory of the `ovo` executable), and the providers' API-key
 variables. A key passed with `--api-key` is visible to other users in `ps`;
 prefer the environment.
 
-Implemented today: RPC queries, prompting, queues and user shell commands, text and JSON print modes with the six built-in providers of `ovo-ai`,
+Implemented today: RPC queries, model and recovery controls, prompting,
+queues and user shell commands, text and JSON print modes with the built-in providers of `ovo-ai`,
 the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
 `ls` and `powershell` via `--tools` (`grep` and `find` need `rg`/`fd` on
 `PATH` — ovo does not download them), sessions, resume, automatic retry of
 transient provider errors, and context compaction: automatic compaction at
 the model's threshold, one compact-and-retry recovery for context overflow
-or recoverable truncation, and manual compaction through the embedding API.
+or recoverable truncation, and manual compaction through RPC or the embedding API.
 Startup reads the same configuration surface as pi: the agent dir
 (`settings.json` — default model/provider/thinking level, default tools,
 retry, shell, image, queue-mode, proxy and timeout settings; `auth.json`
@@ -207,6 +255,5 @@ gated by project trust, stricter than pi in one place: an untrusted
 project yields only the agent-dir context file where pi still reads the
 tree. Every resource file is capped at 4 MiB. Not yet implemented
 (absent, not stubbed): interactive mode, extensions,
-packages, themes, MCP, OAuth login/refresh (a stored OAuth credential
-reads as unconfigured), slash commands other than template/skill
+packages, themes, MCP, OAuth login/refresh, slash commands other than template/skill
 expansion, HTML export.

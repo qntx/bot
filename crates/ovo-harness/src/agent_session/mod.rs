@@ -7,6 +7,7 @@ pub mod queue;
 mod recovery;
 mod reload;
 mod route;
+pub mod select;
 pub mod stats;
 pub mod tree;
 
@@ -413,11 +414,9 @@ pub(crate) struct Shared {
     writer: Arc<SessionWriter>,
     state: Arc<Mutex<MutableState>>,
     agent: Mutex<Option<Arc<Agent>>>,
-    context_window: u64,
     /// Published effective settings. Runtime readers and the stream closure
     /// share this snapshot, not the lock used for storage and reload.
     settings: Arc<Mutex<ovo_config::SettingsManager>>,
-    current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
     base_stream_options: Mutex<Option<SimpleStreamOptions>>,
     sources: Arc<dyn Sources>,
@@ -491,6 +490,16 @@ impl Shared {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn model_selection(&self, agent: &Agent) -> (Option<Model>, ModelThinkingLevel) {
+        // A model change and its clamped level are published under the session lock.
+        let _state = self.lock();
+        (agent.selected_model(), agent.thinking_level())
+    }
+
+    fn context_window(&self) -> u64 {
+        compaction::current_model(self).map_or(0, |model| model.context_window)
     }
 
     pub(crate) fn settings(&self) -> std::sync::MutexGuard<'_, ovo_config::SettingsManager> {
@@ -690,11 +699,7 @@ impl Listener {
         }
         let normalized = normalize_queued_message_images(
             message,
-            self.shared
-                .current_model
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref(),
+            compaction::current_model(&self.shared).as_ref(),
             self.shared.image_auto_resize(),
         );
         if normalized == *message {
@@ -711,6 +716,30 @@ impl Listener {
             .normalized_messages
             .push((message.clone(), normalized.clone()));
         Some(normalized)
+    }
+
+    async fn record_message(
+        &self,
+        message: &AgentMessage,
+    ) -> Result<(), crate::writer::WriteError> {
+        let entry = message_entry(message);
+        let write = {
+            // Classify and enqueue under the same lock as model changes.
+            // A later corrective append could be lost on a crash.
+            let _state = self.shared.lock();
+            let entry = match entry {
+                NewEntry::Message(AgentMessage::Assistant(answer))
+                    if let Some(model) = compaction::current_model(&self.shared)
+                        && (&answer.provider, &answer.model) != (&model.provider, &model.id) =>
+                {
+                    NewEntry::LateAssistant(answer)
+                }
+                other => other,
+            };
+            self.shared.append(AppendSource::Prompt, entry)
+        };
+        write.await?;
+        Ok(())
     }
 
     async fn handle_event(&self, event: &AgentEvent) {
@@ -752,13 +781,9 @@ impl Listener {
                 )
             };
             let messages = substitute_normalized_messages(&pairs, messages);
-            // The retry predicate needs the model context window. The
-            // current agent message metadata is enough for ordinary
-            // provider errors; when the model differs the post-run loop
-            // remains authoritative.
             let will_retry = recovery::retryable_assistant(
                 &messages,
-                self.shared.context_window,
+                self.shared.context_window(),
                 attempt,
                 aborted,
                 self.shared.retry_config(),
@@ -787,11 +812,7 @@ impl Listener {
         {
             self.shared.lock().overflow_recovery_attempted = false;
         }
-        drop(
-            self.shared
-                .append(AppendSource::Prompt, message_entry(message))
-                .await,
-        );
+        drop(self.record_message(message).await);
         if let AgentMessage::Assistant(assistant) = message {
             self.shared.lock().run_last_assistant = Some(assistant.as_ref().clone());
             let retry_success = self.complete_retry(assistant);
@@ -964,7 +985,7 @@ pub struct AgentSession {
     session_id: String,
     session_file: Option<PathBuf>,
     model_fallback_message: Option<String>,
-    model: Mutex<Option<Model>>,
+    scoped_models: Vec<crate::model::ScopedModel>,
 }
 
 impl std::fmt::Debug for AgentSession {
@@ -973,7 +994,6 @@ impl std::fmt::Debug for AgentSession {
             .debug_struct("AgentSession")
             .field("session_id", &self.session_id)
             .field("session_file", &self.session_file)
-            .field("model", &self.model)
             .finish_non_exhaustive()
     }
 }
@@ -1238,7 +1258,7 @@ fn thinking_budgets_from_raw(
 /// Resolve the initial model (main.ts L536-L560 + sdk.ts `findInitialModel`):
 /// an explicit `--model` wins; a non-empty scope with no continued session
 /// picks the saved default when it is in scope, else the first scoped model;
-/// otherwise the branch entries drive `initial_model_runtime`. The third
+/// otherwise the session projection drives `initial_model_runtime`. The third
 /// return value is the scoped pattern's explicit thinking level.
 async fn resolve_initial_model(
     options: &AgentSessionOptions,
@@ -1263,7 +1283,7 @@ async fn resolve_initial_model(
         let chosen = saved_in_scope.or_else(|| options.scoped_models.first());
         if let Some(chosen) = chosen {
             let thinking = if options.thinking_level.is_none() {
-                chosen.thinking_level.map(ModelThinkingLevel::from)
+                chosen.thinking_level
             } else {
                 None
             };
@@ -1272,8 +1292,11 @@ async fn resolve_initial_model(
     }
     let (model, fallback) = crate::model::initial_model_runtime(
         &options.models,
-        &snapshot.branch_entries,
-        snapshot.has_existing,
+        snapshot
+            .existing_context
+            .model
+            .as_ref()
+            .filter(|_| snapshot.has_existing),
         &options.package_dir,
         options.settings.default_provider().as_deref(),
         options.settings.default_model().as_deref(),
@@ -1423,6 +1446,13 @@ struct ShellEnvironment {
     env_base: ovo_tools::EnvBase,
 }
 
+fn model_entry(model: &Model) -> NewEntry {
+    NewEntry::ModelChange {
+        provider: model.provider.to_string(),
+        model_id: model.id.clone(),
+    }
+}
+
 /// Append the initial model-change and thinking-level entries, mirroring
 /// upstream's resume-vs-fresh branch in `AgentSession` construction.
 async fn persist_initial_state(
@@ -1443,10 +1473,7 @@ async fn persist_initial_state(
     } else {
         if let Some(model) = model {
             writer
-                .append(NewEntry::ModelChange {
-                    provider: model.provider.to_string(),
-                    model_id: model.id.clone(),
-                })
+                .append(model_entry(model))
                 .await
                 .map_err(CreateError::Persist)?;
         }
@@ -1512,11 +1539,13 @@ fn build_stream_fn(
                     .max_retry_delay_ms
                     .get_or_insert(max_retry_delay_ms);
             }
+            let mut messages = context.into_messages();
+            crate::system_prompt::bind_request_model(&mut messages, model);
             Ok(models.stream_simple(
                 model,
                 &ovo_ai::types::context::Context {
                     system_prompt: None,
-                    messages: context.into_messages(),
+                    messages,
                     tools: None,
                 },
                 Some(per_call_options),
@@ -1663,14 +1692,12 @@ impl AgentSession {
             writer: Arc::clone(&writer),
             state,
             agent: Mutex::new(None),
-            context_window: model.as_ref().map_or(0, |model| model.context_window),
             settings: Arc::new(Mutex::new(effective_settings(&options.settings))),
-            current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources: Arc::clone(&options.sources),
         });
-        let agent = build_agent(&options, &snapshot, thinking, model.clone(), &shared);
+        let agent = build_agent(&options, &snapshot, thinking, model, &shared);
         *shared
             .agent
             .lock()
@@ -1703,17 +1730,21 @@ impl AgentSession {
             session_id: snapshot.session_id,
             session_file: snapshot.session_file,
             model_fallback_message: fallback,
-            model: Mutex::new(model),
+            scoped_models: options.scoped_models,
         })
     }
 
-    /// Currently selected model.
+    /// Read the selected model and its effective thinking level together.
+    #[must_use]
+    pub fn model_selection(&self) -> (Option<Model>, ModelThinkingLevel) {
+        self.shared.model_selection(&self.agent)
+    }
+
+    /// Currently selected model (`this.model`): the live selection,
+    /// which `set_model`/`cycle_model` replace.
     #[must_use]
     pub fn model(&self) -> Option<Model> {
-        self.model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.agent.selected_model()
     }
 
     /// Effective thinking level.
@@ -1856,11 +1887,7 @@ impl AgentSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         options.selected_tools = self.active_tool_names();
-        options.model = self.model().map(|model| SystemPromptModel {
-            id: model.id,
-            name: model.name,
-            provider: model.provider.to_string(),
-        });
+        options.model = self.model().as_ref().map(SystemPromptModel::from);
         options
     }
 
@@ -1918,14 +1945,14 @@ impl AgentSession {
     }
 
     async fn thinking_selection_change(&self) -> Option<NewEntry> {
-        let model = self.model()?;
         let entries = self.shared.writer.branch_entries().await?;
+        let (model, thinking) = self.model_selection();
+        let model = model?;
         let latest = entries.iter().rev().find_map(|entry| {
             (entry.get("type").and_then(Value::as_str) == Some("thinking_level_change"))
                 .then(|| entry.get("thinkingLevel").and_then(Value::as_str))
                 .flatten()
         })?;
-        let thinking = self.thinking_level();
         (clamp_thinking_level(&model, thinking_from_wire(latest)) != thinking).then(|| {
             NewEntry::ThinkingLevelChange {
                 thinking_level: thinking_wire(thinking).to_owned(),
@@ -2065,11 +2092,9 @@ impl AgentSession {
         };
         let shared = Arc::clone(&self.shared);
         let agent = Arc::clone(&self.agent);
-        let model_context_window = model.context_window;
         let completion = startup.settled.take();
         self.spawner.spawn(Box::pin(async move {
-            recovery::post_run_loop(agent, shared, handle, model_context_window, outcome_sender)
-                .await;
+            recovery::post_run_loop(agent, shared, handle, outcome_sender).await;
             drop(completion);
         }));
         Ok(PromptOutcome::Started(PromptRun {
@@ -2468,33 +2493,6 @@ impl AgentSession {
         }
     }
 
-    /// Set the thinking level, clamping to the current model and appending a
-    /// session entry only when the effective value changes.
-    pub async fn set_thinking_level(&self, level: ModelThinkingLevel) {
-        let level = self
-            .model()
-            .map_or(level, |model| clamp_thinking_level(&model, level));
-        if self.thinking_level() == level {
-            return;
-        }
-        self.agent.set_thinking_level(level);
-        if self
-            .shared
-            .append(
-                AppendSource::Session,
-                NewEntry::ThinkingLevelChange {
-                    thinking_level: thinking_wire(level).to_owned(),
-                },
-            )
-            .await
-            .is_ok()
-        {
-            self.shared.emit(&SessionEvent::ThinkingLevelChanged {
-                level: thinking_wire(level).to_owned(),
-            });
-        }
-    }
-
     /// Reject new prompts, compactions and [tree navigation](Self::navigate_tree).
     /// Cancel active runs and shell commands, then flush and join the writer.
     /// The runtime must not be used after this call.
@@ -2606,11 +2604,9 @@ mod release_unstarted_run_tests {
             writer,
             state: Arc::default(),
             agent: Mutex::new(None),
-            context_window: 0,
             settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
                 serde_json::Map::new(),
             ))),
-            current_model: Mutex::new(None),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources,
@@ -2740,9 +2736,7 @@ mod stream_closure_retention {
             writer,
             state: Arc::default(),
             agent: Mutex::new(None),
-            context_window: 0,
             settings: Arc::clone(settings),
-            current_model: Mutex::new(None),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources,

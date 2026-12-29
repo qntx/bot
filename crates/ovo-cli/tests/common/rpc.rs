@@ -140,6 +140,9 @@ pub(super) fn run_case(input: &Value) -> Value {
         .env("OVO_PACKAGE_DIR", "/pi-package")
         .env("OVO_TEST_FAUX_LOG", root.join("requests.jsonl"))
         .env("OVO_TEST_FAUX_SCRIPT", script)
+        // pi runs these scenarios with `PI_OFFLINE=1`; the background
+        // catalog refresh must stay out of replayed transcripts too.
+        .env("OVO_OFFLINE", "1")
         .env("OVO_TEST_CLOCK_MS", input["t0"].to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -152,6 +155,34 @@ pub(super) fn run_case(input: &Value) -> Value {
         .block_on(run(command, steps));
     let mut files = serde_json::Map::new();
     super::common::collect_jsonl(&root, &root, &mut files);
+    if let Some(history) = files.get("work/history.jsonl") {
+        let store = ovo_session::SessionStore::new(
+            root.join("agent"),
+            std::sync::Arc::new(ovo_session::SystemSources),
+        );
+        let reopened = store
+            .open(
+                &root.join("work/history.jsonl"),
+                ovo_session::OpenOptions::default(),
+            )
+            .expect("reopen history");
+        let entries = reopened
+            .session()
+            .entries()
+            .map(ovo_session::Entry::as_map)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            json!(entries),
+            json!(
+                history
+                    .as_array()
+                    .expect("history")
+                    .iter()
+                    .skip(1)
+                    .collect::<Vec<_>>()
+            )
+        );
+    }
     result["files"] = files.into();
     super::common::normalize_root(&mut result, &root, &super::common::encoded_cwd(&root));
     result

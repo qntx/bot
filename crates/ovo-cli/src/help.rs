@@ -39,6 +39,7 @@ pub(crate) fn help_text() -> String {
          \x20 --no-context-files, -nc        Disable AGENTS.md and CLAUDE.md discovery and loading\n\
          \x20 --approve, -a                  Trust project-local files for this run\n\
          \x20 --no-approve, -na              Ignore project-local files for this run\n\
+         \x20 --offline                      Skip the RPC startup model-catalog refresh\n\
          \x20 --                             End option parsing; treat remaining arguments as messages/files\n\
          \x20 --help, -h                     Show this help\n\
          \x20 --version, -v                  Show version number\n\
@@ -62,6 +63,7 @@ pub(crate) fn help_text() -> String {
          Environment:\n\
          \x20 {ENV_AGENT_DIR}           Config directory for auth and sessions (default ~/.ovo/agent)\n\
          \x20 {ENV_SESSION_DIR}   Session storage directory override\n\
+         \x20 OVO_OFFLINE                    Skip RPC catalog refresh (1, true or yes, case-insensitive)\n\
          \x20 OVO_PACKAGE_DIR                Package directory used in documentation paths\n",
     )
 }

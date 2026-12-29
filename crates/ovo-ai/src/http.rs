@@ -16,5 +16,6 @@ pub mod headers;
 pub mod proxy;
 pub mod retry;
 pub mod sse;
-#[cfg(feature = "http")]
 pub(crate) mod url;
+
+pub use url::public_endpoint;
