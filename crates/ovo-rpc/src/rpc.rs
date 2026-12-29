@@ -273,7 +273,7 @@ impl Forwarder {
                     biased;
                     request = self.requests.recv() => {
                         self.reply = request;
-                        self.backlog = if self.awaiting_retry_end() { 0 } else { self.events.size_hint().0 };
+                        self.backlog = self.events.size_hint().0;
                         if self.reply.is_none() && self.backlog == 0 { return Ok(()); }
                     }
                     Some(event) = self.events.next() => {
@@ -300,7 +300,14 @@ impl Forwarder {
     ) -> Result<(), RpcError> {
         match event {
             SessionEvent::AutoRetryStart { .. } => self.retrying = true,
-            SessionEvent::AutoRetryEnd { .. } => self.retrying = false,
+            SessionEvent::AutoRetryEnd { .. } => {
+                // A stalled writer can put the entire retry and settlement
+                // in the queued prefix before we even see the start event.
+                if self.awaiting_retry_end() {
+                    self.backlog = 0;
+                }
+                self.retrying = false;
+            }
             SessionEvent::AgentSettled { .. } => report_history_failure(&self.session, report),
             _ => {}
         }

@@ -373,6 +373,12 @@ fn overload() -> ovo_ai::types::message::AssistantMessage {
 
 #[tokio::test]
 async fn abort_retry_does_not_wait_for_stdout() {
+    for blocked_at in ["agent_end", "auto_retry_start"] {
+        abort_with_blocked_writer(blocked_at).await;
+    }
+}
+
+async fn abort_with_blocked_writer(blocked_at: &'static str) {
     use futures::StreamExt as _;
     use ovo_harness::SessionEvent;
 
@@ -389,13 +395,17 @@ async fn abort_retry_does_not_wait_for_stdout() {
     let session = Arc::clone(host.runtime.session());
     let (mut client, input, mut output) = pipes();
     let (release, gate) = tokio::sync::oneshot::channel();
-    output.gate = Some(("auto_retry_start", gate));
+    output.gate = Some((blocked_at, gate));
+    let mut events = session.subscribe();
     let dialogue = async move {
         client
             .send(json!({"type":"prompt","message":"overload"}))
             .await;
-        client.until("auto_retry_start").await;
-        let mut events = session.subscribe();
+        client.until(blocked_at).await;
+        while !matches!(
+            events.next().await.expect("event"),
+            SessionEvent::AutoRetryStart { .. }
+        ) {}
         client.send(json!({"type":"abort_retry"})).await;
         while !matches!(
             events.next().await.expect("event"),

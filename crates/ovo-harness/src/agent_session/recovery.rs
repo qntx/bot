@@ -517,13 +517,20 @@ async fn post_run_step(
     }
     let delay_ms = retry_delay(retry_attempt, retry);
     let cancel = Arc::new(tokio::sync::Notify::new());
-    shared.lock().retry_cancel = Some(Arc::clone(&cancel));
-    shared.emit(&SessionEvent::AutoRetryStart {
-        attempt: retry_attempt,
-        max_attempts: retry.max_retries,
-        delay_ms,
-        error_message,
-    });
+    {
+        // A successful abort_retry must always follow a visible start.
+        let mut state = shared.lock();
+        state.retry_cancel = Some(Arc::clone(&cancel));
+        state.push(
+            &SessionEvent::AutoRetryStart {
+                attempt: retry_attempt,
+                max_attempts: retry.max_retries,
+                delay_ms,
+                error_message,
+            },
+            std::iter::empty(),
+        );
+    }
     if let Some(assistant) = assistant.as_ref() {
         omit_recovery_attempt(shared, assistant, Omission::Retry).await;
     }
