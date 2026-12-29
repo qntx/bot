@@ -2,9 +2,8 @@
 //!
 //! Supply the authorized
 //! `Authorization` header in [`StreamOptions::headers`] on every call. There is
-//! no API-key substitution, OAuth flow or provider registration here. Requests
-//! with custom credential headers do not follow redirects, since the HTTP
-//! client only strips standard credentials on cross-origin redirects.
+//! no API-key substitution, OAuth flow or provider registration here. Only
+//! same-origin redirects may receive the transcript or credentials.
 //!
 //! Error classification reads through EOF independently of display. A selected
 //! message or trimmed fallback above 65,536 UTF-8 bytes is withheld in full.
@@ -12,13 +11,19 @@
 //! display limit. The [sender](crate::stream::AssistantStreamSender) protects
 //! metadata and terminal errors; raw provider hooks still receive wire data.
 //!
-//! Only missing or null usage counts default to zero. Invalid counts, cached
+//! A thought signature is replayable only if the intact field is safe. Signature
+//! deltas stay private until assembled. Unsafe tool identifiers and names fail
+//! before the call starts. Raw callbacks still see the original provider events.
+//!
+//! Counts must be exact nonnegative integers fitting `u64`, including decimal
+//! and exponent spellings. Only missing or null counts default to zero. Invalid counts, cached
 //! input exceeding input, and output plus thought exceeding `u64` terminate
 //! with an error, preserving earlier partials without publishing invalid usage.
 
 mod error;
 mod request;
 mod steps;
+mod usage;
 
 use std::sync::Arc;
 
@@ -35,7 +40,7 @@ use crate::http::headers::{
     HeaderRecord, byte_string_error, normalized_header_value, provider_headers_to_record,
     validate_header_name,
 };
-use crate::http::retry::{RetryDecision, jitter, provider_retry_decision, retry_delay_cap_message};
+use crate::http::retry::{jitter, provider_retry_decision};
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
 use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
@@ -285,9 +290,39 @@ fn retry_headers(mut headers: Map<String, Value>) -> Result<HeaderRecord, String
         } else if value.parse::<f64>().is_ok() {
             // Rust accepts Infinity and inf, neither of which is a usable delay.
             value.clear();
+        } else if name == "retry-after"
+            && let Some(date) = http_date(value)
+        {
+            *value = date;
         }
     }
     Ok(HeaderRecord::from_record(&headers))
+}
+
+/// Normalize obsolete HTTP dates to IMF-fixdate. The shared policy subtracts
+/// its single clock sample, just as it does for an ordinary GMT header.
+fn http_date(value: &str) -> Option<String> {
+    let fields = value.split_ascii_whitespace().collect::<Vec<_>>();
+    match fields.as_slice() {
+        [weekday, month, day, clock, year] if weekday.len() == 3 => {
+            Some(format!("{weekday}, {day} {month} {year} {clock} GMT"))
+        }
+        [weekday, date, clock, zone] if weekday.ends_with(',') => {
+            let mut parts = date.split('-');
+            let day = parts.next()?;
+            let month = parts.next()?;
+            let year = parts.next()?;
+            if parts.next().is_some() || year.len() != 2 {
+                return None;
+            }
+            // V8 interprets years 00..49 in the 2000s and 50..99 in the 1900s.
+            let century = if year < "50" { 20 } else { 19 };
+            Some(format!(
+                "{weekday} {day} {month} {century}{year} {clock} {zone}"
+            ))
+        }
+        _ => None,
+    }
 }
 
 async fn exchange(
@@ -307,6 +342,15 @@ async fn exchange(
     {
         return Err(format!("No credentials for provider: {}", model.provider));
     }
+    let mut payload = request::build_request(model, context, options)?;
+    if let Some(hook) = &base.on_payload {
+        if let Some(replacement) = hook(&payload, model).await {
+            payload = replacement;
+        }
+        if signal.is_cancelled() {
+            return Err(String::from("Request aborted"));
+        }
+    }
     let outgoing = request_headers(model, base)?;
     sender.set_request_headers(&outgoing);
     let pairs = byte_string_headers(&outgoing);
@@ -316,12 +360,6 @@ async fn exchange(
                 .iter()
                 .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes))),
         );
-    }
-    let mut payload = request::build_request(model, context, options)?;
-    if let Some(hook) = &base.on_payload
-        && let Some(replacement) = hook(&payload, model).await
-    {
-        payload = replacement;
     }
     let body = crate::json::to_vec(&payload)
         .map_err(|error| error.to_string())?
@@ -364,12 +402,14 @@ async fn exchange(
             sender.start().await.map_err(|_| closed())?;
             return Ok(response);
         }
-        let retry_after = metadata.headers.get("retry-after").and_then(Value::as_str);
-        let failure = error::read(response, retry_after, &model.id).await?;
-        if failure.final_limit() {
-            return Err(failure.render(sender));
-        }
-        let decision = provider_retry_decision(
+        // The header policy can propose a delay or a cap prefix. Only the
+        // completed body can authorize the retry or select that prefix.
+        let retry_after = metadata
+            .headers
+            .get("retry-after")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let proposal = provider_retry_decision(
             Some(u32::from(metadata.status)),
             &retry_headers(metadata.headers)?,
             attempt,
@@ -379,25 +419,18 @@ async fn exchange(
             now_ms(),
             &jitter,
         );
-        match decision {
-            RetryDecision::GiveUp => return Err(failure.render(sender)),
-            RetryDecision::FailOverCap {
-                requested_ms,
-                max_ms,
-            } => {
-                return Err(retry_delay_cap_message(
-                    requested_ms,
-                    max_ms,
-                    &failure.render(sender),
-                ));
-            }
-            RetryDecision::Retry { delay_ms } => {
-                backoff(delay_ms, signal)
-                    .await
-                    .map_err(|_| String::from("Request aborted"))?;
-                attempt += 1;
-            }
-        }
+        let delay_ms = error::retry_delay(
+            response,
+            retry_after.as_deref(),
+            &model.id,
+            proposal,
+            sender,
+        )
+        .await?;
+        backoff(delay_ms, signal)
+            .await
+            .map_err(|_| String::from("Request aborted"))?;
+        attempt += 1;
     }
 }
 

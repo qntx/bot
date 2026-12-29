@@ -1275,6 +1275,7 @@ dependencies = [
  "jsonwebtoken",
  "percent-encoding",
  "regex",
+ "regex-automata",
  "reqwest",
  "rustix",
  "ryu-js",

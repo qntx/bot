@@ -2,7 +2,7 @@
 //! fallback. No JSON tree, path strings or array items accumulate here.
 
 use super::message::Message;
-use super::{Extracted, Quota, Reason};
+use super::{Candidates, Extracted, Quota, Reason};
 use crate::text::{is_js_whitespace, js_number_from_str, js_trim};
 
 const READ_ERROR: &str = "Failed to read Google error response";
@@ -17,14 +17,18 @@ enum Fault {
 
 type Parsed<T> = Result<T, Fault>;
 
-pub(super) async fn extract(response: reqwest::Response) -> Result<Extracted, String> {
+pub(super) async fn extract(
+    response: reqwest::Response,
+    seed: Candidates,
+) -> Result<Extracted, String> {
     let mut cursor = Cursor {
         response,
         chunk: String::new(),
         index: 0,
         pending: Vec::new(),
         current: None,
-        fallback: Message::fallback(),
+        fallback: Message::new(seed.clone(), true),
+        seed,
     };
     let selection = match cursor.read().await {
         Ok(selection) => selection,
@@ -48,6 +52,7 @@ struct Cursor {
     index: usize,
     pending: Vec<u8>,
     current: Option<char>,
+    seed: Candidates,
     fallback: Message,
 }
 
@@ -91,7 +96,7 @@ impl Cursor {
 
     async fn advance(&mut self) -> Parsed<()> {
         if let Some(c) = self.current {
-            self.fallback.push(c);
+            self.fallback.push(c).map_err(|_| Fault::Resource)?;
         }
         self.current = self.next_char().await?;
         Ok(())
@@ -194,7 +199,7 @@ impl Cursor {
         if frame.close == ']' {
             return Ok(frame.slot.element(first));
         }
-        let mut key = Capture::new(Slot::Key);
+        let mut key = Capture::new(Slot::Key, &self.seed);
         self.string(&mut key).await?;
         self.space(sse).await?;
         self.expect_char(':').await?;
@@ -223,7 +228,7 @@ impl Cursor {
                 return self.advance().await;
             }
             '"' => {
-                let mut capture = Capture::new(slot);
+                let mut capture = Capture::new(slot, &self.seed);
                 self.string(&mut capture).await?;
                 selected.string(slot, capture);
             }
@@ -238,11 +243,14 @@ impl Cursor {
                 }
             }
             '-' | '0'..='9' => {
-                let mut capture = Capture::new(if slot == Slot::Value {
-                    slot
-                } else {
-                    Slot::Ignored
-                });
+                let mut capture = Capture::new(
+                    if slot == Slot::Value {
+                        slot
+                    } else {
+                        Slot::Ignored
+                    },
+                    &self.seed,
+                );
                 self.number(&mut capture).await?;
                 if slot == Slot::Value {
                     selected.string(slot, capture);
@@ -390,23 +398,25 @@ impl Slot {
 struct Capture {
     slot: Slot,
     text: String,
-    message: Message,
+    message: Option<Message>,
     allowance: bool,
 }
 
 impl Capture {
-    fn new(slot: Slot) -> Self {
+    fn new(slot: Slot, seed: &Candidates) -> Self {
         Self {
             slot,
             text: String::new(),
-            message: Message::default(),
+            message: (slot == Slot::Message).then(|| Message::new(seed.clone(), false)),
             allowance: false,
         }
     }
 
     fn push(&mut self, c: char) -> Parsed<()> {
+        if let Some(message) = &mut self.message {
+            return message.push(c).map_err(|_| Fault::Resource);
+        }
         match self.slot {
-            Slot::Message => self.message.push(c),
             Slot::Value => {
                 if self.text.len() >= MAX_QUOTA_LITERAL {
                     return Err(Fault::Resource);
@@ -493,7 +503,7 @@ impl Selection {
 
     fn string(&mut self, slot: Slot, capture: Capture) {
         match slot {
-            Slot::Message => self.message = Some(capture.message),
+            Slot::Message => self.message = capture.message,
             Slot::Type => self.detail.kind = capture.text,
             Slot::Reason => {
                 self.detail.reason = match capture.text.as_str() {

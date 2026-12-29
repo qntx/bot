@@ -3282,6 +3282,7 @@ dependencies = [
  "percent-encoding",
  "proptest",
  "regex",
+ "regex-automata",
  "reqwest",
  "rustix",
  "ryu-js",

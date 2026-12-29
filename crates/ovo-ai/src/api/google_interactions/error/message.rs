@@ -1,11 +1,12 @@
 //! Incremental equivalents of the predicates in `google-interactions-errors.ts`.
 //! Keep only a literal lookbehind, not the unbounded model, digit run or allowance line.
 
+use super::Candidates;
 use crate::http::client::MAX_ERROR_BODY_BYTES;
 use crate::text::is_js_whitespace;
 
-#[derive(Default)]
 pub(super) struct Message {
+    recovery: Candidates,
     display: String,
     retention: Retention,
     fallback: bool,
@@ -46,14 +47,24 @@ pub(super) enum Limit {
 }
 
 impl Message {
-    pub(super) fn fallback() -> Self {
+    pub(super) fn new(recovery: Candidates, fallback: bool) -> Self {
         Self {
-            fallback: true,
-            ..Self::default()
+            recovery,
+            display: String::new(),
+            retention: Retention::Complete,
+            fallback,
+            tail: String::new(),
+            allowance_line: false,
+            sanitized: Sanitized::Searching,
+            facts: Facts::default(),
         }
     }
 
-    pub(super) fn push(&mut self, c: char) {
+    pub(super) fn push(&mut self, c: char) -> Result<(), &'static str> {
+        if self.display.is_empty() && matches!(self.retention, Retention::Complete) {
+            self.recovery.push(" ")?;
+        }
+        self.recovery.push(c.encode_utf8(&mut [0; 4]))?;
         match self.retention {
             Retention::Withheld => {}
             Retention::Complete if self.display.len() + c.len_utf8() <= MAX_ERROR_BODY_BYTES => {
@@ -99,9 +110,10 @@ impl Message {
                 facts.rate.limit = self.sanitized.push(c);
             }
         }
+        Ok(())
     }
 
-    pub(super) fn finish(mut self) -> (Facts, Option<String>) {
+    pub(super) fn finish(mut self) -> (Facts, Option<String>, Candidates) {
         if self.fallback {
             self.display
                 .truncate(crate::text::js_trim_end(&self.display).len());
@@ -109,6 +121,7 @@ impl Message {
         (
             self.facts,
             (!matches!(self.retention, Retention::Withheld)).then_some(self.display),
+            self.recovery,
         )
     }
 }

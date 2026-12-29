@@ -881,6 +881,12 @@ async fn google_interactions_rejects_wide_header_before_dispatch() {
         "x-wide": "Ā"
     }))
     .ok();
+    let payloads = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&payloads);
+    options.base.on_payload = Some(Arc::new(move |_, _| {
+        observed.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { None })
+    }));
     let message = api
         .stream_with(&model, normalize_context(&context), options)
         .result()
@@ -900,19 +906,20 @@ async fn google_interactions_rejects_wide_header_before_dispatch() {
             .is_empty(),
         "an invalid fetch header must not reach the network"
     );
+    assert_eq!(payloads.load(Ordering::SeqCst), 1, "hook precedes Fetch");
 }
 
 #[tokio::test]
 async fn google_interactions_plain_fetch_redirects() {
-    // A POST-preserving redirect is followed before the response reaches the
-    // adapter, while cross-origin authorization is stripped by the transport.
-    let redirected = serve_completed().await;
     let redirecting = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(307).insert_header(
-            "location",
-            format!("{}/interactions:createPerUserQuota", redirected.uri()),
-        ))
+        .and(wiremock::matchers::path("/interactions:createPerUserQuota"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", "/next"))
+        .mount(&redirecting)
+        .await;
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::path("/next"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(COMPLETED_SSE, "text/event-stream"))
         .mount(&redirecting)
         .await;
     let (model, context) = fixture(redirecting.uri());
@@ -923,27 +930,20 @@ async fn google_interactions_plain_fetch_redirects() {
         .result()
         .await;
     assert_answer_message(&redirect_message, "redirect");
-    assert_eq!(
-        redirecting
-            .received_requests()
-            .await
-            .unwrap_or_default()
-            .len(),
-        1,
-        "redirect source count"
+    let requests = redirecting.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 2);
+    assert_ne!(
+        requests[0].body.len(),
+        0,
+        "redirect source needs a transcript"
     );
-    let target_requests = redirected.received_requests().await.unwrap_or_default();
-    assert_eq!(target_requests.len(), 1, "redirect target count");
+    assert_eq!(requests[0].body, requests[1].body);
     assert_eq!(
-        target_requests[0]
-            .headers
-            .get("authorization")
-            .and_then(|value| value.to_str().ok()),
-        None,
-        "cross-origin redirect must not carry authorization"
+        requests[0].headers["authorization"],
+        requests[1].headers["authorization"]
     );
     assert_eq!(
-        target_requests[0]
+        requests[1]
             .headers
             .get("referer")
             .and_then(|value| value.to_str().ok()),
@@ -979,26 +979,31 @@ async fn google_interactions_plain_fetch_redirects() {
 }
 
 #[tokio::test]
-async fn google_interactions_keeps_custom_credentials_on_origin() {
+async fn google_interactions_keeps_transcript_and_credentials_on_origin() {
     let target = serve_completed().await;
-    let source = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(307).insert_header("location", target.uri()))
-        .mount(&source)
-        .await;
-    let (model, context) = fixture(source.uri());
     let api = new_api();
-    for header in [
-        "Api-Key",
-        "X-Goog-Api-Key",
-        "CF-Aig-Authorization",
-        "X-Session-Token",
+    for (status, header) in [
+        (307, None),
+        (308, None),
+        (307, Some("Api-Key")),
+        (307, Some("X-Goog-Api-Key")),
+        (307, Some("CF-Aig-Authorization")),
+        (307, Some("X-Session-Token")),
     ] {
+        let source = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status).insert_header("location", target.uri()))
+            .expect(1)
+            .mount(&source)
+            .await;
+        let (model, context) = fixture(source.uri());
         let mut options = token_options("origin-only");
-        options.base.headers.get_or_insert_default().insert(
-            header.into(),
-            Value::from(format!("Origin{:016x}", std::process::id())),
-        );
+        if let Some(header) = header {
+            options.base.headers.get_or_insert_default().insert(
+                header.into(),
+                Value::from(format!("Origin{:016x}", std::process::id())),
+            );
+        }
         let result = api
             .stream_with(&model, normalize_context(&context), options)
             .result()
@@ -1009,9 +1014,9 @@ async fn google_interactions_keeps_custom_credentials_on_origin() {
                 .await
                 .unwrap_or_default()
                 .is_empty(),
-            "redirect forwarded {header}"
+            "{status} sent transcript to another origin ({header:?})"
         );
-        assert_eq!(result.error_message.as_deref(), Some("307"));
+        assert_eq!(result.error_message, Some(status.to_string()));
     }
 }
 
@@ -1128,6 +1133,105 @@ async fn google_interactions_initial_signature_is_live_at_thinking_start() {
     assert_eq!(block.thinking_signature.as_deref(), Some("initial-sig"));
     let message = stream.result().await;
     assert_eq!(message.stop_reason, StopReason::Stop);
+}
+
+#[tokio::test]
+async fn google_interactions_checks_replay_fields_before_publication() {
+    let marker = format!("Replay{:016x}End", std::process::id());
+    for split in 0..=marker.len() {
+        let (initial, rest) = marker.split_at(split);
+        let start = serde_json::json!({"event_type":"step.start","index":0,"step":{"type":"thought","signature":initial}});
+        let mut events = vec![start];
+        if !rest.is_empty() {
+            let (first, second) = rest.split_at(rest.len() / 2);
+            for piece in [first, second, "clean-suffix"] {
+                events.push(serde_json::json!({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":piece}}));
+            }
+            events.push(serde_json::json!({"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"text","text":"kept"}}}));
+            events.push(serde_json::json!({"event_type":"step.stop","index":0}));
+        }
+        assert_safe_replay(&marker, events, false).await;
+    }
+}
+
+#[tokio::test]
+async fn google_interactions_rejects_unsafe_call_identity() {
+    let marker = format!("Tool{:016x}End", std::process::id());
+    for field in ["id", "name"] {
+        let mut step = serde_json::json!({"type":"function_call","id":"call1","name":"read"});
+        step[field] = Value::from(format!("call-{marker}"));
+        let start = serde_json::json!({"event_type":"step.start","index":0,"step":step});
+        assert_safe_replay(&marker, vec![start], true).await;
+    }
+}
+
+async fn assert_safe_replay(marker: &str, mut events: Vec<Value>, tool: bool) {
+    events.push(serde_json::json!({"event_type":"error","error":{"message":"denied"}}));
+    let mut body = String::new();
+    for event in &events {
+        write!(body, "data: {event}\n\n").unwrap_or_else(|e| panic!("frame: {e}"));
+    }
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (model, context) = fixture(server.uri());
+    let mut options = token_options("overridden");
+    options.base.headers.get_or_insert_default().insert(
+        "AUTHORIZATION".into(),
+        Value::from(format!("Bearer {marker}")),
+    );
+    let signal = tokio_util::sync::CancellationToken::new();
+    let (_, raw) = install_stream_observers(&mut options, &signal, false);
+    let mut stream = new_api().stream_with(&model, normalize_context(&context), options);
+    let mut errors = 0;
+    while let Some(event) = stream.next().await {
+        errors += usize::from(matches!(event, AssistantMessageEvent::Error { .. }));
+        assert!(
+            !matches!(event, AssistantMessageEvent::ToolcallStart { .. }),
+            "unsafe tool published"
+        );
+        assert_no_replay_echo(stream.partial(), marker);
+        assert!(
+            !format!("{event:?}").contains(marker),
+            "echo in event Debug"
+        );
+    }
+    let result = stream.result().await;
+    assert_eq!(errors, 1, "single terminal");
+    assert_no_replay_echo(&result, marker);
+    let expected = if tool {
+        assert_eq!(result.content.len(), 0, "no unsafe tool in result");
+        events.truncate(1);
+        "Invalid Google function call identity"
+    } else {
+        assert!(result.content.iter().all(|block| matches!(block, ovo_ai::types::content::AssistantContentBlock::Thinking(thought) if thought.thinking_signature.is_none())), "unsafe signature retained");
+        "denied"
+    };
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some(expected),
+        "terminal cause"
+    );
+    assert!(
+        raw.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice()
+            == events,
+        "raw callback changed"
+    );
+}
+
+fn assert_no_replay_echo(message: &ovo_ai::types::message::AssistantMessage, marker: &str) {
+    assert!(
+        !format!("{message:?}").contains(marker),
+        "echo in message Debug"
+    );
+    let serialized =
+        ovo_ai::json::to_string(message).unwrap_or_else(|e| panic!("message JSON: {e}"));
+    assert!(!serialized.contains(marker), "echo in message JSON");
 }
 
 #[tokio::test]
@@ -1949,6 +2053,12 @@ async fn google_interactions_usage_range() {
             r#""total_input_tokens":1e2,"total_output_tokens":50.0,"total_cached_tokens":null,"total_tokens":18446744073709551615"#,
             true,
         ),
+        (r#""total_tokens":1.00000000000000001"#, false),
+        (r#""total_tokens":-1e-400"#, false),
+        (r#""total_input_tokens":1e-400"#, false),
+        (r#""total_cached_tokens":0.000000000000000001"#, false),
+        (r#""total_output_tokens":9007199254740992.5"#, false),
+        (r#""total_thought_tokens":18446744073709551616.0"#, false),
         (r#""total_input_tokens":1.5"#, false),
         (r#""total_output_tokens":-1"#, false),
         (r#""total_thought_tokens":"1""#, false),
@@ -2006,6 +2116,29 @@ async fn google_interactions_usage_range() {
                 result.usage,
                 ovo_ai::types::usage::Usage::default(),
                 "no invalid usage: {fields}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn google_interactions_usage_range_exact_decimals() {
+    for value in [0, 1, 9_007_199_254_740_993, u64::MAX - 1, u64::MAX] {
+        for literal in [
+            format!("{value}.0"),
+            format!("{}e-3", u128::from(value) * 1000),
+            format!("0.{value}e{}", value.to_string().len()),
+        ] {
+            let body = format!(
+                "data: {{\"event_type\":\"interaction.completed\",\"interaction\":{{\"status\":\"completed\",\"usage\":{{\"total_input_tokens\":{literal},\"total_tokens\":{literal}}}}}}}\n\n{COMPLETED_SSE}"
+            );
+            let (result, requests) = run_wiremock_once(200, &body, None, None).await;
+            assert_eq!(requests.len(), 1);
+            assert_eq!(result.stop_reason, StopReason::Stop, "{literal}");
+            assert_eq!(
+                (result.usage.input, result.usage.total_tokens),
+                (value, value),
+                "{literal}"
             );
         }
     }
@@ -2075,6 +2208,166 @@ async fn cancel_http_failure(length: usize) {
         futures::poll!(std::pin::pin!(listener.accept())).is_pending(),
         "no retry"
     );
+}
+
+#[tokio::test]
+async fn google_interactions_recovery_survives_withholding() {
+    for (status, text, retry, overflow) in [
+        (500, "insufficient_quota", false, false),
+        (500, "billing", false, false),
+        (500, "busy", true, false),
+        (400, "network error", true, false),
+        (400, "context window exceeded", false, true),
+        (400, "context window exceeded rate limit", true, false),
+    ] {
+        for length in [0, 65_536 - text.len(), 65_537 - text.len(), 66_000] {
+            let message = format!("{}{text}", "x".repeat(length));
+            for body in [
+                message.clone(),
+                format!(r#"{{"error":{{"message":"{message}"}}}}"#),
+            ] {
+                let (result, requests) = run_wiremock_once(status, &body, None, None).await;
+                assert_eq!(requests.len(), 1);
+                assert_eq!(
+                    ovo_ai::retry::is_retryable_assistant_error(&result),
+                    retry,
+                    "{length}: {text}"
+                );
+                assert_eq!(
+                    ovo_ai::overflow::is_context_overflow(&result, None),
+                    overflow,
+                    "{length}: {text}"
+                );
+                if message.len() > 65_536 {
+                    assert_eq!(
+                        result.error_message,
+                        Some(format!("{status} response body exceeded 65536 bytes"))
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn google_interactions_recovery_spans_unbounded_matches() {
+    for (status, text, retry, overflow) in [
+        (
+            500,
+            format!("reached today's {} limit", "x".repeat(70_000)),
+            false,
+            false,
+        ),
+        (
+            400,
+            format!("request to {} failed, reason: denied", "a".repeat(70_000)),
+            true,
+            false,
+        ),
+        (
+            400,
+            format!(
+                "input token count {} exceeds the maximum",
+                "x".repeat(70_000)
+            ),
+            false,
+            true,
+        ),
+        (
+            400,
+            format!("maximum context length is {} tokens", "9".repeat(70_000)),
+            false,
+            true,
+        ),
+        (
+            400,
+            format!(
+                "maximum context length is {} tokens, too many requests",
+                "9".repeat(70_000)
+            ),
+            true,
+            false,
+        ),
+    ] {
+        let (result, _) = run_wiremock_once(status, &text, None, None).await;
+        assert_eq!(ovo_ai::retry::is_retryable_assistant_error(&result), retry);
+        assert_eq!(
+            ovo_ai::overflow::is_context_overflow(&result, None),
+            overflow
+        );
+    }
+}
+
+#[tokio::test]
+async fn google_interactions_classifies_wrapped_delay_cap() {
+    for status in [408, 409] {
+        for (text, retry) in [("denied", true), ("insufficient_quota", false)] {
+            let (error, calls) = retry_after_failure(status, "61", text).await;
+            assert_eq!(calls, 1);
+            assert_eq!(
+                error.error_message,
+                Some(format!(
+                    "Server requested 61s retry delay (max: 60s). {status} {text}"
+                ))
+            );
+            assert_eq!(
+                ovo_ai::retry::is_retryable_assistant_error(&error),
+                retry,
+                "{status}: {text}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn google_interactions_http_dates_use_server_delay() {
+    for date in [
+        "Thu, 01 Jan 2099 00:00:00 GMT",
+        "Thu Jan  1 00:00:00 2099",
+        "Friday, 01-Jan-49 00:00:00 GMT",
+        "Friday, 01-Jan-99 00:00:00 GMT",
+    ] {
+        let (result, calls) = retry_after_failure(500, date, "denied").await;
+        if date.contains("-99") {
+            assert_eq!(calls, 2, "1999 is in the past");
+            assert_answer_message(&result, date);
+        } else {
+            assert_eq!(calls, 1, "{date}");
+            assert!(
+                result
+                    .error_message
+                    .as_deref()
+                    .is_some_and(|s| s.ends_with("retry delay (max: 60s). 500 denied"))
+            );
+        }
+    }
+}
+
+async fn retry_after_failure(
+    status: u16,
+    header: &str,
+    text: &str,
+) -> (ovo_ai::types::message::AssistantMessage, usize) {
+    let script = serde_json::json!({"responses":[
+        {"status":status, "headers":{"retry-after": header}, "chunks":[hex_chunk(text)]},
+        {"status":200, "chunks":[hex_chunk(COMPLETED_SSE)]}
+    ]});
+    let (url, count, _server) = serve_stream_case(&script).await;
+    let (model, context) = fixture(url);
+    let (options, observed) = recording_header("retry-after");
+    let result = new_api()
+        .stream_with(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(
+        observed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[0]
+            .as_deref(),
+        Some(header),
+        "hook must observe the original Retry-After"
+    );
+    (result, count.load(Ordering::SeqCst))
 }
 
 #[tokio::test]

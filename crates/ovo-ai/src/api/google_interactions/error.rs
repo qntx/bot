@@ -8,7 +8,9 @@ use serde_json::Value;
 
 use self::message::{Limit, Message, Rate};
 use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, display_body, truncate_error_text};
+use crate::http::retry::{RetryDecision, retry_delay_cap_message};
 use crate::stream::AssistantStreamSender;
+use crate::stream::recovery::Recovery;
 use crate::text::{js_number_from_str, js_number_to_string};
 
 #[derive(Clone, Copy, Default)]
@@ -41,58 +43,51 @@ impl Extracted {
     }
 }
 
-pub(super) struct Failure {
-    status: u16,
-    display: Option<String>,
-    hint: Option<String>,
+/// A final quota denial ignores even a server delay over the cap. Keep both
+/// possible diagnostic prefixes live until the selected message is complete.
+#[derive(Clone)]
+struct Candidates {
+    plain: Recovery,
+    capped: Option<Recovery>,
 }
 
-impl Failure {
-    pub(super) const fn final_limit(&self) -> bool {
-        self.status == 429 && self.hint.is_some()
-    }
-
-    fn diagnostic(&self, text: &str) -> String {
-        let mut message = self.status.to_string();
-        for part in [text, self.hint.as_deref().unwrap_or_default()] {
-            if !part.is_empty() {
-                message.push(' ');
-                message.push_str(part);
-            }
+impl Candidates {
+    fn push(&mut self, text: &str) -> Result<(), &'static str> {
+        self.plain.push(text)?;
+        if let Some(capped) = &mut self.capped {
+            capped.push(text)?;
         }
-        message
-    }
-
-    /// Only terminal attempts may change the sender's live recovery decision.
-    pub(super) fn render(&self, sender: &mut AssistantStreamSender) -> String {
-        let Some(text) = &self.display else {
-            // A withheld allowance explanation may have been the only
-            // non-retryable phrase (the hint then contains just the guide).
-            if self.final_limit() {
-                sender.classify_terminal(ALLOWANCE);
-            }
-            return self.diagnostic("response body exceeded 65536 bytes");
-        };
-        sender.classify_terminal(&self.diagnostic(text));
-        let masked = display_body(sender.redactor(), &Value::String(text.clone()))
-            .unwrap_or_else(|error| error.to_string());
-        self.diagnostic(&truncate_error_text(&masked, MAX_PROVIDER_ERROR_BODY_CHARS))
+        Ok(())
     }
 }
 
-pub(super) async fn read(
+pub(super) async fn retry_delay(
     response: reqwest::Response,
     retry_after: Option<&str>,
     model: &str,
-) -> Result<Failure, String> {
+    proposal: RetryDecision,
+    sender: &mut AssistantStreamSender,
+) -> Result<f64, String> {
     let status = response.status().as_u16();
+    let prefix = status.to_string();
+    let cap = match proposal {
+        RetryDecision::FailOverCap {
+            requested_ms,
+            max_ms,
+        } => Some(retry_delay_cap_message(requested_ms, max_ms, &prefix)),
+        _ => None,
+    };
+    let seed = Candidates {
+        plain: Recovery::new(&prefix)?,
+        capped: cap.as_deref().map(Recovery::new).transpose()?,
+    };
     let Extracted {
         message,
         reason,
         quota,
-    } = json::extract(response).await?;
+    } = json::extract(response, seed).await?;
     let quota = quota?;
-    let (facts, display) = message.finish();
+    let (facts, display, candidates) = message.finish();
     let hint = match status {
         429 => rate_hint(&facts.rate, quota, retry_after, model),
         400 if facts.unsupported => Some(not_on_plan(model)),
@@ -106,11 +101,34 @@ pub(super) async fn read(
         )),
         _ => None,
     };
-    Ok(Failure {
-        status,
-        display,
-        hint,
-    })
+    let final_limit = status == 429 && hint.is_some();
+    if !final_limit && let RetryDecision::Retry { delay_ms } = proposal {
+        return Ok(delay_ms);
+    }
+    let (mut diagnostic, mut recovery) = match cap.zip(candidates.capped) {
+        Some(wrapped) if !final_limit => wrapped,
+        _ => (prefix, candidates.plain),
+    };
+    let text = match display {
+        None => String::from("response body exceeded 65536 bytes"),
+        Some(text) => {
+            let masked = display_body(sender.redactor(), &Value::String(text))
+                .map_err(|error| error.to_string())?;
+            truncate_error_text(&masked, MAX_PROVIDER_ERROR_BODY_CHARS)
+        }
+    };
+    if !text.is_empty() {
+        diagnostic.push(' ');
+        diagnostic.push_str(&text);
+    }
+    if let Some(hint) = hint {
+        recovery.push(" ")?;
+        recovery.push(&hint)?;
+        diagnostic.push(' ');
+        diagnostic.push_str(&hint);
+    }
+    sender.set_terminal_class(recovery.finish()?);
+    Err(diagnostic)
 }
 
 const ALLOWANCE: &str = "Monthly Google AI Ultra allowance reached";

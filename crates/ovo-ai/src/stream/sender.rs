@@ -65,13 +65,6 @@ pub(crate) enum Item {
         index: usize,
         block: AssistantContentBlock,
     },
-    /// Append one provider signature fragment without cloning the thinking
-    /// block or the signature accumulated so far.
-    #[cfg(feature = "http")]
-    ThinkingSignatureAppend {
-        index: usize,
-        signature: String,
-    },
     /// Replace the live message wholesale (no wire event).
     Replace(Box<AssistantMessage>),
     /// `toolcall_start`: the consumer puts the call on its live block before
@@ -192,8 +185,9 @@ fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage)
 /// and selected proxy credentials. This covers trimmed values, bearer and Basic
 /// tokens, form encoding and JSON string escaping. For pi-messages, Google
 /// Interactions and Codex it includes both the prepared value and the UTF-8
-/// interpretation of transmitted bytes. Codex treats all final headers as confidential
-/// and omits replay signatures containing echoes. Generated content and raw
+/// interpretation of transmitted bytes. Codex treats all final headers as confidential.
+/// Codex and Google Interactions omit replay signatures containing echoes.
+/// Google Interactions also rejects unsafe tool identities. Generated content and raw
 /// hooks are unchanged.
 ///
 /// A field or key becomes `<redacted>` if different credentials overlap,
@@ -302,7 +296,13 @@ impl AssistantStreamSender {
     /// to the channel. Ordinary errors are classified by `redact_item`.
     #[cfg(feature = "http")]
     pub(crate) fn classify_terminal(&mut self, original: &str) {
-        self.terminal_class = Some(classify(original));
+        self.set_terminal_class(classify(original));
+    }
+
+    /// Bounded readers supply their decision without retaining the response text.
+    #[cfg(feature = "http")]
+    pub(crate) const fn set_terminal_class(&mut self, class: ErrorClassification) {
+        self.terminal_class = Some(class);
     }
 
     async fn emit(&mut self, event: AssistantMessageEvent) -> Result<(), StreamClosed> {
@@ -438,28 +438,6 @@ impl AssistantStreamSender {
         self.emit(AssistantMessageEvent::ThinkingDelta {
             content_index: index,
             delta: delta.to_owned(),
-        })
-        .await
-    }
-
-    /// Append one provider `thoughtSignature` fragment to the open thinking
-    /// block at `index` without a wire event, mirroring upstream's direct
-    /// assignment while moving only the new fragment through the channel.
-    /// # Errors
-    /// Returns `Err(StreamClosed)` when the consumer is gone.
-    #[cfg(feature = "http")]
-    pub(crate) async fn thinking_signature_append(
-        &mut self,
-        index: usize,
-        signature: &str,
-    ) -> Result<(), StreamClosed> {
-        self.check(
-            self.is_open(index, BlockKind::Thinking),
-            "thinking_signature_append for a non-open thinking block",
-        );
-        self.send(Item::ThinkingSignatureAppend {
-            index,
-            signature: signature.to_owned(),
         })
         .await
     }

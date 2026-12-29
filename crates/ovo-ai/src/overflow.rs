@@ -53,13 +53,13 @@ const NON_OVERFLOW_PATTERNS: &[&str] = &[
     r"too many requests",
 ];
 
-static OVERFLOW: LazyLock<Option<Regex>> =
+pub(crate) static OVERFLOW: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(&format!("(?i){}", OVERFLOW_PATTERNS.join("|"))).ok());
 
-static NON_OVERFLOW: LazyLock<Option<Regex>> =
+pub(crate) static NON_OVERFLOW: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(&format!("(?i){}", NON_OVERFLOW_PATTERNS.join("|"))).ok());
 
-static CEREBRAS: LazyLock<Option<Regex>> =
+pub(crate) static CEREBRAS: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(&format!("(?i){CEREBRAS_BODYLESS_OVERFLOW_PATTERN}")).ok());
 
 fn matches(pattern: &LazyLock<Option<Regex>>, text: &str) -> bool {
@@ -69,11 +69,19 @@ fn matches(pattern: &LazyLock<Option<Regex>>, text: &str) -> bool {
 }
 
 pub(crate) fn overflow_match(error: &str) -> OverflowMatch {
-    if matches(&NON_OVERFLOW, error) {
+    from_matches(
+        matches(&NON_OVERFLOW, error),
+        matches(&OVERFLOW, error),
+        matches(&CEREBRAS, error),
+    )
+}
+
+pub(crate) const fn from_matches(excluded: bool, overflow: bool, cerebras: bool) -> OverflowMatch {
+    if excluded {
         OverflowMatch::Never
-    } else if matches(&OVERFLOW, error) {
+    } else if overflow {
         OverflowMatch::Always
-    } else if matches(&CEREBRAS, error) {
+    } else if cerebras {
         OverflowMatch::Cerebras
     } else {
         OverflowMatch::Never

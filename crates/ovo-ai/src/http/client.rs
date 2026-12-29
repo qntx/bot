@@ -282,7 +282,7 @@ impl HttpClient {
         }
     }
 
-    /// A plain fetch POST follows up to twenty redirects without inventing a Referer.
+    /// Follow up to twenty same-origin redirects without inventing a Referer.
     pub(crate) fn fetch_post(
         &self,
         url: String,
@@ -291,18 +291,7 @@ impl HttpClient {
         redactor: &mut CredentialRedactor,
     ) -> Result<FetchPost, SendError> {
         let headers = request_headers(headers)?;
-        // reqwest strips standard credentials across origins, not custom keys.
-        let redirects = if headers.keys().any(|name| {
-            !matches!(
-                name.as_str(),
-                "authorization" | "cookie" | "proxy-authorization"
-            ) && crate::auth::is_credential_header(name.as_str())
-        }) {
-            Redirects::Manual
-        } else {
-            Redirects::Fetch
-        };
-        let route = self.client_for(&url, redirects)?;
+        let route = self.client_for(&url, Redirects::Fetch)?;
         redactor.add_proxy(route.proxy.as_ref());
         Ok(FetchPost {
             client: route.client,
@@ -516,7 +505,18 @@ impl HttpClient {
             Redirects::Sdk => builder,
             Redirects::Manual => builder.redirect(reqwest::redirect::Policy::none()),
             Redirects::Fetch => builder
-                .redirect(reqwest::redirect::Policy::limited(20))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    // A 307 or 308 replays the transcript even if credentials are stripped.
+                    if attempt
+                        .previous()
+                        .first()
+                        .is_some_and(|original| original.origin() == attempt.url().origin())
+                    {
+                        reqwest::redirect::Policy::limited(20).redirect(attempt)
+                    } else {
+                        attempt.stop()
+                    }
+                }))
                 .referer(false),
         };
         if let Some(timeout) = self.config.idle_timeout {

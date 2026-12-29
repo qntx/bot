@@ -5,13 +5,11 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::super::stream_support::{bounded_sse, on_provider_stream_event};
-use crate::cost::calculate_cost;
 use crate::json::is_truthy;
 use crate::options::StreamOptions;
 use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
-use crate::types::content::{TextContent, ThinkingContent, ToolCall};
+use crate::types::content::{AssistantContentBlock, TextContent, ThinkingContent, ToolCall};
 use crate::types::model::Model;
-use crate::types::usage::Usage;
 
 /// Fold one successful SSE response through pi's `StepConverter`.
 pub(super) async fn fold_response(
@@ -34,7 +32,9 @@ pub(super) async fn fold_response(
         if signal.is_cancelled() {
             return Err(String::from("This operation was aborted"));
         }
-        converter.handle(&parsed, model, sender).await?;
+        converter
+            .handle(&parsed, &event.data, model, sender)
+            .await?;
         if converter.status.is_some() {
             break;
         }
@@ -44,6 +44,21 @@ pub(super) async fn fold_response(
             "Google stream ended before interaction.completed",
         ));
     };
+    // A completed interaction need not include a stop for every thought.
+    for block in converter.blocks.into_values() {
+        if let OpenBlock::Thinking {
+            index,
+            thinking,
+            signature: Signature::Pending(value),
+        } = block
+        {
+            let content = Signature::checked(Some(value), sender).content(thinking);
+            sender
+                .patch(index, AssistantContentBlock::Thinking(content))
+                .await
+                .map_err(|_| super::stream_support::closed())?;
+        }
+    }
     if let Some(raw) = status.as_str() {
         sender
             .metadata(Metadata::RawStopReason(raw.to_owned()))
@@ -91,11 +106,72 @@ enum OpenBlock {
     Thinking {
         index: usize,
         thinking: String,
-        signature: Option<String>,
+        signature: Signature,
     },
     ToolCall {
         index: usize,
     },
+}
+
+/// Deltas are not independently replayable: a credential can cross any
+/// fragment boundary. Only publish the intact field, never a masked signature.
+enum Signature {
+    Initial(Option<String>),
+    Pending(String),
+    Withheld,
+}
+
+impl Signature {
+    fn checked(value: Option<String>, sender: &AssistantStreamSender) -> Self {
+        if value
+            .as_deref()
+            .is_some_and(|s| !sender.redactor().safe_to_replay(s))
+        {
+            Self::Withheld
+        } else {
+            Self::Initial(value)
+        }
+    }
+
+    fn content(&self, thinking: String) -> ThinkingContent {
+        ThinkingContent {
+            thinking,
+            thinking_signature: match self {
+                Self::Initial(value) => value.clone(),
+                Self::Pending(_) | Self::Withheld => None,
+            },
+            redacted: None,
+        }
+    }
+
+    async fn append(
+        &mut self,
+        piece: &str,
+        index: usize,
+        thinking: &str,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<(), String> {
+        match self {
+            Self::Withheld => {}
+            Self::Pending(value) => value.push_str(piece),
+            Self::Initial(value) => {
+                let published = value.is_some();
+                let mut combined = value.take().unwrap_or_default();
+                combined.push_str(piece);
+                *self = Self::Pending(combined);
+                if published {
+                    sender
+                        .patch(
+                            index,
+                            AssistantContentBlock::Thinking(self.content(thinking.to_owned())),
+                        )
+                        .await
+                        .map_err(|_| super::stream_support::closed())?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn number_key(value: f64) -> u64 {
@@ -122,49 +198,6 @@ fn type_read_error(value: Option<&Value>) -> Option<String> {
     }
 }
 
-fn decode_usage(record: &Value, model: &Model) -> Result<Usage, String> {
-    let fields = record.as_object().ok_or("Invalid Google usage record")?;
-    let count = |key: &str| match fields.get(key) {
-        None | Some(Value::Null) => Ok(0),
-        Some(value) => {
-            token_count(value).ok_or_else(|| format!("Invalid Google usage count: {key}"))
-        }
-    };
-    let cached = count("total_cached_tokens")?;
-    let thought = count("total_thought_tokens")?;
-    let mut usage = Usage {
-        input: count("total_input_tokens")?
-            .checked_sub(cached)
-            .ok_or("Google cached tokens exceed input")?,
-        output: count("total_output_tokens")?
-            .checked_add(thought)
-            .ok_or("Google output token count overflow")?,
-        cache_read: cached,
-        reasoning: Some(thought),
-        total_tokens: count("total_tokens")?,
-        ..Usage::default()
-    };
-    calculate_cost(model, &mut usage);
-    Ok(usage)
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "only integral f64s strictly below 2^64 and at least zero are converted"
-)]
-fn token_count(value: &Value) -> Option<u64> {
-    if let Some(integer) = value.as_u64() {
-        return Some(integer);
-    }
-    let number = value.as_f64()?;
-    if (0.0..18_446_744_073_709_551_616.0).contains(&number) && number.fract() == 0.0 {
-        Some(number as u64)
-    } else {
-        None
-    }
-}
-
 impl StepConverter {
     fn step_key(&mut self, value: Option<&Value>) -> StepKey {
         match value {
@@ -185,6 +218,7 @@ impl StepConverter {
     async fn handle(
         &mut self,
         event: &Value,
+        frame: &str,
         model: &Model,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
@@ -207,7 +241,7 @@ impl StepConverter {
                 self.stop(key, sender).await?;
             }
             Some("interaction.completed") => {
-                self.complete(event.get("interaction"), model, sender)
+                self.complete(event.get("interaction"), frame, model, sender)
                     .await?;
             }
             Some("error") => {
@@ -245,12 +279,9 @@ impl StepConverter {
                     .and_then(Value::as_str)
                     .filter(|signature| !signature.is_empty())
                     .map(str::to_owned);
+                let signature = Signature::checked(signature, sender);
                 let index = sender
-                    .thinking_start_with(ThinkingContent {
-                        thinking: String::new(),
-                        thinking_signature: signature.clone(),
-                        redacted: None,
-                    })
+                    .thinking_start_with(signature.content(String::new()))
                     .await
                     .map_err(|_| super::stream_support::closed())?;
                 self.blocks.insert(
@@ -276,17 +307,16 @@ impl StepConverter {
                 );
             }
             "function_call" => {
+                let identity = |key: &str| {
+                    step.and_then(|step| step.get(key))
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty() && sender.redactor().safe_to_replay(text))
+                        .map(str::to_owned)
+                        .ok_or("Invalid Google function call identity")
+                };
                 let call = ToolCall {
-                    id: step
-                        .and_then(|step| step.get("id"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                    name: step
-                        .and_then(|step| step.get("name"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
+                    id: identity("id")?,
+                    name: identity("name")?,
                     arguments: Map::new(),
                     thought_signature: None,
                     namespace: None,
@@ -358,7 +388,7 @@ impl StepConverter {
             (
                 OpenBlock::Thinking {
                     index,
-                    thinking: _,
+                    thinking,
                     signature,
                 },
                 "thought_signature",
@@ -367,11 +397,7 @@ impl StepConverter {
                     .and_then(|delta| delta.get("signature"))
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                signature.get_or_insert_with(String::new).push_str(piece);
-                sender
-                    .thinking_signature_append(*index, piece)
-                    .await
-                    .map_err(|_| super::stream_support::closed())?;
+                signature.append(piece, *index, thinking, sender).await?;
             }
             (OpenBlock::ToolCall { index }, "arguments_delta") => {
                 let piece = delta
@@ -417,15 +443,12 @@ impl StepConverter {
                 thinking,
                 signature,
             } => {
+                let signature = match signature {
+                    Signature::Pending(value) => Signature::checked(Some(value), sender),
+                    other => other,
+                };
                 sender
-                    .thinking_end(
-                        index,
-                        ThinkingContent {
-                            thinking,
-                            thinking_signature: signature,
-                            redacted: None,
-                        },
-                    )
+                    .thinking_end(index, signature.content(thinking))
                     .await
                     .map_err(|_| super::stream_support::closed())?;
             }
@@ -442,6 +465,7 @@ impl StepConverter {
     async fn complete(
         &mut self,
         interaction: Option<&Value>,
+        frame: &str,
         model: &Model,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
@@ -473,11 +497,11 @@ impl StepConverter {
                     .map_err(|_| super::stream_support::closed())?;
             }
         }
-        if let Some(usage) = interaction
+        if interaction
             .and_then(|interaction| interaction.get("usage"))
-            .filter(|usage| !usage.is_null())
+            .is_some_and(|usage| !usage.is_null())
         {
-            let usage_out = decode_usage(usage, model)?;
+            let usage_out = super::usage::decode(frame, model)?;
             sender
                 .metadata(Metadata::Usage(usage_out))
                 .await

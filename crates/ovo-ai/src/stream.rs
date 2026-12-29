@@ -11,6 +11,8 @@
 
 pub mod accumulator;
 pub mod event;
+#[cfg(feature = "http")]
+pub(crate) mod recovery;
 pub mod sender;
 mod timing;
 
@@ -164,11 +166,6 @@ impl AssistantStream {
             }
             Item::Patch { index, block } => {
                 self.acc.ensure_block(index, block);
-                None
-            }
-            #[cfg(feature = "http")]
-            Item::ThinkingSignatureAppend { index, signature } => {
-                self.acc.append_thinking_signature(index, &signature);
                 None
             }
             Item::ToolcallStart { index, call } => {
