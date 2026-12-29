@@ -110,11 +110,21 @@ async fn available_models_follow_live_credentials() {
 struct Call {
     model: String,
     reasoning: Value,
-    messages: Value,
+    messages: Vec<ovo_ai::types::message::Message>,
     respond: tokio::sync::oneshot::Sender<ovo_ai::types::message::AssistantMessage>,
 }
 
 impl Call {
+    fn assert_reasoner(&self) {
+        assert_eq!(self.model, "second/reasoner");
+        let system =
+            ovo_ai::transcript::get_current_system_message(&self.messages).expect("system");
+        assert_eq!(
+            system.sections.expect("sections")["model"],
+            "<model>\nYou are powered by the model reasoner (provider: second).\n</model>"
+        );
+    }
+
     fn answer(self) {
         self.respond
             .send(faux_assistant_message(vec![faux_text("answer")]))
@@ -133,7 +143,7 @@ fn gate_requests(
             tx.send(Call {
                 model: format!("{}/{}", model.provider, model.id),
                 reasoning: json!(options.reasoning),
-                messages: json!(ctx.messages()),
+                messages: ctx.messages().to_vec(),
                 respond,
             })
             .expect("request");
@@ -212,13 +222,115 @@ async fn switch_during_turn(queue: &str, select_first: bool) {
             }
             call.answer();
             call = requests.recv().await.expect("queued call");
-            assert_eq!(call.model, "second/reasoner");
+            call.assert_reasoner();
             assert_eq!(call.reasoning, expected);
         }
         call.answer();
         client.until("agent_settled").await;
     })
     .await;
+}
+
+#[tokio::test]
+async fn retry_uses_the_live_model_section() {
+    let dir = tempfile::tempdir().expect("temp");
+    std::fs::create_dir(dir.path().join("agent")).expect("agent");
+    std::fs::write(
+        dir.path().join("agent/settings.json"),
+        r#"{"retry":{"baseDelayMs":1}}"#,
+    )
+    .expect("settings");
+    let host = Host::memory(dir.path()).await;
+    let mut requests = gated_providers(&host);
+    exercise(host, async move |client| {
+        client.send(json!({"type":"prompt","message":"try"})).await;
+        assert_eq!(client.next().await["data"]["disposition"], "started");
+        let first = requests.recv().await.expect("first");
+        assert_eq!(first.model, FAUX_MODEL);
+        client.select_reasoner().await;
+        first.respond.send(overload()).expect("fail");
+        client.until("auto_retry_start").await;
+        let retry = requests.recv().await.expect("retry");
+        retry.assert_reasoner();
+        retry.answer();
+        client.until("agent_settled").await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn restart_preserves_selection_across_in_flight_answers() {
+    for cycle in [false, true] {
+        for select_first in [true, false] {
+            reopen_after_switch(cycle, select_first).await;
+        }
+    }
+}
+
+async fn reopen_after_switch(cycle: bool, select_first: bool) {
+    use ovo_session::SystemSources;
+    use ovo_tools::LocalExecutor;
+
+    let dir = tempfile::tempdir().expect("temp");
+    let root = dir.path();
+    let host = Host::start(root, "agent", SessionMode::Create, FAUX_MODEL, None).await;
+    let mut requests = gated_providers(&host);
+    let file = host.runtime.session().session_file().expect("session");
+    let providers = host.runtime.session().models().get_providers();
+    exercise(host, async move |client| {
+        client
+            .send(json!({"type":"prompt","message":"first"}))
+            .await;
+        assert_eq!(client.next().await["data"]["disposition"], "started");
+        let first = requests.recv().await.expect("first");
+        assert_eq!(first.model, FAUX_MODEL);
+        let switch = if cycle {
+            json!({"type":"cycle_model"})
+        } else {
+            json!({"type":"set_model","provider":"second","modelId":"reasoner"})
+        };
+        if select_first {
+            assert_eq!(client.command(switch.clone()).await["success"], true);
+        }
+        first.answer();
+        client.until("agent_settled").await;
+        if !select_first {
+            assert_eq!(client.command(switch).await["success"], true);
+        }
+        let state = client.command(json!({"type":"get_state"})).await;
+        assert_eq!(state["data"]["model"]["id"], "reasoner");
+    })
+    .await;
+    let mut options = ovo_host::HostOptions::new(
+        root.to_owned(),
+        ovo_config::AgentDir::new(root.join("agent")),
+        Arc::new(SystemSources),
+    );
+    options.session.mode = SessionMode::Open(file.to_string_lossy().into_owned());
+    options.providers.push(Arc::new(move |models| {
+        for provider in &providers {
+            models.set_provider(Arc::clone(provider));
+        }
+        Ok(())
+    }));
+    let reopened = ovo_host::start(options, Arc::new(LocalExecutor::new()), |_| {})
+        .await
+        .expect("reopen");
+    let selected = reopened.session().model().expect("selection");
+    assert_eq!(
+        format!("{}/{}", selected.provider, selected.id),
+        "second/reasoner"
+    );
+    let messages = json!(reopened.session().messages());
+    let answer = messages
+        .as_array()
+        .expect("messages")
+        .last()
+        .expect("answer");
+    assert_eq!(answer["role"], "assistant");
+    assert_eq!(answer["provider"], "faux");
+    assert_eq!(answer["model"], "faux-1");
+    reopened.dispose().await;
 }
 
 #[tokio::test]
@@ -467,7 +579,7 @@ async fn check_image_blocking(value: &str, before_startup: bool) {
                 }))
                 .await;
             let call = requests.recv().await.expect("provider");
-            let input = call.messages.to_string();
+            let input = json!(call.messages).to_string();
             assert!(input.contains("Image reading is disabled."));
             assert!(!input.contains("\"type\":\"image\""));
             call.answer();

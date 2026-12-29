@@ -718,6 +718,37 @@ impl Listener {
         Some(normalized)
     }
 
+    async fn record_message(
+        &self,
+        message: &AgentMessage,
+    ) -> Result<(), crate::writer::WriteError> {
+        let entry = message_entry(message);
+        let (write, restore) = {
+            // Resume treats each assistant as a model selection. If this turn
+            // finished after a switch, enqueue both records under the same
+            // lock as selection changes without changing who answered.
+            let _state = self.shared.lock();
+            let write = self.shared.append(AppendSource::Prompt, entry);
+            let restore = if let AgentMessage::Assistant(answer) = message
+                && let Some(model) = compaction::current_model(&self.shared)
+                && (answer.provider != model.provider || answer.model != model.id)
+            {
+                Some(
+                    self.shared
+                        .append(AppendSource::Prompt, model_entry(&model)),
+                )
+            } else {
+                None
+            };
+            (write, restore)
+        };
+        write.await?;
+        if let Some(restore) = restore {
+            restore.await?;
+        }
+        Ok(())
+    }
+
     async fn handle_event(&self, event: &AgentEvent) {
         let mut substituted = if let AgentEvent::MessageStart { message } = event
             && matches!(message, AgentMessage::User(_))
@@ -788,11 +819,7 @@ impl Listener {
         {
             self.shared.lock().overflow_recovery_attempted = false;
         }
-        drop(
-            self.shared
-                .append(AppendSource::Prompt, message_entry(message))
-                .await,
-        );
+        drop(self.record_message(message).await);
         if let AgentMessage::Assistant(assistant) = message {
             self.shared.lock().run_last_assistant = Some(assistant.as_ref().clone());
             let retry_success = self.complete_retry(assistant);
@@ -1423,6 +1450,13 @@ struct ShellEnvironment {
     env_base: ovo_tools::EnvBase,
 }
 
+fn model_entry(model: &Model) -> NewEntry {
+    NewEntry::ModelChange {
+        provider: model.provider.to_string(),
+        model_id: model.id.clone(),
+    }
+}
+
 /// Append the initial model-change and thinking-level entries, mirroring
 /// upstream's resume-vs-fresh branch in `AgentSession` construction.
 async fn persist_initial_state(
@@ -1443,10 +1477,7 @@ async fn persist_initial_state(
     } else {
         if let Some(model) = model {
             writer
-                .append(NewEntry::ModelChange {
-                    provider: model.provider.to_string(),
-                    model_id: model.id.clone(),
-                })
+                .append(model_entry(model))
                 .await
                 .map_err(CreateError::Persist)?;
         }
@@ -1512,11 +1543,13 @@ fn build_stream_fn(
                     .max_retry_delay_ms
                     .get_or_insert(max_retry_delay_ms);
             }
+            let mut messages = context.into_messages();
+            crate::system_prompt::bind_request_model(&mut messages, model);
             Ok(models.stream_simple(
                 model,
                 &ovo_ai::types::context::Context {
                     system_prompt: None,
-                    messages: context.into_messages(),
+                    messages,
                     tools: None,
                 },
                 Some(per_call_options),
@@ -1858,11 +1891,7 @@ impl AgentSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         options.selected_tools = self.active_tool_names();
-        options.model = self.model().map(|model| SystemPromptModel {
-            id: model.id,
-            name: model.name,
-            provider: model.provider.to_string(),
-        });
+        options.model = self.model().as_ref().map(SystemPromptModel::from);
         options
     }
 

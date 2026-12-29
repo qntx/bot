@@ -123,13 +123,9 @@ impl AgentSession {
             std::mem::take(&mut state.preflight_token).cancel();
         }
         self.agent.set_model(model.clone());
-        let change = self.shared.append(
-            AppendSource::Session,
-            NewEntry::ModelChange {
-                provider: model.provider.to_string(),
-                model_id: model.id.clone(),
-            },
-        );
+        let change = self
+            .shared
+            .append(AppendSource::Session, super::model_entry(model));
         let thinking = self.change_level(state, level);
         async move {
             change.await?;

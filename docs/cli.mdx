@@ -117,8 +117,9 @@ History queries include other branches. Treat stdout as private session data.
 Model and thinking changes are recorded in the session, not written to global
 model defaults. A failed history write does not undo a live change. Wait for
 success before sending a prompt that must use the new selection. Switching
-models does not interrupt an in-flight request. The next turn or summary
-attempt uses the new selection, even within the same run. Setters other than
+models does not interrupt an in-flight request. Its reply stays attributed
+to the original model without changing the selection restored on restart.
+The next turn or summary attempt uses the new selection, even within the same run. Setters other than
 `set_model` and the abort commands omit `data` on success.
 
 ### Prompts and queues
