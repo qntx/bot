@@ -1,11 +1,20 @@
 # ovo-rpc
 
-Print and event-stream modes for ovo front ends.
+Print, RPC and event-stream modes for ovo front ends.
 
 `ovo-rpc` owns the non-interactive print loop downstream of `ovo-harness`:
 prompt ordering, text output, process signals, session disposal and — in JSON
-mode — the typed session-event records. Transport RPC dispatch is outside
-this crate.
+mode — the typed session-event records.
+
+`rpc::run_rpc_mode` handles concurrent read-only queries over injected byte
+streams. Requests can read session state, messages, usage, commands and branch
+history. Match replies by the optional string `id` because they can finish out
+of order. `jsonl::JsonlLines` retains partial records until LF or EOF.
+`jsonl::JsonlEncoder` writes a single LF after each JSON value.
+
+Embedders must supply a startup future that yields during blocking work and
+connect host cleanup to the signal stream. The CLI does both and exits the
+process with the status returned by `run_rpc_mode`.
 
 JSON mode writes the session header before subscribing, forwards subscribed
 events while each prompt runs, and reduces `message_update` to the wire shape

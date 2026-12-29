@@ -156,14 +156,19 @@ async fn state_mutators_queues_and_idle_handle() {
     agent.set_thinking_level(ovo_ai::types::model::ModelThinkingLevel::High);
     agent.set_session_id(Some("session-a".to_owned()));
     agent.steer(user_text("steer"));
+    agent.steer(user_text("next"));
     agent.follow_up(user_text("follow"));
     assert_eq!(agent.steering_mode(), QueueMode::OneAtATime);
+    assert_eq!(agent.pending_queue_counts(), (2, 1));
+    agent.set_steering_mode(QueueMode::All);
+    assert_eq!(agent.pending_queue_counts(), (2, 1));
     assert!(
         !ovo_ai::json::to_string(&agent.state().messages)
             .expect("messages")
             .contains("steer")
     );
     agent.clear_steering_queue();
+    assert_eq!(agent.pending_queue_counts(), (0, 1));
     agent.abort();
     agent.wait_for_idle().await;
     assert!(!agent.state().is_streaming);

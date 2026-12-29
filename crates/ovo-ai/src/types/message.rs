@@ -84,6 +84,10 @@ pub struct AssistantMessage {
     /// Error text when `stopReason` is `"error"` or `"aborted"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
+    /// Live recovery decisions when the provider error was sanitized.
+    /// Neither input JSON nor session history can supply these decisions.
+    #[serde(skip)]
+    pub error_classification: Option<ErrorClassification>,
     /// Redacted provider/runtime diagnostics for failures and recoveries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<Vec<AssistantMessageDiagnostic>>,
@@ -99,6 +103,22 @@ pub struct AssistantMessage {
     /// Pi thinking level the agent loop requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<ModelThinkingLevel>,
+}
+
+/// Non-secret classification of the original provider failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ErrorClassification {
+    pub(crate) retryable: bool,
+    #[cfg(feature = "runtime")]
+    pub(crate) overflow: OverflowMatch,
+}
+
+#[cfg(feature = "runtime")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverflowMatch {
+    Never,
+    Cerebras,
+    Always,
 }
 
 impl AssistantMessage {
@@ -119,6 +139,7 @@ impl AssistantMessage {
             response_model: None,
             raw_stop_reason: None,
             error_message: None,
+            error_classification: None,
             diagnostics: None,
             deferred: None,
             end_turn: None,

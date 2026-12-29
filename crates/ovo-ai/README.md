@@ -1,60 +1,25 @@
 # ovo-ai
 
 `ovo-ai` is the Rust port of `pi-ai` 1.10.0, the unified multi-provider LLM
-API used by the ovo agent harness. It speaks the provider wire protocols,
-streams normalized assistant-message events, and resolves credentials —
-byte-for-byte parity with the TypeScript package is checked by replay
+API used by the ovo agent harness. Use it when a Rust host needs direct model
+access without the full agent runtime. It owns the provider wire protocols,
+embedded model catalogs, credential resolution and normalized assistant-message
+streams; byte-for-byte parity with the TypeScript package is checked by replay
 vectors.
 
-## Features
+## First request
 
-| Feature   | Default | Effect                                                                                                                                                                                                                                                                                    |
-| --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runtime` | yes     | Everything that needs an async runtime (tokio, futures): streams, providers, models registry, auth resolution, retries, HTTP. Without it only the runtime-free half remains: `types`, `json`, `text`, `transcript`, `cost`, `estimate`, `hash`, `identity`, `models_error`.               |
-| `http`    | yes     | Implies `runtime`. HTTP adapters and the built-in providers (`reqwest`). Without it the crate keeps the non-network surface: models registry, auth, streaming fold, JSON, catalogs.                                                                                                       |
-| `host`    | yes     | Implies `runtime`. Host-side capabilities: `ProcessFileExists`/`FileRead` for credential files and `ProcessCommandRunner` for `!command` config values. Without it there is no process filesystem or command implementation — `!command` values resolve exactly as a failed command does. |
-| `bedrock` | no      | Implies `http`. Adds offline Amazon Bedrock `ConverseStream` request preparation plus the opt-in AWS signing/credential dependency graph. No AWS crate is enabled by default.                                                                                                             |
-
-## Providers and protocols
-
-The crate ships 36 built-in providers — `ant-ling`, `anthropic`,
-`azure`, `baseten`, `cerebras`, `deepseek`, `fireworks`, `google`,
-`google-vertex`, `groq`, `huggingface`, `kimi-coding`, `meta`, `minimax`,
-`minimax-cn`, `mistral`, `moonshotai`, `moonshotai-cn`, `nvidia`, `openai`,
-`opencode`, `opencode-go`, `openrouter`, `qwen-token-plan`,
-`qwen-token-plan-cn`, `qwen-token-plan-individual`,
-`qwen-token-plan-individual-cn`, `together`, `vercel-ai-gateway`, `xai`,
-`xiaomi`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-cn`,
-`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over seven streaming API
-families: `anthropic-messages`, `azure-openai-responses`,
-`openai-completions`, `openai-responses`, `google-generative-ai`,
-`google-vertex` and `mistral-conversations`. Model catalogs for every provider
-are embedded at `catalog/<provider>.json`.
-
-The `mistral` provider resolves the request key, stored credential or
-`MISTRAL_API_KEY` in that order. It streams text, thinking, interleaved tool
-calls and usage with cache-adjusted costs. The native adapter
-`api::mistral_conversations::MistralConversationsApi` exposes `prepare` for
-offline inspection and `stream_with` for Mistral-specific options. It sends
-one POST, reports redirects as errors to keep credentials on the original
-host, and applies `timeout_ms` (default 60 seconds) to response headers only.
-The shared idle timeout and cancellation signal also cover the response body.
-
-With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
-builds a Bedrock `ConverseStream` path and body offline, including transcript
-conversion, reasoning controls, cache points, tool configuration and the
-payload hook. Request metadata is an insertion-ordered string map validated
-against pi's documented limits. Transport, signing and provider registration
-are separate surfaces.
-
-## Quick start
+The request below needs `ovo-ai`'s `http` feature (enabled by default and
+implying `runtime`), plus the `tokio` (`macros` and `rt`) and `futures`
+crates. The `host` feature is not needed for this environment-key path. Run
+inside a Tokio runtime, inject `ProcessEnv` and set the provider's credential
+in the environment (`ANTHROPIC_API_KEY` here):
 
 ```rust,no_run
 use std::sync::Arc;
 
 use futures::StreamExt;
 use ovo_ai::auth::ProcessEnv;
-use ovo_ai::auth::file_exists::ProcessFileExists;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::models::CreateModelsOptions;
 use ovo_ai::providers::builtin_models;
@@ -63,87 +28,83 @@ use ovo_ai::types::content::TextOrBlocksWithImages;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::message::{Message, UserMessage};
 
-# async fn run() -> Result<(), Box<dyn std::error::Error>> {
-let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
-let models = builtin_models(
-    {
-        let mut options = CreateModelsOptions::default();
-        options.env = Some(Arc::new(ProcessEnv));
-        options.file_exists = Some(Arc::new(ProcessFileExists));
-        options.file_read = Some(Arc::new(ProcessFileExists));
-        options
-    },
-    &http,
-)?;
-let model = models
-    .get_model("anthropic", "claude-fable-5")
-    .ok_or("anthropic/claude-fable-5 not in catalog")?;
-let context = Context {
-    messages: vec![Message::User(UserMessage {
-        content: TextOrBlocksWithImages::Text(String::from("Say hi in one word.")),
-        timestamp: 0,
-    })],
-    ..Context::default()
-};
-let mut stream = models.stream(&model, &context, None);
-while let Some(event) = stream.next().await {
-    if let AssistantMessageEvent::TextDelta { delta, .. } = event {
-        print!("{delta}");
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let mut options = CreateModelsOptions::default();
+    options.env = Some(Arc::new(ProcessEnv));
+    let models = builtin_models(options, &http)?;
+    let model = models
+        .get_model("anthropic", "claude-fable-5")
+        .ok_or("anthropic/claude-fable-5 not in catalog")?;
+    let context = Context {
+        messages: vec![Message::User(UserMessage {
+            content: TextOrBlocksWithImages::Text(String::from("Say hi in one word.")),
+            timestamp: 0,
+        })],
+        ..Context::default()
+    };
+    let mut stream = models.stream(&model, &context, None);
+    while let Some(event) = stream.next().await {
+        if let AssistantMessageEvent::TextDelta { delta, .. } = event {
+            print!("{delta}");
+        }
     }
+    let message = stream.result().await;
+    if let Some(error) = message.error_message {
+        return Err(std::io::Error::other(error).into());
+    }
+    Ok(())
 }
-let message = stream.result().await;
-#     Ok(())
-# }
 ```
 
-`ProcessEnv` reads API keys from the process environment
-(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …). `ProcessFileExists` is the
-process filesystem capability: auth resolution uses it for file-existence
-checks and the Vertex ADC path uses its `FileRead` implementation to read
-the credentials file. Library code does not touch the process environment
-or filesystem without one of these injected capabilities.
+Credential files and `!command` values use separate injected capabilities.
+The `host` feature provides their process implementations.
 
-## Tool calling
+API keys and OAuth tokens are stored as `SecretString`s with redacted `Debug`
+output. Prepared requests can carry those credentials in plain header maps,
+so keep prepared headers out of logs.
 
-Declare tools on the context:
+[`examples/stream.rs`](examples/stream.rs) is the supported end-to-end example.
+It declares one tool, handles `StopReason::ToolUse`, appends the tool result
+and streams the follow-up. From a checkout of this repository, run:
 
-```rust,ignore
-context.tools = Some(vec![Tool {
-    name: "get_time".into(),
-    description: "Return the current time.".into(),
-    parameters: json_schema_map,
-    constrained_sampling: None,
-}]);
+```sh
+cargo run -p ovo-ai --example stream -- anthropic claude-fable-5 "what time is it?"
 ```
 
-When the reply's `stop_reason` is `toolUse`, each
-`AssistantContentBlock::ToolCall` in `message.content` is one call: read
-`arguments`, run the tool, append a `Message::ToolResult` and stream the
-follow-up. `examples/stream.rs` runs a complete single-round loop.
+## Reference map
 
-## Parity
+From a repository checkout, generate the API reference with
+`cargo doc -p ovo-ai --all-features --no-deps`. In the repository and package,
+the same documentation lives at the source of each public surface:
 
-Every adapter, the models registry, auth and the stream fold are verified
-against the published `@earendil-works/pi-ai` dist: `bun run vectors`
-regenerates `vectors/ai/*.json` under Node (pi's own runtime semantics),
-`parity.json` maps each capability to its vector file and the Rust replay
-test, and `bun run lint` validates the mapping. Vectors are byte-frozen;
-regenerate only when upstream or Node changes.
+- Feature flags: [`src/lib.rs`](src/lib.rs) documents the `runtime`,
+  `http`, `host` and optional `bedrock` surfaces and constraints.
+- Providers and models: [`src/providers.rs`](src/providers.rs) registers the
+  built-in providers; [`src/catalog.rs`](src/catalog.rs) owns the embedded
+  model catalogs. Provider-specific request preparation and options live in
+  the adapter modules listed by [`src/api.rs`](src/api.rs).
+- Streams and failures: [`src/stream.rs`](src/stream.rs) explains how events
+  fold into the final message; [`src/stream/event.rs`](src/stream/event.rs)
+  names the wire events and terminal reasons. [`src/options.rs`](src/options.rs)
+  owns shared request options, including cancellation, retries, response
+  hooks and cache retention.
+- Host capabilities and cache policy: [`src/auth.rs`](src/auth.rs) owns the
+  injected environment, filesystem and command capabilities plus redacted
+  credential types; [`src/cache_warming.rs`](src/cache_warming.rs) owns the
+  deterministic cache-warming calculations while hosts own timers,
+  cancellation and replay decisions.
+- Deferred responses: [`src/options.rs`](src/options.rs) defines
+  `DeferredRequest`; [`src/types/deferred.rs`](src/types/deferred.rs) defines
+  the durable handle; [`src/models/dispatch.rs`](src/models/dispatch.rs)
+  implements `Models::stream_deferred`, `fetch_deferred` and
+  `cancel_deferred`. [`src/provider.rs`](src/provider.rs) is the extension
+  point for providers and chat APIs.
+
+Live smoke-test setup is with the tests in
+[`tests/e2e/main.rs`](tests/e2e/main.rs).
 
 ## License
 
 MIT OR Apache-2.0
-
-## Live smoke tests
-
-`tests/e2e` runs real requests against Anthropic, OpenAI and
-OpenRouter. Every test is `#[ignore]`d and skips when its key is
-missing; model ids default to reasoning-capable catalog ids and can be
-overridden:
-
-```bash
-cargo test -p ovo-ai --test e2e -- --ignored
-```
-
-Keys come from `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` /
-`OPENROUTER_API_KEY`; models from `OVO_E2E_<PROVIDER>_MODEL`.

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ovo_ai::auth::config_value::{
-    CommandCache, CommandRunner, get_missing_config_value_env_var_names, is_command_config_value,
+    CommandCache, CommandRunner, is_command_config_value, is_config_value_configured,
     resolve_config_value,
 };
 use ovo_ai::auth::env::{Env, OverlayEnv};
@@ -73,34 +73,8 @@ impl FileModelsStore {
     }
 }
 
-fn cancellation_signal_is_cancelled(signal: Option<&CancellationToken>) -> bool {
-    signal.is_some_and(CancellationToken::is_cancelled)
-}
-
-fn read_catalog(
-    store: &ovo_config::CatalogStore,
-    provider: &str,
-    signal: Option<&CancellationToken>,
-) -> Result<Option<ovo_ai::types::model::ModelsStoreEntry>, ovo_config::catalog::CatalogStoreError>
-{
-    store.read_cancellable(provider, || cancellation_signal_is_cancelled(signal))
-}
-
-fn write_catalog(
-    store: &ovo_config::CatalogStore,
-    provider: &str,
-    entry: &ovo_ai::types::model::ModelsStoreEntry,
-    signal: Option<&CancellationToken>,
-) -> Result<(), ovo_config::catalog::CatalogStoreError> {
-    store.write_cancellable(provider, entry, || cancellation_signal_is_cancelled(signal))
-}
-
-fn delete_catalog(
-    store: &ovo_config::CatalogStore,
-    provider: &str,
-    signal: Option<&CancellationToken>,
-) -> Result<(), ovo_config::catalog::CatalogStoreError> {
-    store.delete_cancellable(provider, || cancellation_signal_is_cancelled(signal))
+fn cancellation_check(signal: Option<CancellationToken>) -> impl Fn() -> bool {
+    move || signal.as_ref().is_some_and(CancellationToken::is_cancelled)
 }
 
 impl ovo_ai::models::ModelsStore for FileModelsStore {
@@ -115,8 +89,8 @@ impl ovo_ai::models::ModelsStore for FileModelsStore {
         Box::pin(async move {
             let store = Arc::clone(&self.store);
             let provider = provider_id.to_owned();
-            let signal = signal.cloned();
-            tokio::task::spawn_blocking(move || read_catalog(&store, &provider, signal.as_ref()))
+            let cancelled = cancellation_check(signal.cloned());
+            tokio::task::spawn_blocking(move || store.read(&provider, cancelled))
                 .await
                 .map_err(|error| Self::join_error(&error))?
                 .map_err(|error| Self::store_error(provider_id, "read", &error))
@@ -133,13 +107,11 @@ impl ovo_ai::models::ModelsStore for FileModelsStore {
             let store = Arc::clone(&self.store);
             let provider = provider_id.to_owned();
             let entry = entry.clone();
-            let signal = signal.cloned();
-            tokio::task::spawn_blocking(move || {
-                write_catalog(&store, &provider, &entry, signal.as_ref())
-            })
-            .await
-            .map_err(|error| Self::join_error(&error))?
-            .map_err(|error| Self::store_error(provider_id, "write", &error))
+            let cancelled = cancellation_check(signal.cloned());
+            tokio::task::spawn_blocking(move || store.write(&provider, &entry, cancelled))
+                .await
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| Self::store_error(provider_id, "write", &error))
         })
     }
 
@@ -151,8 +123,8 @@ impl ovo_ai::models::ModelsStore for FileModelsStore {
         Box::pin(async move {
             let store = Arc::clone(&self.store);
             let provider = provider_id.to_owned();
-            let signal = signal.cloned();
-            tokio::task::spawn_blocking(move || delete_catalog(&store, &provider, signal.as_ref()))
+            let cancelled = cancellation_check(signal.cloned());
+            tokio::task::spawn_blocking(move || store.delete(&provider, cancelled))
                 .await
                 .map_err(|error| Self::join_error(&error))?
                 .map_err(|error| Self::store_error(provider_id, "delete", &error))
@@ -160,37 +132,34 @@ impl ovo_ai::models::ModelsStore for FileModelsStore {
     }
 }
 
-/// `resolveConfigValueOrThrow` — the async form over ovo-ai's runner and
-/// cache, with upstream's exact error texts.
-async fn resolve_or_throw(
-    config: &str,
-    description: &str,
-    env: &dyn Env,
-    runner: &dyn CommandRunner,
-    cache: &CommandCache,
-) -> Result<String, String> {
-    if let Some(value) = resolve_config_value(config, env, runner, cache).await {
-        return Ok(value);
+enum CredentialField {
+    ApiKey,
+    Header,
+}
+
+impl CompositionEnv {
+    // Failures become persisted assistant messages. Even lookup names can contain the key.
+    async fn resolve(
+        &self,
+        field: CredentialField,
+        config: &str,
+        env: &dyn Env,
+    ) -> Result<String, String> {
+        resolve_config_value(config, env, self.runner.as_ref(), self.cache.as_ref())
+            .await
+            .ok_or_else(|| {
+                let field = match field {
+                    CredentialField::ApiKey => "API key",
+                    CredentialField::Header => "header",
+                };
+                let source = if is_command_config_value(config) {
+                    "shell command"
+                } else {
+                    "environment variable"
+                };
+                format!("Failed to resolve {field} from {source}")
+            })
     }
-    if is_command_config_value(config) {
-        return Err(format!(
-            "Failed to resolve {description} from shell command: {}",
-            config.trim_prefix('!')
-        ));
-    }
-    let missing = get_missing_config_value_env_var_names(config, env);
-    if let [name] = missing.as_slice() {
-        return Err(format!(
-            "Failed to resolve {description} from environment variable: {name}"
-        ));
-    }
-    if missing.len() > 1 {
-        return Err(format!(
-            "Failed to resolve {description} from environment variables: {}",
-            missing.join(", ")
-        ));
-    }
-    Err(format!("Failed to resolve {description}"))
 }
 
 /// `withConfiguredAuth` — merge resolved headers over the auth headers and
@@ -266,13 +235,8 @@ async fn probe_api_key_configured(
         return inherited_probe(input, inherited).await;
     }
     if let Some(raw_key) = raw_key {
-        if is_command_config_value(raw_key) {
-            return Ok(Some(String::from("configured API key")));
-        }
-        if !get_missing_config_value_env_var_names(raw_key, input.env).is_empty() {
-            return Ok(None);
-        }
-        return Ok(Some(String::from("configured API key")));
+        return Ok(is_config_value_configured(raw_key, input.env)
+            .then(|| String::from("configured API key")));
     }
     inherited_probe(input, inherited).await
 }
@@ -285,7 +249,6 @@ async fn probe_api_key_configured(
 /// See module docs; public because the test-faux feature of the CLI composes the extension key through it.
 #[must_use]
 pub fn compose_api_key_auth(
-    provider_id: &str,
     inherited: Option<&ApiKeyAuth>,
     raw_key: Option<&str>,
     raw_headers: Vec<(String, String)>,
@@ -297,7 +260,6 @@ pub fn compose_api_key_auth(
     // only OAuth-only providers get no fabricated API-key login.
     let inherited = inherited.cloned();
     let raw_key = raw_key.map(str::to_owned);
-    let id = provider_id.to_owned();
     let options = Arc::clone(options);
     // `check` (provider-composer.ts composeApiKeyAuth L445-L465): a probe
     // that never executes a `!command` and never resolves values — a
@@ -323,7 +285,6 @@ pub fn compose_api_key_auth(
             let inherited = inherited.clone();
             let raw_key = raw_key.clone();
             let raw_headers = raw_headers.clone();
-            let id = id.clone();
             let options = Arc::clone(&options);
             Box::pin(async move {
                 resolve_composed_api_key(
@@ -332,7 +293,6 @@ pub fn compose_api_key_auth(
                     raw_key.as_deref(),
                     &raw_headers,
                     auth_header,
-                    &id,
                     &options,
                 )
                 .await
@@ -350,8 +310,7 @@ async fn resolve_composed_api_key(
     raw_key: Option<&str>,
     raw_headers: &[(String, String)],
     auth_header: bool,
-    id: &str,
-    options: &Arc<CompositionEnv>,
+    options: &CompositionEnv,
 ) -> Result<Option<AuthResult>, String> {
     let mut result: Option<AuthResult> = if input.credential.is_some() {
         match inherited {
@@ -369,7 +328,7 @@ async fn resolve_composed_api_key(
                 }),
         }
     } else if let Some(raw_key) = raw_key {
-        resolve_configured_key(input, inherited, raw_key, id, options).await?
+        resolve_configured_key(input, inherited, raw_key, options).await?
     } else {
         match inherited {
             Some(inherited) => (inherited.resolve)(input).await?,
@@ -377,7 +336,7 @@ async fn resolve_composed_api_key(
         }
     };
     if let Some(result) = result.as_mut() {
-        let headers = resolve_headers(id, raw_headers, input, result, options).await?;
+        let headers = resolve_headers(raw_headers, input, result, options).await?;
         result.auth = with_configured_auth(&result.auth, headers, auth_header)?;
     }
     Ok(result)
@@ -389,17 +348,11 @@ async fn resolve_configured_key(
     input: ApiKeyResolveInput<'_>,
     inherited: Option<&ApiKeyAuth>,
     raw_key: &str,
-    id: &str,
-    options: &Arc<CompositionEnv>,
+    options: &CompositionEnv,
 ) -> Result<Option<AuthResult>, String> {
-    let key = resolve_or_throw(
-        raw_key,
-        &format!("API key for provider \"{id}\""),
-        input.env,
-        options.runner.as_ref(),
-        options.cache.as_ref(),
-    )
-    .await?;
+    let key = options
+        .resolve(CredentialField::ApiKey, raw_key, input.env)
+        .await?;
     match inherited {
         Some(inherited) => {
             let credential = ApiKeyCredential {
@@ -428,11 +381,10 @@ async fn resolve_configured_key(
 /// `resolveHeadersOrThrow` over the merged explicit env (credential env,
 /// then resolution env) overlaid on the ambient environment.
 async fn resolve_headers(
-    provider_id: &str,
     raw_headers: &[(String, String)],
     input: ApiKeyResolveInput<'_>,
     result: &AuthResult,
-    options: &Arc<CompositionEnv>,
+    options: &CompositionEnv,
 ) -> Result<Option<Map<String, Value>>, String> {
     if raw_headers.is_empty() {
         return Ok(None);
@@ -447,14 +399,9 @@ async fn resolve_headers(
     let scoped = OverlayEnv::new(&explicit, input.env);
     let mut resolved = Map::new();
     for (key, raw) in raw_headers {
-        let value = resolve_or_throw(
-            raw,
-            &format!("provider \"{provider_id}\" header \"{key}\""),
-            &scoped,
-            options.runner.as_ref(),
-            options.cache.as_ref(),
-        )
-        .await?;
+        let value = options
+            .resolve(CredentialField::Header, raw, &scoped)
+            .await?;
         resolved.insert(key.clone(), Value::from(value));
     }
     Ok(Some(resolved))
@@ -558,6 +505,34 @@ impl Provider for AuthComposedProvider {
         options: ovo_ai::options::SimpleStreamOptions,
     ) -> ovo_ai::stream::AssistantStream {
         self.base.stream_simple(model, context, options)
+    }
+
+    fn supports_fetch_deferred(&self) -> bool {
+        self.base.supports_fetch_deferred()
+    }
+
+    fn supports_cancel_deferred(&self) -> bool {
+        self.base.supports_cancel_deferred()
+    }
+
+    fn fetch_deferred(
+        &self,
+        model: &ovo_ai::types::model::Model,
+        handle: &ovo_ai::types::deferred::DeferredHandle,
+        options: ovo_ai::options::DeferredFetchOptions,
+        timing: ovo_ai::stream::StreamTimingChain,
+    ) -> Option<ovo_ai::stream::AssistantStream> {
+        self.base.fetch_deferred(model, handle, options, timing)
+    }
+
+    fn cancel_deferred(
+        &self,
+        model: &ovo_ai::types::model::Model,
+        handle: &ovo_ai::types::deferred::DeferredHandle,
+        options: ovo_ai::options::DeferredCancelOptions,
+    ) -> Option<ovo_ai::provider::BoxFuture<'static, Result<(), ovo_ai::models_error::ModelsError>>>
+    {
+        self.base.cancel_deferred(model, handle, options)
     }
 }
 
@@ -760,13 +735,22 @@ impl Provider for ModelsConfigProvider {
         self.base.stream_simple(model, context, options)
     }
 
+    fn supports_fetch_deferred(&self) -> bool {
+        self.base.supports_fetch_deferred()
+    }
+
+    fn supports_cancel_deferred(&self) -> bool {
+        self.base.supports_cancel_deferred()
+    }
+
     fn fetch_deferred(
         &self,
         model: &ovo_ai::types::model::Model,
         handle: &ovo_ai::types::deferred::DeferredHandle,
         options: ovo_ai::options::DeferredFetchOptions,
+        timing: ovo_ai::stream::StreamTimingChain,
     ) -> Option<ovo_ai::stream::AssistantStream> {
-        self.base.fetch_deferred(model, handle, options)
+        self.base.fetch_deferred(model, handle, options, timing)
     }
 
     fn cancel_deferred(
@@ -814,7 +798,6 @@ fn compose_provider(
         .and_then(|provider| provider.auth().api_key.clone());
     let raw_headers = config.headers().map_or_default(string_headers);
     let api_key_auth = compose_api_key_auth(
-        provider_id,
         inherited.as_ref(),
         config.api_key(),
         raw_headers,

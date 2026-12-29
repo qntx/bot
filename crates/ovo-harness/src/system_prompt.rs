@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use ovo_ai::text::{get_system_message_text, js_trim};
 use ovo_ai::types::content::TextOrBlocks;
-use ovo_ai::types::message::SystemMessage;
+use ovo_ai::types::message::{Message, SystemMessage};
+use ovo_ai::types::model::Model;
 use serde_json::{Map, Value};
 
 use crate::resources::context::ContextFile;
@@ -20,6 +21,16 @@ pub struct SystemPromptModel {
     pub name: String,
     /// Provider id.
     pub provider: String,
+}
+
+impl From<&Model> for SystemPromptModel {
+    fn from(model: &Model) -> Self {
+        Self {
+            id: model.id.clone(),
+            name: model.name.clone(),
+            provider: model.provider.to_string(),
+        }
+    }
 }
 
 /// Inputs to system-prompt construction for this slice.
@@ -132,7 +143,22 @@ fn render_model(model: &SystemPromptModel) -> String {
     } else {
         format!("id: {}, provider: {}", model.id, model.provider)
     };
-    format!("You are powered by the model {} ({details}).", model.name)
+    format!(
+        "<model>\nYou are powered by the model {} ({details}).\n</model>",
+        model.name
+    )
+}
+
+/// Only the last patch for a section is effective. Bind it on the outgoing
+/// copy, leaving historical prompts and unsectioned summary requests alone.
+pub(crate) fn bind_request_model(messages: &mut [Message], model: &Model) {
+    let current = messages.iter_mut().rev().find_map(|message| match message {
+        Message::System(system) => system.sections.as_mut()?.get_mut("model"),
+        _ => None,
+    });
+    if let Some(section) = current {
+        *section = Value::String(render_model(&SystemPromptModel::from(model)));
+    }
 }
 
 /// Build the ordered, independently replaceable sections of the system prompt.
@@ -248,10 +274,7 @@ pub fn build_system_prompt_sections(options: &SystemPromptOptions) -> Vec<(Strin
         }
     }
     if let Some(model) = &options.model {
-        sections.push((
-            "model".to_owned(),
-            format!("<model>\n{}\n</model>", render_model(model)),
-        ));
+        sections.push(("model".to_owned(), render_model(model)));
     }
     sections.push((
         "cwd".to_owned(),

@@ -1,6 +1,6 @@
 # ovo-cli
 
-`ovo` — the print-mode coding-agent binary.
+`ovo` — the non-interactive coding-agent binary.
 
 `ovo` runs one non-interactive agent session per invocation: it reads a
 prompt from the command line, piped stdin, and `@file` arguments, drives
@@ -11,6 +11,11 @@ events as strict LF-delimited JSON on stdout; diagnostics stay on stderr,
 in-band assistant errors remain JSON events, and every prompt drains before
 the next one starts. Sessions persist as JSONL under the agent directory
 and interoperate with pi's session files.
+
+`--mode rpc` accepts LF-delimited JSON on stdin. Send `{"type":"get_state"}`
+with an optional string `id` to query the local session without a model request.
+Read responses on stdout and close stdin to finish. RPC ignores positional
+messages and rejects `@file`.
 
 ```sh
 ovo --provider anthropic --model claude-sonnet-4-5 -p "Summarize this repo."
@@ -33,7 +38,7 @@ an untrusted project yields only the agent-dir context file) with a
 4 MiB per-file cap. Compaction is implemented (automatic threshold
 compaction and one overflow/truncation compact-and-retry); extensions,
 packages, themes, slash commands other than template/skill expansion,
-OAuth login/refresh and the interactive/RPC modes are not implemented yet.
+OAuth login/refresh and interactive mode are not implemented yet.
 
 `ovo sessions list [--all]` prints the sessions of the current directory
 (or of every project) one per line, tab-separated; `ovo sessions delete

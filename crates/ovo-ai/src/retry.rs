@@ -193,7 +193,7 @@ fn js_fragment_to_rust(fragment: &str) -> Option<String> {
 /// Compile the upstream fragments: each must translate, then the joined
 /// alternation compiles without `(?i)` — case-insensitivity is encoded
 /// per letter by the translation.
-fn compile_patterns(fragments: &[&str]) -> Option<regex::Regex> {
+pub(crate) fn compile_patterns(fragments: &[&str]) -> Option<regex::Regex> {
     let translated = fragments
         .iter()
         .map(|fragment| js_fragment_to_rust(fragment))
@@ -207,7 +207,7 @@ static NON_RETRYABLE: LazyLock<Option<regex::Regex>> =
 static RETRYABLE: LazyLock<Option<regex::Regex>> =
     LazyLock::new(|| compile_patterns(RETRYABLE_FRAGMENTS));
 
-fn matches(pattern: &LazyLock<Option<regex::Regex>>, text: &str) -> bool {
+pub(crate) fn matches(pattern: &LazyLock<Option<regex::Regex>>, text: &str) -> bool {
     pattern.as_ref().is_some_and(|regex| regex.is_match(text))
 }
 
@@ -262,9 +262,16 @@ pub fn is_retryable_assistant_error(message: &AssistantMessage) -> bool {
     if message.stop_reason != StopReason::Error {
         return false;
     }
-    let Some(error_message) = &message.error_message else {
-        return false;
-    };
+    if let Some(classification) = message.error_classification {
+        return classification.retryable;
+    }
+    message
+        .error_message
+        .as_deref()
+        .is_some_and(retryable_error)
+}
+
+pub(crate) fn retryable_error(error_message: &str) -> bool {
     if matches(&NON_RETRYABLE, error_message) {
         return false;
     }
@@ -458,6 +465,7 @@ mod tests {
             response_id: None,
             response_model: None,
             raw_stop_reason: None,
+            error_classification: None,
             error_message: error_message.map(str::to_owned),
             diagnostics: None,
             deferred: None,

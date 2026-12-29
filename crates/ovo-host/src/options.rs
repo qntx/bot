@@ -116,6 +116,8 @@ pub struct HostOptions {
     pub resources: ResourceSelection,
     /// Clock and id sources shared with the session store.
     pub sources: Arc<dyn ovo_session::Sources>,
+    /// Host-scoped credential command runner. Cloned options share shutdown.
+    pub command_runner: Arc<ovo_ai::auth::resolve::ProcessCommandRunner>,
     /// Providers registered after the built-in registry is created.
     pub providers: Vec<ProviderRegistration>,
 }
@@ -137,6 +139,7 @@ impl HostOptions {
             tools: ToolSelection::default(),
             resources: ResourceSelection::default(),
             sources,
+            command_runner: Arc::default(),
             providers: Vec::new(),
         }
     }

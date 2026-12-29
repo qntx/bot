@@ -240,10 +240,18 @@ pub(crate) fn serialize_document(
     Ok(text)
 }
 
-fn write_document(path: &Path, data: &Map<String, Value>) -> Result<(), TrustError> {
+fn write_document(
+    path: &Path,
+    data: &Map<String, Value>,
+    lock: &FileLock,
+) -> Result<(), TrustError> {
     let text = serialize_document(data).map_err(|error| TrustError::Io {
         path: path.to_path_buf(),
         source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+    })?;
+    lock.verify().map_err(|source| TrustError::Lock {
+        path: path.to_path_buf(),
+        source,
     })?;
     write_atomic(path, &text, Create::Default).map_err(|source| TrustError::Io {
         path: path.to_path_buf(),
@@ -305,7 +313,10 @@ impl TrustStore {
         }
     }
 
-    fn locked<T>(&self, f: impl FnOnce() -> Result<T, TrustError>) -> Result<T, TrustError> {
+    fn locked<T>(
+        &self,
+        f: impl FnOnce(&FileLock) -> Result<T, TrustError>,
+    ) -> Result<T, TrustError> {
         ensure_dir(&self.agent, DirMode::Default).map_err(|source| self.io(source))?;
         let lock =
             FileLock::acquire(&self.path, &trust_lock_options(&self.path)).map_err(|source| {
@@ -314,7 +325,7 @@ impl TrustStore {
                     source,
                 }
             })?;
-        let result = f();
+        let result = f(&lock);
         drop(lock);
         result
     }
@@ -337,7 +348,7 @@ impl TrustStore {
     ///
     /// Returns lock, I/O, or malformed store errors.
     pub fn entry(&self, cwd: &Path) -> Result<Option<TrustEntry>, TrustError> {
-        self.locked(|| {
+        self.locked(|_| {
             let data = read_document(&self.path)?;
             Ok(nearest_entry(&data, cwd))
         })
@@ -361,12 +372,12 @@ impl TrustStore {
     ///
     /// Returns lock, I/O, or malformed store errors.
     pub fn set_many(&self, updates: &[TrustUpdate]) -> Result<(), TrustError> {
-        self.locked(|| {
+        self.locked(|lock| {
             let mut data = read_document(&self.path)?;
             for update in updates {
                 apply_update(&mut data, update);
             }
-            write_document(&self.path, &data)
+            write_document(&self.path, &data, lock)
         })
     }
 }

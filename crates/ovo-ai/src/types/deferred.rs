@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Handle identifying a deferred response on the provider side.
+/// Handle identifying a deferred response on the provider side. It does not
+/// pin the registry's provider across independent fetch and cancel calls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeferredHandle {

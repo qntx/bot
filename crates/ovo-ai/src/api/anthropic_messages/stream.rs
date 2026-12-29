@@ -16,11 +16,11 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::convert::from_claude_code_name;
-use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_oauth_token};
+use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
     PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    request_policy, send,
+    publish_effort, request_policy, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, HttpError, SendError};
@@ -142,7 +142,8 @@ async fn run(
     if !has_request_auth(base) {
         return Err(format!("No API key for provider: {}", model.provider));
     }
-    let oauth = is_oauth_token(
+    let oauth = is_claude_oauth_token(
+        model,
         base.api_key
             .as_ref()
             .map_or_default(ExposeSecret::expose_secret),
@@ -154,9 +155,8 @@ async fn run(
             return Err(String::from("This operation was aborted"));
         }
         let request = build_request(model, context, options, disable_preferred_strict_tools)?;
-        if let Some(level) = &request.provider_thinking_level {
-            send(sender, Metadata::ProviderThinkingLevel(level.clone())).await?;
-        }
+        sender.set_request_headers(&request.headers);
+        publish_effort(sender, request.provider_thinking_level).await?;
         // `onPayload` runs per attempt; a replacement is spread and
         // `stream` forced on like `{ ...nextParams, stream: true }`.
         let body = crate::api::stream_support::on_payload_body(
@@ -169,13 +169,17 @@ async fn run(
         )
         .await?;
         let sent = http
-            .post_json(
+            .post_json_inner(
                 &request.url,
                 &Bytes::from(body),
-                &header_pairs(&request.headers),
+                crate::http::client::PostHeaders {
+                    pairs: &header_pairs(&request.headers),
+                    redactor: Some(sender.redactor_mut()),
+                },
                 &request_policy(base),
                 signal,
                 &jitter,
+                None,
             )
             .await;
         match sent {
@@ -238,7 +242,7 @@ async fn run(
 /// The Anthropic SDK's `APIError` message (`makeMessage`): status plus the
 /// body's `message`, else the re-serialized JSON body, else the raw text.
 fn sdk_error_message(error: &HttpError) -> String {
-    let Some(body) = error.body.as_deref() else {
+    let Some(body) = error.protocol_body() else {
         return error.message.clone();
     };
     let message = crate::json::from_str::<Value>(body).map_or_else(
@@ -279,7 +283,7 @@ fn has_request_auth(options: &StreamOptions) -> bool {
 
 /// A 400 `invalid_request_error` saying the strict tools exceed Claude's limits.
 fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
-    let Some(body) = error.body.as_deref() else {
+    let Some(body) = error.protocol_body() else {
         return false;
     };
     let kind = crate::json::from_str::<Value>(body).ok().and_then(|body| {
@@ -663,7 +667,7 @@ impl<'a> EventState<'a> {
             Value::Array(transformations),
         );
         Some(AssistantMessageDiagnostic {
-            kind: String::from("anthropic_input_transformations"),
+            kind: String::from(crate::stream::sender::INPUT_TRANSFORMATIONS),
             timestamp: wall_ms(),
             error: None,
             details: Some(details),

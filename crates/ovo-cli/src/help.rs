@@ -39,6 +39,7 @@ pub(crate) fn help_text() -> String {
          \x20 --no-context-files, -nc        Disable AGENTS.md and CLAUDE.md discovery and loading\n\
          \x20 --approve, -a                  Trust project-local files for this run\n\
          \x20 --no-approve, -na              Ignore project-local files for this run\n\
+         \x20 --offline                      Skip the RPC startup model-catalog refresh\n\
          \x20 --                             End option parsing; treat remaining arguments as messages/files\n\
          \x20 --help, -h                     Show this help\n\
          \x20 --version, -v                  Show version number\n\
@@ -51,14 +52,18 @@ pub(crate) fn help_text() -> String {
          \n\
          JSON mode writes the session header, then every live session event as one JSON object\n\
          per line on stdout; provider errors and aborts stay in that stream. Diagnostics go to\n\
-         stderr. RPC mode is not supported yet.\n\
+         stderr. RPC mode accepts LF-delimited JSON on stdin and streams events and replies\n\
+         on stdout. Use only trusted clients: prompts can run tools and bash runs shell commands.\n\
+         Send {{\"type\":\"get_state\"}} to query the session. Close stdin to cancel work and exit.\n\
+         RPC ignores positional messages and rejects @file arguments.\n\
          \n\
-         Not implemented yet: interactive mode, RPC mode, subcommands (install, remove, update,\n\
+         Not implemented yet: interactive mode, subcommands (install, remove, update,\n\
          list, config, auth, mcp), and every other upstream flag; they are rejected when typed.\n\
          \n\
          Environment:\n\
          \x20 {ENV_AGENT_DIR}           Config directory for auth and sessions (default ~/.ovo/agent)\n\
          \x20 {ENV_SESSION_DIR}   Session storage directory override\n\
+         \x20 OVO_OFFLINE                    Skip RPC catalog refresh (1, true or yes, case-insensitive)\n\
          \x20 OVO_PACKAGE_DIR                Package directory used in documentation paths\n",
     )
 }

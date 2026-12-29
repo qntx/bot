@@ -294,7 +294,9 @@ mod stream {
     use serde_json::Value;
 
     use crate::http::client::HttpError;
-    use crate::http::error_body::{NormalizedProviderError, normalize_provider_error};
+    use crate::http::error_body::{
+        NormalizedProviderError, display_body, is_plain_non_empty_object, normalize_provider_error,
+    };
     use crate::http::sse::SseEvent;
     use crate::json::is_truthy;
 
@@ -329,14 +331,32 @@ mod stream {
             }
         }
 
-        /// `normalizeProviderError` of this error.
-        #[must_use]
-        pub(crate) fn normalized(&self) -> NormalizedProviderError {
-            let fields = serde_json::json!({
-                "status": self.status,
-                "error": self.error.clone().unwrap_or(Value::Null),
-            });
+        /// Original bounded rendering for recovery and hint selection only.
+        pub(crate) fn original(&self) -> NormalizedProviderError {
+            let fields = serde_json::json!({"status": self.status, "error": self.error});
             normalize_provider_error(&self.message, Some(&fields))
+        }
+
+        /// `normalizeProviderError` of this error.
+        pub(crate) fn normalized(
+            &self,
+            redactor: &crate::auth::redact::CredentialRedactor,
+        ) -> Result<NormalizedProviderError, crate::json::JsonError> {
+            // Without a status only the original SDK message is displayed.
+            // Leave it available for stream classification until enqueue.
+            if self.status.is_none() {
+                return Ok(normalize_provider_error(&self.message, None));
+            }
+            let body = self
+                .error
+                .as_ref()
+                .filter(|value| is_plain_non_empty_object(value))
+                .map(|value| display_body(redactor, value))
+                .transpose()?;
+            let fields = serde_json::json!({"status":self.status,"body":body});
+            let mut message = self.message.clone();
+            redactor.redact_field(&mut message);
+            Ok(normalize_provider_error(&message, Some(&fields)))
         }
 
         /// `String(error.error.metadata.raw)` when it is truthy: extra detail
@@ -348,7 +368,7 @@ mod stream {
                 .and_then(|error| error.get("metadata"))
                 .and_then(|metadata| metadata.get("raw"))
                 .filter(|raw| is_truthy(raw))
-                .map(js_string)
+                .map(crate::json::js_string)
         }
     }
 
@@ -360,7 +380,7 @@ mod stream {
         let Some(status) = error.status.filter(|status| *status != 0) else {
             return SdkError::plain("Connection error.");
         };
-        let text = error.body.as_deref().unwrap_or_default();
+        let text = error.protocol_body().unwrap_or_default();
         crate::json::from_str::<Value>(text)
             .ok()
             .filter(is_truthy)
@@ -439,26 +459,6 @@ mod stream {
             (Some(status), true) => format!("{status} status code (no body)"),
             (None, false) => msg,
             (None, true) => String::from("(no status code or body)"),
-        }
-    }
-
-    /// JavaScript `String(value)` for a JSON value.
-    fn js_string(value: &Value) -> String {
-        match value {
-            Value::String(text) => text.clone(),
-            Value::Object(_) => String::from("[object Object]"),
-            Value::Array(items) => items
-                .iter()
-                .map(|item| {
-                    if item.is_null() {
-                        String::new()
-                    } else {
-                        js_string(item)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(","),
-            other => crate::json::to_string(other).unwrap_or_default(),
         }
     }
 }

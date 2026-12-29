@@ -2,8 +2,9 @@
 
 use ovo_agent::AgentMessage;
 use ovo_ai::json::{self, JsonError};
+use ovo_ai::text::js_iso_date_parse;
 use ovo_ai::types::content::TextOrBlocksWithImages;
-use ovo_ai::types::message::SystemMessage;
+use ovo_ai::types::message::{ErrorClassification, SystemMessage};
 use ovo_ai::types::usage::Usage;
 use serde_json::{Map, Value};
 
@@ -63,13 +64,19 @@ impl SessionHeader {
 #[derive(Clone, Debug)]
 pub struct Entry {
     raw: Map<String, Value>,
+    // Owned by the live entry, not its JSON. Identical display messages
+    // on different branches can have different recovery decisions.
+    pub(crate) error_classification: Option<ErrorClassification>,
 }
 
 impl Entry {
     /// Wrap a parsed object.
     #[must_use]
     pub const fn from_map(map: Map<String, Value>) -> Self {
-        Self { raw: map }
+        Self {
+            raw: map,
+            error_classification: None,
+        }
     }
 
     /// The raw object.
@@ -108,6 +115,12 @@ impl Entry {
         self.raw.get("timestamp").and_then(Value::as_str)
     }
 
+    /// The entry timestamp in milliseconds since the Unix epoch.
+    #[must_use]
+    pub fn timestamp_ms(&self) -> Option<i64> {
+        self.timestamp().and_then(js_iso_date_parse)
+    }
+
     /// Typed view; malformed known entries are an error value, never a panic.
     ///
     /// # Errors
@@ -120,7 +133,10 @@ impl Entry {
         }
         match entry_type {
             "message" => {
-                let message = parse_field::<AgentMessage>(&self.raw, entry_type, "message")?;
+                let mut message = parse_field::<AgentMessage>(&self.raw, entry_type, "message")?;
+                if let AgentMessage::Assistant(assistant) = &mut message {
+                    assistant.error_classification = self.error_classification;
+                }
                 Ok(EntryKind::Message(message))
             }
             "thinking_level_change" => Ok(EntryKind::ThinkingLevelChange {

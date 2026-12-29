@@ -12,6 +12,38 @@ resource loading — project context files, system-prompt discovery,
 skills, and prompt templates with `/skill:`/template expansion at prompt
 time — and context compaction.
 
+Each prompt, manual compaction, tree navigation and `AgentSession::subscribe()`
+stream receives complete events in the same order. At 256 unread agent or
+shell events on any stream, that producer waits. Read the stream or await
+the run's `outcome()` to skip its events. Commands, queue updates and
+settlement never wait for readers. Cancellation delivers remaining events
+even when the stream is full.
+
+Dropping a subscription only stops that reader. Dropping a live run or its
+pending `outcome()` cancels that operation. A completed handle cannot cancel
+a later run. `abort()` waits for settlement. A prompt aborted during
+authentication returns `PromptError::Cancelled` without events. If `prompt()`
+returns `PromptOutcome::Started`, an aborted run ends with one
+`AgentSettled { aborted: true }`. Dropping the pending `prompt()` future
+before it returns lets admitted writes finish without emitting `AgentSettled`.
+
+A manual compact cancels prior work and waits for its slot. Cancellation
+before writer dispatch leaves the checkpoint or navigation uncommitted.
+Dispatched writes finish, including completed messages. `close()` rejects
+new prompts, compactions and tree navigations, settles the active run and
+joins the writer.
+
+An active prompt accepts steering and follow-up input until `AgentSettled`,
+including while the session saves shell output after `AgentEnd`. Steering
+runs first, with FIFO order within each queue. Direct `steer` and `follow_up`
+calls never start a run. Idle input waits for a later prompt or `clear_queue`.
+A prompt with a streaming behavior starts normally when idle.
+`Agent::pending_queue_counts` reports the full steering and follow-up counts
+in one snapshot, regardless of polling mode. Once the driver claims an input,
+it leaves those counts and `clear_queue` can no longer return it. The session
+keeps it in `pending_message_count` and queue updates until its message
+starts, even when another input has the same content and timestamp.
+
 The runtime compacts automatically when projected context crosses the
 model's threshold, and once compacts and retries after context-overflow
 or recoverable truncated responses. Embedders can also drive manual

@@ -1,0 +1,2224 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-config.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.10.0"
+  },
+  "format": "steps over pi loadMcpConfig/addMcpServerConfig/removeMcpServerConfig/updateMcpServerConfig; load values are ovo's typed normalized view; files.{global,project,target} after a step, present only when changed",
+  "cases": [
+    {
+      "name": "load/missing-empty",
+      "upstream": "lane (extensions/mcp/config.ts loadMcpConfig)",
+      "input": {
+        "steps": [
+          {
+            "op": "load",
+            "trusted": false
+          },
+          {
+            "op": "load",
+            "trusted": true
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [],
+              "autoEnableCodemode": true,
+              "errors": [],
+              "exposures": []
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": null
+            }
+          },
+          {
+            "value": {
+              "servers": [],
+              "autoEnableCodemode": true,
+              "errors": [],
+              "exposures": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "load/global-fields-and-entry-errors",
+      "upstream": "lane (pi-mcp config validation and pi exposure validation)",
+      "input": {
+        "files": {
+          "global": "﻿{\n  \"autoEnableCodemode\": false,\n  \"futureTopLevel\": {\n    \"kept\": true\n  },\n  \"mcpServers\": {\n    \"stdio\": {\n      \"command\": \"server\",\n      \"args\": [\n        \"--flag\"\n      ],\n      \"env\": {\n        \"TOKEN\": \"${TOKEN}\"\n      },\n      \"cwd\": \"work\",\n      \"description\": \"stdio server\",\n      \"enabled\": false,\n      \"timeout\": 12.5,\n      \"protocol\": \"2026-07-28\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"exact\": \"hidden\",\n        \"get_*\": \"codemode-deferred\"\n      },\n      \"future\": {\n        \"kept\": true\n      }\n    },\n    \"http\": {\n      \"url\": \"https://example.com/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer ${TOKEN}\"\n      },\n      \"oauth\": {\n        \"clientId\": \"client\",\n        \"clientSecret\": \"${CLIENT_SECRET}\",\n        \"callbackPort\": 65535,\n        \"callbackUrl\": \"http://127.0.0.1:65535/callback\",\n        \"scope\": \"read write\",\n        \"clientName\": \"test client\",\n        \"clientRegistration\": \"auto\",\n        \"authServerMetadataUrl\": \"https://idp.example/metadata\"\n      },\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    },\n    \"bad\": {\n      \"args\": [\n        \"no command\"\n      ]\n    },\n    \"bad name\": {\n      \"command\": \"x\"\n    }\n  }\n}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": false,
+            "tools": [
+              "exact",
+              "get_thing",
+              "other"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [
+                {
+                  "name": "stdio",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "server",
+                  "args": [
+                    "--flag"
+                  ],
+                  "env": {
+                    "TOKEN": "${TOKEN}"
+                  },
+                  "cwd": "work",
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": "stdio server",
+                  "enabled": false,
+                  "timeout": 12.5,
+                  "protocol": "2026-07-28",
+                  "exposure": "direct",
+                  "toolExposure": [
+                    [
+                      "exact",
+                      "hidden"
+                    ],
+                    [
+                      "get_*",
+                      "codemode"
+                    ]
+                  ]
+                },
+                {
+                  "name": "http",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "https://example.com/mcp",
+                  "headers": {
+                    "Authorization": "Bearer ${TOKEN}"
+                  },
+                  "oauth": {
+                    "clientId": "client",
+                    "clientSecret": "${CLIENT_SECRET}",
+                    "callbackPort": 65535,
+                    "callbackUrl": "http://127.0.0.1:65535/callback",
+                    "scope": "read write",
+                    "clientName": "test client",
+                    "clientRegistration": "auto",
+                    "authServerMetadataUrl": "https://idp.example/metadata"
+                  },
+                  "authProvider": "user-provider",
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                }
+              ],
+              "autoEnableCodemode": false,
+              "errors": [
+                "$ROOT/agent/mcp.json: server \"bad\" needs either \"command\" (stdio) or \"url\" (streamable HTTP)",
+                "$ROOT/agent/mcp.json: invalid server name \"bad name\" (use letters, digits, \"_\" and \"-\")"
+              ],
+              "exposures": [
+                {
+                  "server": "stdio",
+                  "tool": "exact",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "stdio",
+                  "tool": "get_thing",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "stdio",
+                  "tool": "other",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "http",
+                  "tool": "exact",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "http",
+                  "tool": "get_thing",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "http",
+                  "tool": "other",
+                  "exposure": "codemode"
+                }
+              ]
+            },
+            "files": {
+              "global": {
+                "text": "﻿{\n  \"autoEnableCodemode\": false,\n  \"futureTopLevel\": {\n    \"kept\": true\n  },\n  \"mcpServers\": {\n    \"stdio\": {\n      \"command\": \"server\",\n      \"args\": [\n        \"--flag\"\n      ],\n      \"env\": {\n        \"TOKEN\": \"${TOKEN}\"\n      },\n      \"cwd\": \"work\",\n      \"description\": \"stdio server\",\n      \"enabled\": false,\n      \"timeout\": 12.5,\n      \"protocol\": \"2026-07-28\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"exact\": \"hidden\",\n        \"get_*\": \"codemode-deferred\"\n      },\n      \"future\": {\n        \"kept\": true\n      }\n    },\n    \"http\": {\n      \"url\": \"https://example.com/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer ${TOKEN}\"\n      },\n      \"oauth\": {\n        \"clientId\": \"client\",\n        \"clientSecret\": \"${CLIENT_SECRET}\",\n        \"callbackPort\": 65535,\n        \"callbackUrl\": \"http://127.0.0.1:65535/callback\",\n        \"scope\": \"read write\",\n        \"clientName\": \"test client\",\n        \"clientRegistration\": \"auto\",\n        \"authServerMetadataUrl\": \"https://idp.example/metadata\"\n      },\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    },\n    \"bad\": {\n      \"args\": [\n        \"no command\"\n      ]\n    },\n    \"bad name\": {\n      \"command\": \"x\"\n    }\n  }\n}"
+              },
+              "project": null,
+              "target": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "load/trusted-project-layering",
+      "upstream": "lane (extensions/mcp/config.ts trusted layering)",
+      "input": {
+        "files": {
+          "global": "{\n  \"autoEnableCodemode\": false,\n  \"mcpServers\": {\n    \"one\": {\n      \"url\": \"https://one.example/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer user\"\n      }\n    },\n    \"two\": {\n      \"command\": \"global-two\"\n    }\n  }\n}",
+          "project": "{\n  \"autoEnableCodemode\": true,\n  \"mcpServers\": {\n    \"one\": {\n      \"exposure\": \"hidden\",\n      \"toolExposure\": {\n        \"exact\": \"direct\",\n        \"get_*\": \"deferred\"\n      }\n    },\n    \"two\": {\n      \"command\": \"project-two\",\n      \"exposure\": \"direct\"\n    },\n    \"three\": {\n      \"command\": \"project-three\"\n    }\n  }\n}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": false
+          },
+          {
+            "op": "load",
+            "trusted": true,
+            "tools": [
+              "exact",
+              "get_value",
+              "other"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [
+                {
+                  "name": "one",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "https://one.example/mcp",
+                  "headers": {
+                    "Authorization": "Bearer user"
+                  },
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "two",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "global-two",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                }
+              ],
+              "autoEnableCodemode": false,
+              "errors": [],
+              "exposures": []
+            },
+            "files": {
+              "global": {
+                "text": "{\n  \"autoEnableCodemode\": false,\n  \"mcpServers\": {\n    \"one\": {\n      \"url\": \"https://one.example/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer user\"\n      }\n    },\n    \"two\": {\n      \"command\": \"global-two\"\n    }\n  }\n}"
+              },
+              "project": {
+                "text": "{\n  \"autoEnableCodemode\": true,\n  \"mcpServers\": {\n    \"one\": {\n      \"exposure\": \"hidden\",\n      \"toolExposure\": {\n        \"exact\": \"direct\",\n        \"get_*\": \"deferred\"\n      }\n    },\n    \"two\": {\n      \"command\": \"project-two\",\n      \"exposure\": \"direct\"\n    },\n    \"three\": {\n      \"command\": \"project-three\"\n    }\n  }\n}"
+              },
+              "target": null
+            }
+          },
+          {
+            "value": {
+              "servers": [
+                {
+                  "name": "one",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "https://one.example/mcp",
+                  "headers": {
+                    "Authorization": "Bearer user"
+                  },
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "hidden",
+                  "toolExposure": [
+                    [
+                      "exact",
+                      "direct"
+                    ],
+                    [
+                      "get_*",
+                      "deferred"
+                    ]
+                  ]
+                },
+                {
+                  "name": "two",
+                  "source": "$ROOT/project/.pi/mcp.json",
+                  "scope": "project",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "project-two",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "direct",
+                  "toolExposure": []
+                },
+                {
+                  "name": "three",
+                  "source": "$ROOT/project/.pi/mcp.json",
+                  "scope": "project",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "project-three",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                }
+              ],
+              "autoEnableCodemode": true,
+              "errors": [],
+              "exposures": [
+                {
+                  "server": "one",
+                  "tool": "exact",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "one",
+                  "tool": "get_value",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "one",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "two",
+                  "tool": "exact",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "two",
+                  "tool": "get_value",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "two",
+                  "tool": "other",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "three",
+                  "tool": "exact",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "three",
+                  "tool": "get_value",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "three",
+                  "tool": "other",
+                  "exposure": "codemode"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "load/invalid-project-keeps-prior-valid",
+      "upstream": "lane (extensions/mcp/config.ts replacement failure cases)",
+      "input": {
+        "files": {
+          "global": "{\n  \"mcpServers\": {\n    \"keep\": {\n      \"command\": \"global-keep\",\n      \"exposure\": \"direct\"\n    },\n    \"other\": {\n      \"command\": \"global-other\"\n    }\n  }\n}",
+          "project": "{\n  \"mcpServers\": {\n    \"keep\": {\n      \"command\": \"project-keep\",\n      \"timeout\": 0\n    },\n    \"other\": {\n      \"exposure\": \"hidden\",\n      \"description\": \"not allowed\"\n    },\n    \"missing\": {\n      \"enabled\": false\n    }\n  }\n}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": true
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [
+                {
+                  "name": "keep",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "global-keep",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "direct",
+                  "toolExposure": []
+                },
+                {
+                  "name": "other",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "global-other",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                }
+              ],
+              "autoEnableCodemode": true,
+              "errors": [
+                "$ROOT/project/.pi/mcp.json: server \"keep\": timeout must be a positive number of seconds",
+                "$ROOT/project/.pi/mcp.json: server \"other\": an override can only set enabled, exposure, toolExposure",
+                "$ROOT/project/.pi/mcp.json: server \"missing\" needs \"command\" or \"url\", or a global server to override"
+              ],
+              "exposures": []
+            },
+            "files": {
+              "global": {
+                "text": "{\n  \"mcpServers\": {\n    \"keep\": {\n      \"command\": \"global-keep\",\n      \"exposure\": \"direct\"\n    },\n    \"other\": {\n      \"command\": \"global-other\"\n    }\n  }\n}"
+              },
+              "project": {
+                "text": "{\n  \"mcpServers\": {\n    \"keep\": {\n      \"command\": \"project-keep\",\n      \"timeout\": 0\n    },\n    \"other\": {\n      \"exposure\": \"hidden\",\n      \"description\": \"not allowed\"\n    },\n    \"missing\": {\n      \"enabled\": false\n    }\n  }\n}"
+              },
+              "target": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "load/collisions-and-auth-scope",
+      "upstream": "lane (namespace collisions and auth provider scope)",
+      "input": {
+        "files": {
+          "global": "{\n  \"mcpServers\": {\n    \"dash-name\": {\n      \"command\": \"dash\"\n    },\n    \"dash_name\": {\n      \"command\": \"collision\"\n    },\n    \"loop-auth\": {\n      \"url\": \"http://127.0.0.1/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    },\n    \"bad-auth\": {\n      \"url\": \"http://example.com/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    }\n  }\n}",
+          "project": "{\n  \"mcpServers\": {\n    \"loop-auth\": {\n      \"url\": \"http://localhost/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    },\n    \"dash-name\": {\n      \"type\": \"stdio\",\n      \"command\": \"project-dash\",\n      \"url\": \"https://dash.example/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    }\n  }\n}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": true
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [
+                {
+                  "name": "dash-name",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "dash",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "loop-auth",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "http://127.0.0.1/mcp",
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": "user-provider",
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                }
+              ],
+              "autoEnableCodemode": true,
+              "errors": [
+                "$ROOT/agent/mcp.json: server \"dash_name\" conflicts with \"dash-name\"",
+                "$ROOT/agent/mcp.json: server \"bad-auth\": auth requires an https URL, or http on localhost, 127.0.0.1, or [::1]",
+                "$ROOT/project/.pi/mcp.json: server \"loop-auth\": auth is only allowed in the global mcp.json",
+                "$ROOT/project/.pi/mcp.json: server \"dash-name\": auth is only allowed in the global mcp.json"
+              ],
+              "exposures": []
+            },
+            "files": {
+              "global": {
+                "text": "{\n  \"mcpServers\": {\n    \"dash-name\": {\n      \"command\": \"dash\"\n    },\n    \"dash_name\": {\n      \"command\": \"collision\"\n    },\n    \"loop-auth\": {\n      \"url\": \"http://127.0.0.1/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    },\n    \"bad-auth\": {\n      \"url\": \"http://example.com/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    }\n  }\n}"
+              },
+              "project": {
+                "text": "{\n  \"mcpServers\": {\n    \"loop-auth\": {\n      \"url\": \"http://localhost/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    },\n    \"dash-name\": {\n      \"type\": \"stdio\",\n      \"command\": \"project-dash\",\n      \"url\": \"https://dash.example/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    }\n  }\n}"
+              },
+              "target": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "load/oauth-validation-matrix",
+      "upstream": "lane (pi-mcp validateOAuth)",
+      "input": {
+        "files": {
+          "global": "{\"mcpServers\":{\"port-low\":{\"url\":\"https://low.example/mcp\",\"oauth\":{\"callbackPort\":1}},\"port-high\":{\"url\":\"https://high.example/mcp\",\"oauth\":{\"callbackPort\":65535}},\"port-zero\":{\"url\":\"https://zero.example/mcp\",\"oauth\":{\"callbackPort\":0}},\"port-too-high\":{\"url\":\"https://too-high.example/mcp\",\"oauth\":{\"callbackPort\":65536}},\"port-mismatch\":{\"url\":\"https://mismatch.example/mcp\",\"oauth\":{\"callbackPort\":2,\"callbackUrl\":\"http://127.0.0.1:1/callback\"}},\"default-port\":{\"url\":\"https://default.example/mcp\",\"oauth\":{\"callbackPort\":1,\"callbackUrl\":\"http://127.0.0.1:80/callback\"}},\"metadata-loopback\":{\"url\":\"https://metadata.example/mcp\",\"oauth\":{\"authServerMetadataUrl\":\"http://[::1]:8080/metadata\"}},\"metadata-remote-http\":{\"url\":\"https://metadata.example/mcp\",\"oauth\":{\"authServerMetadataUrl\":\"http://idp.example/metadata\"}},\"cimd\":{\"url\":\"https://cimd.example/mcp\",\"oauth\":{\"clientRegistration\":\"cimd\",\"callbackUrl\":\"http://localhost/callback\"}},\"cimd-ipv6\":{\"url\":\"https://cimd.example/mcp\",\"oauth\":{\"clientRegistration\":\"cimd\",\"callbackUrl\":\"http://[::1]/callback\"}},\"cimd-conflict\":{\"url\":\"https://cimd.example/mcp\",\"oauth\":{\"clientRegistration\":\"cimd\",\"clientId\":\"client\"}}}}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": false
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [
+                {
+                  "name": "port-low",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "https://low.example/mcp",
+                  "headers": {},
+                  "oauth": {
+                    "clientId": null,
+                    "clientSecret": null,
+                    "callbackPort": 1,
+                    "callbackUrl": null,
+                    "scope": null,
+                    "clientName": null,
+                    "clientRegistration": "auto",
+                    "authServerMetadataUrl": null
+                  },
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "port-high",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "https://high.example/mcp",
+                  "headers": {},
+                  "oauth": {
+                    "clientId": null,
+                    "clientSecret": null,
+                    "callbackPort": 65535,
+                    "callbackUrl": null,
+                    "scope": null,
+                    "clientName": null,
+                    "clientRegistration": "auto",
+                    "authServerMetadataUrl": null
+                  },
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "default-port",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "https://default.example/mcp",
+                  "headers": {},
+                  "oauth": {
+                    "clientId": null,
+                    "clientSecret": null,
+                    "callbackPort": 1,
+                    "callbackUrl": "http://127.0.0.1:80/callback",
+                    "scope": null,
+                    "clientName": null,
+                    "clientRegistration": "auto",
+                    "authServerMetadataUrl": null
+                  },
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "metadata-loopback",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "https://metadata.example/mcp",
+                  "headers": {},
+                  "oauth": {
+                    "clientId": null,
+                    "clientSecret": null,
+                    "callbackPort": null,
+                    "callbackUrl": null,
+                    "scope": null,
+                    "clientName": null,
+                    "clientRegistration": "auto",
+                    "authServerMetadataUrl": "http://[::1]:8080/metadata"
+                  },
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "cimd",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "https://cimd.example/mcp",
+                  "headers": {},
+                  "oauth": {
+                    "clientId": null,
+                    "clientSecret": null,
+                    "callbackPort": null,
+                    "callbackUrl": "http://localhost/callback",
+                    "scope": null,
+                    "clientName": null,
+                    "clientRegistration": "cimd",
+                    "authServerMetadataUrl": null
+                  },
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                }
+              ],
+              "autoEnableCodemode": true,
+              "errors": [
+                "$ROOT/agent/mcp.json: server \"port-zero\": oauth.callbackPort must be a port number",
+                "$ROOT/agent/mcp.json: server \"port-too-high\": oauth.callbackPort must be a port number",
+                "$ROOT/agent/mcp.json: server \"port-mismatch\": oauth.callbackUrl and oauth.callbackPort name different ports",
+                "$ROOT/agent/mcp.json: server \"metadata-remote-http\": oauth.authServerMetadataUrl must be an https URL, or http on localhost, 127.0.0.1, or [::1]",
+                "$ROOT/agent/mcp.json: server \"cimd-ipv6\": oauth.clientRegistration \"cimd\" requires oauth.callbackUrl on localhost or 127.0.0.1 with path /callback",
+                "$ROOT/agent/mcp.json: server \"cimd-conflict\": oauth.clientRegistration \"cimd\" cannot be combined with oauth.clientId or oauth.clientName"
+              ],
+              "exposures": []
+            },
+            "files": {
+              "global": {
+                "text": "{\"mcpServers\":{\"port-low\":{\"url\":\"https://low.example/mcp\",\"oauth\":{\"callbackPort\":1}},\"port-high\":{\"url\":\"https://high.example/mcp\",\"oauth\":{\"callbackPort\":65535}},\"port-zero\":{\"url\":\"https://zero.example/mcp\",\"oauth\":{\"callbackPort\":0}},\"port-too-high\":{\"url\":\"https://too-high.example/mcp\",\"oauth\":{\"callbackPort\":65536}},\"port-mismatch\":{\"url\":\"https://mismatch.example/mcp\",\"oauth\":{\"callbackPort\":2,\"callbackUrl\":\"http://127.0.0.1:1/callback\"}},\"default-port\":{\"url\":\"https://default.example/mcp\",\"oauth\":{\"callbackPort\":1,\"callbackUrl\":\"http://127.0.0.1:80/callback\"}},\"metadata-loopback\":{\"url\":\"https://metadata.example/mcp\",\"oauth\":{\"authServerMetadataUrl\":\"http://[::1]:8080/metadata\"}},\"metadata-remote-http\":{\"url\":\"https://metadata.example/mcp\",\"oauth\":{\"authServerMetadataUrl\":\"http://idp.example/metadata\"}},\"cimd\":{\"url\":\"https://cimd.example/mcp\",\"oauth\":{\"clientRegistration\":\"cimd\",\"callbackUrl\":\"http://localhost/callback\"}},\"cimd-ipv6\":{\"url\":\"https://cimd.example/mcp\",\"oauth\":{\"clientRegistration\":\"cimd\",\"callbackUrl\":\"http://[::1]/callback\"}},\"cimd-conflict\":{\"url\":\"https://cimd.example/mcp\",\"oauth\":{\"clientRegistration\":\"cimd\",\"clientId\":\"client\"}}}}"
+              },
+              "project": null,
+              "target": null
+            }
+          }
+        ]
+      },
+      "classes": [
+        "url-normalization"
+      ]
+    },
+    {
+      "name": "load/transport-selection",
+      "upstream": "lane (pi-mcp transport selection)",
+      "input": {
+        "files": {
+          "global": "{\"mcpServers\":{\"sse\":{\"type\":\"sse\",\"url\":\"https://sse.example/mcp\"},\"mismatch\":{\"type\":\"stdio\",\"url\":\"https://wrong.example/mcp\"},\"explicit-http\":{\"type\":\"http\",\"url\":\"https://http.example/mcp\"},\"streamable-http\":{\"type\":\"streamable-http\",\"url\":\"https://stream.example/mcp\"},\"explicit-stdio\":{\"type\":\"stdio\",\"command\":\"run\"},\"both\":{\"command\":\"ignored\",\"url\":\"https://both.example/mcp\"},\"wrong-stdio-type\":{\"type\":\"http\",\"command\":\"run\"},\"nonstring-url\":{\"command\":\"run\",\"url\":7}}}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": false
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [
+                {
+                  "name": "explicit-http",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "https://http.example/mcp",
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "streamable-http",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "https://stream.example/mcp",
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "explicit-stdio",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "run",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "both",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "http",
+                  "command": null,
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": "https://both.example/mcp",
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "nonstring-url",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "run",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                }
+              ],
+              "autoEnableCodemode": true,
+              "errors": [
+                "$ROOT/agent/mcp.json: server \"sse\": legacy SSE transport is not supported; use the streamable HTTP URL",
+                "$ROOT/agent/mcp.json: server \"mismatch\" needs either \"command\" (stdio) or \"url\" (streamable HTTP)",
+                "$ROOT/agent/mcp.json: server \"wrong-stdio-type\" needs either \"command\" (stdio) or \"url\" (streamable HTTP)"
+              ],
+              "exposures": []
+            },
+            "files": {
+              "global": {
+                "text": "{\"mcpServers\":{\"sse\":{\"type\":\"sse\",\"url\":\"https://sse.example/mcp\"},\"mismatch\":{\"type\":\"stdio\",\"url\":\"https://wrong.example/mcp\"},\"explicit-http\":{\"type\":\"http\",\"url\":\"https://http.example/mcp\"},\"streamable-http\":{\"type\":\"streamable-http\",\"url\":\"https://stream.example/mcp\"},\"explicit-stdio\":{\"type\":\"stdio\",\"command\":\"run\"},\"both\":{\"command\":\"ignored\",\"url\":\"https://both.example/mcp\"},\"wrong-stdio-type\":{\"type\":\"http\",\"command\":\"run\"},\"nonstring-url\":{\"command\":\"run\",\"url\":7}}}"
+              },
+              "project": null,
+              "target": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "load/exposure-order-and-wildcards",
+      "upstream": "lane (core/mcp-servers getMcpToolExposure)",
+      "input": {
+        "files": {
+          "global": "{\"mcpServers\":{\"exposures\":{\"command\":\"run\",\"exposure\":\"codemode\",\"toolExposure\":{\"z*\":\"direct\",\"*\":\"hidden\",\"exact\":\"deferred\",\"alias\":\"codemode-deferred\"}}}}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": false,
+            "tools": [
+              "exact",
+              "zoo",
+              "other",
+              "line\rwrap",
+              "line\nwrap",
+              "line wrap",
+              "alias"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [
+                {
+                  "name": "exposures",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "run",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "z*",
+                      "direct"
+                    ],
+                    [
+                      "*",
+                      "hidden"
+                    ],
+                    [
+                      "exact",
+                      "deferred"
+                    ],
+                    [
+                      "alias",
+                      "codemode"
+                    ]
+                  ]
+                }
+              ],
+              "autoEnableCodemode": true,
+              "errors": [],
+              "exposures": [
+                {
+                  "server": "exposures",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "exposures",
+                  "tool": "zoo",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "exposures",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "exposures",
+                  "tool": "line\rwrap",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "exposures",
+                  "tool": "line\nwrap",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "exposures",
+                  "tool": "line wrap",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "exposures",
+                  "tool": "alias",
+                  "exposure": "codemode"
+                }
+              ]
+            },
+            "files": {
+              "global": {
+                "text": "{\"mcpServers\":{\"exposures\":{\"command\":\"run\",\"exposure\":\"codemode\",\"toolExposure\":{\"z*\":\"direct\",\"*\":\"hidden\",\"exact\":\"deferred\",\"alias\":\"codemode-deferred\"}}}}"
+              },
+              "project": null,
+              "target": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "load/override-order-permutations",
+      "upstream": "lane (extensions/mcp/config.ts whole-field override replacement)",
+      "input": {
+        "files": {
+          "global": "{\n  \"mcpServers\": {\n    \"perm0\": {\n      \"command\": \"perm-0\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm1\": {\n      \"command\": \"perm-1\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm2\": {\n      \"command\": \"perm-2\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm3\": {\n      \"command\": \"perm-3\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm4\": {\n      \"command\": \"perm-4\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm5\": {\n      \"command\": \"perm-5\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"replaced\": {\n      \"command\": \"global-replaced\",\n      \"exposure\": \"hidden\",\n      \"toolExposure\": {\n        \"gone\": \"direct\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"untouched\": {\n      \"command\": \"untouched\"\n    }\n  }\n}",
+          "project": "{\n  \"mcpServers\": {\n    \"perm0\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"a_*\": \"direct\",\n        \"*\": \"hidden\",\n        \"exact\": \"deferred\"\n      }\n    },\n    \"perm1\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"a_*\": \"direct\",\n        \"exact\": \"deferred\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"perm2\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"*\": \"hidden\",\n        \"a_*\": \"direct\",\n        \"exact\": \"deferred\"\n      }\n    },\n    \"perm3\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"*\": \"hidden\",\n        \"exact\": \"deferred\",\n        \"a_*\": \"direct\"\n      }\n    },\n    \"perm4\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"exact\": \"deferred\",\n        \"a_*\": \"direct\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"perm5\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"exact\": \"deferred\",\n        \"*\": \"hidden\",\n        \"a_*\": \"direct\"\n      }\n    },\n    \"replaced\": {\n      \"command\": \"project-replaced\",\n      \"toolExposure\": {\n        \"kept\": \"direct\"\n      }\n    }\n  }\n}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": true,
+            "tools": [
+              "a_x",
+              "exact",
+              "global_only",
+              "gone",
+              "kept",
+              "other"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [
+                {
+                  "name": "perm0",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-0",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "a_*",
+                      "direct"
+                    ],
+                    [
+                      "*",
+                      "hidden"
+                    ],
+                    [
+                      "exact",
+                      "deferred"
+                    ]
+                  ]
+                },
+                {
+                  "name": "perm1",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-1",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "a_*",
+                      "direct"
+                    ],
+                    [
+                      "exact",
+                      "deferred"
+                    ],
+                    [
+                      "*",
+                      "hidden"
+                    ]
+                  ]
+                },
+                {
+                  "name": "perm2",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-2",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "*",
+                      "hidden"
+                    ],
+                    [
+                      "a_*",
+                      "direct"
+                    ],
+                    [
+                      "exact",
+                      "deferred"
+                    ]
+                  ]
+                },
+                {
+                  "name": "perm3",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-3",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "*",
+                      "hidden"
+                    ],
+                    [
+                      "exact",
+                      "deferred"
+                    ],
+                    [
+                      "a_*",
+                      "direct"
+                    ]
+                  ]
+                },
+                {
+                  "name": "perm4",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-4",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "exact",
+                      "deferred"
+                    ],
+                    [
+                      "a_*",
+                      "direct"
+                    ],
+                    [
+                      "*",
+                      "hidden"
+                    ]
+                  ]
+                },
+                {
+                  "name": "perm5",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-5",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "exact",
+                      "deferred"
+                    ],
+                    [
+                      "*",
+                      "hidden"
+                    ],
+                    [
+                      "a_*",
+                      "direct"
+                    ]
+                  ]
+                },
+                {
+                  "name": "replaced",
+                  "source": "$ROOT/project/.pi/mcp.json",
+                  "scope": "project",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "project-replaced",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "kept",
+                      "direct"
+                    ]
+                  ]
+                },
+                {
+                  "name": "untouched",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "untouched",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                }
+              ],
+              "autoEnableCodemode": true,
+              "errors": [],
+              "exposures": [
+                {
+                  "server": "perm0",
+                  "tool": "a_x",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "perm0",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm0",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm0",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm0",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm0",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "a_x",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "a_x",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "a_x",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "a_x",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "a_x",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "a_x",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "exact",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "global_only",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "gone",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "kept",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "other",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "a_x",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "exact",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "global_only",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "gone",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "kept",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "other",
+                  "exposure": "codemode"
+                }
+              ]
+            },
+            "files": {
+              "global": {
+                "text": "{\n  \"mcpServers\": {\n    \"perm0\": {\n      \"command\": \"perm-0\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm1\": {\n      \"command\": \"perm-1\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm2\": {\n      \"command\": \"perm-2\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm3\": {\n      \"command\": \"perm-3\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm4\": {\n      \"command\": \"perm-4\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm5\": {\n      \"command\": \"perm-5\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"replaced\": {\n      \"command\": \"global-replaced\",\n      \"exposure\": \"hidden\",\n      \"toolExposure\": {\n        \"gone\": \"direct\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"untouched\": {\n      \"command\": \"untouched\"\n    }\n  }\n}"
+              },
+              "project": {
+                "text": "{\n  \"mcpServers\": {\n    \"perm0\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"a_*\": \"direct\",\n        \"*\": \"hidden\",\n        \"exact\": \"deferred\"\n      }\n    },\n    \"perm1\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"a_*\": \"direct\",\n        \"exact\": \"deferred\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"perm2\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"*\": \"hidden\",\n        \"a_*\": \"direct\",\n        \"exact\": \"deferred\"\n      }\n    },\n    \"perm3\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"*\": \"hidden\",\n        \"exact\": \"deferred\",\n        \"a_*\": \"direct\"\n      }\n    },\n    \"perm4\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"exact\": \"deferred\",\n        \"a_*\": \"direct\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"perm5\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"exact\": \"deferred\",\n        \"*\": \"hidden\",\n        \"a_*\": \"direct\"\n      }\n    },\n    \"replaced\": {\n      \"command\": \"project-replaced\",\n      \"toolExposure\": {\n        \"kept\": \"direct\"\n      }\n    }\n  }\n}"
+              },
+              "target": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "load/numeric-server-order",
+      "upstream": "lane (Object.entries key order)",
+      "input": {
+        "files": {
+          "global": "{\"mcpServers\":{\"2\":{\"command\":\"two\"},\"10\":{\"command\":\"ten\"},\"a\":{\"command\":\"a\"},\"02\":{\"command\":\"zero-two\"},\"1\":{\"command\":\"one\"}}}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": false
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [
+                {
+                  "name": "1",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "one",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "2",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "two",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "10",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "ten",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "a",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "a",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                },
+                {
+                  "name": "02",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "zero-two",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                }
+              ],
+              "autoEnableCodemode": true,
+              "errors": [],
+              "exposures": []
+            },
+            "files": {
+              "global": {
+                "text": "{\"mcpServers\":{\"2\":{\"command\":\"two\"},\"10\":{\"command\":\"ten\"},\"a\":{\"command\":\"a\"},\"02\":{\"command\":\"zero-two\"},\"1\":{\"command\":\"one\"}}}"
+              },
+              "project": null,
+              "target": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "load/auto-enable-last-valid-boolean",
+      "upstream": "lane (extensions/mcp/config.ts autoEnableCodemode)",
+      "input": {
+        "files": {
+          "global": "{\"autoEnableCodemode\":false}",
+          "project": "{\"autoEnableCodemode\":\"yes\"}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": true
+          },
+          {
+            "op": "writeFile",
+            "scope": "project",
+            "content": "{\"autoEnableCodemode\":true}"
+          },
+          {
+            "op": "load",
+            "trusted": true
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [],
+              "autoEnableCodemode": false,
+              "errors": [
+                "$ROOT/project/.pi/mcp.json: autoEnableCodemode must be a boolean"
+              ],
+              "exposures": []
+            },
+            "files": {
+              "global": {
+                "text": "{\"autoEnableCodemode\":false}"
+              },
+              "project": {
+                "text": "{\"autoEnableCodemode\":\"yes\"}"
+              },
+              "target": null
+            }
+          },
+          {
+            "value": {
+              "written": true
+            },
+            "files": {
+              "global": {
+                "text": "{\"autoEnableCodemode\":false}"
+              },
+              "project": {
+                "text": "{\"autoEnableCodemode\":true}"
+              },
+              "target": null
+            }
+          },
+          {
+            "value": {
+              "servers": [],
+              "autoEnableCodemode": true,
+              "errors": [],
+              "exposures": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "load/malformed-json",
+      "upstream": "lane (JSON.parse file diagnostic)",
+      "input": {
+        "files": {
+          "global": "{ invalid json"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": false
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [],
+              "autoEnableCodemode": true,
+              "errors": [
+                "$ROOT/agent/mcp.json: Expected property name or '}' in JSON at position 2 (line 1 column 3)"
+              ],
+              "exposures": []
+            },
+            "files": {
+              "global": {
+                "text": "{ invalid json"
+              },
+              "project": null,
+              "target": null
+            }
+          }
+        ]
+      },
+      "classes": [
+        "engine-error-text"
+      ]
+    },
+    {
+      "name": "load/document-shape",
+      "upstream": "lane (mcpServers document shape)",
+      "input": {
+        "files": {
+          "global": "{\"mcpServers\":[]}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": false
+          },
+          {
+            "op": "writeFile",
+            "scope": "global",
+            "content": "[]"
+          },
+          {
+            "op": "load",
+            "trusted": false
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [],
+              "autoEnableCodemode": true,
+              "errors": [
+                "$ROOT/agent/mcp.json: expected an object with an \"mcpServers\" object"
+              ],
+              "exposures": []
+            },
+            "files": {
+              "global": {
+                "text": "{\"mcpServers\":[]}"
+              },
+              "project": null,
+              "target": null
+            }
+          },
+          {
+            "value": {
+              "written": true
+            },
+            "files": {
+              "global": {
+                "text": "[]"
+              },
+              "project": null,
+              "target": null
+            }
+          },
+          {
+            "value": {
+              "servers": [],
+              "autoEnableCodemode": true,
+              "errors": [
+                "$ROOT/agent/mcp.json: expected an object with an \"mcpServers\" object"
+              ],
+              "exposures": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "edit/add-create-and-replace",
+      "upstream": "lane (extensions/mcp/config.ts addMcpServerConfig)",
+      "input": {
+        "steps": [
+          {
+            "op": "add",
+            "name": "alpha",
+            "server": {
+              "command": "run",
+              "args": [
+                "--flag"
+              ],
+              "env": {
+                "TOKEN": "${TOKEN}"
+              },
+              "cwd": "work",
+              "description": "Alpha server",
+              "timeout": 12.5,
+              "protocol": "2026-07-28",
+              "exposure": "direct",
+              "toolExposure": {
+                "get_*": "deferred"
+              }
+            }
+          },
+          {
+            "op": "add",
+            "name": "alpha",
+            "server": {
+              "url": "https://example.com/mcp",
+              "headers": {
+                "Authorization": "Bearer ${TOKEN}"
+              },
+              "oauth": {
+                "clientId": "client",
+                "clientSecret": "${CLIENT_SECRET}",
+                "callbackPort": 65535,
+                "callbackUrl": "http://127.0.0.1:65535/callback",
+                "scope": "read write",
+                "clientName": "test client",
+                "clientRegistration": "dcr",
+                "authServerMetadataUrl": "https://idp.example/metadata"
+              },
+              "auth": {
+                "provider": "user-provider"
+              },
+              "description": "HTTP server",
+              "timeout": 2.5,
+              "exposure": "hidden"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "replaced": false
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": {
+                "text": "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"command\": \"run\",\n      \"args\": [\n        \"--flag\"\n      ],\n      \"env\": {\n        \"TOKEN\": \"${TOKEN}\"\n      },\n      \"cwd\": \"work\",\n      \"description\": \"Alpha server\",\n      \"timeout\": 12.5,\n      \"protocol\": \"2026-07-28\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"get_*\": \"deferred\"\n      }\n    }\n  }\n}\n"
+              }
+            }
+          },
+          {
+            "value": {
+              "replaced": true
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": {
+                "text": "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"url\": \"https://example.com/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer ${TOKEN}\"\n      },\n      \"oauth\": {\n        \"clientId\": \"client\",\n        \"clientSecret\": \"${CLIENT_SECRET}\",\n        \"callbackPort\": 65535,\n        \"callbackUrl\": \"http://127.0.0.1:65535/callback\",\n        \"scope\": \"read write\",\n        \"clientName\": \"test client\",\n        \"clientRegistration\": \"dcr\",\n        \"authServerMetadataUrl\": \"https://idp.example/metadata\"\n      },\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      },\n      \"description\": \"HTTP server\",\n      \"timeout\": 2.5,\n      \"exposure\": \"hidden\"\n    }\n  }\n}\n"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "edit/update-preserves-indentation-and-unknown-keys",
+      "upstream": "lane (extensions/mcp/config.ts updateMcpServerConfig indentation)",
+      "input": {
+        "files": {
+          "target": "﻿{\n\t\"mcpServers\": {\n\t\t\"alpha\": {\n\t\t\t\"command\": \"run\",\n\t\t\t\"enabled\": false,\n\t\t\t\"exposure\": \"direct\",\n\t\t\t\"future\": {\"kept\": true}\n\t\t}\n\t},\n\t\"unrelated\": {\"kept\": [1, 2]}\n}"
+        },
+        "steps": [
+          {
+            "op": "update",
+            "name": "alpha",
+            "patch": {
+              "enabled": true,
+              "exposure": "codemode"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "updated": true
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": {
+                "text": "{\n\t\"mcpServers\": {\n\t\t\"alpha\": {\n\t\t\t\"command\": \"run\",\n\t\t\t\"future\": {\n\t\t\t\t\"kept\": true\n\t\t\t}\n\t\t}\n\t},\n\t\"unrelated\": {\n\t\t\"kept\": [\n\t\t\t1,\n\t\t\t2\n\t\t]\n\t}\n}\n"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "edit/override-keeps-default-values",
+      "upstream": "lane (extensions/mcp/config.ts bare override updates)",
+      "input": {
+        "files": {
+          "target": "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"enabled\": false,\n      \"exposure\": \"hidden\"\n    }\n  }\n}"
+        },
+        "steps": [
+          {
+            "op": "update",
+            "name": "alpha",
+            "patch": {
+              "enabled": true,
+              "exposure": "codemode"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "updated": true
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": {
+                "text": "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"enabled\": true,\n      \"exposure\": \"codemode\"\n    }\n  }\n}\n"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "edit/remove-and-absent-rewrite",
+      "upstream": "lane (extensions/mcp/config.ts removeMcpServerConfig)",
+      "input": {
+        "files": {
+          "target": "{\n    \"mcpServers\": {\"alpha\": {\"command\": \"alpha\"}, \"beta\": {\"command\": \"beta\"}},\n    \"unrelated\": true\n}"
+        },
+        "steps": [
+          {
+            "op": "remove",
+            "name": "alpha"
+          },
+          {
+            "op": "remove",
+            "name": "alpha"
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "removed": true
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": {
+                "text": "{\n    \"mcpServers\": {\n        \"beta\": {\n            \"command\": \"beta\"\n        }\n    },\n    \"unrelated\": true\n}\n"
+              }
+            }
+          },
+          {
+            "value": {
+              "removed": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "edit/replacement-position-and-external-edit",
+      "upstream": "lane (extensions/mcp/config.ts same-position replacement and unrelated keys)",
+      "input": {
+        "files": {
+          "target": "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"command\": \"alpha\"\n    },\n    \"beta\": {\n      \"command\": \"beta\"\n    }\n  },\n  \"unrelated\": \"before\"\n}"
+        },
+        "steps": [
+          {
+            "op": "add",
+            "name": "alpha",
+            "server": {
+              "command": "replacement",
+              "exposure": "hidden"
+            }
+          },
+          {
+            "op": "writeFile",
+            "scope": "target",
+            "content": "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"command\": \"alpha\"\n    },\n    \"beta\": {\n      \"command\": \"beta\"\n    }\n  },\n  \"unrelated\": \"external\"\n}"
+          },
+          {
+            "op": "update",
+            "name": "beta",
+            "patch": {
+              "enabled": false
+            }
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "replaced": true
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": {
+                "text": "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"command\": \"replacement\",\n      \"exposure\": \"hidden\"\n    },\n    \"beta\": {\n      \"command\": \"beta\"\n    }\n  },\n  \"unrelated\": \"before\"\n}\n"
+              }
+            }
+          },
+          {
+            "value": {
+              "written": true
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": {
+                "text": "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"command\": \"alpha\"\n    },\n    \"beta\": {\n      \"command\": \"beta\"\n    }\n  },\n  \"unrelated\": \"external\"\n}"
+              }
+            }
+          },
+          {
+            "value": {
+              "updated": true
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": {
+                "text": "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"command\": \"alpha\"\n    },\n    \"beta\": {\n      \"command\": \"beta\",\n      \"enabled\": false\n    }\n  },\n  \"unrelated\": \"external\"\n}\n"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "edit/numeric-server-key-order",
+      "upstream": "lane (JSON.stringify object key order)",
+      "input": {
+        "steps": [
+          {
+            "op": "add",
+            "name": "2",
+            "server": {
+              "command": "two"
+            }
+          },
+          {
+            "op": "add",
+            "name": "10",
+            "server": {
+              "command": "ten"
+            }
+          },
+          {
+            "op": "add",
+            "name": "1",
+            "server": {
+              "command": "one"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "replaced": false
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": {
+                "text": "{\n  \"mcpServers\": {\n    \"2\": {\n      \"command\": \"two\"\n    }\n  }\n}\n"
+              }
+            }
+          },
+          {
+            "value": {
+              "replaced": false
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": {
+                "text": "{\n  \"mcpServers\": {\n    \"2\": {\n      \"command\": \"two\"\n    },\n    \"10\": {\n      \"command\": \"ten\"\n    }\n  }\n}\n"
+              }
+            }
+          },
+          {
+            "value": {
+              "replaced": false
+            },
+            "files": {
+              "global": null,
+              "project": null,
+              "target": {
+                "text": "{\n  \"mcpServers\": {\n    \"1\": {\n      \"command\": \"one\"\n    },\n    \"2\": {\n      \"command\": \"two\"\n    },\n    \"10\": {\n      \"command\": \"ten\"\n    }\n  }\n}\n"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

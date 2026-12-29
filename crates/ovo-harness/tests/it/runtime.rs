@@ -466,6 +466,7 @@ async fn in_memory_fork_during_tool_excludes_aborted_turn() {
         .session()
         .user_messages_for_forking()
         .await
+        .expect("session read")
         .first()
         .expect("first user message")
         .entry_id
@@ -770,7 +771,11 @@ async fn stats_without_model_has_no_context_usage() {
     factory.models.clear_providers();
     let runtime = start_runtime(store, factory, manager, &cwd).await;
     assert!(runtime.session().model().is_none());
-    let stats = runtime.session().session_stats().await;
+    let stats = runtime
+        .session()
+        .session_stats()
+        .await
+        .expect("session read");
     assert!(
         stats.context_usage.is_none(),
         "no context usage without a model"

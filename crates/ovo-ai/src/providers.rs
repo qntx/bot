@@ -14,6 +14,7 @@ use crate::api::azure_openai_responses::AzureOpenAiResponsesApi;
 use crate::api::google_generative_ai::GoogleGenerativeAiApi;
 use crate::api::google_vertex::GoogleVertexApi;
 use crate::api::mistral_conversations::MistralConversationsApi;
+use crate::api::openai_codex_responses::OpenAiCodexResponsesApi;
 use crate::api::openai_completions::OpenAiCompletionsApi;
 use crate::api::openai_responses::OpenAiResponsesApi;
 use crate::auth::env::{Env, env_get};
@@ -31,6 +32,9 @@ use crate::stream::AssistantStream;
 use crate::transcript::TranscriptContext;
 use crate::types::model::Model;
 
+mod cloudflare;
+pub use cloudflare::{cloudflare_ai_gateway, cloudflare_workers_ai};
+
 /// Every built-in provider, in upstream's order.
 ///
 /// # Errors
@@ -46,8 +50,11 @@ pub fn builtin_providers(
         azure(http, env)?,
         baseten(http)?,
         cerebras(http)?,
+        cloudflare_ai_gateway(http)?,
+        cloudflare_workers_ai(http)?,
         deepseek(http)?,
         fireworks(http)?,
+        github_copilot(http)?,
         google(http)?,
         google_vertex(http, env, file_read)?,
         groq(http)?,
@@ -61,6 +68,7 @@ pub fn builtin_providers(
         moonshotai_cn(http)?,
         nvidia(http)?,
         openai(http)?,
+        openai_codex(http)?,
         opencode(http)?,
         opencode_go(http)?,
         openrouter(http)?,
@@ -325,6 +333,32 @@ pub fn openai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     )
 }
 
+/// `openaiCodexProvider` — `ChatGPT` OAuth only; explicit request keys do not apply.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn openai_codex(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    create_provider(ProviderSpec {
+        id: String::from("openai-codex"),
+        name: Some(String::from("OpenAI Codex")),
+        base_url: Some(String::from("https://chatgpt.com/backend-api")),
+        headers: None,
+        auth: ProviderAuth {
+            api_key: None,
+            oauth: Some(crate::auth::resolve::openai_codex_oauth()),
+        },
+        models: crate::catalog::models("openai-codex", ModelType::Chat)?,
+        api: Some(ApiDispatch::Single(Arc::new(OpenAiCodexResponsesApi::new(
+            Arc::clone(http),
+        )))),
+        images: std::collections::BTreeMap::new(),
+        classifiers: std::collections::BTreeMap::new(),
+        fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
+    })
+}
+
 /// `openrouterProvider` (chat models over both protocols; images and
 /// classifiers arrive with their protocols).
 ///
@@ -403,6 +437,32 @@ pub fn fireworks(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     )
 }
 
+/// `githubCopilotProvider` (chat models over all three OpenAI/Anthropic
+/// protocols; classifiers and OAuth sign-in arrive with their own slices).
+///
+/// The standard credential resolver falls back to `COPILOT_GITHUB_TOKEN`.
+/// All three protocol adapters send Copilot's per-request initiator, intent
+/// and vision headers.
+///
+/// On Anthropic models, Copilot bearer auth is not treated as Claude OAuth,
+/// so Claude identity headers and tool-name conversion stay off.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn github_copilot(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "github-copilot",
+        "GitHub Copilot",
+        Some("https://api.individual.githubcopilot.com"),
+        ApiKeyAuth::env_api_key("GitHub Copilot token", &["COPILOT_GITHUB_TOKEN"]),
+        by_api([
+            ("anthropic-messages", anthropic_messages_api(http)),
+            ("openai-completions", completions_api(http)),
+            ("openai-responses", responses_api(http)),
+        ]),
+    )
+}
+
 /// `huggingfaceProvider`.
 ///
 /// # Errors
@@ -474,6 +534,7 @@ pub fn minimax_cn(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
 }
 
 /// `mistralProvider` — native Chat Completions with API-key authentication.
+/// The standard credential resolver falls back to `MISTRAL_API_KEY`.
 ///
 /// # Errors
 /// As [`builtin_providers`].

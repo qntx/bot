@@ -289,6 +289,7 @@ async fn scenario_runtime_fork(root: &Path) {
         .session()
         .user_messages_for_forking()
         .await
+        .expect("session read")
         .iter()
         .find(|message| message.text.contains("second question"))
         .expect("second user message")

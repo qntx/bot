@@ -1,0 +1,4 @@
+{"type":"session","version":3,"id":"ovo-exported-fork","timestamp":"2026-01-02T03:04:08.678Z","cwd":"$ROOT/project"}
+{"type":"message","id":"00000001","parentId":null,"timestamp":"2026-01-02T03:04:06.678Z","message":{"role":"user","content":"export root","timestamp":20}}
+{"type":"message","id":"00000003","parentId":"00000001","timestamp":"2026-01-02T03:04:08.678Z","message":{"role":"user","content":"export fork","timestamp":22}}
+{"type":"custom","customType":"export.share","id":"tail0001","parentId":"00000003","timestamp":"2026-01-02T03:04:08.678Z","data":{"viewer":"export","shared":true}}

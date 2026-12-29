@@ -1,0 +1,740 @@
+{
+	"generator": {
+		"script": "scripts/parity/generate-codex.ts",
+		"node": "v26.13.0",
+		"upstream": "@earendil-works/pi-ai@1.10.0"
+	},
+	"cases": [
+		{
+			"name": "defaults",
+			"model": {
+				"id": "m",
+				"name": "M",
+				"provider": "openai-codex",
+				"api": "openai-codex-responses",
+				"baseUrl": " ",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"options": {},
+			"context": {
+				"systemPrompt": "Answer briefly.",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"identity": {
+				"userAgent": {
+					"custom": "example/1"
+				}
+			},
+			"request": {
+				"url": "https://chatgpt.com/backend-api/codex/responses",
+				"headers": {
+					"accept": "text/event-stream",
+					"content-type": "application/json",
+					"openai-beta": "responses=experimental",
+					"originator": "pi",
+					"user-agent": "example/1"
+				},
+				"body": "{\"model\":\"m\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"developer\",\"content\":\"Answer briefly.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"none\"}}"
+			}
+		},
+		{
+			"name": "simple-max",
+			"simple": true,
+			"model": {
+				"id": "m",
+				"name": "M",
+				"provider": "openai-codex",
+				"api": "openai-codex-responses",
+				"baseUrl": "https://chatgpt.com/backend-api/",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"thinkingLevelMap": {
+					"max": "max"
+				},
+				"compat": {
+					"supportsMidConvoEffort": true
+				}
+			},
+			"options": {
+				"reasoning": "max",
+				"toolChoice": "none"
+			},
+			"context": {
+				"systemPrompt": "Answer briefly.",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"identity": {
+				"userAgent": {
+					"custom": "example/1"
+				}
+			},
+			"request": {
+				"url": "https://chatgpt.com/backend-api/codex/responses",
+				"headers": {
+					"accept": "text/event-stream",
+					"content-type": "application/json",
+					"openai-beta": "responses=experimental",
+					"originator": "pi",
+					"user-agent": "example/1"
+				},
+				"body": "{\"model\":\"m\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"developer\",\"content\":\"Answer briefly.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"none\",\"parallel_tool_calls\":true,\"max_output_tokens\":4096,\"reasoning\":{\"effort\":\"max\",\"summary\":\"auto\"}}"
+			},
+			"providerThinkingLevel": "max"
+		},
+		{
+			"name": "simple-clamp",
+			"simple": true,
+			"model": {
+				"id": "m",
+				"name": "M",
+				"provider": "openai-codex",
+				"api": "openai-codex-responses",
+				"baseUrl": "https://example.test/codex///",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"options": {
+				"reasoning": "max"
+			},
+			"context": {
+				"systemPrompt": "Answer briefly.",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"identity": {
+				"userAgent": {
+					"custom": "example/1"
+				}
+			},
+			"request": {
+				"url": "https://example.test/codex/responses",
+				"headers": {
+					"accept": "text/event-stream",
+					"content-type": "application/json",
+					"openai-beta": "responses=experimental",
+					"originator": "pi",
+					"user-agent": "example/1"
+				},
+				"body": "{\"model\":\"m\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"developer\",\"content\":\"Answer briefly.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"max_output_tokens\":4096,\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\"}}"
+			}
+		},
+		{
+			"name": "simple-off",
+			"simple": true,
+			"options": {},
+			"model": {
+				"id": "m",
+				"name": "M",
+				"provider": "openai-codex",
+				"api": "openai-codex-responses",
+				"baseUrl": "https://chatgpt.com/backend-api/",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "Answer briefly.",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"identity": {
+				"userAgent": {
+					"custom": "example/1"
+				}
+			},
+			"request": {
+				"url": "https://chatgpt.com/backend-api/codex/responses",
+				"headers": {
+					"accept": "text/event-stream",
+					"content-type": "application/json",
+					"openai-beta": "responses=experimental",
+					"originator": "pi",
+					"user-agent": "example/1"
+				},
+				"body": "{\"model\":\"m\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"developer\",\"content\":\"Answer briefly.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"max_output_tokens\":4096,\"reasoning\":{\"effort\":\"none\",\"summary\":\"auto\"}}"
+			}
+		},
+		{
+			"name": "no-off",
+			"simple": true,
+			"model": {
+				"id": "m",
+				"name": "M",
+				"provider": "openai-codex",
+				"api": "openai-codex-responses",
+				"baseUrl": "https://chatgpt.com/backend-api/",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"thinkingLevelMap": {
+					"off": null
+				}
+			},
+			"options": {},
+			"context": {
+				"systemPrompt": "Answer briefly.",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"identity": {
+				"userAgent": {
+					"custom": "example/1"
+				}
+			},
+			"request": {
+				"url": "https://chatgpt.com/backend-api/codex/responses",
+				"headers": {
+					"accept": "text/event-stream",
+					"content-type": "application/json",
+					"openai-beta": "responses=experimental",
+					"originator": "pi",
+					"user-agent": "example/1"
+				},
+				"body": "{\"model\":\"m\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"developer\",\"content\":\"Answer briefly.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"max_output_tokens\":4096}"
+			}
+		},
+		{
+			"name": "non-reasoning",
+			"simple": true,
+			"model": {
+				"id": "m",
+				"name": "M",
+				"provider": "openai-codex",
+				"api": "openai-codex-responses",
+				"baseUrl": "https://chatgpt.com/backend-api/",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"compat": {
+					"supportsStrictMode": false
+				}
+			},
+			"context": {
+				"systemPrompt": "Answer briefly.",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "Read",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"input": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"input"
+							]
+						}
+					}
+				]
+			},
+			"options": {},
+			"identity": {
+				"userAgent": {
+					"custom": "example/1"
+				}
+			},
+			"request": {
+				"url": "https://chatgpt.com/backend-api/codex/responses",
+				"headers": {
+					"accept": "text/event-stream",
+					"content-type": "application/json",
+					"openai-beta": "responses=experimental",
+					"originator": "pi",
+					"user-agent": "example/1"
+				},
+				"body": "{\"model\":\"m\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"system\",\"content\":\"Answer briefly.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"max_output_tokens\":4096,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read\",\"parameters\":{\"type\":\"object\",\"properties\":{\"input\":{\"type\":\"string\"}},\"required\":[\"input\"]}}]}"
+			}
+		},
+		{
+			"name": "changes",
+			"model": {
+				"id": "m",
+				"name": "M",
+				"provider": "openai-codex",
+				"api": "openai-codex-responses",
+				"baseUrl": "https://chatgpt.com/backend-api/",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"compat": {
+					"supportsMidConvoEffort": true
+				},
+				"thinkingLevelMap": {
+					"high": "native"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"model": "m",
+						"provider": "openai-codex",
+						"api": "openai-codex-responses",
+						"content": [
+							{
+								"type": "text",
+								"text": "hi"
+							}
+						],
+						"providerThinkingLevel": "low",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"model": "m",
+						"provider": "openai-codex",
+						"api": "openai-codex-responses",
+						"content": [
+							{
+								"type": "text",
+								"text": "hi"
+							}
+						],
+						"providerThinkingLevel": "low",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"model": "m",
+						"provider": "openai-codex",
+						"api": "openai-codex-responses",
+						"content": [
+							{
+								"type": "text",
+								"text": "hi"
+							}
+						],
+						"providerThinkingLevel": "medium",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"reasoningEffort": "high",
+				"reasoningSummary": "on"
+			},
+			"identity": {
+				"userAgent": {
+					"custom": "example/1"
+				}
+			},
+			"request": {
+				"url": "https://chatgpt.com/backend-api/codex/responses",
+				"headers": {
+					"accept": "text/event-stream",
+					"content-type": "application/json",
+					"openai-beta": "responses=experimental",
+					"originator": "pi",
+					"user-agent": "example/1"
+				},
+				"body": "{\"model\":\"m\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_pi_1\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_pi_3\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]},{\"type\":\"configuration_update\",\"reasoning\":{\"effort\":\"medium\"}},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_pi_5\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]},{\"type\":\"configuration_update\",\"reasoning\":{\"effort\":\"native\"}}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"low\",\"summary\":\"on\"}}"
+			},
+			"providerThinkingLevel": "native"
+		},
+		{
+			"name": "tools-and-headers",
+			"model": {
+				"id": "m",
+				"name": "M",
+				"provider": "openai-codex",
+				"api": "openai-codex-responses",
+				"baseUrl": "https://example.test/codex/responses///",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"headers": {
+					"X-Test": "model",
+					"x-remove": "model",
+					"Originator": "custom",
+					"x-extra": "kept"
+				},
+				"compat": {
+					"supportsOpenAIGrammarTools": true
+				}
+			},
+			"context": {
+				"systemPrompt": "Answer briefly.",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "Read",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"input": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"input"
+							]
+						}
+					},
+					{
+						"name": "edit",
+						"description": "Read",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"input": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"input"
+							]
+						},
+						"constrainedSampling": {
+							"type": "grammar",
+							"variants": {
+								"openai_regex": "a+"
+							}
+						}
+					}
+				]
+			},
+			"options": {
+				"sessionId": "01234567890123456789012345678901234567890123456789012345678901234567890123456789",
+				"temperature": 0,
+				"maxTokens": 1,
+				"reasoningEffort": "high",
+				"reasoningSummary": "detailed",
+				"serviceTier": "priority",
+				"textVerbosity": "high",
+				"toolChoice": "required",
+				"samplingParams": {
+					"unexpected": true
+				},
+				"headers": {
+					"x-test": "caller",
+					"X-Remove": null,
+					"AUTHORIZATION": "ignored",
+					"ChatGPT-Account-ID": "ignored",
+					"Accept": null,
+					"Content-Type": "ignored",
+					"OPENAI-BETA": "ignored",
+					"Session-ID": "ignored"
+				}
+			},
+			"identity": {
+				"userAgent": {
+					"custom": "example/1"
+				}
+			},
+			"request": {
+				"url": "https://example.test/codex/responses",
+				"headers": {
+					"accept": "text/event-stream",
+					"content-type": "application/json",
+					"openai-beta": "responses=experimental",
+					"originator": "custom",
+					"session-id": "0123456789012345678901234567890123456789012345678901234567890123",
+					"user-agent": "example/1",
+					"x-client-request-id": "0123456789012345678901234567890123456789012345678901234567890123",
+					"x-extra": "kept",
+					"x-test": "caller"
+				},
+				"body": "{\"model\":\"m\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"developer\",\"content\":\"Answer briefly.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"high\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"0123456789012345678901234567890123456789012345678901234567890123\",\"tool_choice\":\"required\",\"parallel_tool_calls\":true,\"max_output_tokens\":16,\"temperature\":0,\"service_tier\":\"priority\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read\",\"parameters\":{\"type\":\"object\",\"properties\":{\"input\":{\"type\":\"string\"}},\"required\":[\"input\"]},\"strict\":null},{\"type\":\"custom\",\"name\":\"edit\",\"description\":\"Read\",\"format\":{\"type\":\"grammar\",\"syntax\":\"regex\",\"definition\":\"a+\"}}],\"reasoning\":{\"effort\":\"high\",\"summary\":\"detailed\"}}"
+			}
+		},
+		{
+			"name": "no-cache",
+			"model": {
+				"id": "m",
+				"name": "M",
+				"provider": "openai-codex",
+				"api": "openai-codex-responses",
+				"baseUrl": "https://chatgpt.com/backend-api/",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"compat": {
+					"supportsMaxOutputTokens": false
+				},
+				"thinkingLevelMap": {
+					"off": "disabled"
+				}
+			},
+			"options": {
+				"sessionId": "unused",
+				"cacheRetention": "none",
+				"maxTokens": 123,
+				"reasoningEffort": "none",
+				"reasoningSummary": "off",
+				"headers": {
+					"originator": null
+				}
+			},
+			"context": {
+				"systemPrompt": "Answer briefly.",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"identity": {
+				"userAgent": {
+					"custom": "example/1"
+				}
+			},
+			"request": {
+				"url": "https://chatgpt.com/backend-api/codex/responses",
+				"headers": {
+					"accept": "text/event-stream",
+					"content-type": "application/json",
+					"openai-beta": "responses=experimental",
+					"user-agent": "example/1"
+				},
+				"body": "{\"model\":\"m\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"developer\",\"content\":\"Answer briefly.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"text\":{\"verbosity\":\"low\"},\"include\":[\"reasoning.encrypted_content\"],\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"disabled\",\"summary\":\"off\"}}"
+			}
+		},
+		{
+			"name": "replacement",
+			"replace": true,
+			"options": {
+				"maxTokens": 128
+			},
+			"model": {
+				"id": "m",
+				"name": "M",
+				"provider": "openai-codex",
+				"api": "openai-codex-responses",
+				"baseUrl": "https://chatgpt.com/backend-api/",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "Answer briefly.",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"identity": {
+				"userAgent": {
+					"custom": "example/1"
+				}
+			},
+			"request": {
+				"url": "https://chatgpt.com/backend-api/codex/responses",
+				"headers": {
+					"accept": "text/event-stream",
+					"content-type": "application/json",
+					"openai-beta": "responses=experimental",
+					"originator": "pi",
+					"user-agent": "example/1"
+				},
+				"body": "{\"replacement\":true}"
+			}
+		}
+	]
+}

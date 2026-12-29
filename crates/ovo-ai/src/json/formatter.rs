@@ -83,12 +83,12 @@ impl JsFormatter<CompactFormatter> {
     }
 }
 
-impl JsFormatter<PrettyFormatter<'_>> {
-    /// Create the `JSON.stringify(value, null, 2)` pretty formatter.
-    pub(crate) fn pretty(buffer: Rc<RefCell<Vec<u8>>>) -> Self {
+impl<'a> JsFormatter<PrettyFormatter<'a>> {
+    /// Create a `JSON.stringify(value, null, indent)` pretty formatter.
+    pub(crate) fn pretty_with_indent(buffer: Rc<RefCell<Vec<u8>>>, indent: &'a [u8]) -> Self {
         Self {
             buffer,
-            inner: PrettyFormatter::with_indent(b"  "),
+            inner: PrettyFormatter::with_indent(indent),
             entries: Vec::new(),
             frames: Vec::new(),
             key_start: 0,
@@ -98,7 +98,7 @@ impl JsFormatter<PrettyFormatter<'_>> {
 
     /// Create the exact-integer pretty formatter for persisted values.
     pub(crate) fn pretty_exact(buffer: Rc<RefCell<Vec<u8>>>) -> Self {
-        let mut formatter = Self::pretty(buffer);
+        let mut formatter = Self::pretty_with_indent(buffer, b"  ");
         formatter.integers_exact = true;
         formatter
     }
@@ -515,6 +515,40 @@ mod tests {
         );
         assert_eq!(emit_pretty(&serde_json::json!({})), "{}");
         assert_eq!(emit_pretty(&serde_json::json!([])), "[]");
+    }
+
+    /// Hand-checked against Node `JSON.stringify(value, null, "\t")` and
+    /// against its ten-character string-indent limit.
+    #[expect(clippy::panic, reason = "serialization cannot fail for this input")]
+    #[test]
+    fn pretty_uses_custom_js_indent() {
+        let value = serde_json::json!({"a": {"b": 1}, "c": []});
+        match crate::json::to_string_pretty_with_indent(&value, "\t") {
+            Ok(text) => assert_eq!(text, "{\n\t\"a\": {\n\t\t\"b\": 1\n\t},\n\t\"c\": []\n}"),
+            Err(error) => panic!("serialize failed: {error}"),
+        }
+        match crate::json::to_string_pretty_with_indent(&value, "            ") {
+            Ok(text) => assert!(text.contains("\n                    \"b\": 1"), "{text}"),
+            Err(error) => panic!("serialize failed: {error}"),
+        }
+        // Node truncates to ten UTF-16 code units, not ten chars.
+        let emoji = "😀".repeat(10);
+        match crate::json::to_string_pretty_with_indent(&value, &emoji) {
+            Ok(text) => assert_eq!(
+                text,
+                "{\n😀😀😀😀😀\"a\": {\n😀😀😀😀😀😀😀😀😀😀\"b\": 1\n😀😀😀😀😀},\n😀😀😀😀😀\"c\": []\n}"
+            ),
+            Err(error) => panic!("serialize failed: {error}"),
+        }
+        match crate::json::to_string_pretty_with_indent(&value, "ab😀cd😀efgh") {
+            Ok(text) => assert!(text.starts_with("{\nab😀cd😀ef\"a\""), "{text}"),
+            Err(error) => panic!("serialize failed: {error}"),
+        }
+        // An empty indent is compact output.
+        match crate::json::to_string_pretty_with_indent(&value, "") {
+            Ok(text) => assert_eq!(text, "{\"a\":{\"b\":1},\"c\":[]}"),
+            Err(error) => panic!("serialize failed: {error}"),
+        }
     }
 
     #[test]

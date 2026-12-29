@@ -294,7 +294,7 @@ struct ActiveRun {
 
 struct AgentInner {
     messages: Vec<AgentMessage>,
-    model: Model,
+    model: Option<Model>,
     thinking_level: ModelThinkingLevel,
     tools: Vec<Arc<dyn AgentTool>>,
     is_streaming: bool,
@@ -309,6 +309,10 @@ struct AgentInner {
 }
 
 impl AgentInner {
+    fn effective_model(&self) -> Model {
+        self.model.clone().unwrap_or_else(default_model)
+    }
+
     fn snapshot(&self) -> AgentState {
         let llm = self
             .messages
@@ -317,7 +321,7 @@ impl AgentInner {
             .collect::<Vec<_>>();
         AgentState {
             system_prompt: get_current_system_prompt(&llm),
-            model: self.model.clone(),
+            model: self.effective_model(),
             thinking_level: self.thinking_level,
             tools: self.tools.clone(),
             messages: self.messages.clone(),
@@ -489,7 +493,7 @@ impl Agent {
         Self {
             inner: Arc::new(Mutex::new(AgentInner {
                 messages,
-                model: initial.model.unwrap_or_else(default_model),
+                model: initial.model,
                 thinking_level: initial.thinking_level.unwrap_or(ModelThinkingLevel::Off),
                 tools: initial.tools,
                 is_streaming: false,
@@ -521,12 +525,42 @@ impl Agent {
             .snapshot()
     }
 
+    /// Transcript size without copying the message history.
+    #[must_use]
+    pub fn message_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .messages
+            .len()
+    }
+
+    /// Current thinking level without cloning the full agent state.
+    #[must_use]
+    pub fn thinking_level(&self) -> ModelThinkingLevel {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .thinking_level
+    }
+
+    /// The selected model without copying history or substituting the
+    /// placeholder used by standalone agent snapshots before selection.
+    #[must_use]
+    pub fn selected_model(&self) -> Option<Model> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .model
+            .clone()
+    }
+
     /// Replace the model.
     pub fn set_model(&self, model: Model) {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .model = model;
+            .model = Some(model);
     }
 
     /// Set the thinking level.
@@ -643,20 +677,35 @@ impl Agent {
             .clear();
     }
 
-    /// Clear both queues.
-    pub fn clear_all_queues(&self) {
-        self.clear_steering_queue();
-        self.clear_follow_up_queue();
+    /// Atomically remove all pending messages, returning steering then
+    /// follow-up in FIFO order. A batch already claimed by the driver is
+    /// excluded. Both polling modes remain unchanged.
+    pub fn clear_all_queues(&self) -> (Vec<AgentMessage>, Vec<AgentMessage>) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            inner.steering_queue.take_all(),
+            inner.follow_up_queue.take_all(),
+        )
+    }
+
+    /// Full pending counts in steering, follow-up order, independent of
+    /// polling mode. Both counts exclude batches already claimed by the driver.
+    #[must_use]
+    pub fn pending_queue_counts(&self) -> (usize, usize) {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (inner.steering_queue.len(), inner.follow_up_queue.len())
     }
 
     /// Whether either queue contains messages.
     #[must_use]
     pub fn has_queued_messages(&self) -> bool {
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        inner.steering_queue.has_items() || inner.follow_up_queue.has_items()
+        self.pending_queue_counts() != (0, 0)
     }
 
     /// Preview the messages selected for the next turn without consuming them.
@@ -964,7 +1013,7 @@ impl Agent {
         inner.error_message = None;
         let context = AgentContext::new(inner.messages.clone(), inner.tools.clone());
         let config = self.loop_config(
-            inner.model.clone(),
+            inner.effective_model(),
             inner.thinking_level,
             inner.session_id.clone(),
             inner.tool_execution,

@@ -4,10 +4,14 @@
 
 use std::sync::Arc;
 
+use futures::{Stream, StreamExt, TryStreamExt};
 use serde_json::{Map, Value};
 
-use crate::http::client::{ErrorResponseObserver, HttpClient, RequestPolicy, SendError};
+use crate::http::client::{
+    ErrorResponseObserver, HttpClient, PostHeaders, RequestPolicy, SendError,
+};
 use crate::http::retry::jitter;
+use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
 use crate::stream::{AssistantStreamSender, DoneReason, ErrorReason, Metadata};
@@ -41,6 +45,67 @@ pub(super) fn header_pairs(headers: &Map<String, Value>) -> Vec<(&str, &str)> {
         .iter()
         .filter_map(|(name, value)| value.as_str().map(|v| (name.as_str(), v)))
         .collect()
+}
+
+/// Fetch sends one byte per UTF-16 code unit. Preparation has already
+/// rejected units above 255, so the low byte is the complete value.
+pub(super) fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Vec<u8>)> {
+    header_pairs(headers)
+        .into_iter()
+        .map(|(name, value)| {
+            let bytes = value
+                .encode_utf16()
+                .map(|unit| unit.to_le_bytes()[0])
+                .collect();
+            (name, bytes)
+        })
+        .collect()
+}
+
+/// Fetch's HTTP/1 status text preserves one Unicode character per byte.
+pub(super) fn response_status_text(response: &reqwest::Response) -> String {
+    response
+        .extensions()
+        .get::<hyper::ext::ReasonPhrase>()
+        .map(|phrase| phrase.as_bytes().iter().copied().map(char::from).collect())
+        .or_else(|| response.status().canonical_reason().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+#[derive(Debug)]
+enum BodyError {
+    Read(reqwest::Error),
+    TooLarge,
+}
+
+/// Count the entire response body, including heartbeats discarded by the decoder.
+pub(super) fn bounded_sse(
+    response: reqwest::Response,
+    protocol: &'static str,
+) -> impl Stream<Item = Result<SseEvent, String>> {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let mut remaining = LIMIT;
+    let chunks = response.bytes_stream().flat_map(move |chunk| {
+        // A terminal in the allowed prefix wins. Queue overflow after it
+        // as an error, because EOF would flush a truncated record.
+        let mut overflow = None;
+        let accepted = chunk.map_err(BodyError::Read).map(|mut bytes| {
+            if bytes.len() > remaining {
+                bytes.truncate(remaining);
+                overflow = Some(Err(BodyError::TooLarge));
+            }
+            remaining -= bytes.len();
+            bytes
+        });
+        futures::stream::iter(std::iter::once(accepted).chain(overflow))
+    });
+    SseEventStream::new(chunks, EndOfStream::Flush).map_err(move |error| match error {
+        SseStreamError::Source(BodyError::TooLarge) => {
+            format!("{protocol} response exceeded the {LIMIT} byte limit")
+        }
+        SseStreamError::Source(BodyError::Read(error)) => SseStreamError::Source(error).to_string(),
+        SseStreamError::Limit(error) => error.to_string(),
+    })
 }
 
 /// `options.onResponse` with the status and lowercase response headers.
@@ -89,21 +154,22 @@ pub(super) async fn post_json(
     http: &HttpClient,
     url: &str,
     body: &bytes::Bytes,
-    headers: &Map<String, Value>,
+    headers: PostHeaders<'_>,
     options: &StreamOptions,
     signal: &tokio_util::sync::CancellationToken,
     model: &Model,
 ) -> Result<reqwest::Response, SendError> {
     let observer = error_response_observer(options, model);
-    let headers = header_pairs(headers);
-    let policy = request_policy(options);
-    if let Some(observer) = &observer {
-        http.post_json_with_error_observer(url, body, &headers, &policy, signal, &jitter, observer)
-            .await
-    } else {
-        http.post_json(url, body, &headers, &policy, signal, &jitter)
-            .await
-    }
+    http.post_json_inner(
+        url,
+        body,
+        headers,
+        &request_policy(options),
+        signal,
+        &jitter,
+        observer.as_ref(),
+    )
+    .await
 }
 
 /// `headersToRecord`: response headers with lowercase names.
@@ -141,6 +207,17 @@ pub(super) async fn finish(
     sent.ok();
 }
 
+/// Publish the requested effort after binding any available request headers.
+pub(super) async fn publish_effort(
+    sender: &mut AssistantStreamSender,
+    effort: Option<String>,
+) -> Result<(), String> {
+    if let Some(level) = effort {
+        send(sender, Metadata::ProviderThinkingLevel(level)).await?;
+    }
+    Ok(())
+}
+
 /// Publish one metadata update.
 pub(super) async fn send(
     sender: &mut AssistantStreamSender,
@@ -158,8 +235,11 @@ pub(super) fn closed() -> String {
 pub(super) enum PayloadMerge {
     /// `{ ...nextParams, stream: true }` — the Anthropic merge.
     Stream,
-    /// `params = nextParams` — the `OpenAI` adapters replace entirely.
+    /// `params = nextParams` — replace entirely.
     Replace,
+    /// Replace entirely, except that `null` fails before transport because
+    /// the `OpenAI` SDK reads `body.stream` while building the request.
+    ReplaceReadingStream,
 }
 
 /// `onPayload` at upstream's call site: `await onPayload(params,
@@ -187,14 +267,12 @@ pub(super) async fn on_payload_body(
             Value::Object(map)
         }
         (PayloadMerge::Stream, _) => serde_json::json!({"stream": true}),
-        // The OpenAI SDK reads `body.stream` before transport, so a null
-        // replacement never reaches the wire.
-        (PayloadMerge::Replace, Value::Null) => {
+        (PayloadMerge::ReplaceReadingStream, Value::Null) => {
             return Err(String::from(
                 "Cannot read properties of null (reading 'stream')",
             ));
         }
-        (PayloadMerge::Replace, value) => value,
+        (PayloadMerge::Replace | PayloadMerge::ReplaceReadingStream, value) => value,
     };
     if let (Some((name, field)), Value::Object(map)) = (appended, &mut value) {
         map.insert(String::from(name), field.clone());

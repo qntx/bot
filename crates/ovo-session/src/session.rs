@@ -17,7 +17,8 @@
     reason = "branch structure mirrors upstream object construction"
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ovo_agent::AgentMessage;
@@ -25,10 +26,11 @@ use ovo_ai::json::{self, JsonError};
 use ovo_ai::text::js_trim;
 use ovo_ai::transcript::get_current_system_message_raw;
 use ovo_ai::types::content::TextOrBlocksWithImages;
+use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::usage::Usage;
 use serde_json::{Map, Value};
 
-use crate::entry::{Entry, SessionHeader};
+use crate::entry::{Entry, EntryError, SessionHeader};
 use crate::js;
 use crate::lines::is_header;
 use crate::paths;
@@ -129,6 +131,9 @@ pub enum NewEntry {
     /// A message entry; compaction and branch summaries are entries of their
     /// own and cannot be appended as messages.
     Message(AgentMessage),
+    /// An answer completed after a model switch. Its attribution must not
+    /// change the model selected on the branch.
+    LateAssistant(Box<AssistantMessage>),
     /// A thinking level change.
     ThinkingLevelChange {
         /// The new thinking level.
@@ -245,7 +250,7 @@ pub enum AppendError {
     #[error("failed to write session file {}", path.display())]
     Write {
         /// The session file.
-        path: std::path::PathBuf,
+        path: PathBuf,
         /// The I/O error.
         #[source]
         source: std::io::Error,
@@ -259,6 +264,66 @@ pub enum BranchError {
     /// The entry does not exist.
     #[error("Entry {0} not found")]
     EntryNotFound(String),
+}
+
+/// Why a trailing export entry is invalid.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum InvalidTrailingEntry {
+    /// Session headers belong only at the start of the export.
+    #[error("session headers cannot be trailing entries")]
+    SessionHeader,
+    /// Every entry needs a non-empty string id.
+    #[error("id must be a non-empty string")]
+    MissingId,
+    /// Every entry needs a string timestamp.
+    #[error("timestamp must be a string")]
+    MissingTimestamp,
+    /// The id already occurs in the exported branch or trailing entries.
+    #[error("duplicate id")]
+    DuplicateId,
+    /// The entry does not continue the exported branch.
+    #[error("parentId must continue the exported branch")]
+    WrongParent,
+    /// The entry is missing its type or has a malformed field. The underlying
+    /// JSON diagnostic is omitted because it can quote private content.
+    #[error("entry does not match its type: {0}")]
+    Malformed(#[source] EntryError),
+}
+
+/// Why a branch export failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum BranchExportError {
+    /// A trailing entry does not continue the exported branch as a valid entry.
+    #[error("invalid trailing entry {index}: {reason}")]
+    InvalidEntry {
+        /// Zero-based trailing entry index.
+        index: usize,
+        /// What is invalid.
+        #[source]
+        reason: InvalidTrailingEntry,
+    },
+    /// The paths alias or one file would occupy a directory required by the other.
+    #[error("export destination {} conflicts with source session file {}", output.display(), source_file.display())]
+    SourceConflict {
+        /// The resolved output path.
+        output: PathBuf,
+        /// The source session file.
+        source_file: PathBuf,
+    },
+    /// An output record could not be encoded or read back as JSON.
+    #[error("failed to round-trip a branch export record")]
+    Json(#[source] JsonError),
+    /// Checking the source, preparing directories or publishing the export failed.
+    #[error("failed to export session branch to {}", path.display())]
+    Io {
+        /// The resolved output path.
+        path: PathBuf,
+        /// The I/O error.
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// Why a new session could not be started.
@@ -304,11 +369,42 @@ impl From<NewSessionError> for LoadError {
     }
 }
 
+pub(crate) struct BranchSerialization {
+    pub(crate) jsonl: String,
+    pub(crate) timestamp: String,
+}
+
+fn session_header(
+    id: &str,
+    timestamp: &str,
+    cwd: &str,
+    parent_session: Option<&str>,
+) -> Map<String, Value> {
+    let mut header = Map::new();
+    header.insert("type".to_owned(), Value::String("session".to_owned()));
+    header.insert("version".to_owned(), Value::Number(3.into()));
+    header.insert("id".to_owned(), Value::String(id.to_owned()));
+    header.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
+    header.insert("cwd".to_owned(), Value::String(cwd.to_owned()));
+    if let Some(parent) = parent_session {
+        header.insert("parentSession".to_owned(), Value::String(parent.to_owned()));
+    }
+    header
+}
+
+fn push_jsonl_record(out: &mut String, record: &Map<String, Value>) -> Result<(), JsonError> {
+    out.push_str(&json::to_string(record)?);
+    out.push('\n');
+    Ok(())
+}
+
 /// The in-memory session: header, lines in original order (including the
 /// header's position and any extra `"session"`-typed objects), the id index,
 /// resolved labels, and the leaf pointer.
 pub struct Session {
     lines: Vec<Entry>,
+    /// Latest name entry in file order, independent of the selected branch.
+    last_info: Option<usize>,
     header: SessionHeader,
     /// Id to line index; the last occurrence wins, like `Map.set`.
     index: HashMap<String, usize>,
@@ -350,6 +446,7 @@ impl Session {
         let cwd = normalize_cwd(cwd).map_err(|()| NewSessionError::RelativeCwd(cwd.to_owned()))?;
         let mut session = Self {
             lines: Vec::new(),
+            last_info: None,
             header: SessionHeader::from_map_unchecked(Map::new()),
             index: HashMap::new(),
             order: Vec::new(),
@@ -358,7 +455,7 @@ impl Session {
             cwd,
             sources,
         };
-        session.start_new_session(&options, options.parent_session.clone())?;
+        session.start_new_session(&options, options.parent_session.as_deref())?;
         Ok(session)
     }
 
@@ -398,6 +495,7 @@ impl Session {
 
         let mut session = Self {
             lines: Vec::new(),
+            last_info: None,
             header: SessionHeader::from_map_unchecked(Map::new()),
             index: HashMap::new(),
             order: Vec::new(),
@@ -418,7 +516,7 @@ impl Session {
             session.lines = objects.into_iter().map(Entry::from_map).collect();
         } else {
             session
-                .start_new_session(&options, options.parent_session.clone())
+                .start_new_session(&options, options.parent_session.as_deref())
                 .map_err(LoadError::from)?;
             session
                 .lines
@@ -431,7 +529,7 @@ impl Session {
     fn start_new_session(
         &mut self,
         options: &NewSessionOptions,
-        parent_session: Option<String>,
+        parent_session: Option<&str>,
     ) -> Result<(), NewSessionError> {
         if let Some(id) = &options.id {
             if !is_valid_session_id(id) {
@@ -441,17 +539,10 @@ impl Session {
         // The id is generated before the timestamp, as upstream.
         let id = options.id.clone().unwrap_or_else(|| self.sources.uuid_v7());
         let timestamp = js::to_iso_string(self.sources.now_ms());
-        let mut header = Map::new();
-        header.insert("type".to_owned(), Value::String("session".to_owned()));
-        header.insert("version".to_owned(), Value::Number(3.into()));
-        header.insert("id".to_owned(), Value::String(id));
-        header.insert("timestamp".to_owned(), Value::String(timestamp));
-        header.insert("cwd".to_owned(), Value::String(self.cwd.clone()));
-        if let Some(parent) = parent_session {
-            header.insert("parentSession".to_owned(), Value::String(parent));
-        }
+        let header = session_header(&id, &timestamp, &self.cwd, parent_session);
         self.header = SessionHeader::from_map_unchecked(header.clone());
         self.lines = vec![Entry::from_map(header)];
+        self.last_info = None;
         self.index.clear();
         self.order.clear();
         self.labels = OrderedMap::default();
@@ -460,6 +551,7 @@ impl Session {
     }
 
     fn rebuild_index(&mut self) {
+        self.last_info = None;
         self.index.clear();
         self.order.clear();
         self.labels = OrderedMap::default();
@@ -474,6 +566,9 @@ impl Session {
                 }
                 self.index.insert(id.to_owned(), position);
                 self.leaf = Some(id.to_owned());
+            }
+            if entry.entry_type() == Some("session_info") {
+                self.last_info = Some(position);
             }
             if entry.entry_type() == Some("label") {
                 let Some(target) = entry.as_map().get("targetId").and_then(Value::as_str) else {
@@ -596,19 +691,9 @@ impl Session {
     /// non-string `name` reads as `None` where upstream throws.
     #[must_use]
     pub fn session_name(&self) -> Option<String> {
-        for entry in self.lines.iter().rev() {
-            if entry.entry_type() == Some("session_info") {
-                let name = entry.as_map().get("name")?;
-                let text = name.as_str()?;
-                let trimmed = js_trim(text);
-                return if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.to_owned())
-                };
-            }
-        }
-        None
+        let entry = self.lines.get(self.last_info?)?;
+        let name = js_trim(entry.as_map().get("name")?.as_str()?);
+        (!name.is_empty()).then(|| name.to_owned())
     }
 
     /// The compaction-aware context entry list for the active branch.
@@ -660,19 +745,40 @@ impl Session {
         generate_id(&self.sources, &|id| self.index.contains_key(id))
     }
 
-    fn finish_append(&mut self, map: Map<String, Value>) -> String {
-        let id = map
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+    fn finish_append(&mut self, entry: Entry) -> String {
+        let id = entry.id().unwrap_or_default().to_owned();
         if !self.index.contains_key(&id) {
             self.order.push(id.clone());
         }
         self.index.insert(id.clone(), self.lines.len());
-        self.lines.push(Entry::from_map(map));
+        if entry.entry_type() == Some("session_info") {
+            self.last_info = Some(self.lines.len());
+        }
+        self.lines.push(entry);
         self.leaf = Some(id.clone());
         id
+    }
+
+    fn append_message(
+        &mut self,
+        message: AgentMessage,
+        preserve_model: bool,
+    ) -> Result<String, AppendError> {
+        let id = self.mint_id();
+        let mut map = self.base_object("message", &id);
+        let value =
+            json::from_str::<Value>(&json::to_string(&message).map_err(AppendError::Serialize)?)
+                .map_err(AppendError::Serialize)?;
+        map.insert("message".to_owned(), value);
+        if preserve_model {
+            // Keep this in the same durable record, outside the provider message.
+            map.insert("preserveModel".to_owned(), Value::Bool(true));
+        }
+        let mut record = Entry::from_map(map);
+        if let AgentMessage::Assistant(assistant) = message {
+            record.error_classification = assistant.error_classification;
+        }
+        Ok(self.finish_append(record))
     }
 
     /// Append an entry as a child of the current leaf and advance the leaf.
@@ -683,28 +789,22 @@ impl Session {
     /// branch targets, and serialization failures.
     pub fn append(&mut self, entry: NewEntry) -> Result<String, AppendError> {
         match entry {
-            NewEntry::Message(message) => {
-                let id = self.mint_id();
-                let mut map = self.base_object("message", &id);
-                let value = json::from_str::<Value>(
-                    &json::to_string(&message).map_err(AppendError::Serialize)?,
-                )
-                .map_err(AppendError::Serialize)?;
-                map.insert("message".to_owned(), value);
-                Ok(self.finish_append(map))
+            NewEntry::Message(message) => self.append_message(message, false),
+            NewEntry::LateAssistant(answer) => {
+                self.append_message(AgentMessage::Assistant(answer), true)
             }
             NewEntry::ThinkingLevelChange { thinking_level } => {
                 let id = self.mint_id();
                 let mut map = self.base_object("thinking_level_change", &id);
                 map.insert("thinkingLevel".to_owned(), Value::String(thinking_level));
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::ModelChange { provider, model_id } => {
                 let id = self.mint_id();
                 let mut map = self.base_object("model_change", &id);
                 map.insert("provider".to_owned(), Value::String(provider));
                 map.insert("modelId".to_owned(), Value::String(model_id));
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::Usage {
                 kind,
@@ -728,7 +828,7 @@ impl Session {
                         map.insert("note".to_owned(), Value::String(note));
                     }
                 }
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::Compaction {
                 summary,
@@ -764,7 +864,7 @@ impl Session {
                     "timestamp".to_owned(),
                     Value::String(js::to_iso_string(self.sources.now_ms())),
                 );
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::SessionInfo { name } => {
                 let mut sanitized = String::new();
@@ -784,7 +884,7 @@ impl Session {
                 let id = self.mint_id();
                 let mut map = self.base_object("session_info", &id);
                 map.insert("name".to_owned(), Value::String(sanitized));
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::CustomMessage {
                 custom_type,
@@ -818,7 +918,7 @@ impl Session {
                     "timestamp".to_owned(),
                     Value::String(js::to_iso_string(self.sources.now_ms())),
                 );
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
             NewEntry::ContextEdit {
                 target_id,
@@ -869,7 +969,7 @@ impl Session {
                 if let Some(from_hook) = from_hook {
                     map.insert("fromHook".to_owned(), Value::Bool(from_hook));
                 }
-                Ok(self.finish_append(map))
+                Ok(self.finish_append(Entry::from_map(map)))
             }
         }
     }
@@ -932,7 +1032,7 @@ impl Session {
             }
             map.insert("systemMessage".to_owned(), Value::Object(system_message));
         }
-        Ok(self.finish_append(map))
+        Ok(self.finish_append(Entry::from_map(map)))
     }
 
     fn append_context_edit(
@@ -1001,7 +1101,7 @@ impl Session {
             None => Value::Null,
         };
         map.insert("replacement".to_owned(), replacement_value);
-        Ok(self.finish_append(map))
+        Ok(self.finish_append(Entry::from_map(map)))
     }
 
     fn append_label(
@@ -1022,7 +1122,7 @@ impl Session {
             .get("timestamp")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let result = self.finish_append(map);
+        let result = self.finish_append(Entry::from_map(map));
         match label {
             Some(text) if !text.is_empty() => {
                 self.labels.set(target_id, (text, timestamp));
@@ -1061,7 +1161,7 @@ impl Session {
         reason = "the options are owned by the call per the public API"
     )]
     pub fn new_session(&mut self, options: NewSessionOptions) -> Result<(), NewSessionError> {
-        self.start_new_session(&options, options.parent_session.clone())
+        self.start_new_session(&options, options.parent_session.as_deref())
     }
 
     /// Replace this session with the root-to-leaf path of `leaf_id`
@@ -1080,7 +1180,7 @@ impl Session {
     pub(crate) fn create_branched_session_with_parent(
         &mut self,
         leaf_id: &str,
-        parent_session: Option<String>,
+        parent_session: Option<&str>,
     ) -> Result<(), BranchError> {
         let path = self.branch_path(Some(leaf_id));
         if path.is_empty() {
@@ -1181,6 +1281,103 @@ impl Session {
         Ok(())
     }
 
+    /// Serialize the active branch as version 3 JSONL without changing the session.
+    ///
+    /// A fresh header keeps the session ID and cwd and uses the current UTC
+    /// timestamp. Entries follow from root to leaf, preserving every field
+    /// except `parentId`. The first parent is null and each subsequent parent
+    /// is the previous exported ID. Each compact record ends with one LF.
+    ///
+    /// `trailing` receives the leaf ID (or `None` for an empty branch) and
+    /// the header timestamp. Its export-only entries must continue the chain
+    /// in order, with valid entry shapes, string timestamps (not parsed as
+    /// dates) and nonempty IDs unique across the entire export. A leaf with
+    /// an empty ID cannot be continued because the reader treats an empty
+    /// parent ID as the end of the chain.
+    ///
+    /// # Errors
+    /// Returns [`BranchExportError::InvalidEntry`] with the zero-based tail
+    /// index and reason, without quoting entry values, or [`BranchExportError::Json`]
+    /// if a record cannot be encoded or read back.
+    pub fn serialize_branch(
+        &self,
+        trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
+    ) -> Result<String, BranchExportError> {
+        self.serialize_branch_with_timestamp(trailing)
+            .map(|serialization| serialization.jsonl)
+    }
+
+    pub(crate) fn serialize_branch_with_timestamp(
+        &self,
+        trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
+    ) -> Result<BranchSerialization, BranchExportError> {
+        let timestamp = js::to_iso_string(self.sources.now_ms());
+        let mut out = String::new();
+        push_jsonl_record(
+            &mut out,
+            &session_header(self.session_id(), &timestamp, &self.cwd, None),
+        )
+        .map_err(BranchExportError::Json)?;
+
+        let mut parent_id: Option<&str> = None;
+        let mut exported_ids = HashSet::new();
+        for entry in self.branch_path(None) {
+            let mut copy = entry.as_map().clone();
+            copy.insert(
+                "parentId".to_owned(),
+                parent_id.map_or(Value::Null, |parent| Value::String(parent.to_owned())),
+            );
+            push_jsonl_record(&mut out, &copy).map_err(BranchExportError::Json)?;
+            parent_id = entry.id();
+            exported_ids.extend(parent_id);
+        }
+
+        let trailing_entries = trailing(parent_id, &timestamp);
+        for (index, entry) in trailing_entries.iter().enumerate() {
+            let invalid = |reason| BranchExportError::InvalidEntry { index, reason };
+            if entry.entry_type() == Some("session") {
+                return Err(invalid(InvalidTrailingEntry::SessionHeader));
+            }
+            let Some(id) = entry.id().filter(|id| !id.is_empty()) else {
+                return Err(invalid(InvalidTrailingEntry::MissingId));
+            };
+            if entry.timestamp().is_none() {
+                return Err(invalid(InvalidTrailingEntry::MissingTimestamp));
+            }
+            let parent_matches = match (entry.as_map().get("parentId"), parent_id) {
+                (Some(Value::Null), None) => true,
+                (Some(Value::String(actual)), Some(expected)) => {
+                    !expected.is_empty() && actual == expected
+                }
+                _ => false,
+            };
+            if !parent_matches {
+                return Err(invalid(InvalidTrailingEntry::WrongParent));
+            }
+            if let Err(mut error) = entry.kind() {
+                if let EntryError::MalformedField { source, .. } = &mut error {
+                    *source = None;
+                }
+                return Err(invalid(InvalidTrailingEntry::Malformed(error)));
+            }
+            if !exported_ids.insert(id) {
+                return Err(invalid(InvalidTrailingEntry::DuplicateId));
+            }
+            parent_id = Some(id);
+            push_jsonl_record(&mut out, entry.as_map()).map_err(BranchExportError::Json)?;
+        }
+
+        // The loader skips parse failures. Check its depth limit on complete
+        // encoded records, including the entry wrapping caller-supplied data.
+        for line in out.lines() {
+            json::from_str::<Value>(line).map_err(BranchExportError::Json)?;
+        }
+        Ok(BranchSerialization {
+            jsonl: out,
+            timestamp,
+        })
+    }
+
     /// Every line serialized compactly plus `"\n"`, in original order.
     ///
     /// # Errors
@@ -1188,8 +1385,7 @@ impl Session {
     pub fn to_jsonl(&self) -> Result<String, JsonError> {
         let mut out = String::new();
         for line in &self.lines {
-            out.push_str(&json::to_string(line.as_map())?);
-            out.push('\n');
+            push_jsonl_record(&mut out, line.as_map())?;
         }
         Ok(out)
     }
@@ -1208,6 +1404,10 @@ impl Session {
         } else if let Some(position) = self.index.get(id).copied() {
             self.lines.remove(position);
         }
+        self.last_info = self
+            .lines
+            .iter()
+            .rposition(|entry| entry.entry_type() == Some("session_info"));
         self.index.remove(id);
         if let Some(position) = self.order.iter().position(|known| known == id) {
             self.order.remove(position);

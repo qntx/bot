@@ -123,7 +123,7 @@ async fn build_models(
     let http = ovo_ai::http::client::HttpClient::new(http_config);
     let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(ovo_ai::auth::env::ProcessEnv);
     let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> =
-        Arc::new(ovo_ai::auth::resolve::ProcessCommandRunner::default());
+        Arc::<ovo_ai::auth::resolve::ProcessCommandRunner>::clone(&options.command_runner);
     let cache = Arc::new(ovo_ai::auth::config_value::CommandCache::default());
     let auth_store = Arc::new(ovo_config::AuthStore::new(&options.agent_dir.auth_path()));
     // pi writes `auth.json` = `{}` at startup; the store creates it on first
@@ -206,7 +206,7 @@ async fn resolve_model(
             models,
             selection.provider.as_deref(),
             pattern,
-            selection.thinking.and_then(ModelThinkingLevel::thinking),
+            selection.thinking,
             selection.api_key.is_some(),
         )
         .await?;
@@ -214,7 +214,7 @@ async fn resolve_model(
             report(Diagnostic::warning(warning.clone()));
         }
         if thinking.is_none() {
-            thinking = resolved.thinking_level.map(ModelThinkingLevel::from);
+            thinking = resolved.thinking_level;
         }
         explicit_model = Some(resolved.model);
     }
@@ -237,7 +237,7 @@ impl Executor for SessionExecutor {
     fn exec(&self, mut request: ExecRequest) -> ExecRun {
         let error = match self {
             _ if request.signal.is_cancelled() => ExecError::Aborted,
-            Self::Invalid(error) => ExecError::Backend(error.to_string()),
+            Self::Invalid(error) => ExecError::Backend(error.public_message().to_owned()),
             Self::Unavailable => ExecError::SandboxUnavailable,
             Self::Sandboxed { inner, policy } => {
                 request.policy.sandbox = Some(policy.clone());
@@ -494,14 +494,9 @@ async fn build_session(
     }
     options.resource_loader = resource_loader;
 
-    let session = AgentSession::new(options, manager)
+    AgentSession::new(options, manager)
         .await
-        .map_err(create_session_error)?;
-    if resolved.thinking.is_some() && session.model().is_some() {
-        let level = session.thinking_level();
-        session.set_thinking_level(level).await;
-    }
-    Ok(session)
+        .map_err(create_session_error)
 }
 
 fn runtime_start_error(error: ovo_harness::RuntimeError) -> HostError {

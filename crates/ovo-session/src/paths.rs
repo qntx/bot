@@ -1,7 +1,8 @@
 //! Path resolution, encoding, and comparison helpers.
 //!
-//! Unlike upstream `normalizePath` this does no `~` expansion or `file://`
-//! handling: callers pass already-resolved host paths.
+//! Session identity paths are already resolved by callers. `resolve_host_path`
+//! is the export destination resolver and performs the contract's leading `~`
+//! expansion without upstream's `file://` handling.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -21,21 +22,7 @@ pub(crate) fn resolve(path: &str) -> Result<PathBuf, RelativePath> {
     if !input.is_absolute() {
         return Err(RelativePath(path.to_owned()));
     }
-    let mut out = PathBuf::new();
-    for component in input.components() {
-        match component {
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-            Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if out.file_name().is_some() {
-                    out.pop();
-                }
-            }
-            Component::Normal(part) => out.push(part),
-        }
-    }
-    Ok(out)
+    Ok(lexical(input))
 }
 
 /// `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--` — only the
@@ -62,14 +49,112 @@ pub(crate) fn default_session_dir(agent_dir: &Path, cwd: &str) -> PathBuf {
     agent_dir.join("sessions").join(encode_cwd(cwd))
 }
 
+/// An ISO timestamp with every `:` and `.` replaced by `-` for use in a file name.
+#[must_use]
+pub(crate) fn encode_timestamp(iso_timestamp: &str) -> String {
+    iso_timestamp
+        .chars()
+        .map(|c| if matches!(c, ':' | '.') { '-' } else { c })
+        .collect()
+}
+
 /// `{timestamp with every ":" and "." replaced by "-"}_{id}.jsonl`.
 #[must_use]
 pub(crate) fn file_name(iso_timestamp: &str, id: &str) -> String {
-    let encoded: String = iso_timestamp
-        .chars()
-        .map(|c| if matches!(c, ':' | '.') { '-' } else { c })
-        .collect();
-    format!("{encoded}_{id}.jsonl")
+    format!("{}_{id}.jsonl", encode_timestamp(iso_timestamp))
+}
+
+/// Lexically normalize a host path without touching the filesystem.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out.file_name().is_some() {
+                    out.pop();
+                } else if !out.is_absolute() {
+                    out.push("..");
+                }
+            }
+            _ => out.push(component.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn check_windows_components(path: &Path) -> std::io::Result<()> {
+    for part in path.components() {
+        // A drive prefix inside a normal component would reset the base
+        // when joining the leaf to the resolved parent.
+        if let Component::Normal(name) = part
+            && name.as_encoded_bytes().contains(&b':')
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "embedded drive or stream in export path",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve `input` against `base` or `home` using the same spelling for
+/// lookup and publication. Verbatim Windows paths stay literal.
+pub(crate) fn resolve_host_path(
+    input: &Path,
+    base: &Path,
+    home: &Path,
+) -> std::io::Result<PathBuf> {
+    #[cfg(windows)]
+    check_windows_components(input)?;
+    let (base, input) = input
+        .strip_prefix("~")
+        .map_or((base, input), |rest| (home, rest));
+    #[cfg(not(windows))]
+    {
+        if input.is_absolute() {
+            return Ok(lexical(input));
+        }
+        Ok(lexical(&std::path::absolute(base)?.join(input)))
+    }
+    #[cfg(windows)]
+    {
+        use std::io::{Error, ErrorKind};
+        use std::path::Prefix;
+
+        if input.is_absolute() {
+            return std::path::absolute(input);
+        }
+        check_windows_components(base)?;
+        if !base.is_absolute() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "export requires an absolute base directory",
+            ));
+        }
+        let mut parts = input.components();
+        let relative = if let Some(Component::Prefix(prefix)) = parts.next() {
+            if let Prefix::Disk(drive) = prefix.kind()
+                && let Some(Component::Prefix(root)) = base.components().next()
+                && let Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) = root.kind()
+                && drive.eq_ignore_ascii_case(&letter)
+            {
+                parts.as_path()
+            } else {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "drive-relative export requires a working directory on the same drive",
+                ));
+            }
+        } else {
+            input
+        };
+        // GetFullPathNameW normalizes ordinary trailing dots and spaces, but
+        // std leaves explicitly verbatim paths in their literal namespace.
+        std::path::absolute(base.join(relative))
+    }
 }
 
 /// `pathsEqual`: compare normalised paths; on Windows both sides are

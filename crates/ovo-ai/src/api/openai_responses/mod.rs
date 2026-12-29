@@ -38,10 +38,10 @@ pub use stream::OpenAiResponsesApi;
 pub const API: &str = "openai-responses";
 
 /// Providers whose `call|item` tool call ids keep their item part.
-const OPENAI_TOOL_CALL_PROVIDERS: [&str; 3] = ["openai", "openai-codex", "opencode"];
+pub(crate) const OPENAI_TOOL_CALL_PROVIDERS: [&str; 3] = ["openai", "openai-codex", "opencode"];
 
 /// The Responses API rejects `max_output_tokens` below 16.
-const MIN_OUTPUT_TOKENS: u64 = 16;
+pub(crate) const MIN_OUTPUT_TOKENS: u64 = 16;
 
 /// The fixed `reasoning.effort` while `configuration_update` items carry
 /// the thinking level.
@@ -215,6 +215,10 @@ impl OpenAiResponsesCompat {
     /// `getCompat`.
     #[must_use]
     pub fn of(model: &Model) -> Self {
+        Self::with_strict_default(model, false)
+    }
+
+    pub(crate) fn with_strict_default(model: &Model, strict_default: bool) -> Self {
         let overrides = model.compat.as_ref();
         let flag = |key: &str, default: bool| {
             overrides
@@ -239,7 +243,7 @@ impl OpenAiResponsesCompat {
                     SessionAffinityFormat::parse,
                 ),
             supports_long_cache_retention: flag("supportsLongCacheRetention", true),
-            supports_strict_mode: flag("supportsStrictMode", false),
+            supports_strict_mode: flag("supportsStrictMode", strict_default),
             supports_openai_grammar_tools: flag("supportsOpenAIGrammarTools", false),
             supports_additional_tools: flag("supportsAdditionalTools", false),
             supports_tool_search: flag("supportsToolSearch", false),
@@ -262,6 +266,7 @@ impl OpenAiResponsesCompat {
     const fn tool_options(&self) -> ToolOptions {
         ToolOptions {
             supports_strict_mode: self.supports_strict_mode,
+            default_strict: Some(false),
             supports_openai_grammar_tools: self.supports_openai_grammar_tools,
         }
     }
@@ -315,16 +320,26 @@ pub fn build_request(
     context: &TranscriptContext,
     options: &OpenAiResponsesOptions,
 ) -> Result<OpenAiResponsesRequest, String> {
+    prepare_request(model, context, options)?.build(model, options)
+}
+
+struct RequestSetup {
+    transcript: TranscriptContext,
+    compat: OpenAiResponsesCompat,
+    retention: CacheRetention,
+    headers: Map<String, Value>,
+}
+
+fn prepare_request(
+    model: &Model,
+    context: &TranscriptContext,
+    options: &OpenAiResponsesOptions,
+) -> Result<RequestSetup, String> {
     let base = &options.base;
     let compat = OpenAiResponsesCompat::of(model);
     let transcript = resolve_transcript(context, Some(compat.supports_mid_convo_system_messages));
     let api_key = client_api_key(model.provider.as_str(), base)?;
     let retention = resolve_cache_retention(base.cache_retention, base.env.as_ref());
-    let grammar_tool_input_properties = create_grammar_tool_input_properties(
-        &get_declared_tools(transcript.messages()),
-        compat.supports_openai_grammar_tools,
-    )
-    .map_err(|error| error.to_string())?;
     let session_id = base
         .session_id
         .as_deref()
@@ -336,22 +351,43 @@ pub fn build_request(
         &api_key,
         &session_affinity(session_id, compat.session_affinity_format),
     );
-    let params = build_params(
-        model,
-        &transcript,
-        options,
-        &compat,
+    Ok(RequestSetup {
+        transcript,
+        compat,
         retention,
-        &grammar_tool_input_properties,
-    )?;
-    Ok(OpenAiResponsesRequest {
-        url: endpoint_url(&model.base_url, "responses")?,
         headers,
-        body: crate::json::to_vec(&Value::Object(params.clone()))
-            .map_err(|error| error.to_string())?,
-        params,
-        grammar_tool_input_properties,
     })
+}
+
+impl RequestSetup {
+    fn build(
+        self,
+        model: &Model,
+        options: &OpenAiResponsesOptions,
+    ) -> Result<OpenAiResponsesRequest, String> {
+        let grammar_tool_input_properties = create_grammar_tool_input_properties(
+            &get_declared_tools(self.transcript.messages()),
+            self.compat.supports_openai_grammar_tools,
+        )
+        .map_err(|error| error.to_string())?;
+        let headers = self.headers;
+        let params = build_params(
+            model,
+            &self.transcript,
+            options,
+            &self.compat,
+            self.retention,
+            &grammar_tool_input_properties,
+        )?;
+        Ok(OpenAiResponsesRequest {
+            url: endpoint_url(&model.base_url, "responses")?,
+            headers,
+            body: crate::json::to_vec(&Value::Object(params.clone()))
+                .map_err(|error| error.to_string())?,
+            params,
+            grammar_tool_input_properties,
+        })
+    }
 }
 
 /// `buildParams`: the body in upstream insertion order.
@@ -375,7 +411,12 @@ fn build_params(
             supports_additional_tools: compat.supports_additional_tools,
             supports_tool_search: compat.supports_tool_search,
             tool_options: compat.tool_options(),
-            configuration_update_effort: configuration_update.as_deref(),
+            effort_updates: configuration_update
+                .as_deref()
+                .map(|current| convert::EffortUpdates {
+                    current,
+                    fixed_baseline: Some(CONFIGURATION_UPDATE_REQUEST_EFFORT),
+                }),
         },
     )?;
     // Sign in with ChatGPT rejects these request fields.
@@ -436,7 +477,7 @@ fn build_params(
             model,
             options,
             effort,
-            configuration_update.is_some(),
+            prepared.effort_baseline.as_deref(),
         );
     }
     // Last, so model and request sampling parameters override named fields.
@@ -457,18 +498,14 @@ fn insert_reasoning(
     model: &Model,
     options: &OpenAiResponsesOptions,
     effort: Option<&str>,
-    configuration_update: bool,
+    effort_baseline: Option<&str>,
 ) {
     const ENCRYPTED_REASONING: &str = "reasoning.encrypted_content";
     if let Some(effort) = effort {
         let requested = options
             .reasoning_effort
             .map_or(effort, |level| mapped_effort(model, level.as_str()));
-        let sent = if configuration_update {
-            CONFIGURATION_UPDATE_REQUEST_EFFORT
-        } else {
-            requested
-        };
+        let sent = effort_baseline.unwrap_or(requested);
         let summary = options
             .reasoning_summary
             .map_or("auto", ReasoningSummary::as_str);

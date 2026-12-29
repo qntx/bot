@@ -29,18 +29,23 @@
     reason = "clone assignment keeps error-path ownership simple"
 )]
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(windows)]
+use same_file::is_same_file;
 use serde_json::Value;
 
+use crate::entry::Entry;
 use crate::lines::{is_header, parse_session_lines};
 use crate::list::{ListProgressFn, SessionInfo, read_session_header};
 use crate::paths;
 use crate::session::{
-    AppendError, BranchError, LoadError, NewEntry, NewSessionError, NewSessionOptions, Session,
+    AppendError, BranchError, BranchExportError, LoadError, NewEntry, NewSessionError,
+    NewSessionOptions, Session,
 };
 use crate::sources::Sources;
 
@@ -827,6 +832,226 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     file.write_all(bytes)
 }
 
+fn export_io(path: &Path, source: std::io::Error) -> BranchExportError {
+    BranchExportError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+#[cfg(unix)]
+fn is_same_file(left: &Path, right: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let left = fs::metadata(left)?;
+    let right = fs::metadata(right)?;
+    Ok(left.dev() == right.dev() && left.ino() == right.ino())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_same_file(_left: &Path, _right: &Path) -> std::io::Result<bool> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+// Only differing names need the filesystem's equivalence rules. Never
+// occupy either real slot, even briefly, to test a missing name.
+fn names_alias(parent: &Path, left: &OsStr, right: &OsStr) -> std::io::Result<bool> {
+    if left == right {
+        return Ok(true);
+    }
+    // Preserve literal trailing spaces and dots even for an ordinary parent.
+    #[cfg(windows)]
+    let parent = fs::canonicalize(parent)?;
+    #[cfg(unix)]
+    let probe = {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(parent)?
+    };
+    #[cfg(not(unix))]
+    let probe = tempfile::tempdir_in(parent)?;
+    fs::File::create_new(probe.path().join(left))?;
+    let equal = probe.path().join(right).try_exists()?;
+    probe.close()?;
+    Ok(equal)
+}
+
+struct ExportDestination<'a> {
+    existing: &'a Path,
+    remaining: &'a Path,
+    metadata: fs::Metadata,
+}
+
+#[derive(Clone, Copy)]
+enum SourceRole {
+    Directory,
+    File,
+}
+
+impl<'a> ExportDestination<'a> {
+    fn lookup(output: &'a Path) -> std::io::Result<Self> {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+
+        // A blocking file may itself be a hard link to the source.
+        for existing in output.ancestors() {
+            let metadata = match fs::symlink_metadata(existing) {
+                Ok(metadata) => metadata,
+                Err(error) if matches!(error.kind(), NotFound | NotADirectory) => continue,
+                Err(error) => return Err(error),
+            };
+            return Ok(Self {
+                existing,
+                remaining: output
+                    .strip_prefix(existing)
+                    .map_err(std::io::Error::other)?,
+                metadata,
+            });
+        }
+        Err(NotFound.into())
+    }
+
+    // Compare from the same directory identity, not two independently
+    // observed missing prefixes. A sibling can have created any number of
+    // directories below `existing` since lookup.
+    fn reservation(&self, path: &Path, role: SourceRole) -> std::io::Result<Option<PathBuf>> {
+        // A directory can contain the output, but the source file cannot.
+        let skip = match role {
+            SourceRole::Directory => self.remaining.iter().count(),
+            SourceRole::File => 0,
+        };
+        for prefix in path.ancestors().skip(skip) {
+            if prefix.try_exists()? && is_same_file(self.existing, prefix)? {
+                let suffix = path.strip_prefix(prefix).map_err(std::io::Error::other)?;
+                return Ok(Some(suffix.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    fn conflicts_with(&self, source: &FileState) -> std::io::Result<bool> {
+        use std::io::ErrorKind;
+
+        // Check type before opening: a FIFO can block waiting for a writer.
+        match fs::metadata(&source.file) {
+            Ok(meta) if meta.is_file() => drop(fs::File::open(&source.file)?),
+            Ok(_) => return Err(ErrorKind::InvalidInput.into()),
+            Err(error) if !source.flushed && error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        // Record each descent before leaving it. Neither canonicalizing the
+        // final path nor folding `..` lexically preserves those directory roles.
+        let mut reservations = Vec::new();
+        let mut path = PathBuf::new();
+        let mut remaining = std::path::absolute(&source.file)?;
+        let mut parts = remaining.components();
+        while let Some(part) = parts.next() {
+            if part == Component::ParentDir {
+                // Native traversal checks search permission and rejects files,
+                // including after backing out of a not-yet-created directory.
+                path.join("..").try_exists()?;
+                reservations.extend(self.reservation(&path, SourceRole::Directory)?);
+                path.pop();
+                continue;
+            }
+            path.push(part.as_os_str());
+            if !matches!(part, Component::Normal(_)) {
+                continue;
+            }
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_symlink() => {
+                    fs::metadata(&path)?;
+                    remaining = fs::read_link(&path)?.join(parts.as_path());
+                    parts = remaining.components();
+                    path.pop();
+                    reservations.extend(self.reservation(&path, SourceRole::Directory)?);
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        reservations.extend(self.reservation(&path, SourceRole::File)?);
+
+        // Check all exact component prefixes before probing any different
+        // spellings: a conflict must not require write access.
+        if reservations
+            .iter()
+            .any(|suffix| self.remaining.starts_with(suffix) || suffix.starts_with(self.remaining))
+        {
+            return Ok(true);
+        }
+        'candidate: for suffix in reservations {
+            for (left, right) in self.remaining.iter().zip(&suffix) {
+                if !names_alias(self.existing, left, right)? {
+                    continue 'candidate;
+                }
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+fn publish_export(
+    output: &Path,
+    source: Option<&FileState>,
+    bytes: &[u8],
+) -> Result<(), BranchExportError> {
+    use std::io;
+
+    let fail = |error| export_io(output, error);
+    let (Some(parent), Some(leaf)) = (output.parent(), output.file_name()) else {
+        return Err(fail(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "export destination needs a file name",
+        )));
+    };
+    let destination = ExportDestination::lookup(output).map_err(fail)?;
+    if let Some(file) = source
+        && destination.conflicts_with(file).map_err(fail)?
+    {
+        return Err(BranchExportError::SourceConflict {
+            output: output.to_path_buf(),
+            source_file: file.file.clone(),
+        });
+    }
+    if destination.remaining.as_os_str().is_empty() {
+        if !destination.metadata.is_file() {
+            return Err(fail(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "export destination is not a regular file",
+            )));
+        }
+        fs::File::open(output).map_err(fail)?;
+    }
+    fs::create_dir_all(parent).map_err(fail)?;
+    let directory = fs::canonicalize(parent).map_err(fail)?;
+    #[cfg(windows)]
+    let mut temporary = tempfile::Builder::new()
+        .make_in(&directory, clack_private_fs::create_new_file)
+        .map_err(fail)?;
+    #[cfg(not(windows))]
+    let mut temporary = tempfile::NamedTempFile::new_in(&directory).map_err(fail)?;
+    temporary.write_all(bytes).map_err(fail)?;
+    temporary.as_file().sync_all().map_err(fail)?;
+    #[cfg(test)]
+    crate::storage_tests::interrupt_export(output);
+    temporary
+        .persist(directory.join(leaf))
+        .map_err(|error| fail(error.error))?;
+    // Rename committed the export. A directory sync failure cannot undo it
+    // and must not be reported as though the previous output still exists.
+    #[cfg(unix)]
+    drop(fs::File::open(directory).and_then(|dir| rustix::fs::fsync(dir).map_err(io::Error::from)));
+    Ok(())
+}
+
+fn default_export_file_name(timestamp: &str) -> String {
+    format!("session-{}.jsonl", paths::encode_timestamp(timestamp))
+}
+
 /// A session plus, when persisted, its file (upstream `SessionManager`).
 ///
 /// Blocking: every method performing I/O uses blocking `std::fs` calls on
@@ -883,6 +1108,56 @@ impl SessionManager {
     #[must_use]
     pub fn uses_default_session_dir(&self) -> bool {
         self.custom_session_dir().is_none()
+    }
+
+    /// Export the active branch of a file-backed or in-memory session and
+    /// return the absolute path to the published file.
+    ///
+    /// Exported sessions can contain personal history. Choose a destination
+    /// with appropriate access controls.
+    ///
+    /// Relative paths resolve against `cwd` and a leading `~` expands to
+    /// `home`. On Windows the supplied base must be absolute. Drive-relative
+    /// names require the same drive as `cwd` (ignoring letter case) or return
+    /// [`BranchExportError::Io`] before destination I/O. Absolute paths can
+    /// name any drive. Ordinary Windows names use Win32 normalization; an
+    /// explicitly verbatim path keeps its literal spelling.
+    /// With no `output`, the file is `session-<timestamp>.jsonl` in
+    /// `cwd`, using the ISO UTC export timestamp with `:` and `.` replaced by
+    /// `-`. After checking the source and destination, the exporter creates
+    /// missing output parents recursively and writes a private temporary
+    /// sibling. It syncs the file and atomically replaces the output.
+    /// On Unix, syncing the parent after replacement is best effort.
+    ///
+    /// # Errors
+    /// Propagates [`Session::serialize_branch`] errors. Before creating any
+    /// parents, the exporter returns [`BranchExportError::SourceConflict`] if
+    /// the files alias or either would occupy a directory required by the other.
+    /// This includes directories traversed through links or `..` and applies
+    /// even before the first flush.
+    ///
+    /// A flushed source must be readable through its stored path.
+    /// Existing destinations must be readable regular files, not symlinks.
+    /// Lookup, read and publication failures return [`BranchExportError::Io`],
+    /// including when Windows cannot establish an owner-only ACL on the
+    /// temporary file.
+    /// Any error leaves the previous destination unchanged.
+    pub fn export_jsonl(
+        &self,
+        cwd: &Path,
+        home: &Path,
+        output: Option<&Path>,
+        trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
+    ) -> Result<PathBuf, BranchExportError> {
+        let serialization = self.session.serialize_branch_with_timestamp(trailing)?;
+        let requested = output.map_or_else(
+            || PathBuf::from(default_export_file_name(&serialization.timestamp)),
+            Path::to_path_buf,
+        );
+        let output = paths::resolve_host_path(&requested, cwd, home)
+            .map_err(|error| export_io(&requested, error))?;
+        publish_export(&output, self.file.as_ref(), serialization.jsonl.as_bytes())?;
+        Ok(output)
     }
 
     /// Append an entry and persist it. Blocking.
@@ -1005,7 +1280,7 @@ impl SessionManager {
         };
         let parent = file.file.to_string_lossy().into_owned();
         self.session
-            .create_branched_session_with_parent(leaf_id, Some(parent))
+            .create_branched_session_with_parent(leaf_id, Some(&parent))
             .map_err(CreateBranchedSessionError::from)?;
         let timestamp = self.session.header().timestamp().unwrap_or_default();
         let session_dir = file.session_dir.clone();

@@ -71,6 +71,27 @@ async fn post_keyed(client: &HttpClient, url: &str) -> Result<reqwest::Response,
         .await
 }
 
+#[test]
+fn rejected_proxy_configuration_has_no_public_cause() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    proptest::proptest!(|(marker in "[a-z]{1,64}")| {
+        for proxy in [
+            format!("http://user:{marker}@proxy.example:bad"),
+            format!("private{marker}://proxy.example"),
+        ] {
+            let mut config = HttpClientConfig::default();
+            config.env = Some(std::iter::once(("HTTP_PROXY".to_owned(), proxy.into())).collect());
+            let client = HttpClient::new(config);
+            let error = runtime.block_on(post_keyed(&client, "http://127.0.0.1:0")).expect_err("invalid proxy");
+            proptest::prop_assert_eq!(error.to_string(), "proxy resolution failed");
+            proptest::prop_assert!(std::error::Error::source(&error).is_none());
+        }
+    });
+}
+
 fn assert_manual_redirect(result: Result<reqwest::Response, SendError>, phase: &str) {
     let Err(SendError::Provider(error)) = result else {
         panic!("api-key redirect must stay in-band {phase}: {result:?}");
@@ -164,6 +185,56 @@ async fn retries_429_then_succeeds() {
         )
         .await;
     assert!(response.is_ok(), "{response:?}");
+}
+
+async fn post_with_retry_after(
+    date: &str,
+    expected_retries: u64,
+) -> Result<reqwest::Response, SendError> {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .set_body_string("busy")
+                .insert_header("retry-after", date),
+        )
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(expected_retries)
+        .mount(&server)
+        .await;
+    client()
+        .post_json(
+            &server.uri(),
+            &json_body(),
+            &[],
+            &policy(1, None),
+            &CancellationToken::new(),
+            &|| 0.5,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn non_codex_retry_after_ignores_iso() {
+    let response = post_with_retry_after("2099-01-01T00:00:00Z", 1).await;
+    assert!(response.is_ok(), "{response:?}");
+}
+
+#[tokio::test]
+async fn non_codex_retry_after_accepts_gmt_case_variants() {
+    for zone in ["gmt", "GmT", "GMT"] {
+        let date = format!("Thu, 01 Jan 2099 00:00:00 {zone}");
+        let response = post_with_retry_after(&date, 0).await;
+        assert!(
+            matches!(&response, Err(SendError::Provider(error)) if error.retry_delay_cap.is_some()),
+            "{date}: {response:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -330,8 +401,8 @@ async fn error_body_is_normalized() {
     assert_eq!(e.status, Some(400));
 }
 
-/// C5 — an invalid header value fails before any send and never
-/// leaks the value into the error.
+/// C5 — an invalid header value fails before any send. Neither component
+/// of the rejected header belongs in the error.
 #[tokio::test]
 async fn invalid_header_value_fails_before_sending() {
     let server = MockServer::start().await;
@@ -340,11 +411,12 @@ async fn invalid_header_value_fails_before_sending() {
         .mount(&server)
         .await;
     let client = HttpClient::new(HttpClientConfig::default());
+    let name = format!("OvoPrivate{}", std::process::id());
     let result = client
         .post_json(
             &format!("{}/v1", server.uri()),
             &bytes::Bytes::from_static(b"{}"),
-            &[("x-bad", "line1\nline2")],
+            &[(name.as_str(), "line1\nline2")],
             &RequestPolicy::default(),
             &CancellationToken::new(),
             &|| 0.5,
@@ -354,12 +426,10 @@ async fn invalid_header_value_fails_before_sending() {
         panic!("invalid header must fail");
     };
     let message = error.to_string();
+    assert!(!message.contains(&name));
+    assert_eq!(message, "invalid request header value");
     assert!(
-        message.contains("invalid request header value for x-bad"),
-        "{message}"
-    );
-    assert!(
-        matches!(error, SendError::InvalidHeaderValue { .. }),
+        matches!(error, SendError::InvalidHeaderValue),
         "typed variant: {error:?}"
     );
     assert!(!message.contains("line1"), "value must not leak: {message}");
@@ -432,6 +502,84 @@ async fn idle_timeout_aborts_a_stalled_body() {
     let body = tokio::time::timeout(std::time::Duration::from_secs(5), response.text()).await;
     let outcome = body.unwrap_or_else(|_| panic!("body guard timed out"));
     assert!(outcome.is_err(), "stalled body must error: {outcome:?}");
+}
+
+#[test]
+fn provider_error_redacts_before_both_truncation_limits() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    proptest::proptest!(proptest::test_runner::Config::with_cases(12), |(
+        marker in "[A-Za-z0-9]{8,32}",
+        name in "x-[a-z]{1,12}-(ApiKey|API-Key|Authorization|Cookie|Token-Id|Secret-Id)"
+    )| {
+        runtime.block_on(async {
+            let key = format!("{marker}-suffix");
+            let token = format!("OvoDynamic{}", std::process::id());
+            let server = MockServer::start().await;
+            for cap in [4000, ovo_ai::http::client::MAX_ERROR_BODY_BYTES] {
+                let body = format!("{token}{}{key}", "-".repeat(cap - marker.len() - token.len()));
+                let route = format!("/{cap}");
+                Mock::given(path(route.clone())).and(header("authorization", format!("Bearer {key}")))
+                    .and(header(name.as_str(), token.as_str()))
+                    .respond_with(ResponseTemplate::new(407).set_body_string(body))
+                    .expect(1).mount(&server).await;
+                let err = client().post_json(&format!("{}{route}", server.uri()), &json_body(),
+                    &[("Authorization", &format!("Bearer {key}")), (&name, &token)], &policy(0, None),
+                    &CancellationToken::new(), &|| 0.5).await.expect_err("rejection");
+                let debug = format!("{err:?}");
+                assert!(!debug.contains(&marker));
+                assert!(!debug.contains(&token));
+                let SendError::Provider(error) = err else { panic!("expected provider rejection"); };
+                assert_eq!(error.status, Some(407));
+                assert!(error.message.starts_with("407:"));
+            }
+        });
+    });
+}
+
+#[tokio::test]
+async fn error_body_never_waits_for_a_byte_beyond_the_cap() {
+    use ovo_ai::http::client::MAX_ERROR_BODY_BYTES as CAP;
+    for length in [Some(CAP + 1), None, Some(CAP)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let body = "x".repeat(CAP);
+        let server = async {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            socket.read_exact(&mut [0; 4]).await.expect("request");
+            let header = length.map_or_default(|n| format!("Content-Length: {n}\r\n"));
+            socket
+                .write_all(format!("HTTP/1.1 400 Bad Request\r\n{header}\r\n{body}").as_bytes())
+                .await
+                .expect("write");
+            socket
+        };
+        let mut config = HttpClientConfig::default();
+        config.idle_timeout = None;
+        let client = HttpClient::new(config);
+        // The server socket stays open until the client completes.
+        let (_socket, result) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(server, post_keyed(&client, &url))
+        })
+        .await
+        .expect("read beyond the error body budget");
+        let Err(SendError::Provider(error)) = result else {
+            panic!("provider failure")
+        };
+        assert_eq!(error.status, Some(400));
+        assert_eq!(
+            error.body.as_deref(),
+            Some(if length == Some(CAP) {
+                body.as_str()
+            } else {
+                "<truncated>"
+            })
+        );
+    }
 }
 
 #[tokio::test]
@@ -579,14 +727,16 @@ fn sse_stream_error_display_is_human() {
 }
 
 // D15: HttpError status is a u16.
-#[test]
-fn http_error_status_is_u16() {
-    let error = ovo_ai::http::client::HttpError {
-        message: String::from("x"),
-        status: Some(429u16),
-        body: None,
-        content_type: None,
-        retry_delay_cap: None,
+#[tokio::test]
+async fn http_error_status_is_u16() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let Err(SendError::Provider(error)) = post_keyed(&client(), &server.uri()).await else {
+        panic!("expected HTTP rejection");
     };
-    assert_eq!(error.status, Some(429));
+    assert_eq!(error.status, Some(429u16));
 }

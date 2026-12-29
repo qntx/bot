@@ -381,8 +381,6 @@ fn cache_point(cache_retention: CacheRetention) -> Value {
     json!({ "cachePoint": cache_point })
 }
 
-/// `convertMessages`.
-///
 /// User content becomes blocks in order, with one `<empty>` placeholder when
 /// a block list produced nothing but blank or unsupported blocks.
 fn convert_user_content(
@@ -407,6 +405,8 @@ fn convert_user_content(
     Ok(converted)
 }
 
+/// `convertMessages`.
+///
 /// # Errors
 /// Upstream's unsupported-image and invalid-base64 errors.
 pub(super) fn convert_messages(

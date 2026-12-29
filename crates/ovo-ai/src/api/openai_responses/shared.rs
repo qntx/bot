@@ -2,8 +2,7 @@
 //! `openai-responses-shared.ts`): SDK record iteration, raw event hooks,
 //! output blocks, usage, signatures and terminal errors.
 //!
-//! Both the `OpenAI` Responses adapter and the Azure `OpenAI` Responses adapter
-//! fold the same wire events through this state.
+//! `OpenAI`, Azure and Codex fold Responses events through the same state.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -16,7 +15,7 @@ use crate::api::constrained_sampling::GrammarToolInputJsonBuffer;
 use crate::api::openai_sdk::{SdkError, SdkRecord, read_record};
 use crate::api::stream_support::{closed, send};
 use crate::cost::calculate_cost;
-use crate::http::error_body::format_provider_error;
+use crate::http::error_body::{NormalizedProviderError, format_provider_error};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::json::is_truthy;
 use crate::json::streaming::ToolCallArgumentsStream;
@@ -46,7 +45,9 @@ pub(crate) async fn process(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        let event = match read_record(&sse).map_err(|error| catch_message(&error, state.model))? {
+        let event = match read_record(&sse)
+            .map_err(|error| catch_message(&error, state.model, sender.redactor()))?
+        {
             SdkRecord::Done => break,
             SdkRecord::Skip => continue,
             SdkRecord::Data(event) => event,
@@ -54,26 +55,23 @@ pub(crate) async fn process(
         crate::api::stream_support::on_provider_stream_event(base, &event, state.model).await;
         state.apply(&event, sender).await?;
     }
-    if !state.saw_terminal {
-        return Err(String::from(
-            "OpenAI Responses stream ended before a terminal response event",
-        ));
-    }
-    // The agent runs every tool call in the final message; one whose
-    // `output_item.done` never arrived may carry cut-off arguments.
-    if state.stop_reason == StopReason::ToolUse
-        && let Some((name, id)) = state.unfinished.first()
-    {
-        return Err(format!(
-            "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
-        ));
-    }
-    Ok(())
+    state.finish_checks()
 }
 
 /// pi's `catch` for an SDK error: `formatProviderError` with the provider's
 /// `API error` prefix.
-pub(crate) fn catch_message(error: &SdkError, model: &Model) -> String {
+pub(crate) fn catch_message(
+    error: &SdkError,
+    model: &Model,
+    redactor: &crate::auth::redact::CredentialRedactor,
+) -> String {
+    match error.normalized(redactor) {
+        Ok(value) => format_error(&value, model),
+        Err(error) => error.to_string(),
+    }
+}
+
+pub(crate) fn format_error(error: &NormalizedProviderError, model: &Model) -> String {
     let provider = model.provider.as_str();
     let name = if provider == "openai" {
         "OpenAI"
@@ -82,7 +80,7 @@ pub(crate) fn catch_message(error: &SdkError, model: &Model) -> String {
     } else {
         provider
     };
-    format_provider_error(&error.normalized(), Some(&format!("{name} API error")))
+    format_provider_error(error, Some(&format!("{name} API error")))
 }
 
 /// The stream state of a tool call, kept off the content block.
@@ -125,15 +123,63 @@ enum Slot {
 struct Reasoning {
     index: usize,
     thinking: String,
-    signature: String,
+    // None is permanent: a later encrypted backfill cannot restore a withheld item.
+    signature: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Provider {
+    OpenAi(Option<ServiceTier>),
+    Azure,
+    Codex(Option<ServiceTier>),
+}
+
+impl Provider {
+    fn replay_metadata(self, value: String, sender: &AssistantStreamSender) -> Option<String> {
+        (!matches!(self, Self::Codex(_)) || sender.redactor().safe_to_replay(&value))
+            .then_some(value)
+    }
+
+    /// Only the call ID and name identify the invocation. The item suffix
+    /// and namespace are optional replay metadata, never display strings.
+    fn tool_call(self, item: &Value, sender: &AssistantStreamSender) -> Result<ToolCall, String> {
+        let field = |name: &str| item.get(name).and_then(Value::as_str);
+        let required = |value| {
+            self.replay_metadata(value, sender)
+                .ok_or_else(|| String::from("Unsafe Codex tool call identifier"))
+        };
+        let call_id = required(js_template(item.get("call_id")))?;
+        let id = format!("{call_id}|{}", js_template(item.get("id")));
+        Ok(ToolCall {
+            id: self.replay_metadata(id, sender).unwrap_or(call_id),
+            name: required(field("name").unwrap_or_default().to_owned())?,
+            arguments: Map::new(),
+            thought_signature: None,
+            namespace: field("namespace")
+                .and_then(|ns| self.replay_metadata(ns.to_owned(), sender)),
+            arguments_error: None,
+        })
+    }
+}
+
+fn codex_service_tier<'a>(
+    response_tier: Option<&'a str>,
+    request_tier: Option<&'a str>,
+) -> Option<&'a str> {
+    let preserve_request =
+        response_tier == Some("default") && matches!(request_tier, Some("flex" | "priority"));
+    if preserve_request {
+        request_tier
+    } else {
+        response_tier.or(request_tier)
+    }
 }
 
 /// Upstream's `output` fields plus the streaming slots.
 pub(crate) struct ResponsesState<'a> {
     model: &'a Model,
     grammar_properties: &'a BTreeMap<String, String>,
-    service_tier: Option<ServiceTier>,
-    service_tier_pricing: bool,
+    provider: Provider,
     /// Keyed like upstream's `Map`: a missing `output_index` is a key too.
     slots: HashMap<Option<u64>, Slot>,
     /// Tool calls whose `output_item.done` has not arrived, in start order.
@@ -151,7 +197,7 @@ impl<'a> ResponsesState<'a> {
         grammar_properties: &'a BTreeMap<String, String>,
         service_tier: Option<ServiceTier>,
     ) -> Self {
-        Self::with_pricing(model, grammar_properties, service_tier, true)
+        Self::with_provider(model, grammar_properties, Provider::OpenAi(service_tier))
     }
 
     /// Azure shares the fold without upstream's service-tier pricing callback.
@@ -159,20 +205,27 @@ impl<'a> ResponsesState<'a> {
         model: &'a Model,
         grammar_properties: &'a BTreeMap<String, String>,
     ) -> Self {
-        Self::with_pricing(model, grammar_properties, None, false)
+        Self::with_provider(model, grammar_properties, Provider::Azure)
     }
 
-    fn with_pricing(
+    /// Codex shares the fold, with its response-tier fallback rule.
+    pub(crate) fn codex(
         model: &'a Model,
         grammar_properties: &'a BTreeMap<String, String>,
-        service_tier: Option<ServiceTier>,
-        service_tier_pricing: bool,
+        tier: Option<ServiceTier>,
+    ) -> Self {
+        Self::with_provider(model, grammar_properties, Provider::Codex(tier))
+    }
+
+    fn with_provider(
+        model: &'a Model,
+        grammar_properties: &'a BTreeMap<String, String>,
+        provider: Provider,
     ) -> Self {
         Self {
             model,
             grammar_properties,
-            service_tier,
-            service_tier_pricing,
+            provider,
             slots: HashMap::new(),
             unfinished: Vec::new(),
             reasoning_by_id: HashMap::new(),
@@ -184,7 +237,7 @@ impl<'a> ResponsesState<'a> {
     }
 
     /// Fold one Responses stream event.
-    async fn apply(
+    pub(crate) async fn apply(
         &mut self,
         event: &Value,
         sender: &mut AssistantStreamSender,
@@ -313,8 +366,8 @@ impl<'a> ResponsesState<'a> {
                 text: String::new(),
             },
             Some("function_call") => {
-                let arguments = field("arguments").map_or_else(Map::new, initial_arguments);
-                let call = tool_call(item, arguments);
+                let mut call = self.provider.tool_call(item, sender)?;
+                call.arguments = field("arguments").map_or_else(Map::new, initial_arguments);
                 let index = sender
                     .toolcall_start(call.clone())
                     .await
@@ -333,10 +386,11 @@ impl<'a> ResponsesState<'a> {
                 }
             }
             Some("custom_tool_call") => {
+                let mut call = self.provider.tool_call(item, sender)?;
                 // `"input"` only stashes the input of a tool the model made up.
                 let property = self
                     .grammar_properties
-                    .get(field("name").unwrap_or_default())
+                    .get(&call.name)
                     .cloned()
                     .unwrap_or_else(|| String::from("input"));
                 let initial = field("input").unwrap_or_default();
@@ -345,9 +399,8 @@ impl<'a> ResponsesState<'a> {
                     .append_delta(&property, initial)
                     .map_err(|error| error.to_string())?
                     .unwrap_or_default();
-                let mut arguments = Map::new();
-                arguments.insert(property.clone(), Value::from(initial));
-                let call = tool_call(item, arguments);
+                call.arguments
+                    .insert(property.clone(), Value::from(initial));
                 let index = sender
                     .toolcall_start(call.clone())
                     .await
@@ -383,7 +436,8 @@ impl<'a> ResponsesState<'a> {
         item: &Value,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
-        if !self.slots.contains_key(&key) {
+        let started = self.slots.contains_key(&key);
+        if !started {
             self.create_slot(key, item, sender).await?;
         }
         let kind = item.get("type").and_then(Value::as_str);
@@ -419,7 +473,7 @@ impl<'a> ResponsesState<'a> {
             Slot::Text { index, .. } => {
                 let block = TextContent {
                     text: message_text(item),
-                    text_signature: Some(text_signature(item)?),
+                    text_signature: self.provider.replay_metadata(text_signature(item)?, sender),
                 };
                 sender.text_end(index, block).await.map_err(|_| closed())
             }
@@ -428,6 +482,9 @@ impl<'a> ResponsesState<'a> {
                 mut call,
                 mut input,
             } => {
+                let fields = started
+                    .then(|| self.provider.tool_call(item, sender))
+                    .transpose()?;
                 // The item's arguments replace the streamed text; a grammar
                 // call closes with the provider's final input.
                 let arguments = item.get("arguments").and_then(Value::as_str);
@@ -442,8 +499,10 @@ impl<'a> ResponsesState<'a> {
                         send_piece(sender, index, &call, &mut input, piece).await?;
                     }
                 }
-                if let Some(namespace) = item.get("namespace").and_then(Value::as_str) {
-                    call.namespace = Some(namespace.to_owned());
+                if let Some(fields) = fields
+                    && item.get("namespace").is_some_and(Value::is_string)
+                {
+                    call.namespace = fields.namespace;
                     sender
                         .toolcall_fields(index, (*call).clone())
                         .await
@@ -488,6 +547,7 @@ impl<'a> ResponsesState<'a> {
             .find(|text| !text.is_empty())
             .unwrap_or(streamed);
         let signature = crate::json::to_string(item).map_err(|error| error.to_string())?;
+        let signature = self.provider.replay_metadata(signature, sender);
         self.reasoning_by_id.insert(
             js_template(item.get("id")),
             Reasoning {
@@ -498,7 +558,7 @@ impl<'a> ResponsesState<'a> {
         );
         let block = ThinkingContent {
             thinking,
-            thinking_signature: Some(signature),
+            thinking_signature: signature,
             redacted: None,
         };
         sender
@@ -528,13 +588,8 @@ impl<'a> ResponsesState<'a> {
             .filter(|usage| is_truthy(usage))
             .map_or_default(parse_usage);
         calculate_cost(self.model, &mut usage);
-        if self.service_tier_pricing {
-            let tier = response
-                .get("service_tier")
-                .and_then(Value::as_str)
-                .or_else(|| self.service_tier.map(ServiceTier::as_str));
-            apply_service_tier_pricing(&mut usage, tier, self.model);
-        }
+        let response_tier = response.get("service_tier").and_then(Value::as_str);
+        apply_service_tier_pricing(&mut usage, response_tier, self.model, self.provider);
         send(sender, Metadata::Usage(usage)).await?;
 
         // An incomplete response keeps the provider's reason, so output
@@ -562,6 +617,25 @@ impl<'a> ResponsesState<'a> {
         Ok(())
     }
 
+    /// Terminal-event and unfinished-tool-call validation.
+    pub(crate) fn finish_checks(&self) -> Result<(), String> {
+        if !self.saw_terminal {
+            return Err(String::from(
+                "OpenAI Responses stream ended before a terminal response event",
+            ));
+        }
+        // The agent runs every tool call in the final message; one whose
+        // `output_item.done` never arrived may carry cut-off arguments.
+        if self.stop_reason == StopReason::ToolUse
+            && let Some((name, id)) = self.unfinished.first()
+        {
+            return Err(format!(
+                "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
+            ));
+        }
+        Ok(())
+    }
+
     /// Azure `OpenAI` can omit `encrypted_content` from
     /// `output_item.done` and send it only in the terminal response; it is
     /// copied into the stored signature so `store: false` replay stays
@@ -583,17 +657,20 @@ impl<'a> ResponsesState<'a> {
             let Some(reasoning) = self.reasoning_by_id.get_mut(&js_template(item.get("id"))) else {
                 continue;
             };
+            let Some(signature) = &reasoning.signature else {
+                continue;
+            };
             let mut stored: Map<String, Value> =
-                crate::json::from_str(&reasoning.signature).map_err(|error| error.to_string())?;
+                crate::json::from_str(signature).map_err(|error| error.to_string())?;
             if stored.get("encrypted_content").is_some_and(is_truthy) {
                 continue;
             }
             stored.insert("encrypted_content".into(), encrypted.clone());
-            reasoning.signature =
-                crate::json::to_string(&stored).map_err(|error| error.to_string())?;
+            let patched = crate::json::to_string(&stored).map_err(|error| error.to_string())?;
+            reasoning.signature = self.provider.replay_metadata(patched, sender);
             let block = ThinkingContent {
                 thinking: reasoning.thinking.clone(),
-                thinking_signature: Some(reasoning.signature.clone()),
+                thinking_signature: reasoning.signature.clone(),
                 redacted: None,
             };
             sender
@@ -732,29 +809,6 @@ fn initial_arguments(text: &str) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
-/// A tool call block for a function or custom call item: `call_id|id`.
-fn tool_call(item: &Value, arguments: Map<String, Value>) -> ToolCall {
-    ToolCall {
-        id: format!(
-            "{}|{}",
-            js_template(item.get("call_id")),
-            js_template(item.get("id"))
-        ),
-        name: item
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        arguments,
-        thought_signature: None,
-        namespace: item
-            .get("namespace")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        arguments_error: None,
-    }
-}
-
 /// A message item's text: output text and refusals, joined.
 fn message_text(item: &Value) -> String {
     item.get("content")
@@ -806,13 +860,26 @@ fn parse_usage(raw: &Value) -> Usage {
     }
 }
 
-/// `applyServiceTierPricing`: flex costs half, priority and fast double
-/// (2.5x on `gpt-5.5`).
-fn apply_service_tier_pricing(usage: &mut Usage, tier: Option<&str>, model: &Model) {
+/// `applyServiceTierPricing`: flex costs half and priority doubles
+/// (2.5x on `gpt-5.5`). `OpenAI` Responses prices `fast` like priority;
+/// Codex leaves `fast` and every other tier unchanged.
+fn apply_service_tier_pricing(
+    usage: &mut Usage,
+    response_tier: Option<&str>,
+    model: &Model,
+    provider: Provider,
+) {
+    let tier = match provider {
+        Provider::Azure => None,
+        Provider::OpenAi(request) => response_tier.or_else(|| request.map(ServiceTier::as_str)),
+        Provider::Codex(tier) => codex_service_tier(response_tier, tier.map(ServiceTier::as_str)),
+    };
+    let priority_like = matches!(tier, Some("priority"))
+        || (matches!(provider, Provider::OpenAi(_)) && matches!(tier, Some("fast")));
     let multiplier = match tier {
         Some("flex") => 0.5,
-        Some("priority" | "fast") if model.id == "gpt-5.5" => 2.5,
-        Some("priority" | "fast") => 2.0,
+        _ if priority_like && model.id == "gpt-5.5" => 2.5,
+        _ if priority_like => 2.0,
         _ => return,
     };
     let cost = &mut usage.cost;

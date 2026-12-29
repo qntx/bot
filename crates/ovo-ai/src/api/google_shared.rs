@@ -2004,18 +2004,6 @@ pub(crate) mod stream {
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
     ) -> Result<DoneReason, String> {
-        let headers = request.headers;
-        let outcome = send_and_fold_inner(http, request, input, signal, sender).await;
-        outcome.map_err(|error| redact_auth_header_values(&error, headers))
-    }
-
-    async fn send_and_fold_inner(
-        http: &Arc<HttpClient>,
-        request: PreparedRequest<'_>,
-        input: FoldInput<'_>,
-        signal: &CancellationToken,
-        sender: &mut AssistantStreamSender,
-    ) -> Result<DoneReason, String> {
         let PreparedRequest { url, headers, body } = request;
         let FoldInput {
             model,
@@ -2024,14 +2012,19 @@ pub(crate) mod stream {
             variant,
             tool_counter,
         } = input;
+        sender.set_request_headers(headers);
         let sent = http
-            .post_json(
+            .post_json_inner(
                 url,
                 &Bytes::from(body),
-                &header_pairs(headers),
+                crate::http::client::PostHeaders {
+                    pairs: &header_pairs(headers),
+                    redactor: Some(sender.redactor_mut()),
+                },
                 &request_policy(base),
                 signal,
                 &jitter,
+                None,
             )
             .await;
         let response = match sent {
@@ -2106,17 +2099,6 @@ pub(crate) mod stream {
             return Err(String::from("Request was aborted"));
         }
         state.finish(sender).await
-    }
-
-    /// Redact the credential-bearing Google auth headers from provider-controlled
-    /// error text. Both the full `Authorization` field value and its bearer token
-    /// are secrets; `x-goog-api-key` is the Gemini key header.
-    fn redact_auth_header_values(error: &str, headers: &serde_json::Map<String, Value>) -> String {
-        crate::auth::redact::redact_key_and_bearer_header_values(
-            error,
-            headers,
-            &["x-goog-api-key"],
-        )
     }
 
     /// Incremental segmentation of Google's SSE records. `scan_offset`
@@ -2268,12 +2250,8 @@ pub(crate) mod stream {
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
     fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
-        let body = error.body.as_deref().unwrap_or_default();
-        let json_content = error
-            .content_type
-            .as_deref()
-            .is_some_and(|content_type| content_type.contains("application/json"));
-        if json_content {
+        let body = error.protocol_body().unwrap_or_default();
+        if error.json_content {
             return match crate::json::from_str::<Value>(body) {
                 Ok(parsed) => crate::json::to_string(&parsed).unwrap_or_default(),
                 Err(parse_error) => parse_error.to_string(),

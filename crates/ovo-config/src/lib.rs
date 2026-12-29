@@ -18,6 +18,8 @@
 //!   models.
 //! - [`TrustStore`] and the [`trust`] prompt/decision helpers: project trust
 //!   lookup, canonical path keys, and atomic trust updates.
+//! - [`LockError`]: typed lock contention, cancellation, loss, and I/O failure
+//!   shared by the stores.
 //! - [`keybindings`]: platform-dependent default keybinding definitions and
 //!   non-migrating keybindings-file loading.
 //!
@@ -43,6 +45,7 @@ mod dir;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
 pub mod keybindings;
+pub mod mcp;
 pub mod models;
 pub mod paths;
 pub mod settings;
@@ -57,4 +60,5 @@ pub use dir::{
 };
 pub use models::ModelsConfig;
 pub use settings::SettingsManager;
+pub use storage::LockError;
 pub use trust::TrustStore;

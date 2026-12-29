@@ -44,6 +44,28 @@ pub fn is_truthy(value: &serde_json::Value) -> bool {
     }
 }
 
+/// Render a JSON value like `String(value)` with the built-in object methods.
+#[cfg(feature = "http")]
+pub(crate) fn js_string(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Object(_) => String::from("[object Object]"),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                if item.is_null() {
+                    String::new()
+                } else {
+                    js_string(item)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        other => to_string(other).unwrap_or_default(),
+    }
+}
+
 /// The entries of `map` in JavaScript property order (`Object.entries`,
 /// `Object.values`): canonical array-index keys ascending, then the other
 /// keys in insertion order.
@@ -101,7 +123,25 @@ pub fn to_vec<T: ?Sized + Serialize>(value: &T) -> Result<Vec<u8>, JsonError> {
 /// # Errors
 /// Returns the `serde_json` error when serialization fails.
 pub fn to_string_pretty<T: ?Sized + Serialize>(value: &T) -> Result<String, JsonError> {
-    let bytes = to_vec_pretty(value)?;
+    to_string_pretty_with_indent(value, "  ")
+}
+
+/// Serialize `value` into the exact bytes `JSON.stringify(value, null, indent)`
+/// produces. As in JavaScript, a string indent is truncated to ten UTF-16
+/// code units and an empty indent means compact output.
+///
+/// One exception: when the truncation cuts through a surrogate pair,
+/// JavaScript keeps the lone high surrogate as the tenth code unit while
+/// this helper drops the character, because a Rust string cannot hold a
+/// lone surrogate.
+///
+/// # Errors
+/// Returns the `serde_json` error when serialization fails.
+pub fn to_string_pretty_with_indent<T: ?Sized + Serialize>(
+    value: &T,
+    indent: &str,
+) -> Result<String, JsonError> {
+    let bytes = to_vec_pretty_with_indent(value, indent)?;
     // serde_json only ever emits valid UTF-8.
     String::from_utf8(bytes).map_err(|error| {
         JsonError(serde_json::Error::io(io::Error::new(
@@ -111,10 +151,26 @@ pub fn to_string_pretty<T: ?Sized + Serialize>(value: &T) -> Result<String, Json
     })
 }
 
-fn to_vec_pretty<T: ?Sized + Serialize>(value: &T) -> Result<Vec<u8>, JsonError> {
+fn to_vec_pretty_with_indent<T: ?Sized + Serialize>(
+    value: &T,
+    indent: &str,
+) -> Result<Vec<u8>, JsonError> {
+    // JSON.stringify truncates a string indent to ten UTF-16 code units,
+    // and an empty indent means compact output.
+    let mut width = 0usize;
+    let indent = indent
+        .chars()
+        .take_while(|character| {
+            width += character.len_utf16();
+            width <= 10
+        })
+        .collect::<String>();
+    if indent.is_empty() {
+        return to_vec(value);
+    }
     let (writer, buffer) = SharedBuffer::pair();
     {
-        let formatter = JsFormatter::pretty(Rc::clone(&buffer));
+        let formatter = JsFormatter::pretty_with_indent(Rc::clone(&buffer), indent.as_bytes());
         let mut serializer = Serializer::with_formatter(writer, formatter);
         value.serialize(&mut serializer).map_err(JsonError)?;
     }

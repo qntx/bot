@@ -157,6 +157,14 @@ export declare class AuthStorage {
   delete(providerId: string, options?: unknown): Promise<void>;
 }
 
+export declare function serializeSessionBranch(
+  sessionManager: unknown,
+  createTrailingEntries?: (
+    parentId: string | null,
+    timestamp: string,
+  ) => ReadonlyArray<Record<string, unknown>>,
+): string;
+
 export interface TextReplacementLike {
   matchIndex: number;
   matchLength: number;

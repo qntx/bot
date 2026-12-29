@@ -5,8 +5,7 @@
 //! upstream object-literal key order; `sanitize_surrogates` runs on
 //! every text upstream sanitizes.
 //!
-//! Not yet ported (M5): workload identity federation, GitHub Copilot
-//! dynamic headers.
+//! Not yet ported (M5): workload identity federation.
 
 use serde_json::{Map, Value, json};
 

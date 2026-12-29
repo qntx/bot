@@ -61,26 +61,19 @@ impl AgentSession {
         }
 
         let previous_defaults = self.default_tool_set();
-        let (steering, follow_up) = {
-            let mut settings = self.shared.settings();
+        self.edit_settings(|settings| {
             settings.reload();
-            (
-                queue_mode(settings.steering_mode()),
-                queue_mode(settings.follow_up_mode()),
-            )
-        };
-        // `syncQueueModesFromSettings`: the agent copies the modes; the
-        // settings write-back of the setters does not happen here.
-        self.agent.set_steering_mode(steering);
-        self.agent.set_follow_up_mode(follow_up);
-
-        {
-            let settings = self.shared.settings();
+            // Sync the agent without writing the just-loaded modes back.
+            self.agent
+                .set_steering_mode(queue_mode(settings.steering_mode()));
+            self.agent
+                .set_follow_up_mode(queue_mode(settings.follow_up_mode()));
+            // Resource paths depend on the separate global and project scopes.
             self.resource_loader
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .reload(&settings);
-        }
+                .reload(settings);
+        });
 
         let added_defaults = self
             .default_tool_set()

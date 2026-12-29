@@ -1,6 +1,10 @@
 //! `headers.ts`: header records and `providerHeadersToRecord`'s
 //! case-insensitive merge with `null` suppression.
 
+#[cfg(feature = "http")]
+mod fetch;
+#[cfg(feature = "http")]
+pub(crate) use fetch::FetchHeaders;
 use serde_json::{Map, Value};
 
 /// `Record<string, string>` as upstream sees it (`Headers` already
@@ -46,6 +50,66 @@ impl HeaderRecord {
 #[cfg(feature = "http")]
 pub(crate) fn trim_http_whitespace(value: &str) -> &str {
     value.trim_matches(|ch| matches!(ch, '\t' | '\n' | '\r' | ' '))
+}
+
+/// `WebIDL`'s `ByteString` conversion error for header names and values. The
+/// text carries only the index and code unit, never the offending value.
+#[cfg(feature = "http")]
+pub(crate) fn byte_string_error(value: &str) -> Option<String> {
+    for (index, unit) in value.encode_utf16().enumerate() {
+        if unit > 0xff {
+            return Some(format!(
+                "Cannot convert argument to a ByteString because the character at index {index} has a value of {unit} which is greater than 255."
+            ));
+        }
+    }
+    None
+}
+
+#[cfg(feature = "http")]
+const fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+/// Fetch `Headers` validation. A malformed name can contain a whole credential.
+#[cfg(feature = "http")]
+pub(crate) fn validate_header_name(operation: &str, name: &str) -> Result<(), String> {
+    if name.is_empty() || !name.bytes().all(is_token_byte) {
+        return Err(format!("Headers.{operation}: invalid header name."));
+    }
+    Ok(())
+}
+
+/// Fetch `Headers` value normalization and validation. Control bytes use
+/// redacted text because authorization and custom headers can carry
+/// credentials.
+#[cfg(feature = "http")]
+pub(crate) fn normalized_header_value(operation: &str, value: &str) -> Result<String, String> {
+    let normalized = trim_http_whitespace(value);
+    if normalized
+        .chars()
+        .any(|character| matches!(character, '\0' | '\r' | '\n'))
+    {
+        return Err(format!("Headers.{operation}: invalid header value."));
+    }
+    Ok(normalized.to_owned())
 }
 
 /// `ProviderHeaders = Record<string, string | null>` — a `null` value

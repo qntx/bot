@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 /* oxlint-disable no-await-in-loop -- scenarios, phases and prompts run strictly in order */
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null */
 import crypto from "node:crypto";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -19,6 +20,7 @@ import {
 import { findPackageJSON, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
@@ -220,10 +222,6 @@ const faux = (await import(
 const fauxIndexPath = join(dirname(piAiPackageJson), piAiPackage.exports["."]?.import ?? "");
 // oxlint-disable-next-line no-unsafe-type-assertion -- builders live in the package entry
 const builders = (await import(pathToFileURL(fauxIndexPath).href)) as FauxModule;
-
-// ---------------------------------------------------------------------------------------------
-// Scenario model
-// ---------------------------------------------------------------------------------------------
 
 type FauxModel = {
   id: string;
@@ -1424,10 +1422,6 @@ function scenarios(): Scenario[] {
   ];
 }
 
-// ---------------------------------------------------------------------------------------------
-// Compaction scenarios (HARNESS-COMPACTION-SESSION)
-// ---------------------------------------------------------------------------------------------
-
 // Small context windows and compaction settings make each path reachable with short prompts. Later
 // prompts run with a later clock (`at`) and their scripted responses carry that timestamp, because
 // upstream ignores assistant messages that are not newer than the latest compaction.
@@ -2351,10 +2345,6 @@ function compactionScenarios(): Scenario[] {
   ];
 }
 
-// ---------------------------------------------------------------------------------------------
-// Runner
-// ---------------------------------------------------------------------------------------------
-
 function toJson(value: unknown): Json {
   // A JSON round trip drops `undefined` exactly like upstream's JSON.stringify.
   // oxlint-disable-next-line unicorn/prefer-structured-clone, no-unsafe-type-assertion -- JSON.parse yields Json
@@ -3036,10 +3026,6 @@ async function runScenario(scenario: Scenario): Promise<Case> {
     faux.unregisterApiProviders("faux-harness-generator");
   }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Print mode through upstream's real CLI
-// ---------------------------------------------------------------------------------------------
 
 // The CLI cases run upstream's published `pi` binary (`dist/cli.js` of @earendil-works/pi-coding-agent) as a
 // child process per step: `node --import harness-preload.js <cli> -e harness-faux-extension.js
@@ -3976,6 +3962,29 @@ async function toolGroupSurvived(cwd: string): Promise<boolean> {
   return true;
 }
 
+function cliEnvironment(root: string, index: number): Record<string, string> {
+  return {
+    PATH: process.env["PATH"] ?? "",
+    HOME: join(root, "home"),
+    TMPDIR: join(root, "tmp"),
+    TZ: "UTC",
+    PI_CODING_AGENT_DIR: join(root, "agent"),
+    PI_PACKAGE_DIR: PACKAGE_DIR,
+    PI_OFFLINE: "1",
+    PI_FAUX_SCRIPT: join(root, "script.json"),
+    PI_FAUX_LOG: join(root, "requests.jsonl"),
+    HARNESS_T0: String(T0 + 1000 * index),
+    ...(currentConfig === undefined
+      ? {}
+      : {
+          PI_FAUX_LOG_API_KEY: "1",
+          HARNESS_SORTED_READDIR: "1",
+          PI_FAUX_API_KEY: currentConfig.fauxApiKey ?? "",
+          ...currentConfig.env,
+        }),
+  };
+}
+
 async function runCliStep(
   step: CliStep,
   index: number,
@@ -3992,26 +4001,7 @@ async function runCliStep(
   const argv = step.argv.map((arg) =>
     arg.replaceAll("$ROOT", root).replaceAll("$SESSION", session ?? ""),
   );
-  const env: Record<string, string> = {
-    PATH: process.env["PATH"] ?? "",
-    HOME: join(root, "home"),
-    TMPDIR: join(root, "tmp"),
-    TZ: "UTC",
-    PI_CODING_AGENT_DIR: join(root, "agent"),
-    PI_PACKAGE_DIR: PACKAGE_DIR,
-    PI_OFFLINE: "1",
-    PI_FAUX_SCRIPT: script,
-    PI_FAUX_LOG: log,
-    HARNESS_T0: String(T0 + 1000 * index),
-    ...(currentConfig === undefined
-      ? {}
-      : {
-          PI_FAUX_LOG_API_KEY: "1",
-          HARNESS_SORTED_READDIR: "1",
-          PI_FAUX_API_KEY: currentConfig.fauxApiKey ?? "",
-          ...currentConfig.env,
-        }),
-  };
+  const env = cliEnvironment(root, index);
   const child = spawn(process.execPath, ["--import", PRELOAD, CLI, "-e", EXTENSION, ...argv], {
     cwd,
     env,
@@ -4442,10 +4432,6 @@ function jsonScenarios(): CliScenario[] {
   ];
 }
 
-// ---------------------------------------------------------------------------------------------
-// Argument parsing (`cli/args.ts parseArgs`)
-// ---------------------------------------------------------------------------------------------
-
 // Each case records upstream's parse of one argv: the fields of the flags this slice supports, the
 // unknown flags (upstream hands them to extensions; ovo rejects them) and the diagnostics. Flags
 // upstream knows but this slice does not ship are listed in `input.unsupported` by the case.
@@ -4588,10 +4574,6 @@ function argsCases(): Case[] {
     };
   });
 }
-
-// ---------------------------------------------------------------------------------------------
-// Interoperability: pi opens and continues sessions ovo wrote
-// ---------------------------------------------------------------------------------------------
 
 // `crates/ovo-cli/tests/fixtures/interop/ovo-written/<name>.jsonl` are session files the `ovo`
 // binary wrote (test-faux build, frozen clock; its root written as `$ROOT` / `$ENCODED_ROOT`),
@@ -5105,6 +5087,431 @@ function reloadScenarios(): Scenario[] {
     },
   ];
 }
+
+type Milestone =
+  | { kind: "response" | "responseSuccess" | "responseError"; id?: string }
+  | { kind: "event"; type: string }
+  | { kind: "lines"; count: number }
+  | { kind: "quiet" };
+type RpcStep = { send: string[]; waitFor: Milestone };
+
+function reached(wait: Milestone, record: JsonObject, count: number): boolean {
+  switch (wait.kind) {
+    case "lines":
+      return count >= wait.count;
+    case "event":
+      return record["type"] === wait.type;
+    case "quiet":
+      return false;
+    default:
+      return (
+        record["type"] === "response" &&
+        record["id"] === wait.id &&
+        (wait.kind === "response" || record["success"] === (wait.kind === "responseSuccess"))
+      );
+  }
+}
+
+type RpcScenarioOptions = {
+  models?: JsonObject[];
+  argv?: string[];
+};
+
+async function runRpcScenario(
+  name: string,
+  steps: RpcStep[],
+  files: Record<string, string> = {},
+  responses: JsonObject[] = [],
+  options: RpcScenarioOptions = {},
+): Promise<Case> {
+  const root = scenarioRoot("ovo-rpc-");
+  const session =
+    files["work/history.jsonl"] === undefined ? ["--no-session"] : ["--session", "./history.jsonl"];
+  const argv = ["--mode", "rpc", "--model", "faux/faux-1", ...session, ...(options.argv ?? [])];
+  const script = { models: options.models ?? [{ id: "faux-1" }], responses };
+  for (const dir of ["work", "home", "tmp", "agent"]) {
+    mkdirSync(join(root, dir));
+  }
+  for (const [path, contents] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), contents.replaceAll("$ROOT", root));
+  }
+  writeFileSync(join(root, "script.json"), JSON.stringify(script));
+  const child = spawn(
+    process.execPath,
+    ["--import", PRELOAD, CLI, "--no-extensions", "-e", EXTENSION, ...argv],
+    {
+      cwd: join(root, "work"),
+      env: cliEnvironment(root, 0),
+      detached: true,
+    },
+  );
+  const closed = once(child, "close");
+  const lines = createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY })[
+    Symbol.asyncIterator
+  ]();
+  const stdout: JsonObject[] = [];
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const terminate = (): void => {
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      process.kill(-child.pid, "SIGKILL");
+    }
+  };
+  const timer = setTimeout(terminate, 120_000);
+  try {
+    for (const { send, waitFor } of steps) {
+      if (send.length > 0) {
+        child.stdin.write(`${send.join("\n")}\n`);
+      }
+      if (waitFor.kind === "quiet") {
+        child.stdin.end();
+      }
+      for (;;) {
+        const next = await lines.next();
+        if (next.done === true) {
+          if (waitFor.kind !== "quiet") {
+            throw new Error(`${name}: premature EOF: ${stderr}`);
+          }
+          break;
+        }
+        const record = asJsonObject(asJson(JSON.parse(next.value)));
+        stdout.push(record);
+        if (reached(waitFor, record, stdout.length)) {
+          break;
+        }
+      }
+    }
+    await closed;
+    if (child.exitCode !== 0) {
+      throw new Error(`${name}: pi failed: ${stderr}`);
+    }
+    const sessions: JsonObject = {};
+    walkJsonl(root, root, sessions);
+    return {
+      name,
+      input: asJsonObject(toJson({ argv, script, t0: T0, files, steps })),
+      expected: asJsonObject(
+        normalize({ stdout, stderr, exitCode: child.exitCode, files: sessions }, root),
+      ),
+      classes: name === "responses" ? ["engine-error-text"] : [],
+    };
+  } finally {
+    clearTimeout(timer);
+    terminate();
+    await closed;
+    removeRoot(root);
+  }
+}
+
+const quiet: RpcStep = { send: [], waitFor: { kind: "quiet" } };
+function query(type: string, since?: string): RpcStep {
+  const id = since ?? type;
+  return { send: [JSON.stringify({ type, id, since })], waitFor: { kind: "response", id } };
+}
+function command(type: string, fields: JsonObject, id = type): RpcStep {
+  return { send: [JSON.stringify({ type, id, ...fields })], waitFor: { kind: "response", id } };
+}
+const settled: RpcStep = { send: [], waitFor: { kind: "event", type: "agent_settled" } };
+const queries = [
+  "get_state",
+  "get_messages",
+  "get_session_stats",
+  "get_fork_messages",
+  "get_commands",
+  "get_entries",
+  "get_tree",
+].map((name) => query(name));
+const timestamp = new RealDate(T0).toISOString();
+const initialEntries = [
+  { type: "session", version: 3, id: "reopened", cwd: "$ROOT/work" },
+  { type: "model_change", id: "model", parentId: null, provider: "faux", modelId: "faux-1" },
+  { type: "thinking_level_change", id: "level", parentId: "model", thinkingLevel: "off" },
+];
+const seed = {
+  "work/history.jsonl": initialEntries
+    .map((entry) => `${JSON.stringify({ ...entry, timestamp })}\n`)
+    .join(""),
+};
+const history = [
+  ...initialEntries,
+  {
+    type: "message",
+    id: "root",
+    parentId: "level",
+    message: { role: "user", content: "Start", timestamp: T0 },
+    future: { keep: true },
+  },
+  {
+    type: "message",
+    id: "sibling",
+    parentId: "root",
+    message: { role: "user", content: "Other branch", timestamp: T0 },
+  },
+  {
+    type: "message",
+    id: "answer",
+    parentId: "root",
+    message: {
+      ...reply([text("  hel"), thinking("private"), text("lo ")]),
+      api: "faux-cli",
+      provider: "faux",
+      model: "faux-1",
+    },
+  },
+  {
+    type: "message",
+    id: "aborted",
+    parentId: "answer",
+    message: {
+      ...reply([text("  ")], { stopReason: "aborted" }),
+      api: "faux-cli",
+      provider: "faux",
+      model: "faux-1",
+    },
+  },
+  { type: "label", id: "mark", parentId: "aborted", targetId: "answer", label: "Selected" },
+  { type: "session_info", id: "name", parentId: "mark", name: "Live queries" },
+]
+  .map((entry) => JSON.stringify({ ...entry, timestamp }))
+  .join("\n");
+const twoModels: JsonObject[] = [
+  { id: "faux-1" },
+  { id: "faux-2", reasoning: true, contextWindow: 64000 },
+];
+const compactionSummary = reply([text("Summary of the conversation so far.")]);
+writeVectors("vectors/harness/rpc.json", [
+  await runRpcScenario(
+    "model-control",
+    [
+      query("get_available_models"),
+      query("get_available_thinking_levels"),
+      command("set_model", { provider: "faux", modelId: "faux-2" }, "set2"),
+      query("get_state"),
+      query("get_available_thinking_levels"),
+      command("set_thinking_level", { level: "high" }, "think-high"),
+      command("prompt", { message: "Which model?" }, "ask"),
+      settled,
+      query("get_session_stats"),
+      // `xhigh` is unsupported without a thinkingLevelMap entry: the level
+      // clamps down to high.
+      command("set_thinking_level", { level: "xhigh" }, "clamp"),
+      query("get_state"),
+      command("cycle_thinking_level", {}, "cycle-think"),
+      command("set_thinking_level", { level: "high" }, "think-high-again"),
+      // Switching onto the non-reasoning model clamps the level to off and
+      // emits the change event inside set_model.
+      command("set_model", { provider: "faux", modelId: "faux-1" }, "set1"),
+      query("get_state"),
+      // Reselection still appends the model_change entry.
+      command("set_model", { provider: "faux", modelId: "faux-1" }, "reselect"),
+      command("set_model", { provider: "faux", modelId: "missing" }, "miss"),
+      command("set_model", { provider: "other", modelId: "faux-1" }, "miss-provider"),
+      command("cycle_thinking_level", {}, "cycle-plain"),
+      query("get_available_thinking_levels"),
+      command("set_thinking_level", { level: "off" }, "unchanged"),
+      query("get_state"),
+      quiet,
+    ],
+    {
+      ...seed,
+      "agent/settings.json": settings({
+        defaultThinkingLevel: "low",
+        modelThinkingLevels: { "faux/faux-2": "minimal" },
+      }),
+    },
+    [reply([text("faux-2 here")])],
+    { models: twoModels },
+  ),
+  await runRpcScenario(
+    "model-cycling",
+    [
+      // Scoped pool [faux-1, faux-2:high]; the current model is the first
+      // entry, so cycling advances to faux-2 with the scoped level.
+      command("cycle_model", {}, "scoped-next"),
+      query("get_state"),
+      command("cycle_model", {}, "scoped-wrap"),
+      command("cycle_model", {}, "scoped-high-again"),
+      quiet,
+    ],
+    {
+      ...seed,
+      "agent/settings.json": settings({ modelThinkingLevels: { "faux/faux-2": "minimal" } }),
+    },
+    [],
+    {
+      models: twoModels,
+      argv: ["--models", "faux/faux-1,faux/faux-2:high"],
+    },
+  ),
+  await runRpcScenario(
+    "model-cycling-edge",
+    [
+      // Only one scoped entry and the current model is outside it: the
+      // missing-current rule still cycles onto the sole entry.
+      command("cycle_model", {}, "onto-scope"),
+      command("cycle_model", {}, "sole-nowhere"),
+      quiet,
+    ],
+    { ...seed, "agent/settings.json": settings({ defaultThinkingLevel: "high" }) },
+    [],
+    {
+      models: twoModels,
+      argv: ["--models", "faux/faux-2:off"],
+    },
+  ),
+  await runRpcScenario(
+    "unscoped-cycling",
+    [
+      command("cycle_model", {}, "unscoped-next"),
+      command("cycle_model", {}, "unscoped-wrap"),
+      quiet,
+    ],
+    { ...seed, "agent/settings.json": settings({ defaultThinkingLevel: "low" }) },
+    [],
+    { models: twoModels },
+  ),
+  await runRpcScenario(
+    "compaction-control",
+    [
+      command("prompt", { message: "First exchange" }, "one"),
+      settled,
+      command("prompt", { message: "Second exchange" }, "two"),
+      settled,
+      command("compact", { customInstructions: "Preserve both answers" }, "compact"),
+      query("get_state"),
+      // The branch now ends in the compaction entry.
+      command("compact", {}, "again"),
+      command("set_auto_compaction", { enabled: false }, "auto-off"),
+      command("set_auto_retry", { enabled: false }, "retry-off"),
+      query("get_state"),
+      command("set_auto_compaction", { enabled: true }, "auto-on"),
+      command("set_auto_retry", { enabled: true }, "retry-on"),
+      quiet,
+    ],
+    {
+      ...seed,
+      "agent/settings.json": JSON.stringify({
+        compaction: { reserveTokens: 8, keepRecentTokens: 8 },
+      }),
+    },
+    [reply([text("First answer")]), reply([text("Second answer")]), compactionSummary],
+  ),
+  await runRpcScenario(
+    "retry-control",
+    [
+      command("prompt", { message: "Trigger overload" }, "overload"),
+      { send: [], waitFor: { kind: "event", type: "auto_retry_start" } },
+      command("abort_retry", {}, "abort-retry"),
+      settled,
+      query("get_state"),
+      // With retries disabled the provider error settles at once.
+      command("set_auto_retry", { enabled: false }, "retry-off"),
+      command("prompt", { message: "Again" }, "again"),
+      settled,
+      quiet,
+    ],
+    {
+      ...seed,
+      "agent/settings.json": JSON.stringify({ retry: { baseDelayMs: 30000 } }),
+    },
+    [
+      reply([], { stopReason: "error", errorMessage: "529 overloaded_error: Overloaded" }),
+      reply([], { stopReason: "error", errorMessage: "529 overloaded_error: Overloaded" }),
+    ],
+  ),
+  await runRpcScenario("responses", [
+    {
+      send: [
+        '{"type":"extension_ui_response","id":"ignored"}',
+        '{"type":"get_state","extra":true}\r',
+      ],
+      waitFor: { kind: "responseSuccess" },
+    },
+    { send: ['{"type":"get_state","id":""}'], waitFor: { kind: "response", id: "" } },
+    { send: ['{"type":"unknown","id":"雪"}'], waitFor: { kind: "responseError", id: "雪" } },
+    { send: ["{"], waitFor: { kind: "lines", count: 4 } },
+    { send: ['{"type":"unknown"}'], waitFor: { kind: "responseError" } },
+    {
+      send: ['{"type":"get_state","id":"after"}'],
+      waitFor: { kind: "responseSuccess", id: "after" },
+    },
+    {
+      send: ['{"type":"unknown","id":"repeat"}', '{"type":"unknown","id":"repeat"}'],
+      waitFor: { kind: "lines", count: 8 },
+    },
+    quiet,
+  ]),
+  await runRpcScenario(
+    "dispositions",
+    [
+      command("steer", { message: "/hello world" }),
+      command("follow_up", { message: "later" }),
+      query("get_state"),
+      query("clear_queue"),
+      query("get_state"),
+      command("prompt", { message: "/hello pi" }),
+      settled,
+      command("prompt", { message: "offline" }, "failure"),
+      settled,
+      query("abort"),
+      quiet,
+    ],
+    { "agent/prompts/hello.md": "Hello $1" },
+    [reply([text("Hello!")]), reply([], { stopReason: "error", errorMessage: "offline" })],
+  ),
+  await runRpcScenario(
+    "queue-and-bash",
+    [
+      command("set_steering_mode", { mode: "all" }),
+      query("get_state"),
+      command("set_follow_up_mode", { mode: "all" }),
+      query("get_state"),
+      command("set_steering_mode", { mode: "one-at-a-time" }),
+      query("get_state"),
+      command("bash", { command: "printf excluded", excludeFromContext: true }, "shell"),
+      command("bash", { command: "printf included", excludeFromContext: false }, ""),
+      {
+        send: [JSON.stringify({ type: "bash", command: "printf anonymous" })],
+        waitFor: { kind: "responseSuccess" },
+      },
+      query("get_messages"),
+      command("prompt", {
+        message: "Check context.",
+        images: [{ type: "image", mimeType: "image/png", data: PNG_1X1 }],
+      }),
+      settled,
+      query("abort_bash"),
+      quiet,
+    ],
+    {},
+    [reply([text("Checked.")])],
+  ),
+  await runRpcScenario("memory", [...queries, quiet]),
+  await runRpcScenario(
+    "persistent",
+    [
+      ...queries,
+      query("get_last_assistant_text"),
+      query("get_entries", "sibling"),
+      query("get_entries", "name"),
+      query("get_entries", "missing"),
+      quiet,
+    ],
+    {
+      "work/history.jsonl": `${history}\n`,
+      "agent/prompts/query.md": "---\ndescription: Query template\n---\nTemplate.",
+      "agent/skills/sample/SKILL.md": "---\nname: sample\ndescription: Sample skill\n---\nSample.",
+      "agent/settings.json": JSON.stringify({
+        steeringMode: "all",
+        followUpMode: "all",
+        compaction: { enabled: false },
+      }),
+    },
+  ),
+]);
 
 const sessionCases: Case[] = [];
 for (const scenario of scenarios()) {

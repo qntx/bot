@@ -16,6 +16,7 @@ use std::collections::HashMap;
 
 use ovo_agent::AgentMessage;
 use ovo_ai::json::{self, JsonError};
+use ovo_ai::types::message::ErrorClassification;
 use serde_json::{Map, Value};
 
 use crate::entry::Entry;
@@ -45,39 +46,50 @@ pub struct ModelSelection {
 
 /// One model-visible message, kept as the exact JSON object upstream produces.
 #[derive(Clone, Debug)]
-pub struct ContextMessage(Map<String, Value>);
+pub struct ContextMessage {
+    raw: Map<String, Value>,
+    error_classification: Option<ErrorClassification>,
+}
 
 impl ContextMessage {
     /// Wrap a raw object.
     #[must_use]
     pub const fn from_map(map: Map<String, Value>) -> Self {
-        Self(map)
+        Self {
+            raw: map,
+            error_classification: None,
+        }
     }
 
     /// The `role` field, when a string.
     #[must_use]
     pub fn role(&self) -> Option<&str> {
-        self.0.get("role").and_then(Value::as_str)
+        self.raw.get("role").and_then(Value::as_str)
     }
 
     /// The raw object.
     #[must_use]
     pub const fn as_map(&self) -> &Map<String, Value> {
-        &self.0
+        &self.raw
     }
 
     /// Consume the wrapper and return the raw object.
     #[must_use]
     pub fn into_map(self) -> Map<String, Value> {
-        self.0
+        self.raw
     }
 
-    /// Parse into the typed message union.
+    /// Parse into the typed message union. A live assistant retains its
+    /// original recovery decision; raw JSON never supplies one.
     ///
     /// # Errors
     /// Returns the `serde_json` error when the object is not a valid message.
     pub fn to_agent_message(&self) -> Result<AgentMessage, JsonError> {
-        json::from_str(&json::to_string(&self.0)?)
+        let mut message = json::from_str(&json::to_string(&self.raw)?)?;
+        if let AgentMessage::Assistant(assistant) = &mut message {
+            assistant.error_classification = self.error_classification;
+        }
+        Ok(message)
     }
 }
 
@@ -193,7 +205,7 @@ fn settings(path: &[&Entry]) -> (String, Option<ModelSelection>) {
                     });
                 }
             }
-            Some("message") => {
+            Some("message") if entry.as_map().get("preserveModel") != Some(&Value::Bool(true)) => {
                 let message = entry.as_map().get("message");
                 let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
                 if role == Some("assistant") {
@@ -291,25 +303,20 @@ pub fn entry_context_messages(entry: &Entry) -> Vec<ContextMessage> {
                 // Deviation: upstream throws or passes non-objects through.
                 return Vec::new();
             };
-            if !message.get("role").is_some_and(Value::is_string) {
+            let Some(role) = message.get("role").and_then(Value::as_str) else {
                 return Vec::new();
-            }
-            let role = message
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let content_missing = matches!(message.get("content"), None | Some(Value::Null));
+            };
+            let mut raw = message.clone();
+            let content_missing = matches!(raw.get("content"), None | Some(Value::Null));
             if role == "system" && content_missing {
-                let mut copy = message.clone();
-                copy.insert("content".to_owned(), Value::String(String::new()));
-                return vec![ContextMessage(copy)];
+                raw.insert("content".to_owned(), Value::String(String::new()));
+            } else if matches!(role, "user" | "assistant" | "toolResult") && content_missing {
+                raw.insert("content".to_owned(), Value::Array(Vec::new()));
             }
-            if matches!(role, "user" | "assistant" | "toolResult") && content_missing {
-                let mut copy = message.clone();
-                copy.insert("content".to_owned(), Value::Array(Vec::new()));
-                return vec![ContextMessage(copy)];
-            }
-            vec![ContextMessage(message.clone())]
+            vec![ContextMessage {
+                raw,
+                error_classification: entry.error_classification,
+            }]
         }
         Some("custom_message") => {
             let mut map = Map::new();
@@ -329,7 +336,7 @@ pub fn entry_context_messages(entry: &Entry) -> Vec<ContextMessage> {
                 map.insert("details".to_owned(), details.clone());
             }
             map.insert("timestamp".to_owned(), timestamp_number(entry));
-            vec![ContextMessage(map)]
+            vec![ContextMessage::from_map(map)]
         }
         Some("branch_summary") => {
             let summary = entry.as_map().get("summary");
@@ -345,7 +352,7 @@ pub fn entry_context_messages(entry: &Entry) -> Vec<ContextMessage> {
                 map.insert("fromId".to_owned(), from_id.clone());
             }
             map.insert("timestamp".to_owned(), timestamp_number(entry));
-            vec![ContextMessage(map)]
+            vec![ContextMessage::from_map(map)]
         }
         Some("compaction") => {
             let mut messages = Vec::new();
@@ -353,7 +360,7 @@ pub fn entry_context_messages(entry: &Entry) -> Vec<ContextMessage> {
                 // Deviation: truthy non-objects are skipped, not spread.
                 if json::is_truthy(system_message) {
                     if let Value::Object(system) = system_message {
-                        messages.push(ContextMessage(system.clone()));
+                        messages.push(ContextMessage::from_map(system.clone()));
                     }
                 }
             }
@@ -369,7 +376,7 @@ pub fn entry_context_messages(entry: &Entry) -> Vec<ContextMessage> {
                 map.insert("tokensBefore".to_owned(), tokens.clone());
             }
             map.insert("timestamp".to_owned(), timestamp_number(entry));
-            messages.push(ContextMessage(map));
+            messages.push(ContextMessage::from_map(map));
             messages
         }
         _ => Vec::new(),
@@ -398,8 +405,8 @@ pub fn project_context_entry(entry: &Entry, edit: Option<&Entry>) -> Vec<Context
     };
     messages
         .into_iter()
-        .map(|message| {
-            let mut map = message.into_map();
+        .map(|mut message| {
+            let map = &mut message.raw;
             let role = map
                 .get("role")
                 .and_then(Value::as_str)
@@ -409,7 +416,7 @@ pub fn project_context_entry(entry: &Entry, edit: Option<&Entry>) -> Vec<Context
                 role.as_str(),
                 "user" | "assistant" | "toolResult" | "custom"
             ) {
-                return ContextMessage::from_map(map);
+                return message;
             }
             match &content {
                 Some(value) => {
@@ -432,7 +439,7 @@ pub fn project_context_entry(entry: &Entry, edit: Option<&Entry>) -> Vec<Context
                     map.shift_remove("content");
                 }
             }
-            ContextMessage::from_map(map)
+            message
         })
         .collect()
 }

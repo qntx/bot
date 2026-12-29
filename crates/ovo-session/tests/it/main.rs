@@ -57,7 +57,9 @@
     reason = "vector replays index and orchestrate fixed-shape case tables"
 )]
 
+mod export;
 mod interop;
 mod manager_vectors;
 mod properties;
+#[cfg(unix)]
 mod support;

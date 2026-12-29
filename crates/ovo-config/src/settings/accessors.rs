@@ -10,8 +10,8 @@ use serde_json::{Map, Number, Value};
 use super::{
     BranchSummarySettings, CacheWarmingMode, CompactionSettings, DefaultProjectTrust,
     PackageSource, ProviderRetrySettings, QuietStartup, RetrySettings, SessionShareDestination,
-    SettingsManager, SettingsValueError, SettingsWriteError, SteeringMode, Transport, bool_value,
-    js_string, nested, number_value, object, strings,
+    SettingsManager, SettingsScope, SettingsValueError, SettingsWriteError, SteeringMode,
+    Transport, bool_value, nested, number_value, object, strings,
 };
 use crate::paths;
 
@@ -100,10 +100,7 @@ fn timeout_error(
         return Ok(Some(parsed));
     }
     if let Some(value) = value {
-        return Err(SettingsValueError::new(format!(
-            "Invalid {name} setting: {}",
-            js_string(value)
-        )));
+        return Err(SettingsValueError::invalid(name, value, ""));
     }
     Ok(default)
 }
@@ -126,13 +123,15 @@ fn compaction_token(
     field: &str,
     model: Option<(&str, &str)>,
 ) -> Result<u64, SettingsValueError> {
+    const EXPECT_INTEGER: &str = ". Expected a non-negative safe integer.";
     let compaction = object(document, "compaction");
     let ordinary = compaction.and_then(|object| object.get(field));
     if let Some(value) = ordinary.filter(|value| non_negative_safe_integer(value).is_none()) {
-        return Err(SettingsValueError::new(format!(
-            "Invalid compaction.{field} setting: {}. Expected a non-negative safe integer.",
-            js_string(value)
-        )));
+        return Err(SettingsValueError::invalid(
+            &format!("compaction.{field}"),
+            value,
+            EXPECT_INTEGER,
+        ));
     }
     let mut override_value = None;
     if let Some((provider, model_id)) = model {
@@ -143,19 +142,21 @@ fn compaction_token(
             .and_then(|overrides| overrides.get(&key));
         if let Some(entry) = entry {
             let Some(entry_object) = entry.as_object() else {
-                return Err(SettingsValueError::new(format!(
-                    "Invalid compaction.modelOverrides[\"{key}\"] setting: {}. Expected an object.",
-                    js_string(entry)
-                )));
+                return Err(SettingsValueError::invalid(
+                    &format!("compaction.modelOverrides[\"{key}\"]"),
+                    entry,
+                    ". Expected an object.",
+                ));
             };
             override_value = entry_object.get(field);
             if let Some(value) =
                 override_value.filter(|value| non_negative_safe_integer(value).is_none())
             {
-                return Err(SettingsValueError::new(format!(
-                    "Invalid compaction.modelOverrides[\"{key}\"].{field} setting: {}. Expected a non-negative safe integer.",
-                    js_string(value)
-                )));
+                return Err(SettingsValueError::invalid(
+                    &format!("compaction.modelOverrides[\"{key}\"].{field}"),
+                    value,
+                    EXPECT_INTEGER,
+                ));
             }
         }
     }
@@ -297,9 +298,11 @@ impl SettingsManager {
         );
         self.global
             .insert("defaultModel".to_owned(), Value::String(model.to_owned()));
-        super::mark(&mut self.modified_global, "defaultProvider");
-        super::mark(&mut self.modified_global, "defaultModel");
-        self.save_global()
+        self.persist(
+            SettingsScope::Global,
+            &["defaultProvider".into(), "defaultModel".into()],
+            &[],
+        )
     }
 
     /// Steering mode; invalid or empty values fall back to one-at-a-time.
@@ -424,19 +427,11 @@ impl SettingsManager {
         model: &str,
         level: ModelThinkingLevel,
     ) -> Result<(), SettingsWriteError> {
-        let key = format!("{provider}/{model}");
-        if !matches!(
-            self.global.get("modelThinkingLevels"),
-            Some(Value::Object(_))
-        ) {
-            self.global
-                .insert("modelThinkingLevels".to_owned(), Value::Object(Map::new()));
-        }
-        if let Some(Value::Object(levels)) = self.global.get_mut("modelThinkingLevels") {
-            levels.insert(key, Value::String(thinking_name(level).to_owned()));
-        }
-        super::mark(&mut self.modified_global, "modelThinkingLevels");
-        self.save_global()
+        self.set_global_nested(
+            "modelThinkingLevels",
+            &format!("{provider}/{model}"),
+            Value::String(thinking_name(level).to_owned()),
+        )
     }
 
     /// Removes one model thinking level and removes an empty map.
@@ -449,15 +444,23 @@ impl SettingsManager {
         model: &str,
     ) -> Result<(), SettingsWriteError> {
         let key = format!("{provider}/{model}");
-        let Some(Value::Object(levels)) = self.global.get_mut("modelThinkingLevels") else {
-            return Ok(());
-        };
-        levels.shift_remove(&key);
-        if levels.is_empty() {
-            self.global.shift_remove("modelThinkingLevels");
+        if let Some(Value::Object(levels)) = self.global.get_mut("modelThinkingLevels") {
+            levels.shift_remove(&key);
+            if levels.is_empty() {
+                self.global.shift_remove("modelThinkingLevels");
+            }
         }
-        super::mark(&mut self.modified_global, "modelThinkingLevels");
-        self.save_global()
+        self.save(SettingsScope::Global, move |current, snapshot| {
+            let Some(Value::Object(levels)) = current.get("modelThinkingLevels") else {
+                return None;
+            };
+            if !levels.contains_key(&key) {
+                return None;
+            }
+            let fields = ["modelThinkingLevels".to_owned()];
+            let nested = [("modelThinkingLevels".to_owned(), vec![key])];
+            Some(super::persist_merge(current, snapshot, &fields, &nested))
+        })
     }
 
     /// Transport setting.
@@ -627,12 +630,13 @@ impl SettingsManager {
     /// Returns an error when validation or persistence fails.
     pub fn set_http_idle_timeout_ms(&mut self, timeout: f64) -> Result<(), SettingsWriteError> {
         if !timeout.is_finite() || timeout < 0.0 {
-            return Err(SettingsWriteError::InvalidValue(SettingsValueError::new(
-                format!(
-                    "Invalid httpIdleTimeoutMs setting: {}",
-                    ovo_ai::text::js_number_to_string(timeout)
-                ),
-            )));
+            let rejected = Number::from_f64(timeout).map_or_else(
+                || Value::String(ovo_ai::text::js_number_to_string(timeout)),
+                Value::Number,
+            );
+            return Err(SettingsWriteError::InvalidValue(
+                SettingsValueError::invalid("httpIdleTimeoutMs", &rejected, ""),
+            ));
         }
         self.set_global_value("httpIdleTimeoutMs", Some(float_value(timeout.floor())))
     }
@@ -763,7 +767,7 @@ impl SettingsManager {
         ) {
             (false, None) => Ok(false),
             (false, Some(Value::Bool(enabled))) => Ok(*enabled),
-            _ => Err(SettingsValueError::new(
+            _ => Err(SettingsValueError::fixed(
                 "Cannot determine processSandbox from global settings. Command blocked.",
             )),
         }
@@ -863,7 +867,31 @@ impl SettingsManager {
         string(self.settings(), "trackingId")
     }
 
+    // A generated id is only a candidate until the locked document is read.
+    // Publish the winning id together with the fields that require it.
+    fn persist_id(
+        &mut self,
+        key: &str,
+        mut id: String,
+        fields: &[String],
+    ) -> Result<String, SettingsWriteError> {
+        self.save(SettingsScope::Global, |current, snapshot| {
+            let mut merged = super::persist_merge(current, snapshot, fields, &[]);
+            if let Some(existing) = string(current, key).filter(|value| !value.is_empty()) {
+                id = existing;
+            } else {
+                merged.insert(key.to_owned(), Value::String(id.clone()));
+            }
+            Some(merged)
+        })?;
+        self.global
+            .insert(key.to_owned(), Value::String(id.clone()));
+        self.recompute();
+        Ok(id)
+    }
+
     /// Sets analytics opt-in and creates a tracking id on first opt-in.
+    /// An explicit retry reuses the live id unless another writer saved one first.
     ///
     /// # Errors
     /// Returns an error when validation or persistence fails.
@@ -872,21 +900,18 @@ impl SettingsManager {
         enabled: bool,
         new_id: impl FnOnce() -> String,
     ) -> Result<(), SettingsWriteError> {
-        self.global
-            .insert("enableAnalytics".to_owned(), Value::Bool(enabled));
-        super::mark(&mut self.modified_global, "enableAnalytics");
-        if enabled
-            && self
-                .global
-                .get("trackingId")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-        {
-            self.global
-                .insert("trackingId".to_owned(), Value::String(new_id()));
-            super::mark(&mut self.modified_global, "trackingId");
+        if !enabled {
+            return self.set_global_value("enableAnalytics", Some(Value::Bool(false)));
         }
-        self.save_global()
+        let id = string(&self.global, "trackingId")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(new_id);
+        self.global
+            .insert("enableAnalytics".to_owned(), Value::Bool(true));
+        self.global
+            .insert("trackingId".to_owned(), Value::String(id.clone()));
+        self.persist_id("trackingId", id, &["enableAnalytics".into()])?;
+        Ok(())
     }
 
     /// Returns the stable global device id, creating it on first use.
@@ -900,12 +925,7 @@ impl SettingsManager {
         if let Some(id) = string(self.global_settings(), "deviceId").filter(|id| !id.is_empty()) {
             return Ok(id);
         }
-        let id = new_id();
-        self.global
-            .insert("deviceId".to_owned(), Value::String(id.clone()));
-        super::mark(&mut self.modified_global, "deviceId");
-        self.save_global()?;
-        Ok(id)
+        self.persist_id("deviceId", new_id(), &[])
     }
 }
 
@@ -932,8 +952,31 @@ pub(super) fn package_value(packages: Vec<PackageSource>) -> Value {
 #[cfg(test)]
 mod tests {
     use ovo_ai::auth::MapEnv;
+    use proptest::prelude::*;
 
     use super::*;
+
+    proptest! {
+        #[test]
+        fn rejected_timeouts_keep_raw_text_only_at_the_accessor(timeout in i32::MIN..-1) {
+            let mut settings = Map::new();
+            settings.insert("httpIdleTimeoutMs".into(), Value::from(timeout));
+            let mut manager = SettingsManager::in_memory(settings);
+            let read = manager.http_idle_timeout_ms().expect_err("negative timeout");
+            let Err(SettingsWriteError::InvalidValue(write)) =
+                manager.set_http_idle_timeout_ms(f64::from(timeout))
+            else {
+                return Err(TestCaseError::fail("negative timeout must be rejected"));
+            };
+            for error in [read, write] {
+                let raw = format!("Invalid httpIdleTimeoutMs setting: {timeout}");
+                prop_assert_eq!(error.to_string(), raw);
+                prop_assert_eq!(error.public_message(), "Invalid httpIdleTimeoutMs setting");
+                let debug = format!("{error:?}");
+                prop_assert!(!debug.contains(&timeout.to_string()));
+            }
+        }
+    }
 
     #[test]
     fn windows_external_editor_defaults_to_notepad() {

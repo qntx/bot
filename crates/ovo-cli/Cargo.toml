@@ -1,6 +1,6 @@
 [package]
 name        = "ovo-cli"
-description = "The ovo coding-agent binary (print mode)"
+description = "The ovo coding-agent binary (print and RPC modes)"
 
 version.workspace      = true
 edition.workspace      = true
@@ -33,7 +33,7 @@ serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip
 thiserror   = { workspace = true }
 ## rt-multi-thread: the runtime driver (`enable_all`); signal: SIGTERM/SIGHUP/SIGINT handling.
 ## Time, io and process driving live in ovo-harness/ovo-tools and are declared there.
-tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "io-std"] }
 
 [[bin]]
 name = "ovo"
@@ -64,10 +64,22 @@ name              = "print_invalid_settings"
 path              = "tests/print_invalid_settings.rs"
 required-features = ["test-faux"]
 
+[[test]]
+name              = "rpc_vectors"
+path              = "tests/rpc_vectors.rs"
+required-features = ["test-faux"]
+
+[[test]]
+name              = "rpc_shutdown"
+path              = "tests/rpc_shutdown.rs"
+required-features = ["test-faux"]
+
 [dev-dependencies]
-tempfile = { workspace = true }
-base64   = { workspace = true }
-proptest = { workspace = true }
+tokio-util = { workspace = true }
+tokio      = { workspace = true, features = ["process", "io-util", "time", "macros"] }
+tempfile   = { workspace = true }
+base64     = { workspace = true }
+proptest   = { workspace = true }
 
 [lints]
 workspace = true

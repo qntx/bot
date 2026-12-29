@@ -189,11 +189,10 @@ pub fn resolve_template(parts: &[TemplatePart], env: &dyn Env) -> Option<String>
 
 /// `CommandRunner`: executes a `!command`, returns trimmed stdout.
 ///
-/// `None` on failure/empty (upstream `value || undefined`). Injected
-/// because the shell decision (`getShellConfig`) is host-owned; see
-/// `ProcessCommandRunner`. Without the `host` feature there is no
-/// default runner and `!command` values resolve exactly as a failed
-/// command does (`None`).
+/// `None` on failure/empty (upstream `value || undefined`). The host
+/// chooses the shell (`getShellConfig`) by supplying the runner.
+/// [`CommandCache::run`] calls it on a cache miss and returns the stored
+/// result on a hit. The `host` feature provides `ProcessCommandRunner`.
 pub trait CommandRunner: Send + Sync {
     /// Run `command` (the text after `!`), return trimmed stdout.
     fn run(&self, command: &str) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>>;

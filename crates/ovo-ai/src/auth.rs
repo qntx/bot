@@ -2,10 +2,9 @@
 //!
 //! The store boundary owns secrets: `Credential` keys serialize to
 //! auth.json plaintext only through the file store; `Debug` redacts
-//! via `secrecy`. Library code never reads `std::env` directly —
-//! env access goes through the injected [`env::Env`] (only
-//! [`env::ProcessEnv`] touches the process environment, and the host
-//! constructs it).
+//! via `secrecy`. The host supplies [`env::Env`] for variable lookups
+//! and separate [`file_exists`] and [`file_read`] capabilities for
+//! credential paths.
 
 pub mod config_value;
 pub mod env;
@@ -27,3 +26,15 @@ pub use resolve::*;
 #[cfg(feature = "runtime")]
 pub use store::*;
 pub use types::*;
+
+/// Credential-bearing headers must stay out of public catalogs and provider diagnostics.
+#[must_use]
+pub fn is_credential_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with("authorization")
+        || lower.ends_with("cookie")
+        || lower.ends_with("api-key")
+        || lower.ends_with("apikey")
+        || lower.contains("token")
+        || lower.contains("secret")
+}

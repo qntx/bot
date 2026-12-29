@@ -277,13 +277,7 @@ impl Models {
         generation: u64,
         signal: &CancellationToken,
     ) -> Result<(), ModelsError> {
-        let stored_credential = self.registry.credentials.read(provider.id()).await;
-        let credential_error = stored_credential.as_ref().err().map(|e| {
-            ModelsError::new(
-                ModelsErrorCode::Auth,
-                format!("Credential store read failed for {}: {e}", provider.id()),
-            )
-        });
+        let stored_credential = self.read_credential(provider.as_ref()).await;
         // Store failures propagate unchanged into `errors` — the
         // provider's whole refresh operation fails.
         let stored = self
@@ -305,18 +299,12 @@ impl Models {
         .await?;
         // Upstream reports the credential-read failure only after
         // the offline phase ran (models.ts:582-591).
-        if let Some(error) = credential_error {
-            return Err(error);
-        }
+        let stored_credential = stored_credential?;
         if !allow_network || signal.is_cancelled() {
             return Ok(());
         }
         let credential = self
-            .resolve_refresh_credential(
-                provider.as_ref(),
-                stored_credential.ok().flatten().as_ref(),
-                signal,
-            )
+            .resolve_refresh_credential(provider.as_ref(), stored_credential.as_ref(), signal)
             .await?;
         let Some(credential) = credential else {
             return Ok(());

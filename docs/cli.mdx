@@ -29,13 +29,175 @@ positional messages, `@file`, `--`, `--model <pattern>` (`provider/id`,
 parsing, last one wins), `--mode <mode>` (`text`, `json`, or `rpc`; the last
 valid value wins), `--models <patterns>` (model scope overrides
 `enabledModels`), `--list-models [search]`, `--exclude-tools/-xt <list>`,
-`--approve/-a`, `--no-approve/-na` (project trust override), `--version`,
-`--help`. Any other pi flag or subcommand is rejected with a message naming
-it. Without `-p` (and with a terminal on stdin and stdout) `ovo` exits with
+`--approve/-a`, `--no-approve/-na` (project trust override), `--offline`
+(skip the RPC catalog refresh), `--version`, `--help`. Any other pi flag or subcommand is rejected with a message naming
+it. In text mode without `-p` (and with a terminal on stdin and stdout) `ovo` exits with
 "Interactive mode is not available in ovo yet". Exit codes: 0 success; 1 for
 an error or aborted response, a truncated response, or invalid arguments;
 143 SIGTERM, 129 SIGHUP, 130 SIGINT (ovo kills the tool process trees and
 saves the session first). `--mode json` selects print mode even without `-p`.
+
+## RPC mode
+
+`ovo --mode rpc` starts a session and reads UTF-8 JSON commands from stdin.
+It uses the usual model selection and requires a configured model. State
+queries read the current session offline, without contacting the provider.
+Positional messages are ignored and `@file` arguments are rejected.
+
+At RPC startup, dynamic providers can refresh their model catalogs in the
+background for up to 15 seconds. Local results remain available if refresh
+fails. `--offline` or `OVO_OFFLINE` set to `1`, `true` or `yes` (case-insensitive)
+skips this refresh. It does not prevent prompts or compaction from contacting a model.
+
+```sh
+printf '%s\n' '{"type":"get_state","id":"q1"}' | ovo --mode rpc --no-session
+```
+
+Each response is one JSON object followed by LF. Split on LF only and read
+stdout continuously. There is no greeting or session header. A successful
+response has `type: "response"`, the original `command`, `success: true` and
+a `data` field when the command returns a value. The optional string `id` is echoed exactly, including
+the empty string. Commands may finish
+out of order. To correlate overlapping commands, give each a distinct id
+and match it in the response. Failures carry `success: false` and `error`. Malformed
+JSON, invalid UTF-8, missing or non-string command types and non-string ids use command
+`parse` without an id. A malformed command payload preserves its id. The
+server ignores unmatched `extension_ui_response` records. Diagnostics go to stderr.
+At 256 in-flight commands, a query-only stream waits for a free slot. With
+other work in flight, excess requests fail with `Too many in-flight commands`
+so the server can still read cancellation commands.
+The server reserves one additional slot each for `abort`, `abort_bash` and
+`abort_retry`. Repeating one cannot occupy the others' slots.
+
+| Query                     | Response data                                                                                                                                                                                                                 |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_state`               | Public model metadata, thinking level, streaming and compaction flags, both queue modes, session id, auto-compaction setting, live message count and total pending messages. Absent model, file and session name are omitted. |
+| `get_messages`            | `messages` from the active conversation.                                                                                                                                                                                      |
+| `get_session_stats`       | Session identity, message and tool counts, token totals, cost and context usage when available.                                                                                                                               |
+| `get_fork_messages`       | User `messages` with entry ids and nonempty text in file order.                                                                                                                                                               |
+| `get_commands`            | Resource `commands` in invocation order, excluding built-ins.                                                                                                                                                                 |
+| `get_last_assistant_text` | Trimmed `text` or `null`. A blank normal stop ends the search. Other blank replies are skipped.                                                                                                                               |
+| `get_entries`             | Raw non-header `entries` in append order and nullable `leafId`. An optional string `since` excludes the cursor entry and everything before it. An unknown cursor fails the request.                                           |
+| `get_tree`                | A nested `tree` of entries, children and optional label metadata, plus nullable `leafId`.                                                                                                                                     |
+
+History queries include other branches. Treat stdout as private session data.
+
+### Models and recovery
+
+- `get_available_models` returns `models` in registry order. Unlike pi 1.10's
+  cached snapshot, ovo checks local credentials on every query. Adding or
+  removing a credential changes the next result. Start a new host when switching accounts.
+  Availability is not a live authentication test: a stored OpenAI Codex OAuth
+  credential can list models even when the token needs to be refreshed.
+  All RPC model results omit headers and strip userinfo, query strings and
+  fragments from `baseUrl`. Invalid or non-HTTP endpoints appear as `[redacted URL]`.
+  Requests still use the configured endpoint.
+- `set_model` takes an exact `provider` and `modelId` and returns the selected
+  model. `cycle_model` advances through available members of `--models` or the
+  configured scope, otherwise through all available models. It wraps and returns
+  `model`, `thinkingLevel` and `isScoped`, or `data: null` if there is no next model.
+- `get_available_thinking_levels` returns `levels`. `set_thinking_level` takes
+  `level`; `cycle_thinking_level` returns the next `level`, wrapping forward,
+  or `data: null` on a nonreasoning model. On a model switch, an explicit
+  cycle level wins over per-model settings, the global default and the previous
+  level, in that order. The model clamps the result. Only effective changes
+  emit `thinking_level_changed`. If a previous model clamped the saved level,
+  ovo records the selected level when needed to restore it on restart, even
+  if the live level did not change.
+- `compact` accepts optional `customInstructions`. It cancels and waits for
+  active work, including a previous compaction, then streams compaction events
+  and returns the saved summary and cut point. `abort` can cancel it.
+- `set_auto_compaction` and `set_auto_retry` take a boolean `enabled` and save
+  global settings. Project overrides still apply. A failed save returns an
+  error but leaves the live edit in place. Saving another setting does not
+  retry the failed edit. Send the original setter again to persist it.
+  A file with a lone surrogate escape
+  or a floating-point value outside the safe integer range can still supply
+  settings, but ovo refuses to rewrite it. `abort_retry` cancels only a pending
+  retry delay, without changing future retry settings.
+
+Model and thinking changes are recorded in the session, not written to global
+model defaults. A failed history write does not undo a live change. Wait for
+success before sending a prompt that must use the new selection. Switching
+models does not interrupt an in-flight request. Its reply stays attributed
+to the original model. When a reply arrives after a switch, ovo records
+`preserveModel: true` on that JSONL entry so restarting ovo immediately after
+the reply still restores the new selection. The next turn or summary attempt
+uses that selection, even within the same run. Setters other than `set_model`
+and the abort commands omit `data` on success.
+
+### Prompts and queues
+
+Send one record like the following and keep stdin open while reading events.
+The prompt can run tools with the permissions of the local process.
+
+```json
+{ "type": "prompt", "id": "p1", "message": "Summarize this repository" }
+```
+
+A rejected prompt returns one error. A successful prompt replies once with
+`data.disposition` set to `started` after preparation and before the new agent
+turn, or `queued` after the queue update. Automatic compaction during preparation
+can itself call a model. Read the same [session events as JSON mode](#json-mode)
+through `agent_settled` for the outcome, including model failures. Session events
+carry no prompt id. If a `models.json` lookup fails after `started`, the assistant
+error identifies the API key or header and whether to check a shell command or
+an environment variable. A resolved header can still fail HTTP validation.
+These errors omit commands, lookup names and header contents because they
+are saved in session history. If a provider or proxy echoes request credentials
+in an error, stop reason or diagnostic, ovo redacts them before publishing the
+message. This includes diagnostic details on successful turns. An incomplete
+HTTP error body is withheld because it can end partway through a credential.
+If saving a turn fails after `started`, the server reports the failure on
+stderr, not in a second response. The model may already have answered.
+
+Skill and prompt template expansion apply to all three input commands. A failed skill read keeps the original text and reports one
+diagnostic on stderr, even if the command is rejected. Each accepts optional
+`images`, an array of objects with
+`type` set to `image`, base64 `data` and `mimeType`.
+
+- During a run, include `streamingBehavior` of `steer` or `followUp` on a
+  `prompt` to queue it. Omitting it rejects a competing prompt.
+- `steer` and `follow_up` take a `message` and return `queued`, even when idle.
+  Steering runs after the current tool calls and follow-up after current work.
+  `clear_queue` returns the removed `steering` and `followUp` texts.
+- `set_steering_mode` and `set_follow_up_mode` save a `mode` of `all` or
+  `one-at-a-time`. If saving fails, the command returns an error but the
+  live mode still changes. Check both modes and `pendingMessageCount` with `get_state`.
+- `abort` cancels the active agent run and waits for settlement.
+
+### User shell commands
+
+Only give trusted clients access to RPC. A `bash` command executes the supplied
+`command` string in the session working directory. For example, send
+`{"type":"bash","id":"b1","command":"pwd","excludeFromContext":true}`.
+The optional `excludeFromContext` keeps the result out of model input.
+The command and result still appear in history. Each `bash_execution_update`
+carries an output `delta` and the optional request id. The final response
+includes output, cancellation and truncation flags, plus the exit code when
+available. Use `abort_bash` to cancel running user shells independently of
+`abort`. A cancelled shell returns its output so far with `cancelled: true`.
+If recording results fails, stderr reports how many shell results were lost,
+including results deferred during an agent turn. The commands have already
+run; do not retry them to restore history.
+
+### Shutdown
+
+Closing stdin cancels active runs and shells without waiting for stdout.
+The server parses a final unterminated record like a terminated one. Prompts,
+shells and queue operations that cannot start receive a cancellation error.
+Keep reading stdout for pending events, query replies and shell results. The
+server waits for settlement, disposes the session, flushes stdout and exits 0.
+Pending inputs and replies do not carry over to a new connection.
+
+If a rejection cannot fit in the 256-record reply queue, the server stops
+reading after the current input buffer, cancels active work and drains the
+buffered responses. It reports overload on stderr and exits 1. Keep reading
+stdout even while sending requests; do not replay commands on disconnect.
+
+On Unix, SIGHUP exits 129 and SIGTERM skips the final flush and exits 143.
+One signal during EOF cleanup leaves the EOF result intact. A second signal
+forces exit with its own status. Permanent pipe errors exit 1.
 
 ## JSON mode
 
@@ -43,17 +205,21 @@ saves the session first). `--mode json` selects print mode even without `-p`.
 JSON. The first record is the session header (including its id and working
 directory, even with `--no-session`), followed by every subscribed runtime
 event in order: agent/turn/message lifecycle, reduced assistant stream
-updates, tool execution, retry, compaction and settlement. One record is one
-`JSON.stringify`-byte-compatible object plus LF; there are no partial lines
-or extra stdout records. Events are streamed while a prompt runs, and each
-prompt is drained before the next starts. Diagnostics are never mixed into
-stdout: startup and runtime failures are plain text on stderr with exit 1.
+updates, tool execution, retry, compaction and settlement. A completed write
+is one `JSON.stringify`-byte-compatible object plus LF, with no extra stdout
+records interleaved; a forced exit can leave the final line truncated. Events
+are streamed while a prompt runs, and each prompt is drained before the next
+starts. Diagnostics are never mixed into stdout: except for stdout writer
+failures, startup and runtime failures are plain text on stderr with exit 1.
 An in-band assistant error, abort or truncated (`length`) response remains a
 JSON event and exits 0, unlike text mode. Stdout accepts bounded
-backpressure; a permanent stdout, projection or prompt failure stops the
-prompt, disposes the runtime once, flushes what was already accepted, and
-exits 1. A signal still ends the run with 143/129/130 after child-process
-cleanup and the final flush.
+backpressure. A projection or prompt failure stops the prompt, disposes the
+runtime once, attempts to flush accepted output, and exits 1. A permanent
+stdout failure can exit 1 without a stderr diagnostic; its final flush is
+attempted but delivery is not guaranteed. A first signal starts shutdown:
+ovo kills child processes, disposes the runtime, attempts the final flush,
+and exits 143/129/130 when that cleanup completes. A repeated signal forces
+immediate exit without waiting for that cleanup or flush.
 
 ```bash
 ovo --mode json "Summarize this repository"
@@ -67,13 +233,14 @@ default: the directory of the `ovo` executable), and the providers' API-key
 variables. A key passed with `--api-key` is visible to other users in `ps`;
 prefer the environment.
 
-Implemented today: text and JSON print modes with the six built-in providers of `ovo-ai`,
+Implemented today: RPC queries, model and recovery controls, prompting,
+queues and user shell commands, text and JSON print modes with the built-in providers of `ovo-ai`,
 the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
 `ls` and `powershell` via `--tools` (`grep` and `find` need `rg`/`fd` on
 `PATH` — ovo does not download them), sessions, resume, automatic retry of
 transient provider errors, and context compaction: automatic compaction at
 the model's threshold, one compact-and-retry recovery for context overflow
-or recoverable truncation, and manual compaction through the embedding API.
+or recoverable truncation, and manual compaction through RPC or the embedding API.
 Startup reads the same configuration surface as pi: the agent dir
 (`settings.json` — default model/provider/thinking level, default tools,
 retry, shell, image, queue-mode, proxy and timeout settings; `auth.json`
@@ -89,7 +256,6 @@ discovery up the tree with git-worktree shadowing),
 gated by project trust, stricter than pi in one place: an untrusted
 project yields only the agent-dir context file where pi still reads the
 tree. Every resource file is capped at 4 MiB. Not yet implemented
-(absent, not stubbed): interactive mode, RPC mode, extensions,
-packages, themes, MCP, OAuth login/refresh (a stored OAuth credential
-reads as unconfigured), slash commands other than template/skill
+(absent, not stubbed): interactive mode, extensions,
+packages, themes, MCP, OAuth login/refresh, slash commands other than template/skill
 expansion, HTML export.

@@ -1,12 +1,20 @@
 //! The producer half of `AssistantStream::channel` and its protocol state.
 
+use std::sync::{Arc, OnceLock};
+
 use tokio::sync::mpsc;
 
+#[cfg(feature = "http")]
+use crate::auth::redact::CredentialRedactor;
 use crate::stream::event::{AssistantMessageEvent, DoneReason, ErrorReason};
-use crate::types::content::{AssistantContentBlock, TextContent, ThinkingContent, ToolCall};
+use crate::types::content::{
+    AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
+};
 use crate::types::deferred::DeferredHandle;
 use crate::types::diagnostic::AssistantMessageDiagnostic;
-use crate::types::message::AssistantMessage;
+#[cfg(feature = "http")]
+use crate::types::diagnostic::DiagnosticCode;
+use crate::types::message::{AssistantMessage, ErrorClassification};
 use crate::types::usage::Usage;
 
 #[derive(Debug)]
@@ -43,7 +51,12 @@ pub struct StreamClosed;
 /// live `output` object (fields set between events are visible on it).
 #[derive(Debug)]
 pub(crate) enum Item {
-    Event(AssistantMessageEvent),
+    Event(AssistantMessageEvent, Option<ErrorClassification>),
+    DeferredTerminal {
+        message: Box<AssistantMessage>,
+        timing: Arc<OnceLock<Option<u64>>>,
+        event: AssistantMessageEvent,
+    },
     Meta(Metadata),
     /// Authoritative block fields (signatures, tool-call id/name, initial
     /// arguments) which the wire events do not carry — upstream assigns
@@ -86,6 +99,74 @@ pub(crate) enum Item {
     },
 }
 
+/// Metadata can be observed on a partial before the terminal error arrives.
+#[cfg(feature = "http")]
+fn redact_item(redactor: &CredentialRedactor, mut item: Item) -> Item {
+    match &mut item {
+        Item::Event(AssistantMessageEvent::Error { error_message, .. }, classification) => {
+            redact_error(redactor, error_message, classification);
+        }
+        Item::Meta(
+            Metadata::RawStopReason(text)
+            | Metadata::ResponseId(text)
+            | Metadata::ResponseModel(text)
+            | Metadata::ProviderThinkingLevel(text),
+        ) => redactor.redact_field(text),
+        Item::Meta(Metadata::Diagnostic(diagnostic)) => redactor.redact_diagnostic(diagnostic),
+        Item::Replace(message) => redact_message(redactor, message),
+        Item::DeferredTerminal { message, event, .. } => {
+            redact_message(redactor, message);
+            if let AssistantMessageEvent::Error { error_message, .. } = event {
+                redactor.redact_field(error_message);
+            }
+        }
+        _ => {}
+    }
+    item
+}
+
+#[cfg(feature = "http")]
+fn classify(text: &str) -> ErrorClassification {
+    ErrorClassification {
+        retryable: crate::retry::retryable_error(text),
+        overflow: crate::overflow::overflow_match(text),
+    }
+}
+
+#[cfg(feature = "http")]
+fn redact_error(
+    redactor: &CredentialRedactor,
+    text: &mut String,
+    class: &mut Option<ErrorClassification>,
+) {
+    let original = text.clone();
+    redactor.redact_field(text);
+    if *text != original {
+        class.get_or_insert_with(|| classify(&original));
+    }
+}
+
+#[cfg(feature = "http")]
+fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage) {
+    if let Some(error) = &mut message.error_message {
+        redact_error(redactor, error, &mut message.error_classification);
+    }
+    for text in [
+        &mut message.raw_stop_reason,
+        &mut message.response_id,
+        &mut message.response_model,
+        &mut message.provider_thinking_level,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        redactor.redact_field(text);
+    }
+    for diagnostic in message.diagnostics.iter_mut().flatten() {
+        redactor.redact_diagnostic(diagnostic);
+    }
+}
+
 /// The producer half of `AssistantStream::channel`.
 ///
 /// Adapter code calls its methods and they emit the wire events. Ordering
@@ -93,9 +174,30 @@ pub(crate) enum Item {
 /// nothing after the terminal event) are enforced by `debug_assert!` in
 /// debug builds; in release builds a violation terminates the stream as
 /// `stopReason: error` with an `errorMessage` describing the violation.
+///
+/// # Echoed credentials
+///
+/// Before publishing events, partials or results, the HTTP chat adapters
+/// mask echoes in error messages, response metadata, raw stop reasons and
+/// diagnostics, including provider-supplied keys. Each request uses its
+/// final `authorization`, `api-key`, `x-api-key`, `x-goog-api-key` and
+/// `cf-aig-authorization` values, other [credential headers](crate::auth::is_credential_header)
+/// and selected proxy credentials. This covers trimmed values, bearer and Basic
+/// tokens, form encoding and JSON string escaping. For pi-messages and Codex
+/// it includes both the prepared value and the UTF-8 interpretation of the
+/// transmitted bytes. Codex treats all final request headers as confidential
+/// and omits replay signatures containing echoes. Generated content and raw
+/// hooks are unchanged.
+///
+/// A field or key becomes `<redacted>` if different credentials overlap,
+/// decoding escapes reveals a remaining match, the string still changes
+/// after eight levels, or JSON or Rust `Debug` escaping would reproduce a
+/// credential. Fixed diagnostic envelope keys keep their protocol names.
 #[derive(Debug)]
 pub struct AssistantStreamSender {
     sender: mpsc::Sender<Item>,
+    #[cfg(feature = "http")]
+    redactor: CredentialRedactor,
     started: bool,
     terminated: bool,
     next_index: usize,
@@ -103,6 +205,7 @@ pub struct AssistantStreamSender {
     kinds: Vec<BlockKind>,
     open: Vec<(usize, BlockKind)>,
     violation: Option<String>,
+    terminal_class: Option<ErrorClassification>,
     /// Debug builds `debug_assert!` on protocol violations; tests disable
     /// the assertion to exercise the release path.
     assert_violations: bool,
@@ -120,14 +223,32 @@ impl AssistantStreamSender {
     pub(crate) const fn new(sender: mpsc::Sender<Item>) -> Self {
         Self {
             sender,
+            #[cfg(feature = "http")]
+            redactor: CredentialRedactor::unconfigured(),
             started: false,
             terminated: false,
             next_index: 0,
             kinds: Vec::new(),
             open: Vec::new(),
             violation: None,
+            terminal_class: None,
             assert_violations: cfg!(debug_assertions),
         }
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) fn set_request_headers(&mut self, headers: &crate::http::headers::ProviderHeaders) {
+        self.redactor = headers.into();
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) const fn redactor(&self) -> &CredentialRedactor {
+        &self.redactor
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) const fn redactor_mut(&mut self) -> &mut CredentialRedactor {
+        &mut self.redactor
     }
 
     /// Non-async send for pre-filled channels (`AssistantStream::failed`):
@@ -148,20 +269,42 @@ impl AssistantStreamSender {
         }
         if let Some(violation) = self.violation.take() {
             self.sender
-                .send(Item::Event(AssistantMessageEvent::Error {
-                    reason: ErrorReason::Error,
-                    error_message: violation,
-                }))
+                .send(Item::Event(
+                    AssistantMessageEvent::Error {
+                        reason: ErrorReason::Error,
+                        error_message: violation,
+                    },
+                    None,
+                ))
                 .await
                 .ok();
             self.terminated = true;
             return Ok(());
         }
+        #[cfg(feature = "http")]
+        let item = if self.redactor.is_configured() {
+            redact_item(&self.redactor, item)
+        } else {
+            item
+        };
         self.sender.send(item).await.map_err(|_| StreamClosed)
     }
 
+    /// Adapters that must sanitize before truncating or assembling a
+    /// diagnostic supply the original terminal error here, never its bytes
+    /// to the channel. Ordinary errors are classified by `redact_item`.
+    #[cfg(feature = "http")]
+    pub(crate) fn classify_terminal(&mut self, original: &str) {
+        self.terminal_class = Some(classify(original));
+    }
+
     async fn emit(&mut self, event: AssistantMessageEvent) -> Result<(), StreamClosed> {
-        self.send(Item::Event(event)).await
+        let class = if matches!(event, AssistantMessageEvent::Error { .. }) {
+            self.terminal_class.take()
+        } else {
+            None
+        };
+        self.send(Item::Event(event, class)).await
     }
 
     /// Record an ordering violation: `debug_assert!` in debug builds, and in
@@ -439,6 +582,29 @@ impl AssistantStreamSender {
         self.send_item(Item::ToolcallEnd { index }).await
     }
 
+    /// Close the tool call at `index` with the provider-supplied complete
+    /// call. Unlike `toolcall_end`, the supplied call — not the accumulated
+    /// argument text — is authoritative.
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    #[cfg(feature = "http")]
+    pub(crate) async fn toolcall_end_direct(
+        &mut self,
+        index: usize,
+        call: ToolCall,
+    ) -> Result<(), StreamClosed> {
+        self.check(
+            self.is_open(index, BlockKind::ToolCall),
+            "toolcall_end for a non-open tool call",
+        );
+        self.close(index);
+        self.emit(AssistantMessageEvent::ToolcallEnd {
+            content_index: index,
+            tool_call: call,
+        })
+        .await
+    }
+
     /// Replace the live message with one the adapter built itself, without a
     /// wire event. No block may be open; the replacement's content length
     /// becomes the next content index. Upstream faux uses this for its
@@ -462,6 +628,23 @@ impl AssistantStreamSender {
         self.send(Item::Replace(Box::new(message))).await
     }
 
+    /// Replace the live message even when a provider stream ended in the
+    /// middle of an open block, then emit the terminal error. This bypasses
+    /// `replace`'s no-open-blocks rule because a read failure can interrupt
+    /// a delta; the terminal event ends the stream immediately afterwards.
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    #[cfg(feature = "http")]
+    pub(crate) async fn replace_then_error(
+        mut self,
+        message: AssistantMessage,
+        reason: ErrorReason,
+        error_message: String,
+    ) -> Result<(), StreamClosed> {
+        self.send_item(Item::Replace(Box::new(message))).await?;
+        self.error(reason, error_message).await
+    }
+
     /// Mutate a non-event field of the message (usage, response id, …).
     /// Produces no wire event; like upstream's live `output` object it is
     /// visible in `partial()` from the next event on.
@@ -478,6 +661,55 @@ impl AssistantStreamSender {
     /// already terminated.
     pub(crate) async fn send_item(&mut self, item: Item) -> Result<(), StreamClosed> {
         self.send(item).await
+    }
+
+    /// Finish with a full message. For a shared deferred response, forward
+    /// the snapshot, timing decision and terminal event as one queue item.
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    pub async fn finish_message(
+        mut self,
+        mut message: AssistantMessage,
+        timing: Option<Arc<OnceLock<Option<u64>>>>,
+    ) -> Result<(), StreamClosed> {
+        let done = |reason| AssistantMessageEvent::Done { reason };
+        let event = match message.stop_reason {
+            StopReason::Error | StopReason::Aborted => AssistantMessageEvent::Error {
+                reason: if message.stop_reason == StopReason::Aborted {
+                    ErrorReason::Aborted
+                } else {
+                    ErrorReason::Error
+                },
+                error_message: message.error_message.get_or_insert_default().clone(),
+            },
+            StopReason::Length => done(DoneReason::Length),
+            StopReason::ToolUse => done(DoneReason::ToolUse),
+            StopReason::Deferred => done(DoneReason::Deferred),
+            StopReason::Stop => done(DoneReason::Stop),
+            StopReason::Pending => {
+                return self
+                    .error(
+                        ErrorReason::Error,
+                        String::from("Expected a terminal message"),
+                    )
+                    .await;
+            }
+        };
+        if let Some(timing) = timing {
+            self.check(
+                self.open.is_empty(),
+                "finish_message() while a block is open",
+            );
+            self.send(Item::DeferredTerminal {
+                message: Box::new(message),
+                timing,
+                event,
+            })
+            .await
+        } else {
+            self.replace(message).await?;
+            self.emit(event).await
+        }
     }
 
     /// Terminal: the response finished normally.
@@ -520,5 +752,47 @@ impl AssistantStreamSender {
 
     fn close(&mut self, index: usize) {
         self.open.retain(|(i, _)| *i != index);
+    }
+}
+
+#[cfg(feature = "http")]
+pub(crate) const INPUT_TRANSFORMATIONS: &str = "anthropic_input_transformations";
+
+#[cfg(feature = "http")]
+impl CredentialRedactor {
+    fn redact_diagnostic(&self, diagnostic: &mut AssistantMessageDiagnostic) {
+        let transformations = diagnostic.kind == INPUT_TRANSFORMATIONS;
+        self.redact_field(&mut diagnostic.kind);
+        if let Some(error) = &mut diagnostic.error {
+            self.redact_field(&mut error.message);
+            for text in [&mut error.name, &mut error.stack].into_iter().flatten() {
+                self.redact_field(text);
+            }
+            match &mut error.code {
+                Some(DiagnosticCode::Text(code)) => self.redact_field(code),
+                Some(DiagnosticCode::Number(n))
+                    if self.contains_form(&crate::text::js_number_to_string(*n))
+                        || self.contains_form(&format!("{n:?}")) =>
+                {
+                    error.code = Some(DiagnosticCode::Text("<redacted>".into()));
+                }
+                _ => {}
+            }
+        }
+        let Some(details) = &mut diagnostic.details else {
+            return;
+        };
+        for value in details.values_mut() {
+            // The adapter constructs each transformation record too.
+            if transformations && let serde_json::Value::Array(entries) = value {
+                entries
+                    .iter_mut()
+                    .filter_map(serde_json::Value::as_object_mut)
+                    .flat_map(serde_json::Map::values_mut)
+                    .for_each(|field| self.redact_json(field));
+            } else {
+                self.redact_json(value);
+            }
+        }
     }
 }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt};
 use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_config::SettingsManager;
 use ovo_harness::{
@@ -171,9 +172,10 @@ async fn perform_lifecycle(
                 Err(error) => error_object(error),
             }
         }
-        "getSessionStats" => {
-            result_object(serde_json::to_value(session.session_stats().await).expect("stats json"))
-        }
+        "getSessionStats" => result_object(
+            serde_json::to_value(session.session_stats().await.expect("session read"))
+                .expect("stats json"),
+        ),
         _ => perform(Arc::clone(session), step.clone(), Arc::new(refs.clone())).await,
     }
 }
@@ -466,7 +468,7 @@ async fn run_case(case: &Value) {
         let recorded = perform_lifecycle(&mut runtime, step, &session, &refs, &root_text).await;
         tokio::task::yield_now().await;
         let mut events = Vec::new();
-        while let Ok(event) = subscriber.try_recv() {
+        while let Some(Some(event)) = subscriber.next().now_or_never() {
             if let Some(recorded_event) = record_event(&event) {
                 events.push(recorded_event);
             }
@@ -498,6 +500,7 @@ async fn run_case(case: &Value) {
             current
                 .session_name()
                 .await
+                .expect("session read")
                 .map_or(Value::Null, Value::String),
         );
         actual.insert(
@@ -523,7 +526,8 @@ async fn run_case(case: &Value) {
         );
         actual.insert(
             "stats".to_owned(),
-            serde_json::to_value(current.session_stats().await).expect("stats json"),
+            serde_json::to_value(current.session_stats().await.expect("session read"))
+                .expect("stats json"),
         );
         actual_steps.push(Value::Object(actual));
         sources.set_now(now);
