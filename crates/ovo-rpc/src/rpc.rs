@@ -7,10 +7,12 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt as _, Stream, StreamExt as _, TryFutureExt as _};
+use ovo_ai::models::ModelsRefreshOptions;
 use ovo_harness::{AgentSession, AgentSessionRuntime, SessionEvent, SessionEvents};
 use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
 use crate::jsonl::{JsonlEncoder, JsonlLines};
 use crate::output::{StdoutWriteError, StdoutWriter};
@@ -63,6 +65,8 @@ enum RpcError {
     Projection(#[from] crate::JsonEventError),
     #[error("RPC reply capacity exceeded; connection closed")]
     Overloaded,
+    #[error("Catalog refresh task failed")]
+    Refresh,
     #[error("RPC event stream closed unexpectedly")]
     Closed,
 }
@@ -170,6 +174,7 @@ impl Dispatcher {
         input: &mut (impl AsyncRead + Unpin),
         writer: &mut StdoutWriter,
         shutdown: &mut watch::Receiver<Option<ShutdownSignal>>,
+        refresh: Option<tokio_util::sync::DropGuard>,
         report: &mut impl FnMut(&str),
     ) -> Result<bool, RpcError> {
         let (output, requests) = mpsc::channel(MAX_IN_FLIGHT);
@@ -180,6 +185,7 @@ impl Dispatcher {
             requests,
             reply: None,
             backlog: 0,
+            retrying: false,
             acknowledgement: None,
             session: Arc::clone(&self.session),
             stop: Some(stop),
@@ -192,6 +198,7 @@ impl Dispatcher {
             result = forward.run(writer, report) => result.and(Err(RpcError::Closed)),
             result = self.serve(input, &replies) => result.map(Some),
         };
+        drop(refresh);
         forward.events.close();
         forward.stop = None;
         self.session.abort_bash();
@@ -237,6 +244,7 @@ struct Forwarder {
     requests: mpsc::Receiver<Output>,
     reply: Option<Output>,
     backlog: usize,
+    retrying: bool,
     acknowledgement: Option<oneshot::Sender<()>>,
     stop: Option<watch::Sender<()>>,
 }
@@ -254,9 +262,9 @@ impl Forwarder {
             {
                 ready.send(()).map_err(|()| RpcError::Closed)?;
             }
-            if self.backlog > 0 {
+            if self.backlog > 0 || self.awaiting_retry_end() {
                 let event = self.events.next().await.ok_or(RpcError::Closed)?;
-                self.backlog -= 1;
+                self.backlog = self.backlog.saturating_sub(1);
                 self.submit_event(writer, &event, report)?;
             } else if let Some(reply) = self.reply.take() {
                 self.submit(reply, writer, report)?;
@@ -265,7 +273,7 @@ impl Forwarder {
                     biased;
                     request = self.requests.recv() => {
                         self.reply = request;
-                        self.backlog = self.events.size_hint().0;
+                        self.backlog = if self.awaiting_retry_end() { 0 } else { self.events.size_hint().0 };
                         if self.reply.is_none() && self.backlog == 0 { return Ok(()); }
                     }
                     Some(event) = self.events.next() => {
@@ -276,14 +284,25 @@ impl Forwarder {
         }
     }
 
+    // pi replies between auto_retry_end and agent_settled. Only order the
+    // reply here: a blocked writer must never delay the cancellation itself.
+    const fn awaiting_retry_end(&self) -> bool {
+        self.retrying
+            && self.stop.is_some()
+            && matches!(self.reply, Some(Output::RetryCancelled(_)))
+    }
+
     fn submit_event(
-        &self,
+        &mut self,
         writer: &mut StdoutWriter,
         event: &SessionEvent,
         report: &mut impl FnMut(&str),
     ) -> Result<(), RpcError> {
-        if matches!(event, SessionEvent::AgentSettled { .. }) {
-            report_history_failure(&self.session, report);
+        match event {
+            SessionEvent::AutoRetryStart { .. } => self.retrying = true,
+            SessionEvent::AutoRetryEnd { .. } => self.retrying = false,
+            SessionEvent::AgentSettled { .. } => report_history_failure(&self.session, report),
+            _ => {}
         }
         writer.submit_drained(JsonlEncoder::encode(&crate::to_json_event(event)?)?)?;
         Ok(())
@@ -297,7 +316,9 @@ impl Forwarder {
     ) -> Result<(), RpcError> {
         report_history_failure(&self.session, report);
         match reply {
-            Output::Reply(record) => writer.submit_drained(record)?,
+            Output::Reply(record) | Output::RetryCancelled(record) => {
+                writer.submit_drained(record)?;
+            }
             Output::Start(id, ready) => {
                 let live = self.stop.is_some();
                 writer.submit_drained(crate::protocol::start_response(id.as_deref(), live)?)?;
@@ -323,11 +344,40 @@ fn report_history_failure(session: &AgentSession, report: &mut impl FnMut(&str))
     }
 }
 
+/// Whether RPC startup may refresh dynamic provider catalogs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CatalogRefresh {
+    /// Use the host's local registry only.
+    Offline,
+    /// Refresh in the background with pi's 15-second budget.
+    Background,
+}
+
+fn refresh_catalog(
+    session: &AgentSession,
+    handle: &tokio::runtime::Handle,
+) -> (tokio_util::sync::DropGuard, tokio::task::JoinHandle<()>) {
+    let models = Arc::clone(session.models());
+    let token = CancellationToken::new();
+    let cancel = token.clone().drop_guard();
+    let task = handle.spawn(async move {
+        let mut options = ModelsRefreshOptions::default();
+        options.signal = Some(token.clone());
+        // pi 1.10 main.ts:854-861. Per-provider failure keeps the local
+        // catalog; Models also cancels superseded provider generations.
+        tokio::select! {
+            _ = models.refresh(options) => {}
+            () = tokio::time::sleep(std::time::Duration::from_secs(15)) => token.cancel(),
+        }
+    });
+    (cancel, task)
+}
+
 /// A prepared host result. Only a session transfers disposal to the RPC loop.
 #[derive(Debug)]
 pub enum Startup {
     /// A live session, ready to accept requests.
-    Session(AgentSessionRuntime),
+    Session(AgentSessionRuntime, CatalogRefresh),
     /// Startup failed and the caller already reported the diagnostic.
     Failure,
     /// A complete listing, including its final newline.
@@ -391,7 +441,7 @@ pub async fn run_rpc_mode(
         let mut writer = match StdoutWriter::spawn(output, &handle) {
             Ok(writer) => writer,
             Err(error) => {
-                if let Startup::Session(runtime) = started {
+                if let Startup::Session(runtime, _) = started {
                     runtime.dispose().await;
                 }
                 return Err(RpcError::Write(error));
@@ -405,7 +455,11 @@ pub async fn run_rpc_mode(
                 None
             }
             Startup::Failure | Startup::Listing(_) => None,
-            Startup::Session(runtime) => {
+            Startup::Session(runtime, refresh) => {
+                let (cancel, task) = (refresh == CatalogRefresh::Background
+                    && shutdown.borrow().is_none())
+                .then(|| refresh_catalog(runtime.session(), &handle))
+                .unzip();
                 let mut live = Dispatcher {
                     session: Arc::clone(runtime.session()),
                     pending: FuturesUnordered::new(),
@@ -413,12 +467,15 @@ pub async fn run_rpc_mode(
                     reserved: HashSet::new(),
                 };
                 let stopped = live
-                    .drive(&mut input, &mut writer, &mut shutdown, &mut report)
+                    .drive(&mut input, &mut writer, &mut shutdown, cancel, &mut report)
                     .await;
                 // On signal or pipe failure drive dropped both receivers.
                 // A shell still owns its cancellation, recording and token cleanup.
                 let settled = live.settle().await;
                 runtime.dispose().await;
+                if let Some(task) = task {
+                    task.await.map_err(|_| RpcError::Refresh)?;
+                }
                 report_history_failure(&live.session, &mut report);
                 stopped
                     .and_then(|eof| settled.map(|()| eof.then_some(())))

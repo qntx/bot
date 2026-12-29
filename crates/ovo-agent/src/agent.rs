@@ -294,7 +294,7 @@ struct ActiveRun {
 
 struct AgentInner {
     messages: Vec<AgentMessage>,
-    model: Model,
+    model: Option<Model>,
     thinking_level: ModelThinkingLevel,
     tools: Vec<Arc<dyn AgentTool>>,
     is_streaming: bool,
@@ -309,6 +309,10 @@ struct AgentInner {
 }
 
 impl AgentInner {
+    fn effective_model(&self) -> Model {
+        self.model.clone().unwrap_or_else(default_model)
+    }
+
     fn snapshot(&self) -> AgentState {
         let llm = self
             .messages
@@ -317,7 +321,7 @@ impl AgentInner {
             .collect::<Vec<_>>();
         AgentState {
             system_prompt: get_current_system_prompt(&llm),
-            model: self.model.clone(),
+            model: self.effective_model(),
             thinking_level: self.thinking_level,
             tools: self.tools.clone(),
             messages: self.messages.clone(),
@@ -489,7 +493,7 @@ impl Agent {
         Self {
             inner: Arc::new(Mutex::new(AgentInner {
                 messages,
-                model: initial.model.unwrap_or_else(default_model),
+                model: initial.model,
                 thinking_level: initial.thinking_level.unwrap_or(ModelThinkingLevel::Off),
                 tools: initial.tools,
                 is_streaming: false,
@@ -540,12 +544,23 @@ impl Agent {
             .thinking_level
     }
 
+    /// The selected model without copying history or substituting the
+    /// placeholder used by standalone agent snapshots before selection.
+    #[must_use]
+    pub fn selected_model(&self) -> Option<Model> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .model
+            .clone()
+    }
+
     /// Replace the model.
     pub fn set_model(&self, model: Model) {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .model = model;
+            .model = Some(model);
     }
 
     /// Set the thinking level.
@@ -998,7 +1013,7 @@ impl Agent {
         inner.error_message = None;
         let context = AgentContext::new(inner.messages.clone(), inner.tools.clone());
         let config = self.loop_config(
-            inner.model.clone(),
+            inner.effective_model(),
             inner.thinking_level,
             inner.session_id.clone(),
             inner.tool_execution,

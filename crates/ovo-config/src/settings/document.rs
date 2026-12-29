@@ -119,7 +119,13 @@ pub enum SettingsWriteError {
         path: PathBuf,
         /// Parse error.
         #[source]
-        source: JsonError,
+        source: serde_json::Error,
+    },
+    /// A number parsed as a float may have lost integer precision.
+    #[error("cannot safely rewrite a large floating-point number in settings file {path}")]
+    UnsafeNumber {
+        /// Settings file.
+        path: PathBuf,
     },
     /// The current file is not a JSON object.
     #[error("settings file {path} is not an object")]

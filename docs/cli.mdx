@@ -44,6 +44,11 @@ It uses the usual model selection and requires a configured model. State
 queries read the current session offline, without contacting the provider.
 Positional messages are ignored and `@file` arguments are rejected.
 
+At RPC startup, dynamic providers can refresh their model catalogs in the
+background for up to 15 seconds. Local results remain available if refresh
+fails. `--offline` or `OVO_OFFLINE` set to `1`, `true` or `yes` (case-insensitive)
+skips this refresh. It does not prevent prompts or compaction from contacting a model.
+
 ```sh
 printf '%s\n' '{"type":"get_state","id":"q1"}' | ovo --mode rpc --no-session
 ```
@@ -51,7 +56,7 @@ printf '%s\n' '{"type":"get_state","id":"q1"}' | ovo --mode rpc --no-session
 Each response is one JSON object followed by LF. Split on LF only and read
 stdout continuously. There is no greeting or session header. A successful
 response has `type: "response"`, the original `command`, `success: true` and
-a `data` object when the command returns a value. The optional string `id` is echoed exactly, including
+a `data` field when the command returns a value. The optional string `id` is echoed exactly, including
 the empty string. Commands may finish
 out of order. To correlate overlapping commands, give each a distinct id
 and match it in the response. Failures carry `success: false` and `error`. Malformed
@@ -61,8 +66,8 @@ server ignores unmatched `extension_ui_response` records. Diagnostics go to stde
 At 256 in-flight commands, a query-only stream waits for a free slot. With
 other work in flight, excess requests fail with `Too many in-flight commands`
 so the server can still read cancellation commands.
-The server reserves one additional slot each for `abort` and `abort_bash`.
-Repeating one cannot prevent the other from cancelling work.
+The server reserves one additional slot each for `abort`, `abort_bash` and
+`abort_retry`. Repeating one cannot occupy the others' slots.
 
 | Query                     | Response data                                                                                                                                                                                                                 |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -76,6 +81,38 @@ Repeating one cannot prevent the other from cancelling work.
 | `get_tree`                | A nested `tree` of entries, children and optional label metadata, plus nullable `leafId`.                                                                                                                                     |
 
 History queries include other branches. Treat stdout as private session data.
+
+### Models and recovery
+
+- `get_available_models` returns `models` in registry order. Unlike pi 1.10's
+  cached snapshot, ovo checks local credentials on every query. Adding or
+  removing a credential changes the next result. Start a new host when switching accounts.
+- `set_model` takes an exact `provider` and `modelId` and returns the selected
+  model. `cycle_model` advances through available members of `--models` or the
+  configured scope, otherwise through all available models. It wraps and returns
+  `model`, `thinkingLevel` and `isScoped`, or `data: null` if there is no next model.
+- `get_available_thinking_levels` returns `levels`. `set_thinking_level` takes
+  `level`; `cycle_thinking_level` returns the next `level`, wrapping forward,
+  or `data: null` on a nonreasoning model. On a model switch, an explicit
+  cycle level wins over per-model settings, the global default and the previous
+  level, in that order. The model clamps the result. Only effective changes
+  emit `thinking_level_changed`.
+- `compact` accepts optional `customInstructions`. It cancels and waits for
+  active work, including a previous compaction, then streams compaction events
+  and returns the saved summary and cut point. `abort` can cancel it.
+- `set_auto_compaction` and `set_auto_retry` take a boolean `enabled` and save
+  global settings. Project overrides still apply. A failed save returns an
+  error but leaves the live edit in place. A file with a lone surrogate escape
+  or a floating-point value outside the safe integer range can still supply
+  settings, but ovo refuses to rewrite it. `abort_retry` cancels only a pending
+  retry delay, without changing future retry settings.
+
+Model and thinking changes are recorded in the session, not written to global
+model defaults. A failed history write does not undo a live change. Wait for
+success before sending a prompt that must use the new selection. Switching
+models does not interrupt an in-flight request. The next turn or summary
+attempt uses the new selection, even within the same run. Setters other than
+`set_model` and the abort commands omit `data` on success.
 
 ### Prompts and queues
 
@@ -190,7 +227,7 @@ the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
 `PATH` — ovo does not download them), sessions, resume, automatic retry of
 transient provider errors, and context compaction: automatic compaction at
 the model's threshold, one compact-and-retry recovery for context overflow
-or recoverable truncation, and manual compaction through the embedding API.
+or recoverable truncation, and manual compaction through RPC or the embedding API.
 Startup reads the same configuration surface as pi: the agent dir
 (`settings.json` — default model/provider/thinking level, default tools,
 retry, shell, image, queue-mode, proxy and timeout settings; `auth.json`
