@@ -249,6 +249,37 @@ impl HttpClient {
         }
     }
 
+    /// One GET without redirects or retries, for an HTTP/1.1 upgrade.
+    ///
+    /// Every status reaches the caller: the caller validates the 101 response
+    /// and consumes the connection through `Response::upgrade`; timeouts race
+    /// the caller's whole handshake instead of this send.
+    pub(crate) async fn upgrade_get(
+        &self,
+        url: &str,
+        headers: &[(&str, impl AsRef<[u8]> + Sync)],
+        redactor: &mut CredentialRedactor,
+        token: &CancellationToken,
+    ) -> Result<reqwest::Response, SendError> {
+        let route = self.client_for(url, true)?;
+        redactor.add_proxy(route.proxy.as_ref());
+        let request_headers = plain_headers(headers)?;
+        let send = route.client.get(url).headers(request_headers).send();
+        let outcome = tokio::select! {
+            biased;
+            () = token.cancelled() => return Err(SendError::Aborted),
+            outcome = send => outcome,
+        };
+        match outcome {
+            Ok(response) => Ok(response),
+            Err(error) if error.is_timeout() => Err(SendError::Timeout {
+                source: Some(error),
+            }),
+            Err(error) if error.is_connect() => Err(SendError::Connect(error)),
+            Err(error) => Err(SendError::Request(error)),
+        }
+    }
+
     /// One POST without redirects or retries. An optional deadline covers headers only.
     /// All statuses leave the body unread for the adapter's response hook.
     pub(crate) async fn send_single(
@@ -546,6 +577,15 @@ async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendErr
 
 /// The same case-insensitive last writes govern every attempt and its error.
 fn request_headers(headers: &[(&str, impl AsRef<[u8]>)]) -> Result<HeaderMap, SendError> {
+    let mut map = plain_headers(headers)?;
+    if !map.contains_key(CONTENT_TYPE) {
+        map.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    }
+    Ok(map)
+}
+
+/// The header map as passed, without the JSON content-type default.
+fn plain_headers(headers: &[(&str, impl AsRef<[u8]>)]) -> Result<HeaderMap, SendError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
         let header_name =
@@ -553,9 +593,6 @@ fn request_headers(headers: &[(&str, impl AsRef<[u8]>)]) -> Result<HeaderMap, Se
         let header_value =
             HeaderValue::from_bytes(value.as_ref()).map_err(|_| SendError::InvalidHeaderValue)?;
         map.insert(header_name, header_value);
-    }
-    if !map.contains_key(CONTENT_TYPE) {
-        map.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     }
     Ok(map)
 }

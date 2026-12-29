@@ -1,13 +1,16 @@
-//! Codex Responses SSE transport: compression, retries, event mapping and
-//! the shared Responses fold.
+//! Codex Responses transport orchestration: the WebSocket upgrade attempt
+//! with its diagnostic and fallback decision, compressed SSE with retries,
+//! and the shared event mapping and Responses fold.
 
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use futures::StreamExt;
+use serde_json::Map;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use super::websocket::{self, WsError};
 use super::{ABORTED, OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions, cancellable};
 use crate::api::openai_responses::shared::ResponsesState;
 use crate::api::stream_support::{
@@ -17,13 +20,15 @@ use crate::api::stream_support::{
 use crate::http::client::{HttpClient, SendError, now_ms};
 use crate::http::error_body::with_cause_detail;
 use crate::http::retry::{DEFAULT_MAX_RETRY_DELAY_MS, codex_retry_after_delay_ms};
-use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions};
+use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions, Transport};
 use crate::provider::ChatApi;
 use crate::retry::{compile_patterns, matches};
+use crate::stream::accumulator::wall_ms;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::text::js_trim;
 use crate::transcript::TranscriptContext;
 use crate::types::content::StopReason;
+use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticCode, DiagnosticErrorInfo};
 use crate::types::model::Model;
 
 type StaticRegex = LazyLock<Option<regex::Regex>>;
@@ -86,9 +91,14 @@ impl ChatApi for OpenAiCodexResponsesApi {
 }
 
 impl OpenAiCodexResponsesApi {
-    /// Stream one zstd-compressed request over SSE. Retries default to zero,
-    /// apply only before streaming, and reuse the prepared body. A positive
-    /// `timeout_ms` bounds response headers, not the body or callbacks.
+    /// Stream one turn over the negotiated transport.
+    ///
+    /// The WebSocket transport runs first unless `Transport::Sse` is forced;
+    /// compressed SSE then runs either as the configured transport or as the
+    /// pre-start fallback. Retries default to zero, apply only before
+    /// streaming, and reuse the prepared body. A positive `timeout_ms`
+    /// bounds response headers on SSE and message idleness on the WebSocket,
+    /// not the body or callbacks.
     ///
     /// Unlike pi, the first terminal record must fit in 16 MiB of body bytes,
     /// including framing and heartbeats. Overflow preserves accepted partials
@@ -131,7 +141,7 @@ impl OpenAiCodexResponsesApi {
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
     ) -> Result<DoneReason, String> {
-        let mut request = match self.prepare(model, context, options).await {
+        let request = match self.prepare(model, context, options).await {
             Ok(request) => request,
             Err(error) => {
                 let level = super::configuration_update_effort(model, options.reasoning_effort);
@@ -139,12 +149,51 @@ impl OpenAiCodexResponsesApi {
                 return Err(error);
             }
         };
-        request
-            .headers
-            .insert("content-encoding".into(), Value::from("zstd"));
-        let headers = byte_string_headers(&request.headers);
+        let transport = options.base.transport.unwrap_or_default();
+        publish_effort(sender, request.provider_thinking_level.clone()).await?;
+        if signal.is_cancelled() {
+            return Err(String::from(ABORTED));
+        }
+        let mut sse_headers = request.headers.clone();
+        if transport != Transport::Sse {
+            // The WebSocket headers share the base Codex headers but drop
+            // accept/content-type and force the websocket beta flag.
+            let mut ws_headers = request.headers.clone();
+            for name in ["accept", "content-type", "content-encoding"] {
+                ws_headers.shift_remove(name);
+            }
+            ws_headers.insert(
+                "openai-beta".into(),
+                Value::from(websocket::OPENAI_BETA_RESPONSES_WEBSOCKETS),
+            );
+            for name in ["session-id", "x-client-request-id"] {
+                ws_headers.insert(
+                    String::from(name),
+                    Value::from(request.websocket_request_id.clone()),
+                );
+            }
+            let ws_headers = byte_string_headers(&ws_headers);
+            sender.redactor_mut().extend_confidential_headers(
+                ws_headers
+                    .iter()
+                    .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes).into_owned())),
+            );
+            let turn = WsTurn {
+                model,
+                options,
+                request: &request,
+                ws_headers: &ws_headers,
+                signal,
+                transport,
+            };
+            if let Some(reason) = self.run_websocket(&turn, sender).await? {
+                return Ok(reason);
+            }
+        }
+        sse_headers.insert("content-encoding".into(), Value::from("zstd"));
+        let headers = byte_string_headers(&sse_headers);
         let redactor = sender.redactor_mut();
-        redactor.extend_confidential_headers(header_pairs(&request.headers));
+        redactor.extend_confidential_headers(header_pairs(&sse_headers));
         if headers.iter().any(|(_, bytes)| !bytes.is_ascii()) {
             redactor.extend_confidential_headers(
                 headers
@@ -152,7 +201,6 @@ impl OpenAiCodexResponsesApi {
                     .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes))),
             );
         }
-        publish_effort(sender, request.provider_thinking_level).await?;
         if signal.is_cancelled() {
             return Err(String::from(ABORTED));
         }
@@ -184,15 +232,295 @@ impl OpenAiCodexResponsesApi {
         if signal.is_cancelled() {
             return Err(String::from(ABORTED));
         }
-        match state.stop_reason {
-            StopReason::Pending => Err(String::from("Codex stream ended without a stop reason")),
-            StopReason::Aborted | StopReason::Error => Err(state
-                .error_message
-                .unwrap_or_else(|| String::from("An unknown error occurred"))),
-            StopReason::Length => Ok(DoneReason::Length),
-            StopReason::ToolUse => Ok(DoneReason::ToolUse),
-            StopReason::Stop | StopReason::Deferred => Ok(DoneReason::Stop),
+        finish_turn(state.stop_reason, state.error_message)
+    }
+
+    /// The WebSocket phase of the turn.
+    ///
+    /// Retry the connection limit once, rethrow non-transport errors, and let
+    /// a pre-start transport failure fall through to SSE after recording the
+    /// diagnostic. `Ok(None)` means run the SSE path.
+    async fn run_websocket(
+        &self,
+        turn: &WsTurn<'_>,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<Option<DoneReason>, String> {
+        let mut retried_connection_limit = false;
+        loop {
+            let mut started = false;
+            let outcome = self.websocket_turn(turn, sender, &mut started).await;
+            let error = match outcome {
+                Ok(reason) => return Ok(Some(reason)),
+                Err(error) => error,
+            };
+            match ws_recovery(
+                &error,
+                started,
+                retried_connection_limit,
+                turn.signal.is_cancelled(),
+            ) {
+                WsRecovery::Retry => retried_connection_limit = true,
+                WsRecovery::Rethrow => return Err(error.message()),
+                WsRecovery::Diagnostic => {
+                    after_transport_diagnostic(sender, &error, started, turn).await?;
+                    return Ok(None);
+                }
+            }
         }
+    }
+
+    /// One WebSocket turn over a fresh connection.
+    ///
+    /// Connect, send the uncompressed `response.create` frame, fold events
+    /// and close. `started` reports pi's `websocketStarted`: the first mapped
+    /// event emitted the stream start exactly once.
+    async fn websocket_turn(
+        &self,
+        turn: &WsTurn<'_>,
+        sender: &mut AssistantStreamSender,
+        started: &mut bool,
+    ) -> Result<DoneReason, WsError> {
+        let mut socket = websocket::connect(
+            &self.http,
+            &turn.request.websocket_url,
+            turn.ws_headers,
+            sender.redactor_mut(),
+            turn.signal,
+            turn.options.base.websocket_connect_timeout_ms,
+        )
+        .await?;
+        let result = self
+            .websocket_fold(turn, &mut socket, sender, started)
+            .await;
+        websocket::close(&mut socket).await;
+        result
+    }
+
+    async fn websocket_fold(
+        &self,
+        turn: &WsTurn<'_>,
+        socket: &mut websocket::Socket,
+        sender: &mut AssistantStreamSender,
+        started: &mut bool,
+    ) -> Result<DoneReason, WsError> {
+        websocket::send_frame(socket, &turn.request.frame).await?;
+        let model = turn.model;
+        let options = turn.options;
+        let signal = turn.signal;
+        let mut state = ResponsesState::codex(
+            model,
+            &turn.request.grammar_tool_input_properties,
+            options.service_tier,
+        );
+        let idle_timeout_ms = options.base.timeout_ms.unwrap_or_default();
+        let idle_timeout = (idle_timeout_ms > 0).then(|| Duration::from_millis(idle_timeout_ms));
+        loop {
+            let text = match websocket::next_message(socket, signal, idle_timeout, idle_timeout_ms)
+                .await?
+            {
+                websocket::Received::Text(text) => text,
+                websocket::Received::Closed(closed) => {
+                    return Err(WsError::TransportClose(closed));
+                }
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let event: Value = crate::json::from_str(&text).map_err(|error| {
+                WsError::Protocol(format!("Invalid Codex WebSocket JSON: {error}"))
+            })?;
+            cancellable(
+                on_provider_stream_event(&options.base, &event, model),
+                signal,
+            )
+            .await
+            .map_err(|_| WsError::Aborted)?;
+            match map_event(&event) {
+                EventMapping::Ignore => {}
+                EventMapping::Error { message, code } => {
+                    return Err(WsError::Api { code, message });
+                }
+                EventMapping::Pass(event) => {
+                    ensure_started(sender, started).await?;
+                    state
+                        .apply(event, sender)
+                        .await
+                        .map_err(WsError::from_fold_error)?;
+                }
+                EventMapping::Terminal { event, end_turn } => {
+                    send_end_turn(sender, end_turn).await?;
+                    ensure_started(sender, started).await?;
+                    state
+                        .apply(&event, sender)
+                        .await
+                        .map_err(WsError::from_fold_error)?;
+                    break;
+                }
+            }
+        }
+        state.finish_checks().map_err(WsError::Transport)?;
+        if signal.is_cancelled() {
+            return Err(WsError::Aborted);
+        }
+        finish_turn(state.stop_reason, state.error_message).map_err(WsError::Transport)
+    }
+}
+
+/// The shared inputs of one WebSocket turn.
+struct WsTurn<'a> {
+    model: &'a Model,
+    options: &'a OpenAiCodexResponsesOptions,
+    request: &'a super::CodexRequest,
+    ws_headers: &'a [(&'a str, Vec<u8>)],
+    signal: &'a CancellationToken,
+    transport: Transport,
+}
+
+/// pi's websocket `catch` order.
+///
+/// Abort rethrows, the connection limit retries once pre-start, non-transport
+/// errors rethrow, transport failures append the diagnostic and either
+/// rethrow post-start or fall back to SSE.
+enum WsRecovery {
+    /// Retry once on a fresh connection.
+    Retry,
+    /// The error is final without a diagnostic.
+    Rethrow,
+    /// Append the diagnostic, then rethrow post-start or run SSE pre-start.
+    Diagnostic,
+}
+
+fn ws_recovery(
+    error: &WsError,
+    started: bool,
+    retried_connection_limit: bool,
+    aborted: bool,
+) -> WsRecovery {
+    if aborted {
+        return WsRecovery::Rethrow;
+    }
+    if !started && error.is_connection_limit() && !retried_connection_limit {
+        return WsRecovery::Retry;
+    }
+    // upstream's rethrow needs `isCodexNonTransportError(error) &&
+    // !connectionLimitBeforeStart`: a pre-start connection limit escapes the
+    // non-transport class even after the single retry is spent, so it still
+    // records the diagnostic and falls back to SSE.
+    if error.is_non_transport() && (started || !error.is_connection_limit()) {
+        return WsRecovery::Rethrow;
+    }
+    WsRecovery::Diagnostic
+}
+
+/// Append the transport diagnostic, then decide: post-start failures rethrow
+/// with their own message; pre-start failures fall through to the SSE path.
+async fn after_transport_diagnostic(
+    sender: &mut AssistantStreamSender,
+    error: &WsError,
+    started: bool,
+    turn: &WsTurn<'_>,
+) -> Result<(), String> {
+    send(
+        sender,
+        Metadata::Diagnostic(transport_diagnostic(
+            error,
+            started,
+            turn.transport,
+            turn.request.body.len(),
+        )),
+    )
+    .await?;
+    if started {
+        return Err(error.message());
+    }
+    Ok(())
+}
+
+/// upstream assigns `output.endTurn` before the terminal event is yielded.
+async fn send_end_turn(
+    sender: &mut AssistantStreamSender,
+    end_turn: Option<bool>,
+) -> Result<(), WsError> {
+    if let Some(end_turn) = end_turn {
+        send(sender, Metadata::EndTurn(end_turn))
+            .await
+            .map_err(|_| WsError::ConsumerClosed)?;
+    }
+    Ok(())
+}
+
+/// Emit the stream start for the first mapped event, exactly once.
+async fn ensure_started(
+    sender: &mut AssistantStreamSender,
+    started: &mut bool,
+) -> Result<(), WsError> {
+    if !*started {
+        sender.start().await.map_err(|_| WsError::ConsumerClosed)?;
+        *started = true;
+    }
+    Ok(())
+}
+
+/// pi's terminal mapping shared by both transports: a response that ended
+/// without a stop reason, errored, length or finished.
+fn finish_turn(
+    stop_reason: StopReason,
+    error_message: Option<String>,
+) -> Result<DoneReason, String> {
+    match stop_reason {
+        StopReason::Pending => Err(String::from("Codex stream ended without a stop reason")),
+        StopReason::Aborted | StopReason::Error => {
+            Err(error_message.unwrap_or_else(|| String::from("An unknown error occurred")))
+        }
+        StopReason::Length => Ok(DoneReason::Length),
+        StopReason::ToolUse => Ok(DoneReason::ToolUse),
+        StopReason::Stop | StopReason::Deferred => Ok(DoneReason::Stop),
+    }
+}
+
+/// `createAssistantMessageDiagnostic("provider_transport_failure", …)` in
+/// pi's key order. `eventsEmitted` is upstream's boolean, not a count.
+fn transport_diagnostic(
+    error: &WsError,
+    started: bool,
+    transport: Transport,
+    request_bytes: usize,
+) -> AssistantMessageDiagnostic {
+    let (name, message, code) = error.diagnostic_error();
+    let mut details = Map::new();
+    details.insert(
+        String::from("configuredTransport"),
+        Value::from(transport.as_str()),
+    );
+    if !started {
+        details.insert(String::from("fallbackTransport"), Value::from("sse"));
+    }
+    details.insert(String::from("eventsEmitted"), Value::from(started));
+    details.insert(
+        String::from("phase"),
+        Value::from(if started {
+            "after_message_stream_start"
+        } else {
+            "before_message_stream_start"
+        }),
+    );
+    details.insert(
+        String::from("requestBytes"),
+        Value::from(request_bytes as f64),
+    );
+    AssistantMessageDiagnostic {
+        kind: String::from("provider_transport_failure"),
+        timestamp: wall_ms(),
+        error: Some(DiagnosticErrorInfo {
+            name: name.map(str::to_owned),
+            message,
+            stack: None,
+            code: code.map(|code| match code {
+                websocket::DiagnosticCode::Number(n) => DiagnosticCode::Number(n),
+                websocket::DiagnosticCode::Text(text) => DiagnosticCode::Text(text),
+            }),
+        }),
+        details: Some(details),
     }
 }
 
@@ -489,7 +817,11 @@ fn reset_suffix(reset: f64, now_ms: f64) -> String {
 
 enum EventMapping<'a> {
     Ignore,
-    Error(String),
+    /// `CodexApiError`: the rendered message and the event code when present.
+    Error {
+        message: String,
+        code: Option<String>,
+    },
     Pass(&'a Value),
     Terminal {
         event: Value,
@@ -523,7 +855,7 @@ async fn process_events(
         cancellable(on_provider_stream_event(base, &event, model), signal).await?;
         match map_event(&event) {
             EventMapping::Ignore => {}
-            EventMapping::Error(message) => return Err(message),
+            EventMapping::Error { message, .. } => return Err(message),
             EventMapping::Pass(event) => state.apply(event, sender).await?,
             EventMapping::Terminal { event, end_turn } => {
                 if let Some(end_turn) = end_turn {
@@ -547,9 +879,12 @@ fn map_event(event: &Value) -> EventMapping<'_> {
         let (code, message) = event_error_parts(event);
         let detail = message
             .filter(|message| !message.is_empty())
-            .or_else(|| code.filter(|code| !code.is_empty()))
+            .or_else(|| code.clone().filter(|code| !code.is_empty()))
             .unwrap_or_else(|| crate::json::to_string(event).unwrap_or_default());
-        return EventMapping::Error(format!("Codex error: {detail}"));
+        return EventMapping::Error {
+            message: format!("Codex error: {detail}"),
+            code,
+        };
     }
     if kind == "response.failed" {
         let message = event
@@ -559,7 +894,16 @@ fn map_event(event: &Value) -> EventMapping<'_> {
             .and_then(Value::as_str)
             .filter(|message| !message.is_empty())
             .unwrap_or("Codex response failed");
-        return EventMapping::Error(String::from(message));
+        let code = event
+            .get("response")
+            .and_then(|response| response.get("error"))
+            .and_then(|error| error.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        return EventMapping::Error {
+            message: String::from(message),
+            code,
+        };
     }
     if !matches!(
         kind,
@@ -567,16 +911,12 @@ fn map_event(event: &Value) -> EventMapping<'_> {
     ) {
         return EventMapping::Pass(event);
     }
-    let missing = |value: &str| {
-        EventMapping::Error(format!(
-            "Cannot read properties of {value} (reading 'output')"
-        ))
-    };
-    let end_turn = match event.get("response") {
-        None => return missing("undefined"),
-        Some(Value::Null) => return missing("null"),
-        Some(raw) => raw.get("end_turn").and_then(Value::as_bool),
-    };
+    // A missing response is not a mapping error: upstream yields the event
+    // and the fold throws the TypeError while applying it.
+    let end_turn = event
+        .get("response")
+        .and_then(|response| response.get("end_turn"))
+        .and_then(Value::as_bool);
     let mut mapped = event.clone();
     if let Some(object) = mapped.as_object_mut() {
         object.insert("type".into(), Value::from("response.completed"));

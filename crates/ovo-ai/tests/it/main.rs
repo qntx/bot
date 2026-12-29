@@ -40,6 +40,8 @@ mod catalog;
 mod codex;
 #[cfg(feature = "http")]
 mod codex_stream;
+#[cfg(feature = "http")]
+mod codex_websocket;
 mod constrained_sampling;
 mod construct;
 mod google;
@@ -74,3 +76,5 @@ mod types;
 mod vertex;
 #[cfg(feature = "http")]
 mod vertex_stream;
+#[cfg(feature = "http")]
+mod ws_loopback;
