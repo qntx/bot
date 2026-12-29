@@ -42,7 +42,7 @@ rustix = { workspace = true, features = ["process"], optional = true }
 [dev-dependencies]
 ovo-testkit        = { path = "../ovo-testkit", version = "=0.10.0" }
 tempfile           = "3"
-wiremock           = "0.6.5"
+wiremock           = { workspace = true }
 tokio              = { workspace = true, features = ["test-util", "macros", "rt"] }
 proptest.workspace = true
 

@@ -127,7 +127,7 @@ fn auth_write_vectors() {
                     let credential: Credential = serde_json::from_value(op["credential"].clone())
                         .unwrap_or_else(|e| panic!("{name}: credential: {e}"));
                     let written = store
-                        .modify(provider, |_| Some(credential))
+                        .modify(provider, |_| Ok(Some(credential)))
                         .unwrap_or_else(|e| panic!("{name}: modify {provider}: {e}"));
                     results.push(credential_json(written));
                 }
