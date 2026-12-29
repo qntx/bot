@@ -3212,6 +3212,7 @@ dependencies = [
 name = "ovo-config"
 version = "0.10.0"
 dependencies = [
+ "hex",
  "ovo-ai",
  "ovo-schema",
  "ovo-testkit",
@@ -3367,6 +3368,7 @@ dependencies = [
  "bytes",
  "encoding_rs",
  "futures",
+ "hex",
  "icu_collator",
  "landlock",
  "libc",
