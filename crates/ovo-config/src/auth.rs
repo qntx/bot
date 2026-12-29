@@ -12,8 +12,8 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value};
 
 use crate::storage::{
-    Create, DirMode, FileLock, LockError, LockOptions, auth_lock_options, ensure_dir, read_text,
-    write_atomic,
+    Create, DirMode, FileLock, LockError, LockOptions, auth_lock_options, create_file_if_missing,
+    ensure_dir, read_text, write_atomic,
 };
 
 /// OAuth usability for a point in time.
@@ -248,8 +248,12 @@ impl AuthStore {
         if let Some(parent) = self.path.parent() {
             ensure_dir(parent, DirMode::Private).map_err(|source| self.io(source))?;
         }
+        // The no-overwrite create is the only safe birth: the
+        // exists-then-write form clobbers a concurrent first
+        // credential that lands between the two calls.
         if !self.path.exists() {
-            write_atomic(&self.path, "{}", Create::Private).map_err(|source| self.io(source))?;
+            create_file_if_missing(&self.path, "{}", Create::Private)
+                .map_err(|source| self.io(source))?;
         }
         Ok(())
     }
