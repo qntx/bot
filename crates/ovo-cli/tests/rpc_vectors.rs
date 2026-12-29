@@ -406,6 +406,62 @@ mod tests {
     }
 
     #[test]
+    fn public_models_hide_endpoint_credentials() {
+        let marker = format!("endpoint-{}", std::process::id());
+        let clean = "https://example.invalid:8443/v1";
+        for (endpoint, expected) in [
+            (clean.to_owned(), clean),
+            (
+                format!("https://user:{marker}@example.invalid:8443/v1"),
+                clean,
+            ),
+            (format!("https://{marker}@example.invalid:8443/v1"), clean),
+            (format!("{clean}?key={marker}"), clean),
+            (format!("{clean}#{marker}"), clean),
+            (format!("not an endpoint {marker}"), "[redacted URL]"),
+        ] {
+            let mut input = case("memory")["input"].take();
+            input["files"]["agent/models.json"] = json!(
+                json!({"providers":{"openai":{
+                    "baseUrl":endpoint,"apiKey":"local-placeholder"
+                }}})
+                .to_string()
+            );
+            input["steps"] = json!([
+                {"send":[r#"{"type":"get_available_models","id":"list"}"#],"waitFor":{"kind":"response","id":"list"}},
+                {"send":[r#"{"type":"cycle_model","id":"cycle"}"#],"waitFor":{"kind":"response","id":"cycle"}},
+                {"send":[r#"{"type":"set_model","provider":"openai","modelId":"chat-latest","id":"set"}"#],"waitFor":{"kind":"response","id":"set"}},
+                {"send":[r#"{"type":"get_state","id":"state"}"#],"waitFor":{"kind":"response","id":"state"}}
+            ]);
+            let result = super::rpc::run_case(&input);
+            assert!(!result.to_string().contains(&marker));
+            let replies: Vec<_> = result["stdout"]
+                .as_array()
+                .expect("stdout")
+                .iter()
+                .filter(|record| record["type"] == "response")
+                .collect();
+            assert_eq!(replies.len(), 4);
+            assert!(replies.iter().all(|reply| reply["success"] == true));
+            let listed = replies[0]["data"]["models"]
+                .as_array()
+                .expect("models")
+                .iter()
+                .find(|model| model["provider"] == "openai")
+                .expect("openai");
+            for model in [
+                listed,
+                &replies[1]["data"]["model"],
+                &replies[2]["data"],
+                &replies[3]["data"]["model"],
+            ] {
+                assert_eq!(model["provider"], "openai");
+                assert_eq!(model["baseUrl"], expected);
+            }
+        }
+    }
+
+    #[test]
     fn malformed_input_and_empty_text() {
         let mut input = case("memory")["input"].take();
         let mut steps = Vec::new();

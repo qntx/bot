@@ -508,8 +508,10 @@ enum RpcData {
     },
 }
 
-// Headers and provider-specific fields may carry credentials.
+// Project only the response copy; requests still need the configured endpoint.
 fn public_model(mut model: Model) -> Model {
+    model.base_url = ovo_ai::http::public_endpoint(&model.base_url)
+        .unwrap_or_else(|| "[redacted URL]".to_owned());
     model.headers = None;
     model.extra.clear();
     model

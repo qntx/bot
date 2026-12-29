@@ -89,6 +89,9 @@ History queries include other branches. Treat stdout as private session data.
   removing a credential changes the next result. Start a new host when switching accounts.
   Availability is not a live authentication test: a stored OpenAI Codex OAuth
   credential can list models even when the token needs to be refreshed.
+  All RPC model results omit headers and strip userinfo, query strings and
+  fragments from `baseUrl`. Invalid or non-HTTP endpoints appear as `[redacted URL]`.
+  Requests still use the configured endpoint.
 - `set_model` takes an exact `provider` and `modelId` and returns the selected
   model. `cycle_model` advances through available members of `--models` or the
   configured scope, otherwise through all available models. It wraps and returns
