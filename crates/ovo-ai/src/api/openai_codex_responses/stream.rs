@@ -14,7 +14,7 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, bounded_sse, byte_string_headers, closed, finish, header_pairs,
     initial_message, on_provider_stream_event, publish_effort, response_status_text, send,
 };
-use crate::http::client::{HttpClient, SendError, now_ms};
+use crate::http::client::{HttpClient, SendError, node_timeout, now_ms};
 use crate::http::error_body::with_cause_detail;
 use crate::http::retry::{DEFAULT_MAX_RETRY_DELAY_MS, codex_retry_after_delay_ms};
 use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions};
@@ -356,19 +356,6 @@ async fn sleep(delay_ms: f64, signal: &CancellationToken) -> bool {
         () = signal.cancelled() => false,
         () = tokio::time::sleep(node_timeout(delay_ms)) => true,
     }
-}
-
-/// Node's `setTimeout` range coercion: non-numbers, values below 1 ms and
-/// values outside the signed 32-bit range become a 1 ms timer. pi's `sleep`
-/// inherits that behavior from the pinned runtime.
-fn node_timeout(delay_ms: f64) -> Duration {
-    const NODE_MAX_TIMEOUT_MS: f64 = 2_147_483_647.0;
-    let delay_ms = if (1.0..=NODE_MAX_TIMEOUT_MS).contains(&delay_ms) {
-        delay_ms
-    } else {
-        1.0
-    };
-    Duration::from_secs_f64(delay_ms / 1000.0)
 }
 
 fn validate_retry_delay(delay_ms: f64, max_retry_delay_ms: Option<f64>) -> Option<String> {

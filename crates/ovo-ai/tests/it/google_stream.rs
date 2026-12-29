@@ -1,7 +1,7 @@
 //! Replays the google-generative-ai response vectors: each scripted SSE body
 //! (or error response) is served by a local server and streamed through
-//! `GoogleGenerativeAiApi`; events and the final message must equal what the
-//! published adapter produced.
+//! `GoogleGenerativeAiApi`; events, error response callbacks, request counts
+//! and the final message must equal what the published adapter produced.
 
 use std::sync::Arc;
 
@@ -96,28 +96,12 @@ fn scrub(value: &Value) -> Value {
 }
 
 async fn serve(case: &Value) -> MockServer {
-    let server = MockServer::start().await;
-    let response = case["status"].as_u64().map_or_else(
-        || {
-            ResponseTemplate::new(200).set_body_raw(
-                case["sse"].as_str().unwrap_or_default(),
-                "text/event-stream",
-            )
-        },
-        |status| {
-            ResponseTemplate::new(u16::try_from(status).unwrap_or(500)).set_body_raw(
-                case["body"].as_str().unwrap_or_default(),
-                "application/json",
-            )
-        },
-    );
-    Mock::given(method("POST"))
-        .and(path("/models/gemini-2.5-flash:streamGenerateContent"))
-        .and(query_param("alt", "sse"))
-        .respond_with(response)
-        .mount(&server)
-        .await;
-    server
+    super::provider_retry::serve(
+        case,
+        "/models/gemini-2.5-flash:streamGenerateContent",
+        ("alt", "sse"),
+    )
+    .await
 }
 
 /// Whether the case's expected `errorMessage` is a V8 engine parse error
@@ -131,6 +115,28 @@ fn engine_error_text(expected: &Value) -> bool {
     text.contains("is not valid JSON")
         || text.contains("in JSON at position")
         || text.starts_with("Expected property name")
+}
+
+fn expected_responses(case: &Value) -> Vec<Value> {
+    let mut expected = case["responseCalls"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing response calls"))
+        .clone();
+    // pi reports SDK status errors only. The transport also exposes
+    // successes and the HTTP status behind a malformed JSON response.
+    let attempts = serde_json::from_value::<usize>(case["requestCount"].clone())
+        .unwrap_or_else(|e| panic!("request count: {e}"));
+    let scripts = case["responses"]
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(case), Vec::as_slice);
+    for response in scripts.iter().take(attempts).skip(expected.len()) {
+        expected.push(if response["sse"].is_string() {
+            serde_json::json!({"status":200,"headers":{"content-type":"text/event-stream"}})
+        } else {
+            serde_json::json!({"status":response["status"],"headers":{}})
+        });
+    }
+    expected
 }
 
 /// parity: AI-API-GOOGLE
@@ -154,28 +160,13 @@ async fn google_stream_replays_upstream_events() {
             value.api_key = Some(secrecy::SecretString::from(String::from(
                 case["apiKey"].as_str().unwrap_or("google-test-key"),
             )));
-            value.max_retries = Some(0);
             value
         };
-        if case["abort"].as_str() == Some("before") {
-            let signal = tokio_util::sync::CancellationToken::new();
-            signal.cancel();
-            options.signal = Some(signal);
+        if case["abort"] == "on-success" {
+            super::provider_retry::pending_response(&api, &model, &context).await;
         }
-        let provider_events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
-        {
-            let captured = Arc::clone(&provider_events);
-            options.on_provider_stream_event = Some(Arc::new(move |data, _model| {
-                let captured = Arc::clone(&captured);
-                let data = data.clone();
-                Box::pin(async move {
-                    captured
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(data);
-                })
-            }));
-        }
+        let calls = super::provider_retry::observe(case, &mut options);
+        let provider_events = super::provider_retry::capture_events(&mut options);
         let case_context = if let Some(value) = case.get("context") {
             serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{name}: context: {e}"))
         } else {
@@ -185,7 +176,11 @@ async fn google_stream_replays_upstream_events() {
         google_options.base = options;
         let mut stream = api.stream_with(&model, normalize_context(&case_context), google_options);
         let mut events = Vec::new();
-        while let Some(event) = stream.next().await {
+        while let Some(event) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+                .await
+                .unwrap_or_else(|_| panic!("{name}: provider stalled"))
+        {
             events.push(recorded(&event, stream.partial()));
         }
         let message = Message::Assistant(Box::new(stream.result().await));
@@ -220,6 +215,22 @@ async fn google_stream_replays_upstream_events() {
             "{name}: providerEvents\n  got:  {provider_events}\n  want: {}",
             case["providerEvents"]
         );
+        let requests = server
+            .received_requests()
+            .await
+            .unwrap_or_else(|| panic!("request recording disabled"));
+        assert_eq!(
+            Value::from(requests.len()),
+            case["requestCount"],
+            "{name}: request count"
+        );
+        assert_eq!(
+            *calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            expected_responses(case),
+            "{name}: response calls"
+        );
         // `engine-error-text`: mask the parse-error wording on both sides.
         let mut expected_message = case["message"].clone();
         if engine_error_text(expected_message.get("errorMessage").unwrap_or(&Value::Null)) {
@@ -240,6 +251,69 @@ async fn google_stream_replays_upstream_events() {
             js_value_eq(&message, &expected_message),
             "{name}: message\n  got:  {message}\n  want: {expected_message}"
         );
+    }
+}
+
+#[tokio::test]
+async fn google_retries_unconfirmed_json_without_an_idle_timeout() {
+    use std::time::Duration;
+
+    use ovo_ai::types::content::StopReason;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::{TcpListener, TcpStream};
+
+    async fn reply(listener: &TcpListener, response: &str) -> TcpStream {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut method = [0; 4];
+        socket.read_exact(&mut method).await.unwrap();
+        assert_eq!(&method, b"POST");
+        socket.write_all(response.as_bytes()).await.unwrap();
+        socket
+    }
+
+    let vectors = vector("vectors/ai/google-stream.json");
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "http-429-valid-json-then-success")
+        .unwrap();
+    let sse = case["responses"][1]["sse"].as_str().unwrap();
+    let success = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{sse}",
+        sse.len()
+    );
+    let context: Context = serde_json::from_value(vectors["context"].clone()).unwrap();
+    let mut model: Model = serde_json::from_value(vectors["model"].clone()).unwrap();
+    let mut config = HttpClientConfig::default();
+    config.idle_timeout = None;
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::new(config)));
+    // Neither a valid nor a malformed prefix is a confirmed JSON body without EOF.
+    for chunk in ["2\r\n{}\r\n", "1\r\n{\r\n", ""] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        model.base_url = format!("http://{}", listener.local_addr().unwrap());
+        let held = format!(
+            "HTTP/1.1 429 Limited\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{chunk}"
+        );
+        let serve = async {
+            let first = reply(&listener, &held).await;
+            let second = reply(&listener, &success).await;
+            (first, second)
+        };
+        let mut options = StreamOptions::default();
+        options.api_key = Some("google-test-key".into());
+        let calls = super::provider_retry::observe(case, &mut options);
+        let mut stream = api.stream(&model, normalize_context(&context), options);
+        let (_sockets, result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(serve, async {
+                while stream.next().await.is_some() {}
+                stream.result().await
+            })
+        })
+        .await
+        .unwrap_or_else(|_| panic!("stalled with callbacks {:?}", calls.lock().unwrap()));
+        assert_eq!(*calls.lock().unwrap(), expected_responses(case));
+        assert_eq!(result.stop_reason, StopReason::Stop);
     }
 }
 
@@ -298,6 +372,155 @@ async fn tool_call_id_counter_is_per_adapter_instance() {
         counter(&ids[1]),
         counter(&ids[0]) + 1,
         "adapter-instance counter did not advance: {ids:?}"
+    );
+}
+
+async fn google_error(
+    response: ResponseTemplate,
+    key: &str,
+    bearer: &str,
+    expected_requests: usize,
+) -> ovo_ai::types::message::AssistantMessage {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/models/gemini-2.5-flash:streamGenerateContent"))
+        .and(query_param("alt", "sse"))
+        .respond_with(response)
+        .mount(&server)
+        .await;
+    let vectors = vector("vectors/ai/google-stream.json");
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = server.uri();
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let mut options = StreamOptions::default();
+    options.api_key = Some("synthetic-base".into());
+    options.headers = Some(serde_json::Map::from_iter([
+        (
+            "X-Goog-Api-Key".into(),
+            Value::from(format!("{key}+suffix")),
+        ),
+        (
+            "Authorization".into(),
+            Value::from(format!("Bearer {bearer}+suffix")),
+        ),
+    ]));
+    options.max_retries = Some(1);
+    let callbacks = super::provider_retry::capture_callbacks(&mut options);
+    let stream = api.stream(&model, normalize_context(&context), options);
+    let result = super::provider_retry::private_result(stream, &[key, bearer], &callbacks).await;
+    let requests = server
+        .received_requests()
+        .await
+        .unwrap_or_else(|| panic!("request recording disabled"));
+    assert_eq!(requests.len(), expected_requests, "Google request count");
+    for request in requests {
+        assert!(
+            request.headers["x-goog-api-key"] == format!("{key}+suffix"),
+            "unexpected effective x-goog-api-key"
+        );
+        assert!(
+            request.headers["authorization"] == format!("Bearer {bearer}+suffix"),
+            "unexpected effective authorization"
+        );
+    }
+    assert_eq!(
+        result.stop_reason,
+        ovo_ai::types::content::StopReason::Error,
+        "expected a provider failure"
+    );
+    result
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key() {
+    let mut config = HttpClientConfig::default();
+    config.idle_timeout = None;
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::new(config)));
+    super::provider_retry::boundary_errors(&api, &vector("vectors/ai/google-stream.json")).await;
+    let key = format!("synthetic-key-{}", std::process::id());
+    let bearer = format!("synthetic-bearer-{}", std::process::id());
+    let response = ResponseTemplate::new(429)
+        .insert_header("retry-after", "61")
+        .set_body_json(
+            serde_json::json!({"error":{"message":format!("busy {key}+suffix {bearer}+suffix")}}),
+        );
+    let result = google_error(response, &key, &bearer, 2).await;
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some(r#"{"error":{"message":"busy <redacted> <redacted>"}}"#)
+    );
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_after_disconnect() {
+    let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let vectors = vector("vectors/ai/google-stream.json");
+    let result = super::provider_retry::interrupted_error(&api, &vectors, 2).await;
+    let error = result.error_message.unwrap();
+    assert!(error.contains("<redacted>") && !error.contains("retry delay"));
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_complete_boundary() {
+    let key = format!("synthetic-boundary-{}", std::process::id());
+    let body = "s".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES);
+    let response = ResponseTemplate::new(400).set_body_raw(body.clone(), "text/plain");
+    let bearer = format!("synthetic-bearer-{}", std::process::id());
+    let result = google_error(response, &key, &bearer, 1).await;
+    assert!(result.error_message.unwrap().contains(&body));
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_at_cut() {
+    let key = format!("synthetic-cut-{}", std::process::id());
+    let bearer = format!("synthetic-bearer-{}", std::process::id());
+    for marker in [&key, &bearer] {
+        for body in super::provider_retry::cut_echoes(marker) {
+            let response = ResponseTemplate::new(400).set_body_raw(body, "text/plain");
+            let result = google_error(response, &key, &bearer, 1).await;
+            assert_eq!(
+                result.error_message.as_deref(),
+                Some(
+                    r#"{"error":{"message":"response body exceeded 65536 bytes","code":400,"status":""}}"#
+                )
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_stream() {
+    let key = format!("synthetic-stream-{}", std::process::id());
+    let bearer = format!("synthetic-bearer-{}", std::process::id());
+    let chunk = serde_json::json!({"responseId":format!("id-{bearer}+suffix"),"candidates":[{"finishReason": format!("{key}+suffix")}]});
+    let response = ResponseTemplate::new(200)
+        .insert_header("x-echo", format!("{bearer}+suffix"))
+        .set_body_raw(format!("data: {chunk}\r\n\r\n"), "text/event-stream");
+    let result = google_error(response, &key, &bearer, 1).await;
+    assert_eq!(result.response_id.as_deref(), Some("id-<redacted>"));
+    assert_eq!(result.raw_stop_reason.as_deref(), Some("<redacted>"));
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Unhandled stop reason: <redacted>")
+    );
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_sse_error() {
+    let key = format!("synthetic-sse-{}", std::process::id());
+    let bearer = format!("synthetic-bearer-{}", std::process::id());
+    let chunk = serde_json::json!({"error":{"code":429,"status":"busy","message":format!("{key}+suffix {bearer}+suffix")}});
+    let response = ResponseTemplate::new(200)
+        .set_body_raw(format!("data: {chunk}\r\n\r\n"), "text/event-stream");
+    let result = google_error(response, &key, &bearer, 1).await;
+    assert!(
+        result
+            .error_message
+            .unwrap()
+            .starts_with("got status: busy.")
     );
 }
 

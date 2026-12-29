@@ -7,8 +7,10 @@ use std::sync::Arc;
 use futures::{Stream, StreamExt, TryStreamExt};
 use serde_json::{Map, Value};
 
+use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{
-    ErrorResponseObserver, HttpClient, PostHeaders, RequestPolicy, SendError,
+    ErrorHeaders, ErrorResponseObserver, HttpClient, PostHeaders, RequestPolicy, ResponsePolicy,
+    SendError,
 };
 use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
@@ -125,7 +127,7 @@ pub(super) async fn notify_response(
 
 /// The retry-loop error-response observer that forwards upstream's
 /// `onErrorResponse` notifications to `options.onResponse`.
-pub(super) fn error_response_observer(
+fn error_response_observer(
     options: &StreamOptions,
     model: &Model,
 ) -> Option<ErrorResponseObserver> {
@@ -147,29 +149,124 @@ pub(super) fn error_response_observer(
     }))
 }
 
-/// POST one JSON body through the shared retrying client, notifying
-/// `onResponse` for error responses inside the retry loop as well as for
-/// the successful response the caller reports after this returns.
-pub(super) async fn post_json(
+pub(super) enum PostRequest<'a> {
+    Default(PostHeaders<'a>),
+    Stream {
+        pairs: &'a [(&'a str, &'a str)],
+        redactor: &'a mut CredentialRedactor,
+        errors: ErrorHeaders,
+    },
+}
+
+impl<'a> From<PostHeaders<'a>> for PostRequest<'a> {
+    fn from(headers: PostHeaders<'a>) -> Self {
+        Self::Default(headers)
+    }
+}
+
+/// The stream policy owns both successful and failed notifications. Other
+/// adapters observe only failures here and announce success at their own boundary.
+pub(super) async fn post_json<'a>(
     http: &HttpClient,
     url: &str,
     body: &bytes::Bytes,
-    headers: PostHeaders<'_>,
+    request: impl Into<PostRequest<'a>>,
     options: &StreamOptions,
     signal: &tokio_util::sync::CancellationToken,
     model: &Model,
 ) -> Result<reqwest::Response, SendError> {
-    let observer = error_response_observer(options, model);
+    let observe = |response: &reqwest::Response, secrets: &CredentialRedactor, errors| {
+        let hook = options.on_response.as_ref()?;
+        let headers = match (response.status().is_success(), errors) {
+            (true, _) => headers_to_record(response.headers()),
+            (false, ErrorHeaders::Fetch) => fetch_error_headers(response.headers()),
+            (false, ErrorHeaders::StatusOnly) => Map::new(),
+        };
+        let headers = headers
+            .into_iter()
+            .map(|(mut name, mut value)| {
+                secrets.redact_field(&mut name);
+                secrets.redact_json(&mut value);
+                (name, value)
+            })
+            .collect();
+        Some(hook(
+            &ResponseMetadata {
+                status: response.status().as_u16(),
+                headers,
+            },
+            model,
+        ))
+    };
+    let observer;
+    let (pairs, responses) = match request.into() {
+        PostRequest::Default(headers) => {
+            observer = error_response_observer(options, model);
+            (
+                headers.pairs,
+                ResponsePolicy::Default {
+                    redactor: headers.redactor,
+                    observer: observer.as_ref(),
+                },
+            )
+        }
+        PostRequest::Stream {
+            pairs,
+            redactor,
+            errors,
+        } => (
+            pairs,
+            ResponsePolicy::Stream {
+                redactor,
+                errors,
+                observe: &observe,
+            },
+        ),
+    };
     http.post_json_inner(
         url,
         body,
-        headers,
+        pairs,
         &request_policy(options),
         signal,
         &jitter,
-        observer.as_ref(),
+        responses,
     )
     .await
+}
+
+fn fetch_error_headers(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
+    headers
+        .keys()
+        .filter_map(|name| {
+            let value = crate::http::headers::fetch_value(headers, name.as_str())?;
+            Some((name.as_str().to_owned(), Value::String(value)))
+        })
+        .collect()
+}
+
+/// Only the callback copy is masked; the original event drives the fold.
+pub(super) async fn notify_stream_event(
+    options: &StreamOptions,
+    event: &Value,
+    model: &Model,
+    redactor: &CredentialRedactor,
+) -> Result<(), String> {
+    if let Some(hook) = &options.on_provider_stream_event {
+        let mut display = event.clone();
+        redactor.redact_json(&mut display);
+        let callback = hook(&display, model);
+        if let Some(signal) = &options.signal {
+            tokio::select! {
+                biased;
+                () = callback => {}
+                () = signal.cancelled() => return Err(String::from("Request was aborted")),
+            }
+        } else {
+            callback.await;
+        }
+    }
+    Ok(())
 }
 
 /// `headersToRecord`: response headers with lowercase names.

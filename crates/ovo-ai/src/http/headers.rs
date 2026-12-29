@@ -4,7 +4,7 @@
 #[cfg(feature = "http")]
 mod fetch;
 #[cfg(feature = "http")]
-pub(crate) use fetch::FetchHeaders;
+pub(crate) use fetch::{FetchHeaders, byte_string, fetch_value};
 use serde_json::{Map, Value};
 
 /// `Record<string, string>` as upstream sees it (`Headers` already

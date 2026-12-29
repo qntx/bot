@@ -1,10 +1,68 @@
-//! Fetch Headers semantics for adapters that assemble requests before transport.
+//! Fetch header semantics at the HTTP boundary.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
+use reqwest::header::HeaderMap;
 use serde_json::Value;
 
-use super::{ProviderHeaders, byte_string_error, normalized_header_value, validate_header_name};
+use super::{
+    HeaderRecord, ProviderHeaders, byte_string_error, normalized_header_value, validate_header_name,
+};
+
+/// Fetch exposes one character per HTTP byte, not a UTF-8 decode.
+pub(crate) fn byte_string(value: &reqwest::header::HeaderValue) -> String {
+    value.as_bytes().iter().copied().map(char::from).collect()
+}
+
+/// Repeated Set-Cookie entries overwrite each other in pi's object projection.
+pub(crate) fn fetch_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    let mut parts = headers.get_all(name).iter();
+    let mut value = byte_string(parts.next()?);
+    for part in parts {
+        if name == "set-cookie" {
+            value.clear();
+        } else {
+            value.push_str(", ");
+        }
+        value.extend(part.as_bytes().iter().copied().map(char::from));
+    }
+    Some(value)
+}
+
+impl HeaderRecord {
+    /// Read only the original Fetch retry fields. In particular, callback
+    /// masking must not change a server delay or retry veto.
+    pub(crate) fn fetch_retry_hints(headers: &HeaderMap) -> Self {
+        let entries = ["retry-after-ms", "retry-after", "x-should-retry"]
+            .into_iter()
+            .filter_map(|name| {
+                let value = fetch_value(headers, name)?;
+                let hint = if name == "x-should-retry" {
+                    value
+                } else {
+                    delay_prefix(&value, name == "retry-after")?
+                };
+                Some((name.to_owned(), hint))
+            })
+            .collect();
+        Self { entries }
+    }
+}
+
+/// `Number.parseFloat` takes the longest decimal prefix, including on joined
+/// headers. Leave HTTP dates intact for the common retry decision.
+fn delay_prefix(value: &str, seconds: bool) -> Option<String> {
+    static DECIMAL: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
+        regex::Regex::new(r"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?").ok()
+    });
+    let Some(prefix) = DECIMAL.as_ref()?.find(crate::text::js_trim_start(value)) else {
+        return (seconds && value.contains(',')).then(|| value.to_owned());
+    };
+    let number = prefix.as_str().parse::<f64>().ok()?;
+    let millis = if seconds { number * 1000.0 } else { number };
+    millis.is_finite().then(|| prefix.as_str().to_owned())
+}
 
 /// Fetch validates every write, even if a later operation removes that name.
 #[derive(Default)]
