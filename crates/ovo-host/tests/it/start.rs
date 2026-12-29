@@ -78,7 +78,7 @@ async fn starts_and_reports_settings_model_and_resource_warnings_in_order() {
     options.resources.system_prompt = Some(prompt_directory.to_string_lossy().into_owned());
     options.providers.push(Arc::new(register_faux));
 
-    let runtime = start(
+    let mut runtime = start(
         options,
         Arc::new(ovo_tools::LocalExecutor::new()),
         push_diag(&diagnostics),
@@ -86,6 +86,11 @@ async fn starts_and_reports_settings_model_and_resource_warnings_in_order() {
     .await
     .expect("host session starts");
     assert!(runtime.session().model().is_some());
+    runtime.new_session(None).await.expect("replace");
+    assert_eq!(
+        runtime.take_unreported_diagnostics(),
+        Vec::<Diagnostic>::new()
+    );
     runtime.dispose().await;
 
     let diagnostics = diagnostics

@@ -3,7 +3,7 @@
 //!
 //! Upstream's `{cancelled}` results only become true through extension
 //! `session_before_*` handlers; ovo has no extensions, so nothing returns
-//! them, and `withSession`/`beforeSessionInvalidate` plus the
+//! them, and `withSession` plus the
 //! `session_start`/`session_shutdown` extension events are not built.
 //! Upstream's "Persisted session is missing a session file" and "Failed to
 //! create forked session" errors are unreachable with ovo's types and have
@@ -29,6 +29,12 @@ use crate::{AgentSession, WriteError};
 /// Implementations must not start another session replacement from inside the
 /// callback.
 pub trait RebindSession: Send + Sync {
+    /// Stop session-bound work after validation but before the writer closes.
+    /// Keep draining events until `rebind`: teardown can still publish them.
+    fn retire(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
     /// Rebind to `runtime`'s newly applied session.
     fn rebind<'a>(&'a mut self, runtime: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()>;
 }
@@ -174,18 +180,16 @@ struct OutgoingSession {
 /// Owns the current [`AgentSession`] and the factory that builds its
 /// replacements (`AgentSessionRuntime`).
 ///
-/// Session replacement methods tear down the current session first, then
-/// create and apply the next one. If creation fails, the error propagates
-/// to the caller.
+/// Validation failures leave the current session active. Once a binding
+/// receives [`RebindSession::retire`], teardown is irreversible: if the
+/// replacement fails, dispose the runtime instead of using the old session.
 pub struct AgentSessionRuntime {
     session: Arc<AgentSession>,
     store: SessionStore,
     factory: Arc<dyn SessionFactory>,
     cwd: PathBuf,
     diagnostics: Vec<Diagnostic>,
-    /// `kind\0message` of every diagnostic `take_unreported_diagnostics`
-    /// returned so far.
-    reported_diagnostic_keys: std::collections::HashSet<String>,
+    reported: std::collections::HashSet<Diagnostic>,
     rebind_session: Option<Box<dyn RebindSession>>,
 }
 
@@ -196,6 +200,14 @@ impl std::fmt::Debug for AgentSessionRuntime {
             .field("cwd", &self.cwd)
             .finish_non_exhaustive()
     }
+}
+
+fn session_exists(path: &Path) -> Result<bool, ovo_session::OpenError> {
+    path.try_exists()
+        .map_err(|source| ovo_session::OpenError::Read {
+            path: path.to_path_buf(),
+            source,
+        })
 }
 
 fn create_options(custom_dir: Option<PathBuf>, previous_file: Option<&PathBuf>) -> CreateOptions {
@@ -230,7 +242,7 @@ impl AgentSessionRuntime {
             factory,
             cwd,
             diagnostics: created.diagnostics,
-            reported_diagnostic_keys: std::collections::HashSet::new(),
+            reported: std::collections::HashSet::new(),
             rebind_session: None,
         })
     }
@@ -265,14 +277,7 @@ impl AgentSessionRuntime {
     /// left out, so an unchanged settings warning is not repeated on every
     /// replacement (agent-session-runtime.ts L127-L134).
     pub fn take_unreported_diagnostics(&mut self) -> Vec<Diagnostic> {
-        let mut unreported = Vec::new();
-        for diagnostic in &self.diagnostics {
-            let key = format!("{}\0{}", diagnostic.kind.as_str(), diagnostic.message);
-            if self.reported_diagnostic_keys.insert(key) {
-                unreported.push(diagnostic.clone());
-            }
-        }
-        unreported
+        crate::diagnostics::deduplicate_diagnostics(&self.diagnostics, &mut self.reported)
     }
 
     async fn outgoing(&self) -> Result<OutgoingSession, RuntimeError> {
@@ -290,8 +295,11 @@ impl AgentSessionRuntime {
     /// results) is persisted to the outgoing session, then flush and join
     /// the writer (upstream abort + dispose). Returns the manager the
     /// writer owned.
-    async fn teardown(session: &Arc<AgentSession>) -> Option<SessionManager> {
-        session.close_with_manager().await
+    async fn teardown(&mut self) -> Option<SessionManager> {
+        if let Some(binding) = &mut self.rebind_session {
+            binding.retire().await;
+        }
+        self.session.close_with_manager().await
     }
 
     async fn apply(
@@ -345,7 +353,7 @@ impl AgentSessionRuntime {
             )?;
             SessionManager::in_memory(session)
         };
-        Self::teardown(&self.session).await;
+        self.teardown().await;
         let cwd = self.cwd.clone();
         self.apply(cwd, manager).await
     }
@@ -365,24 +373,23 @@ impl AgentSessionRuntime {
         cwd_override: Option<&Path>,
     ) -> Result<(), RuntimeError> {
         let outgoing = self.outgoing().await?;
-        let cwd_string = cwd_override.map_or_else(
-            || {
-                if path.exists() {
-                    None
-                } else {
-                    Some(self.cwd.to_string_lossy().into_owned())
-                }
-            },
-            |cwd| Some(cwd.to_string_lossy().into_owned()),
-        );
-        let manager = self.store.open(path, {
-            let mut options = OpenOptions::default();
-            options.session_dir = outgoing.custom_session_dir;
-            options.cwd = cwd_string;
-            options
-        })?;
+        let exists = session_exists(path)?;
+        let cwd_string = cwd_override
+            .or_else(|| (!exists).then_some(self.cwd.as_path()))
+            .map(|cwd| cwd.to_string_lossy().into_owned());
+        let mut options = OpenOptions::default();
+        options.session_dir = outgoing.custom_session_dir;
+        options.cwd = cwd_string;
+        let mut manager = self.store.open(path, options.clone())?;
         assert_session_cwd_exists(&manager, &self.cwd.to_string_lossy())?;
-        Self::teardown(&self.session).await;
+        self.teardown().await;
+        // Switching back onto the outgoing file must include the aborted
+        // turn and any deferred shell results committed during teardown.
+        if let (Some(previous), Some(next)) = (self.session.session_file(), manager.session_file())
+            && paths_equal(&previous, next)
+        {
+            manager = self.store.open(path, options)?;
+        }
         let factory_cwd = PathBuf::from(manager.session().cwd());
         self.apply(factory_cwd, manager).await
     }
@@ -452,17 +459,16 @@ impl AgentSessionRuntime {
                     &cwd_string,
                     create_options(custom_dir, previous_file.as_ref()),
                 )?;
-                Self::teardown(&self.session).await;
+                self.teardown().await;
                 let cwd = self.cwd.clone();
                 self.apply(cwd, manager).await?;
                 return Ok(selected_text);
             };
 
-            let current_file = previous_file
-                .as_ref()
-                .filter(|file| file.exists())
-                .cloned()
-                .ok_or(RuntimeError::Unsaved)?;
+            let current_file = previous_file.ok_or(RuntimeError::Unsaved)?;
+            if !session_exists(&current_file)? {
+                return Err(RuntimeError::Unsaved);
+            }
             // Keep the cwd the session runs in; it differs from the
             // header's after "continue in current cwd" (23b38e60 L339).
             let mut manager = self.store.open(&current_file, {
@@ -472,7 +478,7 @@ impl AgentSessionRuntime {
                 options
             })?;
             manager.create_branched_session(&target)?;
-            Self::teardown(&self.session).await;
+            self.teardown().await;
             let factory_cwd = PathBuf::from(manager.session().cwd());
             self.apply(factory_cwd, manager).await?;
             return Ok(selected_text);
@@ -481,7 +487,8 @@ impl AgentSessionRuntime {
         // In-memory: the aborted turn is persisted to the shared manager
         // first; the branch then drops it again because it is not on the
         // forked path (#8724).
-        let mut manager = Self::teardown(&self.session)
+        let mut manager = self
+            .teardown()
             .await
             .ok_or(RuntimeError::Write(WriteError::Closed))?;
         if let Some(target) = target {
@@ -585,7 +592,7 @@ impl AgentSessionRuntime {
             }
             return Err(RuntimeError::MissingSessionCwd(error));
         }
-        Self::teardown(&self.session).await;
+        self.teardown().await;
         let factory_cwd = PathBuf::from(manager.session().cwd());
         self.apply(factory_cwd, manager).await
     }
@@ -593,6 +600,6 @@ impl AgentSessionRuntime {
     /// Dispose the session for process exit: abort, flush, and join the
     /// writer.
     pub async fn dispose(self) {
-        Self::teardown(&self.session).await;
+        self.session.close().await;
     }
 }

@@ -155,14 +155,6 @@ fn write_stderr(stderr: &SharedStderr, text: &str) {
     drop(stderr.flush());
 }
 
-fn write_diagnostic(stderr: &SharedStderr, diagnostic: &ovo_harness::diagnostics::Diagnostic) {
-    let prefix = match diagnostic.kind {
-        ovo_harness::diagnostics::DiagnosticKind::Error => "Error",
-        ovo_harness::diagnostics::DiagnosticKind::Warning => "Warning",
-    };
-    stderr_line(stderr, &format!("{prefix}: {}", diagnostic.message));
-}
-
 struct Outcome {
     stdout: String,
     stderr: String,
@@ -256,7 +248,7 @@ impl RebindSession for PrintRebind {
                 *subscription.lock().await = Some(runtime.session().subscribe());
             }
             for diagnostic in runtime.take_unreported_diagnostics() {
-                write_diagnostic(&self.stderr, &diagnostic);
+                stderr_line(&self.stderr, &diagnostic.to_string());
             }
         })
     }

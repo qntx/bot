@@ -5137,12 +5137,17 @@ async function runRpcScenario(
     writeFileSync(join(root, path), contents.replaceAll("$ROOT", root));
   }
   writeFileSync(join(root, "script.json"), JSON.stringify(script));
+  const env = cliEnvironment(root, 0);
+  if (name === "export") {
+    // The HTML template must come from the actual installed package.
+    delete env["PI_PACKAGE_DIR"];
+  }
   const child = spawn(
     process.execPath,
     ["--import", PRELOAD, CLI, "--no-extensions", "-e", EXTENSION, ...argv],
     {
       cwd: join(root, "work"),
-      env: cliEnvironment(root, 0),
+      env,
       detached: true,
     },
   );
@@ -5164,7 +5169,7 @@ async function runRpcScenario(
   try {
     for (const { send, waitFor } of steps) {
       if (send.length > 0) {
-        child.stdin.write(`${send.join("\n")}\n`);
+        child.stdin.write(`${send.join("\n").replaceAll("$ROOT", root)}\n`);
       }
       if (waitFor.kind === "quiet") {
         child.stdin.end();
@@ -5188,6 +5193,9 @@ async function runRpcScenario(
     if (child.exitCode !== 0) {
       throw new Error(`${name}: pi failed: ${stderr}`);
     }
+    if (name === "export" && !existsSync(join(root, "work/branch.html"))) {
+      throw new Error("pi did not produce the requested HTML file");
+    }
     const sessions: JsonObject = {};
     walkJsonl(root, root, sessions);
     return {
@@ -5196,7 +5204,10 @@ async function runRpcScenario(
       expected: asJsonObject(
         normalize({ stdout, stderr, exitCode: child.exitCode, files: sessions }, root),
       ),
-      classes: name === "responses" ? ["engine-error-text"] : [],
+      classes: [
+        ...(name === "responses" ? ["engine-error-text"] : []),
+        ...(name === "export" ? ["rpc-export-unsupported"] : []),
+      ],
     };
   } finally {
     clearTimeout(timer);
@@ -5283,6 +5294,47 @@ const twoModels: JsonObject[] = [
 ];
 const compactionSummary = reply([text("Summary of the conversation so far.")]);
 writeVectors("vectors/harness/rpc.json", [
+  await runRpcScenario(
+    "replacement",
+    [
+      command("fork", { entryId: "missing" }),
+      command("fork", { entryId: "answer" }),
+      command("set_session_name", { name: "\uFEFF\u2028 " }),
+      command("set_session_name", { name: "\uFEFF Original\u00A0" }),
+      query("get_state"),
+      query("clone"),
+      query("get_state"),
+      query("get_entries"),
+      command("set_session_name", { name: "Clone" }),
+      command("switch_session", { sessionPath: "$ROOT/work/history.jsonl" }),
+      query("get_state"),
+      command("fork", { entryId: "sibling" }),
+      query("get_state"),
+      query("get_messages"),
+      command("set_session_name", { name: "Fork" }),
+      command("new_session", { parentSession: "$ROOT/work/history.jsonl" }),
+      query("get_state"),
+      command("prompt", { message: "New branch" }),
+      settled,
+      quiet,
+    ],
+    { "work/history.jsonl": `${history}\n` },
+    [reply([text("New answer")])],
+  ),
+  await runRpcScenario("memory-replacement", [
+    command("steer", { message: "do not transfer" }),
+    command("new_session", { parentSession: "" }),
+    query("get_state"),
+    query("clone"),
+    query("get_state"),
+    command("set_session_name", { name: "Memory" }),
+    quiet,
+  ]),
+  await runRpcScenario(
+    "export",
+    [command("export_html", { outputPath: "$ROOT/work/branch.html" }), quiet],
+    seed,
+  ),
   await runRpcScenario(
     "model-control",
     [

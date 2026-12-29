@@ -6,6 +6,2357 @@
   },
   "cases": [
     {
+      "name": "replacement",
+      "input": {
+        "argv": [
+          "--mode",
+          "rpc",
+          "--model",
+          "faux/faux-1",
+          "--session",
+          "./history.jsonl"
+        ],
+        "script": {
+          "models": [
+            {
+              "id": "faux-1"
+            }
+          ],
+          "responses": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "New answer"
+                }
+              ],
+              "api": "faux",
+              "provider": "faux",
+              "model": "faux-1",
+              "usage": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 0,
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "total": 0
+                }
+              },
+              "stopReason": "stop",
+              "timestamp": 1767323045678
+            }
+          ]
+        },
+        "t0": 1767323045678,
+        "files": {
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"reopened\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"message\",\"id\":\"root\",\"parentId\":\"level\",\"message\":{\"role\":\"user\",\"content\":\"Start\",\"timestamp\":1767323045678},\"future\":{\"keep\":true},\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"message\",\"id\":\"sibling\",\"parentId\":\"root\",\"message\":{\"role\":\"user\",\"content\":\"Other branch\",\"timestamp\":1767323045678},\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"message\",\"id\":\"answer\",\"parentId\":\"root\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"  hel\"},{\"type\":\"thinking\",\"thinking\":\"private\"},{\"type\":\"text\",\"text\":\"lo \"}],\"api\":\"faux-cli\",\"provider\":\"faux\",\"model\":\"faux-1\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":1767323045678},\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"message\",\"id\":\"aborted\",\"parentId\":\"answer\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"  \"}],\"api\":\"faux-cli\",\"provider\":\"faux\",\"model\":\"faux-1\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"aborted\",\"timestamp\":1767323045678},\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"label\",\"id\":\"mark\",\"parentId\":\"aborted\",\"targetId\":\"answer\",\"label\":\"Selected\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"session_info\",\"id\":\"name\",\"parentId\":\"mark\",\"name\":\"Live queries\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n"
+        },
+        "steps": [
+          {
+            "send": [
+              "{\"type\":\"fork\",\"id\":\"fork\",\"entryId\":\"missing\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "fork"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"fork\",\"id\":\"fork\",\"entryId\":\"answer\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "fork"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"set_session_name\",\"id\":\"set_session_name\",\"name\":\"﻿  \"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "set_session_name"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"set_session_name\",\"id\":\"set_session_name\",\"name\":\"﻿ Original \"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "set_session_name"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_state\",\"id\":\"get_state\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_state"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"clone\",\"id\":\"clone\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "clone"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_state\",\"id\":\"get_state\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_state"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_entries\",\"id\":\"get_entries\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_entries"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"set_session_name\",\"id\":\"set_session_name\",\"name\":\"Clone\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "set_session_name"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"switch_session\",\"id\":\"switch_session\",\"sessionPath\":\"$ROOT/work/history.jsonl\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "switch_session"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_state\",\"id\":\"get_state\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_state"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"fork\",\"id\":\"fork\",\"entryId\":\"sibling\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "fork"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_state\",\"id\":\"get_state\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_state"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_messages\",\"id\":\"get_messages\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_messages"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"set_session_name\",\"id\":\"set_session_name\",\"name\":\"Fork\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "set_session_name"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"new_session\",\"id\":\"new_session\",\"parentSession\":\"$ROOT/work/history.jsonl\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "new_session"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_state\",\"id\":\"get_state\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_state"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"prompt\",\"id\":\"prompt\",\"message\":\"New branch\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "prompt"
+            }
+          },
+          {
+            "send": [],
+            "waitFor": {
+              "kind": "event",
+              "type": "agent_settled"
+            }
+          },
+          {
+            "send": [],
+            "waitFor": {
+              "kind": "quiet"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "stdout": [
+          {
+            "id": "fork",
+            "type": "response",
+            "command": "fork",
+            "success": false,
+            "error": "Invalid entry ID for forking"
+          },
+          {
+            "id": "fork",
+            "type": "response",
+            "command": "fork",
+            "success": false,
+            "error": "Invalid entry ID for forking"
+          },
+          {
+            "id": "set_session_name",
+            "type": "response",
+            "command": "set_session_name",
+            "success": false,
+            "error": "Session name cannot be empty"
+          },
+          {
+            "type": "session_info_changed",
+            "name": "Original"
+          },
+          {
+            "id": "set_session_name",
+            "type": "response",
+            "command": "set_session_name",
+            "success": true
+          },
+          {
+            "id": "get_state",
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "one-at-a-time",
+              "followUpMode": "one-at-a-time",
+              "sessionFile": "$ROOT/work/history.jsonl",
+              "sessionId": "reopened",
+              "sessionName": "Original",
+              "autoCompactionEnabled": true,
+              "messageCount": 3,
+              "pendingMessageCount": 0
+            }
+          },
+          {
+            "id": "clone",
+            "type": "response",
+            "command": "clone",
+            "success": true,
+            "data": {
+              "cancelled": false
+            }
+          },
+          {
+            "id": "get_state",
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "one-at-a-time",
+              "followUpMode": "one-at-a-time",
+              "sessionFile": "$ROOT/agent/sessions/--$ENCODED_ROOT-work--/2026-01-02T03-04-05-678Z_019b7ca9-8f2e-7000-8000-000000000000.jsonl",
+              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "sessionName": "Original",
+              "autoCompactionEnabled": true,
+              "messageCount": 3,
+              "pendingMessageCount": 0
+            }
+          },
+          {
+            "id": "get_entries",
+            "type": "response",
+            "command": "get_entries",
+            "success": true,
+            "data": {
+              "entries": [
+                {
+                  "type": "model_change",
+                  "id": "model",
+                  "parentId": null,
+                  "provider": "faux",
+                  "modelId": "faux-1",
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "thinking_level_change",
+                  "id": "level",
+                  "parentId": "model",
+                  "thinkingLevel": "off",
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "message",
+                  "id": "root",
+                  "parentId": "level",
+                  "message": {
+                    "role": "user",
+                    "content": "Start",
+                    "timestamp": 1767323045678
+                  },
+                  "future": {
+                    "keep": true
+                  },
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "message",
+                  "id": "answer",
+                  "parentId": "root",
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "  hel"
+                      },
+                      {
+                        "type": "thinking",
+                        "thinking": "private"
+                      },
+                      {
+                        "type": "text",
+                        "text": "lo "
+                      }
+                    ],
+                    "api": "faux-cli",
+                    "provider": "faux",
+                    "model": "faux-1",
+                    "usage": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "totalTokens": 0,
+                      "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                      }
+                    },
+                    "stopReason": "stop",
+                    "timestamp": 1767323045678
+                  },
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "message",
+                  "id": "aborted",
+                  "parentId": "answer",
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "  "
+                      }
+                    ],
+                    "api": "faux-cli",
+                    "provider": "faux",
+                    "model": "faux-1",
+                    "usage": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "totalTokens": 0,
+                      "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                      }
+                    },
+                    "stopReason": "aborted",
+                    "timestamp": 1767323045678
+                  },
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "session_info",
+                  "id": "name",
+                  "parentId": "aborted",
+                  "name": "Live queries",
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "session_info",
+                  "id": "00000001",
+                  "parentId": "name",
+                  "timestamp": "2026-01-02T03:04:05.678Z",
+                  "name": "Original"
+                },
+                {
+                  "type": "label",
+                  "id": "00000002",
+                  "parentId": "00000001",
+                  "timestamp": "2026-01-02T03:04:05.678Z",
+                  "targetId": "answer",
+                  "label": "Selected"
+                }
+              ],
+              "leafId": "00000002"
+            }
+          },
+          {
+            "type": "session_info_changed",
+            "name": "Clone"
+          },
+          {
+            "id": "set_session_name",
+            "type": "response",
+            "command": "set_session_name",
+            "success": true
+          },
+          {
+            "id": "switch_session",
+            "type": "response",
+            "command": "switch_session",
+            "success": true,
+            "data": {
+              "cancelled": false
+            }
+          },
+          {
+            "id": "get_state",
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "one-at-a-time",
+              "followUpMode": "one-at-a-time",
+              "sessionFile": "$ROOT/work/history.jsonl",
+              "sessionId": "reopened",
+              "sessionName": "Original",
+              "autoCompactionEnabled": true,
+              "messageCount": 3,
+              "pendingMessageCount": 0
+            }
+          },
+          {
+            "id": "fork",
+            "type": "response",
+            "command": "fork",
+            "success": true,
+            "data": {
+              "text": "Other branch",
+              "cancelled": false
+            }
+          },
+          {
+            "id": "get_state",
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "one-at-a-time",
+              "followUpMode": "one-at-a-time",
+              "sessionFile": "$ROOT/agent/sessions/--$ENCODED_ROOT-work--/2026-01-02T03-04-05-678Z_019b7ca9-8f2e-7000-8000-000200000000.jsonl",
+              "sessionId": "019b7ca9-8f2e-7000-8000-000200000000",
+              "autoCompactionEnabled": true,
+              "messageCount": 1,
+              "pendingMessageCount": 0
+            }
+          },
+          {
+            "id": "get_messages",
+            "type": "response",
+            "command": "get_messages",
+            "success": true,
+            "data": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "Start",
+                  "timestamp": 1767323045678
+                }
+              ]
+            }
+          },
+          {
+            "type": "session_info_changed",
+            "name": "Fork"
+          },
+          {
+            "id": "set_session_name",
+            "type": "response",
+            "command": "set_session_name",
+            "success": true
+          },
+          {
+            "id": "new_session",
+            "type": "response",
+            "command": "new_session",
+            "success": true,
+            "data": {
+              "cancelled": false
+            }
+          },
+          {
+            "id": "get_state",
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "one-at-a-time",
+              "followUpMode": "one-at-a-time",
+              "sessionFile": "$ROOT/agent/sessions/--$ENCODED_ROOT-work--/2026-01-02T03-04-05-678Z_019b7ca9-8f2e-7000-8000-000600000000.jsonl",
+              "sessionId": "019b7ca9-8f2e-7000-8000-000600000000",
+              "autoCompactionEnabled": true,
+              "messageCount": 0,
+              "pendingMessageCount": 0
+            }
+          },
+          {
+            "id": "prompt",
+            "type": "response",
+            "command": "prompt",
+            "success": true,
+            "data": {
+              "disposition": "started"
+            }
+          },
+          {
+            "type": "agent_start"
+          },
+          {
+            "type": "turn_start"
+          },
+          {
+            "type": "message_start",
+            "message": {
+              "role": "system",
+              "content": "",
+              "sections": {
+                "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>",
+                "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+              },
+              "timestamp": 1767323045678,
+              "toolsAdded": [
+                {
+                  "name": "read",
+                  "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                  "parameters": {
+                    "type": "object",
+                    "required": [
+                      "path"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "description": "Path to the file to read (relative or absolute)"
+                      },
+                      "offset": {
+                        "type": "number",
+                        "description": "Line number to start reading from (1-indexed)"
+                      },
+                      "limit": {
+                        "type": "number",
+                        "description": "Maximum number of lines to read"
+                      }
+                    }
+                  },
+                  "constrainedSampling": {
+                    "type": "json_schema",
+                    "strict": "prefer"
+                  }
+                },
+                {
+                  "name": "bash",
+                  "description": "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                  "parameters": {
+                    "type": "object",
+                    "required": [
+                      "command"
+                    ],
+                    "properties": {
+                      "command": {
+                        "type": "string",
+                        "description": "Shell command to execute"
+                      },
+                      "timeout": {
+                        "type": "number",
+                        "description": "Timeout in seconds (optional, no default timeout)"
+                      }
+                    }
+                  },
+                  "constrainedSampling": {
+                    "type": "json_schema",
+                    "strict": "prefer"
+                  }
+                },
+                {
+                  "name": "edit",
+                  "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+                  "parameters": {
+                    "type": "object",
+                    "required": [
+                      "path",
+                      "edits"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "description": "Path to the file to edit (relative or absolute)"
+                      },
+                      "edits": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "oldText",
+                            "newText"
+                          ],
+                          "properties": {
+                            "oldText": {
+                              "type": "string",
+                              "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                            },
+                            "newText": {
+                              "type": "string",
+                              "description": "Replacement text for this targeted edit."
+                            }
+                          }
+                        },
+                        "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+                      }
+                    }
+                  },
+                  "constrainedSampling": {
+                    "type": "json_schema",
+                    "strict": "prefer"
+                  }
+                },
+                {
+                  "name": "write",
+                  "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+                  "parameters": {
+                    "type": "object",
+                    "required": [
+                      "path",
+                      "content"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "description": "Path to the file to write (relative or absolute)"
+                      },
+                      "content": {
+                        "type": "string",
+                        "description": "Content to write to the file"
+                      }
+                    }
+                  },
+                  "constrainedSampling": {
+                    "type": "json_schema",
+                    "strict": "prefer"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "message_end",
+            "message": {
+              "role": "system",
+              "content": "",
+              "sections": {
+                "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>",
+                "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+              },
+              "timestamp": 1767323045678,
+              "toolsAdded": [
+                {
+                  "name": "read",
+                  "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                  "parameters": {
+                    "type": "object",
+                    "required": [
+                      "path"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "description": "Path to the file to read (relative or absolute)"
+                      },
+                      "offset": {
+                        "type": "number",
+                        "description": "Line number to start reading from (1-indexed)"
+                      },
+                      "limit": {
+                        "type": "number",
+                        "description": "Maximum number of lines to read"
+                      }
+                    }
+                  },
+                  "constrainedSampling": {
+                    "type": "json_schema",
+                    "strict": "prefer"
+                  }
+                },
+                {
+                  "name": "bash",
+                  "description": "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                  "parameters": {
+                    "type": "object",
+                    "required": [
+                      "command"
+                    ],
+                    "properties": {
+                      "command": {
+                        "type": "string",
+                        "description": "Shell command to execute"
+                      },
+                      "timeout": {
+                        "type": "number",
+                        "description": "Timeout in seconds (optional, no default timeout)"
+                      }
+                    }
+                  },
+                  "constrainedSampling": {
+                    "type": "json_schema",
+                    "strict": "prefer"
+                  }
+                },
+                {
+                  "name": "edit",
+                  "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+                  "parameters": {
+                    "type": "object",
+                    "required": [
+                      "path",
+                      "edits"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "description": "Path to the file to edit (relative or absolute)"
+                      },
+                      "edits": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "oldText",
+                            "newText"
+                          ],
+                          "properties": {
+                            "oldText": {
+                              "type": "string",
+                              "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                            },
+                            "newText": {
+                              "type": "string",
+                              "description": "Replacement text for this targeted edit."
+                            }
+                          }
+                        },
+                        "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+                      }
+                    }
+                  },
+                  "constrainedSampling": {
+                    "type": "json_schema",
+                    "strict": "prefer"
+                  }
+                },
+                {
+                  "name": "write",
+                  "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+                  "parameters": {
+                    "type": "object",
+                    "required": [
+                      "path",
+                      "content"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "description": "Path to the file to write (relative or absolute)"
+                      },
+                      "content": {
+                        "type": "string",
+                        "description": "Content to write to the file"
+                      }
+                    }
+                  },
+                  "constrainedSampling": {
+                    "type": "json_schema",
+                    "strict": "prefer"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "message_start",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "New branch"
+                }
+              ],
+              "timestamp": 1767323045678
+            }
+          },
+          {
+            "type": "message_end",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "New branch"
+                }
+              ],
+              "timestamp": 1767323045678
+            }
+          },
+          {
+            "type": "message_start",
+            "message": {
+              "role": "assistant",
+              "content": [],
+              "api": "faux-cli",
+              "provider": "faux",
+              "model": "faux-1",
+              "usage": {
+                "input": 0,
+                "output": 3,
+                "cacheRead": 0,
+                "cacheWrite": 1330,
+                "totalTokens": 1333,
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "total": 0
+                }
+              },
+              "stopReason": "pending",
+              "timestamp": 1767323045678
+            }
+          },
+          {
+            "type": "message_update",
+            "usage": {
+              "input": 0,
+              "output": 3,
+              "cacheRead": 0,
+              "cacheWrite": 1330,
+              "totalTokens": 1333,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "assistantMessageEvent": {
+              "type": "text_start",
+              "contentIndex": 0
+            }
+          },
+          {
+            "type": "message_update",
+            "usage": {
+              "input": 0,
+              "output": 3,
+              "cacheRead": 0,
+              "cacheWrite": 1330,
+              "totalTokens": 1333,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "assistantMessageEvent": {
+              "type": "text_delta",
+              "contentIndex": 0,
+              "delta": "New answer"
+            }
+          },
+          {
+            "type": "message_update",
+            "usage": {
+              "input": 0,
+              "output": 3,
+              "cacheRead": 0,
+              "cacheWrite": 1330,
+              "totalTokens": 1333,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "assistantMessageEvent": {
+              "type": "text_end",
+              "contentIndex": 0,
+              "content": "New answer"
+            }
+          },
+          {
+            "type": "message_end",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "New answer"
+                }
+              ],
+              "api": "faux-cli",
+              "provider": "faux",
+              "model": "faux-1",
+              "usage": {
+                "input": 0,
+                "output": 3,
+                "cacheRead": 0,
+                "cacheWrite": 1330,
+                "totalTokens": 1333,
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "total": 0
+                }
+              },
+              "stopReason": "stop",
+              "timestamp": 1767323045678,
+              "durationMs": 0,
+              "thinkingLevel": "off"
+            }
+          },
+          {
+            "type": "turn_end",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "New answer"
+                }
+              ],
+              "api": "faux-cli",
+              "provider": "faux",
+              "model": "faux-1",
+              "usage": {
+                "input": 0,
+                "output": 3,
+                "cacheRead": 0,
+                "cacheWrite": 1330,
+                "totalTokens": 1333,
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "total": 0
+                }
+              },
+              "stopReason": "stop",
+              "timestamp": 1767323045678,
+              "durationMs": 0,
+              "thinkingLevel": "off"
+            },
+            "toolResults": []
+          },
+          {
+            "type": "agent_end",
+            "messages": [
+              {
+                "role": "system",
+                "content": "",
+                "sections": {
+                  "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                  "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>",
+                  "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                  "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                  "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                  "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                },
+                "timestamp": 1767323045678,
+                "toolsAdded": [
+                  {
+                    "name": "read",
+                    "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                    "parameters": {
+                      "type": "object",
+                      "required": [
+                        "path"
+                      ],
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "description": "Path to the file to read (relative or absolute)"
+                        },
+                        "offset": {
+                          "type": "number",
+                          "description": "Line number to start reading from (1-indexed)"
+                        },
+                        "limit": {
+                          "type": "number",
+                          "description": "Maximum number of lines to read"
+                        }
+                      }
+                    },
+                    "constrainedSampling": {
+                      "type": "json_schema",
+                      "strict": "prefer"
+                    }
+                  },
+                  {
+                    "name": "bash",
+                    "description": "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                    "parameters": {
+                      "type": "object",
+                      "required": [
+                        "command"
+                      ],
+                      "properties": {
+                        "command": {
+                          "type": "string",
+                          "description": "Shell command to execute"
+                        },
+                        "timeout": {
+                          "type": "number",
+                          "description": "Timeout in seconds (optional, no default timeout)"
+                        }
+                      }
+                    },
+                    "constrainedSampling": {
+                      "type": "json_schema",
+                      "strict": "prefer"
+                    }
+                  },
+                  {
+                    "name": "edit",
+                    "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+                    "parameters": {
+                      "type": "object",
+                      "required": [
+                        "path",
+                        "edits"
+                      ],
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "description": "Path to the file to edit (relative or absolute)"
+                        },
+                        "edits": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "oldText",
+                              "newText"
+                            ],
+                            "properties": {
+                              "oldText": {
+                                "type": "string",
+                                "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                              },
+                              "newText": {
+                                "type": "string",
+                                "description": "Replacement text for this targeted edit."
+                              }
+                            }
+                          },
+                          "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+                        }
+                      }
+                    },
+                    "constrainedSampling": {
+                      "type": "json_schema",
+                      "strict": "prefer"
+                    }
+                  },
+                  {
+                    "name": "write",
+                    "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+                    "parameters": {
+                      "type": "object",
+                      "required": [
+                        "path",
+                        "content"
+                      ],
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "description": "Path to the file to write (relative or absolute)"
+                        },
+                        "content": {
+                          "type": "string",
+                          "description": "Content to write to the file"
+                        }
+                      }
+                    },
+                    "constrainedSampling": {
+                      "type": "json_schema",
+                      "strict": "prefer"
+                    }
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "New branch"
+                  }
+                ],
+                "timestamp": 1767323045678
+              },
+              {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "New answer"
+                  }
+                ],
+                "api": "faux-cli",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 0,
+                  "output": 3,
+                  "cacheRead": 0,
+                  "cacheWrite": 1330,
+                  "totalTokens": 1333,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "stop",
+                "timestamp": 1767323045678,
+                "durationMs": 0,
+                "thinkingLevel": "off"
+              }
+            ],
+            "willRetry": false
+          },
+          {
+            "type": "agent_settled",
+            "aborted": false
+          }
+        ],
+        "stderr": "",
+        "exitCode": 0,
+        "files": {
+          "agent/sessions/--$ENCODED_ROOT-work--/2026-01-02T03-04-05-678Z_019b7ca9-8f2e-7000-8000-000000000000.jsonl": [
+            {
+              "type": "session",
+              "version": 3,
+              "id": "019b7ca9-8f2e-7000-8000-000000000000",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "cwd": "$ROOT/work",
+              "parentSession": "$ROOT/work/history.jsonl"
+            },
+            {
+              "type": "model_change",
+              "id": "model",
+              "parentId": null,
+              "provider": "faux",
+              "modelId": "faux-1",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "level",
+              "parentId": "model",
+              "thinkingLevel": "off",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "root",
+              "parentId": "level",
+              "message": {
+                "role": "user",
+                "content": "Start",
+                "timestamp": 1767323045678
+              },
+              "future": {
+                "keep": true
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "answer",
+              "parentId": "root",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "  hel"
+                  },
+                  {
+                    "type": "thinking",
+                    "thinking": "private"
+                  },
+                  {
+                    "type": "text",
+                    "text": "lo "
+                  }
+                ],
+                "api": "faux-cli",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 0,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "stop",
+                "timestamp": 1767323045678
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "aborted",
+              "parentId": "answer",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "  "
+                  }
+                ],
+                "api": "faux-cli",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 0,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "aborted",
+                "timestamp": 1767323045678
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "session_info",
+              "id": "name",
+              "parentId": "aborted",
+              "name": "Live queries",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "session_info",
+              "id": "00000001",
+              "parentId": "name",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "name": "Original"
+            },
+            {
+              "type": "label",
+              "id": "00000002",
+              "parentId": "00000001",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "targetId": "answer",
+              "label": "Selected"
+            },
+            {
+              "type": "session_info",
+              "id": "00000003",
+              "parentId": "00000002",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "name": "Clone"
+            }
+          ],
+          "agent/sessions/--$ENCODED_ROOT-work--/2026-01-02T03-04-05-678Z_019b7ca9-8f2e-7000-8000-000200000000.jsonl": [
+            {
+              "type": "session",
+              "version": 3,
+              "id": "019b7ca9-8f2e-7000-8000-000200000000",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "cwd": "$ROOT/work",
+              "parentSession": "$ROOT/work/history.jsonl"
+            },
+            {
+              "type": "model_change",
+              "id": "model",
+              "parentId": null,
+              "provider": "faux",
+              "modelId": "faux-1",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "level",
+              "parentId": "model",
+              "thinkingLevel": "off",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "root",
+              "parentId": "level",
+              "message": {
+                "role": "user",
+                "content": "Start",
+                "timestamp": 1767323045678
+              },
+              "future": {
+                "keep": true
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "session_info",
+              "id": "00000004",
+              "parentId": "root",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "name": "Fork"
+            }
+          ],
+          "agent/sessions/--$ENCODED_ROOT-work--/2026-01-02T03-04-05-678Z_019b7ca9-8f2e-7000-8000-000600000000.jsonl": [
+            {
+              "type": "session",
+              "version": 3,
+              "id": "019b7ca9-8f2e-7000-8000-000600000000",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "cwd": "$ROOT/work",
+              "parentSession": "$ROOT/work/history.jsonl"
+            },
+            {
+              "type": "model_change",
+              "id": "00000005",
+              "parentId": null,
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "provider": "faux",
+              "modelId": "faux-1"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "00000006",
+              "parentId": "00000005",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "thinkingLevel": "off"
+            },
+            {
+              "type": "message",
+              "id": "00000007",
+              "parentId": "00000006",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "message": {
+                "role": "system",
+                "content": "",
+                "sections": {
+                  "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                  "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>",
+                  "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                  "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                  "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                  "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                },
+                "timestamp": 1767323045678,
+                "toolsAdded": [
+                  {
+                    "name": "read",
+                    "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                    "parameters": {
+                      "type": "object",
+                      "required": [
+                        "path"
+                      ],
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "description": "Path to the file to read (relative or absolute)"
+                        },
+                        "offset": {
+                          "type": "number",
+                          "description": "Line number to start reading from (1-indexed)"
+                        },
+                        "limit": {
+                          "type": "number",
+                          "description": "Maximum number of lines to read"
+                        }
+                      }
+                    },
+                    "constrainedSampling": {
+                      "type": "json_schema",
+                      "strict": "prefer"
+                    }
+                  },
+                  {
+                    "name": "bash",
+                    "description": "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                    "parameters": {
+                      "type": "object",
+                      "required": [
+                        "command"
+                      ],
+                      "properties": {
+                        "command": {
+                          "type": "string",
+                          "description": "Shell command to execute"
+                        },
+                        "timeout": {
+                          "type": "number",
+                          "description": "Timeout in seconds (optional, no default timeout)"
+                        }
+                      }
+                    },
+                    "constrainedSampling": {
+                      "type": "json_schema",
+                      "strict": "prefer"
+                    }
+                  },
+                  {
+                    "name": "edit",
+                    "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+                    "parameters": {
+                      "type": "object",
+                      "required": [
+                        "path",
+                        "edits"
+                      ],
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "description": "Path to the file to edit (relative or absolute)"
+                        },
+                        "edits": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "oldText",
+                              "newText"
+                            ],
+                            "properties": {
+                              "oldText": {
+                                "type": "string",
+                                "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                              },
+                              "newText": {
+                                "type": "string",
+                                "description": "Replacement text for this targeted edit."
+                              }
+                            }
+                          },
+                          "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+                        }
+                      }
+                    },
+                    "constrainedSampling": {
+                      "type": "json_schema",
+                      "strict": "prefer"
+                    }
+                  },
+                  {
+                    "name": "write",
+                    "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+                    "parameters": {
+                      "type": "object",
+                      "required": [
+                        "path",
+                        "content"
+                      ],
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "description": "Path to the file to write (relative or absolute)"
+                        },
+                        "content": {
+                          "type": "string",
+                          "description": "Content to write to the file"
+                        }
+                      }
+                    },
+                    "constrainedSampling": {
+                      "type": "json_schema",
+                      "strict": "prefer"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "type": "message",
+              "id": "00000008",
+              "parentId": "00000007",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "New branch"
+                  }
+                ],
+                "timestamp": 1767323045678
+              }
+            },
+            {
+              "type": "message",
+              "id": "00000009",
+              "parentId": "00000008",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "New answer"
+                  }
+                ],
+                "api": "faux-cli",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 0,
+                  "output": 3,
+                  "cacheRead": 0,
+                  "cacheWrite": 1330,
+                  "totalTokens": 1333,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "stop",
+                "timestamp": 1767323045678,
+                "durationMs": 0,
+                "thinkingLevel": "off"
+              }
+            }
+          ],
+          "requests.jsonl": [
+            {
+              "context": {
+                "messages": [
+                  {
+                    "role": "system",
+                    "content": "",
+                    "sections": {
+                      "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                      "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>",
+                      "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                      "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                      "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                      "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                    },
+                    "timestamp": 1767323045678,
+                    "toolsAdded": [
+                      {
+                        "name": "read",
+                        "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                        "parameters": {
+                          "type": "object",
+                          "required": [
+                            "path"
+                          ],
+                          "properties": {
+                            "path": {
+                              "type": "string",
+                              "description": "Path to the file to read (relative or absolute)"
+                            },
+                            "offset": {
+                              "type": "number",
+                              "description": "Line number to start reading from (1-indexed)"
+                            },
+                            "limit": {
+                              "type": "number",
+                              "description": "Maximum number of lines to read"
+                            }
+                          }
+                        },
+                        "constrainedSampling": {
+                          "type": "json_schema",
+                          "strict": "prefer"
+                        }
+                      },
+                      {
+                        "name": "bash",
+                        "description": "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                        "parameters": {
+                          "type": "object",
+                          "required": [
+                            "command"
+                          ],
+                          "properties": {
+                            "command": {
+                              "type": "string",
+                              "description": "Shell command to execute"
+                            },
+                            "timeout": {
+                              "type": "number",
+                              "description": "Timeout in seconds (optional, no default timeout)"
+                            }
+                          }
+                        },
+                        "constrainedSampling": {
+                          "type": "json_schema",
+                          "strict": "prefer"
+                        }
+                      },
+                      {
+                        "name": "edit",
+                        "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+                        "parameters": {
+                          "type": "object",
+                          "required": [
+                            "path",
+                            "edits"
+                          ],
+                          "properties": {
+                            "path": {
+                              "type": "string",
+                              "description": "Path to the file to edit (relative or absolute)"
+                            },
+                            "edits": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "oldText",
+                                  "newText"
+                                ],
+                                "properties": {
+                                  "oldText": {
+                                    "type": "string",
+                                    "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                                  },
+                                  "newText": {
+                                    "type": "string",
+                                    "description": "Replacement text for this targeted edit."
+                                  }
+                                }
+                              },
+                              "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+                            }
+                          }
+                        },
+                        "constrainedSampling": {
+                          "type": "json_schema",
+                          "strict": "prefer"
+                        }
+                      },
+                      {
+                        "name": "write",
+                        "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+                        "parameters": {
+                          "type": "object",
+                          "required": [
+                            "path",
+                            "content"
+                          ],
+                          "properties": {
+                            "path": {
+                              "type": "string",
+                              "description": "Path to the file to write (relative or absolute)"
+                            },
+                            "content": {
+                              "type": "string",
+                              "description": "Content to write to the file"
+                            }
+                          }
+                        },
+                        "constrainedSampling": {
+                          "type": "json_schema",
+                          "strict": "prefer"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "role": "user",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "New branch"
+                      }
+                    ],
+                    "timestamp": 1767323045678
+                  }
+                ]
+              },
+              "options": {
+                "sessionId": "019b7ca9-8f2e-7000-8000-000600000000"
+              }
+            }
+          ],
+          "work/history.jsonl": [
+            {
+              "type": "session",
+              "version": 3,
+              "id": "reopened",
+              "cwd": "$ROOT/work",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "model",
+              "parentId": null,
+              "provider": "faux",
+              "modelId": "faux-1",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "level",
+              "parentId": "model",
+              "thinkingLevel": "off",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "root",
+              "parentId": "level",
+              "message": {
+                "role": "user",
+                "content": "Start",
+                "timestamp": 1767323045678
+              },
+              "future": {
+                "keep": true
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "sibling",
+              "parentId": "root",
+              "message": {
+                "role": "user",
+                "content": "Other branch",
+                "timestamp": 1767323045678
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "answer",
+              "parentId": "root",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "  hel"
+                  },
+                  {
+                    "type": "thinking",
+                    "thinking": "private"
+                  },
+                  {
+                    "type": "text",
+                    "text": "lo "
+                  }
+                ],
+                "api": "faux-cli",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 0,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "stop",
+                "timestamp": 1767323045678
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "aborted",
+              "parentId": "answer",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "  "
+                  }
+                ],
+                "api": "faux-cli",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 0,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "aborted",
+                "timestamp": 1767323045678
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "label",
+              "id": "mark",
+              "parentId": "aborted",
+              "targetId": "answer",
+              "label": "Selected",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "session_info",
+              "id": "name",
+              "parentId": "mark",
+              "name": "Live queries",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "session_info",
+              "id": "00000001",
+              "parentId": "name",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "name": "Original"
+            }
+          ]
+        }
+      },
+      "classes": []
+    },
+    {
+      "name": "memory-replacement",
+      "input": {
+        "argv": [
+          "--mode",
+          "rpc",
+          "--model",
+          "faux/faux-1",
+          "--no-session"
+        ],
+        "script": {
+          "models": [
+            {
+              "id": "faux-1"
+            }
+          ],
+          "responses": []
+        },
+        "t0": 1767323045678,
+        "files": {},
+        "steps": [
+          {
+            "send": [
+              "{\"type\":\"steer\",\"id\":\"steer\",\"message\":\"do not transfer\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "steer"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"new_session\",\"id\":\"new_session\",\"parentSession\":\"\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "new_session"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_state\",\"id\":\"get_state\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_state"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"clone\",\"id\":\"clone\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "clone"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_state\",\"id\":\"get_state\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_state"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"set_session_name\",\"id\":\"set_session_name\",\"name\":\"Memory\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "set_session_name"
+            }
+          },
+          {
+            "send": [],
+            "waitFor": {
+              "kind": "quiet"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "stdout": [
+          {
+            "type": "queue_update",
+            "steering": [
+              "do not transfer"
+            ],
+            "followUp": []
+          },
+          {
+            "id": "steer",
+            "type": "response",
+            "command": "steer",
+            "success": true,
+            "data": {
+              "disposition": "queued"
+            }
+          },
+          {
+            "id": "new_session",
+            "type": "response",
+            "command": "new_session",
+            "success": true,
+            "data": {
+              "cancelled": false
+            }
+          },
+          {
+            "id": "get_state",
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "one-at-a-time",
+              "followUpMode": "one-at-a-time",
+              "sessionId": "019b7ca9-8f2e-7000-8000-000200000000",
+              "autoCompactionEnabled": true,
+              "messageCount": 0,
+              "pendingMessageCount": 0
+            }
+          },
+          {
+            "id": "clone",
+            "type": "response",
+            "command": "clone",
+            "success": true,
+            "data": {
+              "cancelled": false
+            }
+          },
+          {
+            "id": "get_state",
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "one-at-a-time",
+              "followUpMode": "one-at-a-time",
+              "sessionId": "019b7ca9-8f2e-7000-8000-000400000000",
+              "autoCompactionEnabled": true,
+              "messageCount": 0,
+              "pendingMessageCount": 0
+            }
+          },
+          {
+            "type": "session_info_changed",
+            "name": "Memory"
+          },
+          {
+            "id": "set_session_name",
+            "type": "response",
+            "command": "set_session_name",
+            "success": true
+          }
+        ],
+        "stderr": "",
+        "exitCode": 0,
+        "files": {}
+      },
+      "classes": []
+    },
+    {
+      "name": "export",
+      "input": {
+        "argv": [
+          "--mode",
+          "rpc",
+          "--model",
+          "faux/faux-1",
+          "--session",
+          "./history.jsonl"
+        ],
+        "script": {
+          "models": [
+            {
+              "id": "faux-1"
+            }
+          ],
+          "responses": []
+        },
+        "t0": 1767323045678,
+        "files": {
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"reopened\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n"
+        },
+        "steps": [
+          {
+            "send": [
+              "{\"type\":\"export_html\",\"id\":\"export_html\",\"outputPath\":\"$ROOT/work/branch.html\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "export_html"
+            }
+          },
+          {
+            "send": [],
+            "waitFor": {
+              "kind": "quiet"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "stdout": [
+          {
+            "id": "export_html",
+            "type": "response",
+            "command": "export_html",
+            "success": true,
+            "data": {
+              "path": "$ROOT/work/branch.html"
+            }
+          }
+        ],
+        "stderr": "",
+        "exitCode": 0,
+        "files": {
+          "work/history.jsonl": [
+            {
+              "type": "session",
+              "version": 3,
+              "id": "reopened",
+              "cwd": "$ROOT/work",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "model",
+              "parentId": null,
+              "provider": "faux",
+              "modelId": "faux-1",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "level",
+              "parentId": "model",
+              "thinkingLevel": "off",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "00000001",
+              "parentId": "level",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "provider": "faux",
+              "modelId": "faux-1"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "00000002",
+              "parentId": "00000001",
+              "timestamp": "2026-01-02T03:04:05.678Z",
+              "thinkingLevel": "off"
+            }
+          ]
+        }
+      },
+      "classes": [
+        "rpc-export-unsupported"
+      ]
+    },
+    {
       "name": "model-control",
       "input": {
         "argv": [

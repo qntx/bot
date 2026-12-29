@@ -476,7 +476,7 @@ async fn start_session(
     // value, so print that value once after startup fails.
     let started = ovo_host::start(host, executor, move |diagnostic| {
         if diagnostic.kind == ovo_harness::diagnostics::DiagnosticKind::Warning {
-            report_diagnostic(&diagnostic);
+            stderr_line(&diagnostic.to_string());
         }
     })
     .await;
@@ -536,14 +536,6 @@ fn build_sources(frozen_ms: Option<i64>) -> Arc<dyn ovo_session::Sources> {
     }
     let _ = frozen_ms;
     Arc::new(SystemSources)
-}
-
-fn report_diagnostic(diagnostic: &ovo_harness::diagnostics::Diagnostic) {
-    let prefix = match diagnostic.kind {
-        ovo_harness::diagnostics::DiagnosticKind::Error => "Error",
-        ovo_harness::diagnostics::DiagnosticKind::Warning => "Warning",
-    };
-    stderr_line(&format!("{prefix}: {}", diagnostic.message));
 }
 
 /// Print the typed startup failure once. Missing session cwds keep

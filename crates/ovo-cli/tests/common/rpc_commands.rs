@@ -37,6 +37,222 @@ impl Client {
     }
 }
 
+#[tokio::test]
+async fn replacement_orders_abort_switch_and_eof() {
+    for abort_first in [false, true] {
+        for eof in [false, true] {
+            replace_during_turn(abort_first, eof, false).await;
+            replace_during_turn(abort_first, eof, true).await;
+        }
+    }
+}
+
+async fn replace_during_turn(abort_first: bool, eof: bool, reopen: bool) {
+    let dir = tempfile::tempdir().expect("temp");
+    let host = Host::start(dir.path(), "agent", SessionMode::Create, FAUX_MODEL, None).await;
+    let old = host.runtime.session().session_file().expect("old");
+    let target = if reopen {
+        old.clone()
+    } else {
+        dir.path().join("missing.jsonl")
+    };
+    let entered = hold_model(&host.faux);
+    let (mut client, input, output) = pipes();
+    let dialogue = async move {
+        client
+            .send(json!({"type":"prompt","message":"active"}))
+            .await;
+        assert_eq!(client.next().await["data"]["disposition"], "started");
+        entered.await.expect("entered");
+        client
+            .send(json!({"type":"fork","entryId":"invalid"}))
+            .await;
+        assert_eq!(
+            client.until("response").await.last().expect("fork")["error"],
+            "Invalid entry ID for forking"
+        );
+        assert_eq!(
+            client.command(json!({"type":"get_state"})).await["data"]["isStreaming"],
+            true
+        );
+        let mut pair = [
+            json!({"type":"switch_session","sessionPath":target}),
+            json!({"type":"abort"}),
+        ];
+        if abort_first {
+            pair.reverse();
+        }
+        for command in pair {
+            client.send(command).await;
+        }
+        client.send(json!({"type":"get_state"})).await;
+        let mut records = Vec::new();
+        if !eof {
+            for _ in 0..3 {
+                records.extend(client.until("response").await);
+            }
+        }
+        records.extend(client.close().await);
+        let replies: Vec<_> = records.iter().filter(|r| r["type"] == "response").collect();
+        assert_eq!(replies.len(), 3);
+        assert!(replies.iter().all(|r| r["success"] == true));
+        let state = replies
+            .iter()
+            .find(|r| r["command"] == "get_state")
+            .expect("state");
+        assert_eq!(state["data"]["sessionFile"], json!(target));
+        assert_eq!(state["data"]["messageCount"], if reopen { 3 } else { 0 });
+        let mut events = records
+            .iter()
+            .filter(|r| r["type"] == "agent_settled" || r["command"] == "switch_session");
+        assert_eq!(events.next().expect("settled")["aborted"], true);
+        assert_eq!(events.next().expect("switched")["success"], true);
+        assert!(events.next().is_none());
+    };
+    let (errors, ()) = bounded(async { tokio::join!(host.run(input, output, 0), dialogue) }).await;
+    assert_eq!(errors, Vec::<String>::new());
+    let history = std::fs::read_to_string(old).expect("persisted");
+    let entries: Vec<Value> = history
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("jsonl"))
+        .collect();
+    let roles: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| entry["message"]["role"].as_str())
+        .collect();
+    assert_eq!(roles, ["system", "user", "assistant"]);
+}
+
+#[tokio::test]
+async fn replacement_retires_preflight_and_shell_and_reports_once() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().expect("temp");
+    let host = Host::memory(dir.path()).await;
+    let old = Arc::downgrade(host.runtime.session());
+    std::fs::write(dir.path().join("agent/settings.json"), "{").expect("bad settings");
+    let probes = Arc::clone(&host.probes);
+    let hold = Arc::clone(&host.hold);
+    let (mut client, input, output) = pipes();
+    let dialogue = async move {
+        client.live_shell().await;
+        hold.store(true, Ordering::SeqCst);
+        client.fill_preflight(&probes, 1).await;
+        client.send(json!({"type":"get_available_models"})).await;
+        probes.acquire().await.expect("query probe").forget();
+        hold.store(false, Ordering::SeqCst);
+        for _ in 0..2 {
+            client.send(json!({"type":"new_session"})).await;
+        }
+        let mut tail = Vec::new();
+        for _ in 0..5 {
+            tail.push(client.next().await);
+        }
+        assert!(tail[..3].iter().any(|r| r["error"] == "Prompt cancelled"));
+        assert!(tail[..3].iter().any(|r| r["error"] == "Command cancelled"));
+        assert!(tail[..3].iter().any(|r| r["data"]["cancelled"] == true));
+        assert!(
+            tail[3..]
+                .iter()
+                .all(|r| r["command"] == "new_session" && r["success"] == true)
+        );
+        assert!(old.upgrade().is_none());
+        assert_eq!(
+            client.command(json!({"type":"get_messages"})).await["data"]["messages"],
+            json!([])
+        );
+        assert_eq!(client.close().await, Vec::<Value>::new());
+    };
+    let (errors, ()) = bounded(async { tokio::join!(host.run(input, output, 0), dialogue) }).await;
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].starts_with("Warning: Invalid settings file"));
+}
+
+#[tokio::test]
+async fn clone_requires_a_selected_leaf() {
+    let dir = tempfile::tempdir().expect("temp");
+    let file = dir.path().join("root.jsonl");
+    let header = json!({"type":"session","version":3,"id":"history","cwd":dir.path()});
+    let entry = json!({"type":"message","id":"first","parentId":null,"message":{"role":"user","content":"root","timestamp":0}});
+    std::fs::write(&file, format!("{header}\n{entry}\n")).expect("history");
+    let host = Host::start(
+        dir.path(),
+        "agent",
+        SessionMode::Open(file.to_string_lossy().into_owned()),
+        FAUX_MODEL,
+        None,
+    )
+    .await;
+    host.runtime
+        .session()
+        .navigate_tree("first", ovo_harness::NavigateTreeOptions::default())
+        .await
+        .outcome()
+        .await
+        .expect("reset leaf");
+    exercise(host, async |client| {
+        assert_eq!(
+            client.command(json!({"type":"clone"})).await["error"],
+            "Cannot clone session: no current entry selected"
+        );
+        assert_eq!(
+            client.command(json!({"type":"get_state"})).await["data"]["sessionId"],
+            "history"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn switch_failures_preserve_binding_and_unreadable_history() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().expect("temp");
+    let host = Host::memory(dir.path()).await;
+    let id = host.runtime.session().session_id();
+    let target = dir.path().join("session.jsonl");
+    let header = json!({"type":"session","id":"gone","version":3,"cwd":dir.path().join("gone")})
+        .to_string()
+        + "\n";
+    exercise(host, async move |client| {
+        for (text, mode, reason) in [
+            ("not a session", 0o600, "not a valid"),
+            (header.as_str(), 0o600, "gone"),
+            (header.as_str(), 0o000, "failed to read"),
+        ] {
+            std::fs::write(&target, text).expect("fixture");
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))
+                .expect("restrict");
+            let reply = client
+                .command(json!({"id":"fail","type":"switch_session","sessionPath":target}))
+                .await;
+            assert_eq!(reply["id"], "fail");
+            assert_eq!(reply["success"], false);
+            let error = reply["error"].as_str().expect("failure");
+            assert!(error.contains(reason), "{error}");
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
+                .expect("restore");
+            assert_eq!(std::fs::read_to_string(&target).expect("preserved"), text);
+            assert_eq!(
+                client.command(json!({"type":"get_state"})).await["data"]["sessionId"],
+                id
+            );
+        }
+        let blocked = target.parent().expect("parent").join("private");
+        std::fs::create_dir(&blocked).expect("dir");
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).expect("block");
+        let reply = client
+            .command(json!({"type":"switch_session","sessionPath":blocked.join("history.jsonl")}))
+            .await;
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700))
+            .expect("restore");
+        assert_eq!(reply["success"], false);
+        assert_eq!(
+            client.command(json!({"type":"get_state"})).await["data"]["sessionId"],
+            id
+        );
+    })
+    .await;
+}
+
 /// parity: RPC-COMMANDS
 #[tokio::test]
 async fn available_models_follow_live_credentials() {

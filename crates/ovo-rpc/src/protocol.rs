@@ -12,7 +12,10 @@ use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_harness::agent_session::select::ModelSelectError;
 use ovo_harness::resources::expand::ExpansionError;
 use ovo_harness::resources::slash::{SlashCommandInfo, assemble_rpc_commands};
-use ovo_harness::{AgentSession, BashExecutionOptions, ForkMessage, SessionStats, WriteError};
+use ovo_harness::{
+    AgentSession, AgentSessionRuntime, BashExecutionOptions, ForkMessage, ForkPosition,
+    RuntimeError, SessionStats, WriteError,
+};
 use ovo_harness::{PromptError, PromptOptions, PromptOutcome, StreamingBehavior};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -35,6 +38,18 @@ enum Field {
     Images(Vec<Attachment>),
     Flag(bool),
     Other(IgnoredAny),
+}
+
+fn optional_text(name: &str, field: Option<Field>) -> Result<Option<String>, CommandError> {
+    match field {
+        None => Ok(None),
+        Some(Field::Text(value)) => Ok(Some(value)),
+        Some(_) => Err(CommandError::Invalid(name.to_owned())),
+    }
+}
+
+fn required_text(name: &str, field: Option<Field>) -> Result<String, CommandError> {
+    optional_text(name, field)?.ok_or_else(|| CommandError::Invalid(name.to_owned()))
 }
 
 #[derive(Deserialize)]
@@ -66,6 +81,8 @@ impl Input {
 }
 
 enum RpcCommand {
+    ExportHtml,
+    SetSessionName(String),
     Prompt(Input, Option<StreamingBehavior>),
     Steer(Input),
     FollowUp(Input),
@@ -103,10 +120,7 @@ pub(crate) enum Control {
 impl RpcCommand {
     fn parse(name: &str, fields: &mut HashMap<String, Field>) -> Result<Self, CommandError> {
         let invalid = || CommandError::Invalid(name.to_owned());
-        let text = |field| match field {
-            Some(Field::Text(value)) => Ok(value),
-            _ => Err(invalid()),
-        };
+        let text = |field| required_text(name, field);
         let variant = |field| {
             text(field).map(serde::de::value::StringDeserializer::<serde::de::value::Error>::new)
         };
@@ -126,6 +140,18 @@ impl RpcCommand {
             "steer" => Self::Steer(Input::parse(fields).ok_or_else(invalid)?),
             "follow_up" => Self::FollowUp(Input::parse(fields).ok_or_else(invalid)?),
             "clear_queue" => Self::ClearQueue,
+            "set_session_name" => {
+                let value = text(fields.remove("name"))?;
+                let trimmed = ovo_ai::text::js_trim(&value);
+                if trimmed.is_empty() {
+                    return Err(CommandError::EmptyName);
+                }
+                Self::SetSessionName(trimmed.to_owned())
+            }
+            "export_html" => {
+                optional_text(name, fields.remove("outputPath"))?;
+                Self::ExportHtml
+            }
             "abort" => Self::Control(Control::Abort),
             "set_steering_mode" => {
                 Self::Setting(Setting::Steering(queue_mode(fields.remove("mode"))?))
@@ -134,9 +160,7 @@ impl RpcCommand {
                 Self::Setting(Setting::FollowUp(queue_mode(fields.remove("mode"))?))
             }
             "bash" => {
-                let Some(Field::Text(command)) = fields.remove("command") else {
-                    return Err(invalid());
-                };
+                let command = text(fields.remove("command"))?;
                 let exclude = match fields.remove("excludeFromContext") {
                     None => None,
                     Some(Field::Flag(exclude)) => Some(exclude),
@@ -146,11 +170,7 @@ impl RpcCommand {
             }
             "abort_bash" => Self::Control(Control::AbortBash),
             "compact" => {
-                let instructions = match fields.remove("customInstructions") {
-                    None => None,
-                    Some(Field::Text(instructions)) => Some(instructions),
-                    Some(_) => return Err(invalid()),
-                };
+                let instructions = optional_text(name, fields.remove("customInstructions"))?;
                 Self::Command(SessionCommand::Compact(instructions))
             }
             "set_auto_compaction" => Self::Setting(Setting::AutoCompaction(enabled(name, fields)?)),
@@ -259,6 +279,14 @@ enum CommandError {
     Compact(#[from] ovo_harness::CompactError),
     #[error("Failed to save setting")]
     SaveSetting,
+    #[error("Cannot clone session: no current entry selected")]
+    NoLeaf,
+    #[error("Session name cannot be empty")]
+    EmptyName,
+    #[error("export_html is not supported by ovo yet")]
+    ExportUnsupported,
+    #[error(transparent)]
+    Replacement(#[from] RuntimeError),
 }
 
 impl From<PromptError> for CommandError {
@@ -288,11 +316,7 @@ impl Query {
             "get_commands" => Self::Commands,
             "get_last_assistant_text" => Self::LastAssistantText,
             "get_entries" => Self::Entries {
-                since: match since {
-                    Some(Field::Text(id)) => Some(id),
-                    Some(_) => return Err(CommandError::Invalid(name.to_owned())),
-                    None => None,
-                },
+                since: optional_text(name, since)?,
             },
             "get_tree" => Self::Tree,
             "get_available_models" => Self::AvailableModels,
@@ -301,7 +325,11 @@ impl Query {
         })
     }
 
-    async fn read(self, session: &AgentSession) -> Result<EncodedData, CommandError> {
+    async fn read(
+        self,
+        session: &AgentSession,
+        closing: &mut watch::Receiver<()>,
+    ) -> Result<EncodedData, CommandError> {
         let data = match self {
             Self::State => RpcData::State(Box::new(RpcSessionState::read(session).await?)),
             Self::Messages => RpcData::Messages {
@@ -324,14 +352,18 @@ impl Query {
             },
             Self::Entries { since } => read_entries(session, since).await?,
             Self::Tree => return read_tree(session).await,
-            Self::AvailableModels => RpcData::AvailableModels {
-                models: session
-                    .available_models()
-                    .await?
-                    .into_iter()
-                    .map(public_model)
-                    .collect(),
-            },
+            Self::AvailableModels => {
+                // EOF drains queries. Retirement must not wait for a credential
+                // probe belonging to the old registry.
+                let available = tokio::select! {
+                    biased;
+                    Ok(()) = closing.changed() => return Err(CommandError::Cancelled),
+                    result = session.available_models() => result?,
+                };
+                RpcData::AvailableModels {
+                    models: available.into_iter().map(public_model).collect(),
+                }
+            }
             Self::AvailableThinkingLevels => RpcData::AvailableThinkingLevels {
                 levels: session.available_thinking_levels(),
             },
@@ -474,6 +506,21 @@ impl RpcSessionState {
 #[non_exhaustive]
 enum RpcData {
     Bash(#[serde(with = "BashResult")] ovo_tools::UserBashResult),
+    Replaced {
+        cancelled: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "pi's declared success shape; ovo refuses export until #229"
+        )
+    )]
+    ExportHtml {
+        path: PathBuf,
+    },
     State(Box<RpcSessionState>),
     Messages {
         messages: Vec<AgentMessage>,
@@ -577,6 +624,12 @@ pub(crate) enum Output {
     RetryCancelled(String),
     Start(Option<String>, oneshot::Sender<()>),
     Diagnostic(String),
+    Bind {
+        session: Arc<AgentSession>,
+        closing: watch::Receiver<()>,
+        diagnostics: Vec<ovo_harness::diagnostics::Diagnostic>,
+        ready: oneshot::Sender<()>,
+    },
 }
 
 pub(crate) fn start_response(id: Option<&str>, live: bool) -> Result<String, json::JsonError> {
@@ -687,7 +740,69 @@ impl Replies {
     }
 }
 
+enum ReplacementCommand {
+    New(Option<String>),
+    Switch(PathBuf),
+    Fork(String),
+    Clone,
+}
+
+pub(crate) struct Replacement {
+    name: String,
+    id: Option<String>,
+    command: ReplacementCommand,
+}
+
+impl ReplacementCommand {
+    async fn execute(self, runtime: &mut AgentSessionRuntime) -> Result<RpcData, CommandError> {
+        let text = match self {
+            Self::New(parent) => {
+                runtime
+                    .new_session(parent.as_deref().filter(|s| !s.is_empty()))
+                    .await?;
+                None
+            }
+            Self::Switch(path) => {
+                runtime.switch_session(&path, None).await?;
+                None
+            }
+            Self::Fork(entry) => runtime.fork(&entry, ForkPosition::Before).await?,
+            Self::Clone => {
+                let leaf = runtime
+                    .session()
+                    .read_session(|manager| manager.session().leaf_id().map(str::to_owned))
+                    .await?
+                    .ok_or(CommandError::NoLeaf)?;
+                runtime.fork(&leaf, ForkPosition::At).await?
+            }
+        };
+        Ok(RpcData::Replaced {
+            cancelled: false,
+            text,
+        })
+    }
+}
+
+impl Replacement {
+    pub(crate) async fn execute(
+        self,
+        runtime: &mut AgentSessionRuntime,
+    ) -> Result<String, json::JsonError> {
+        let result = self.command.execute(runtime).await;
+        RpcResponse {
+            command: &self.name,
+            id: self.id.as_deref(),
+            result: match result {
+                Ok(data) => Ok(Some(EncodedData(json::to_string(&data)?))),
+                Err(error) => Err(error.to_string()),
+            },
+        }
+        .encode()
+    }
+}
+
 pub(crate) enum Decoded {
+    Replace(Replacement),
     Ignore,
     Reject(String),
     Run(Request),
@@ -733,8 +848,21 @@ impl Request {
         if name == "extension_ui_response" {
             return Ok(Decoded::Ignore);
         }
-        match RpcCommand::parse(&name, &mut fields) {
-            Ok(command) => Ok(Decoded::Run(Self { name, id, command })),
+        let replacement = match name.as_str() {
+            "new_session" => {
+                optional_text(&name, fields.remove("parentSession")).map(ReplacementCommand::New)
+            }
+            "clone" => Ok(ReplacementCommand::Clone),
+            "fork" => required_text(&name, fields.remove("entryId")).map(ReplacementCommand::Fork),
+            "switch_session" => required_text(&name, fields.remove("sessionPath"))
+                .map(|path| ReplacementCommand::Switch(path.into())),
+            _ => match RpcCommand::parse(&name, &mut fields) {
+                Ok(command) => return Ok(Decoded::Run(Self { name, id, command })),
+                Err(error) => Err(error),
+            },
+        };
+        match replacement {
+            Ok(command) => Ok(Decoded::Replace(Replacement { name, id, command })),
             Err(error) => RpcResponse {
                 command: &name,
                 id: id.as_deref(),
@@ -778,7 +906,8 @@ impl Request {
                 _ = replies.closing.changed() => Err(CommandError::Cancelled),
                 result = command.execute(&session) => result,
             },
-            RpcCommand::Query(query) => query.read(&session).await.map(Some),
+            RpcCommand::Query(query) => query.read(&session, &mut replies.closing).await.map(Some),
+            RpcCommand::ExportHtml => Err(CommandError::ExportUnsupported),
             RpcCommand::Prompt(input, behavior) => {
                 match replies.prompt(&session, id, input, behavior).await {
                     Ok(None) => return Ok(()),
@@ -795,8 +924,11 @@ impl Request {
                     .queue(session.follow_up(input.message, input.images))
                     .await
             }
-            RpcCommand::ClearQueue | RpcCommand::Bash(..) | RpcCommand::Setting(_)
-                if replies.closing.has_changed().is_err() =>
+            RpcCommand::ClearQueue
+            | RpcCommand::Bash(..)
+            | RpcCommand::Setting(_)
+            | RpcCommand::SetSessionName(_)
+                if !matches!(replies.closing.has_changed(), Ok(false)) =>
             {
                 Err(CommandError::Cancelled)
             }
@@ -807,6 +939,11 @@ impl Request {
                     follow_up: queues.follow_up,
                 })?)))
             }
+            RpcCommand::SetSessionName(name) => session
+                .set_session_name(&name)
+                .await
+                .map(|()| None)
+                .map_err(CommandError::Read),
             RpcCommand::Setting(setting) => setting.save(session).await,
             RpcCommand::Bash(text, exclude) => Replies::bash(&session, id, text, exclude).await,
             RpcCommand::Control(Control::AbortBash) => {
@@ -909,6 +1046,17 @@ impl RpcResponse<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_success_shape() {
+        let data = RpcData::ExportHtml {
+            path: "out.html".into(),
+        };
+        assert_eq!(
+            json::to_string(&data).expect("path"),
+            r#"{"path":"out.html"}"#
+        );
+    }
 
     #[test]
     fn intercepted_input_dispositions() {

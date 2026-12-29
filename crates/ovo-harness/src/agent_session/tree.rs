@@ -773,29 +773,72 @@ mod tests {
         }
     }
 
-    async fn session_for_test(temp: &tempfile::TempDir) -> AgentSession {
+    struct TestFactory;
+
+    impl crate::SessionFactory for TestFactory {
+        fn create(
+            &self,
+            request: crate::SessionRequest,
+        ) -> futures::future::BoxFuture<'_, Result<crate::CreatedSession, crate::FactoryError>>
+        {
+            Box::pin(async move {
+                let session = build_session(request).await;
+                Ok(crate::CreatedSession::new(session, Vec::new()))
+            })
+        }
+    }
+
+    async fn build_session(request: crate::SessionRequest) -> AgentSession {
         let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
             .expect("faux");
         let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
         models.set_provider(Arc::clone(&faux.provider));
-        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
-        let store = ovo_session::SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
-        let session = store
-            .create(
-                &temp.path().to_string_lossy(),
-                ovo_session::CreateOptions::default(),
-            )
-            .expect("session");
         let options = crate::AgentSessionOptions::new(
-            temp.path().to_path_buf(),
+            request.cwd.clone(),
             models,
             ovo_config::SettingsManager::in_memory(Map::new()),
             Arc::new(ovo_tools::LocalExecutor::new()),
             Arc::new(TokioSpawn),
-            sources,
-            temp.path().to_path_buf(),
+            Arc::new(ovo_session::SystemSources),
+            request.cwd,
         );
-        AgentSession::new(options, session).await.expect("runtime")
+        AgentSession::new(options, request.manager)
+            .await
+            .expect("runtime")
+    }
+
+    fn fixture(temp: &tempfile::TempDir) -> (ovo_session::SessionStore, crate::SessionRequest) {
+        let store = ovo_session::SessionStore::new(
+            temp.path().join("agent"),
+            Arc::new(ovo_session::SystemSources),
+        );
+        let manager = store
+            .create(
+                &temp.path().to_string_lossy(),
+                ovo_session::CreateOptions::default(),
+            )
+            .expect("manager");
+        (
+            store,
+            crate::SessionRequest::new(temp.path().to_path_buf(), manager),
+        )
+    }
+
+    async fn session_for_test(temp: &tempfile::TempDir) -> AgentSession {
+        build_session(fixture(temp).1).await
+    }
+
+    #[tokio::test]
+    async fn replacement_releases_listener_and_hooks() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (store, request) = fixture(&temp);
+        let mut runtime = crate::AgentSessionRuntime::start(store, Arc::new(TestFactory), request)
+            .await
+            .expect("start");
+        let retired = Arc::downgrade(&runtime.session().shared);
+        runtime.new_session(None).await.expect("replace");
+        assert!(retired.upgrade().is_none());
+        runtime.dispose().await;
     }
 
     #[test]
