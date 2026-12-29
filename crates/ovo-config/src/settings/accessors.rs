@@ -450,11 +450,17 @@ impl SettingsManager {
                 self.global.shift_remove("modelThinkingLevels");
             }
         }
-        self.persist(
-            SettingsScope::Global,
-            &["modelThinkingLevels".into()],
-            &[("modelThinkingLevels".into(), vec![key])],
-        )
+        self.save(SettingsScope::Global, move |current, snapshot| {
+            let Some(Value::Object(levels)) = current.get("modelThinkingLevels") else {
+                return None;
+            };
+            if !levels.contains_key(&key) {
+                return None;
+            }
+            let fields = ["modelThinkingLevels".to_owned()];
+            let nested = [("modelThinkingLevels".to_owned(), vec![key])];
+            Some(super::persist_merge(current, snapshot, &fields, &nested))
+        })
     }
 
     /// Transport setting.
@@ -876,7 +882,7 @@ impl SettingsManager {
             } else {
                 merged.insert(key.to_owned(), Value::String(id.clone()));
             }
-            merged
+            Some(merged)
         })?;
         self.global
             .insert(key.to_owned(), Value::String(id.clone()));

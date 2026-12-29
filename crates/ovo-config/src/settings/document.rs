@@ -265,11 +265,12 @@ pub(crate) fn persist_merge(
                 Some(Value::Object(object)) => object.clone(),
                 _ => Map::new(),
             };
-            merge_nested_keys(&mut merged_nested, value.and_then(Value::as_object), keys);
+            let removed =
+                merge_nested_keys(&mut merged_nested, value.and_then(Value::as_object), keys);
             // The last local key need not be the last key on disk.
-            if merged_nested.is_empty() {
+            if merged_nested.is_empty() && removed {
                 merged.shift_remove(field);
-            } else {
+            } else if !merged_nested.is_empty() {
                 merged.insert(field.clone(), Value::Object(merged_nested));
             }
         } else if let Some(value) = value {
@@ -285,15 +286,19 @@ fn merge_nested_keys(
     merged: &mut Map<String, Value>,
     in_memory: Option<&Map<String, Value>>,
     keys: &[String],
-) {
+) -> bool {
+    let mut removed = false;
     for key in keys {
         match in_memory.and_then(|object| object.get(key)) {
             Some(value) => {
                 merged.insert(key.clone(), value.clone());
             }
             None => {
-                merged.shift_remove(key);
+                if merged.shift_remove(key).is_some() {
+                    removed = true;
+                }
             }
         }
     }
+    removed
 }

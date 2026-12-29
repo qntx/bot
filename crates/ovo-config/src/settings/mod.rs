@@ -297,12 +297,20 @@ impl SettingsManager {
         key: &str,
         value: Option<Value>,
     ) -> Result<(), SettingsWriteError> {
+        let removing = value.is_none();
         if let Some(value) = value {
             self.global.insert(key.to_owned(), value);
         } else {
             self.global.shift_remove(key);
         }
-        self.persist(SettingsScope::Global, &[key.to_owned()], &[])
+        let key = key.to_owned();
+        self.save(SettingsScope::Global, move |current, snapshot| {
+            if removing && !current.contains_key(&key) {
+                return None;
+            }
+            let fields = [key];
+            Some(persist_merge(current, snapshot, &fields, &[]))
+        })
     }
 
     pub(crate) fn set_global_nested(
@@ -344,14 +352,14 @@ impl SettingsManager {
         nested: &[(String, Vec<String>)],
     ) -> Result<(), SettingsWriteError> {
         self.save(scope, |current, snapshot| {
-            persist_merge(current, snapshot, fields, nested)
+            Some(persist_merge(current, snapshot, fields, nested))
         })
     }
 
     fn save(
         &mut self,
         scope: SettingsScope,
-        merge: impl FnOnce(&Map<String, Value>, &Map<String, Value>) -> Map<String, Value>,
+        merge: impl FnOnce(&Map<String, Value>, &Map<String, Value>) -> Option<Map<String, Value>>,
     ) -> Result<(), SettingsWriteError> {
         self.recompute();
         let (snapshot, load_error) = match scope {
@@ -371,8 +379,10 @@ impl SettingsManager {
                     SettingsScope::Project => project,
                 };
                 let current = parse_for_write(Path::new(""), slot.as_deref())?;
-                let merged = merge(&current, snapshot);
-                *slot = Some(to_string_pretty_exact(&Value::Object(merged)).unwrap_or_default());
+                if let Some(merged) = merge(&current, snapshot) {
+                    *slot =
+                        Some(to_string_pretty_exact(&Value::Object(merged)).unwrap_or_default());
+                }
                 Ok(())
             }
             Backend::Files { global, project } => {
@@ -659,7 +669,7 @@ fn unsafe_number(value: &Value) -> bool {
 
 fn persist_file(
     path: &Path,
-    merge: impl FnOnce(&Map<String, Value>) -> Map<String, Value>,
+    merge: impl FnOnce(&Map<String, Value>) -> Option<Map<String, Value>>,
 ) -> Result<(), SettingsWriteError> {
     if let Some(parent) = path.parent() {
         ensure_dir(parent, DirMode::Private).map_err(|source| SettingsWriteError::Write {
@@ -674,7 +684,9 @@ fn persist_file(
         source,
     })?;
     let current = parse_for_write(path, existing.as_deref())?;
-    let merged = merge(&current);
+    let Some(merged) = merge(&current) else {
+        return Ok(());
+    };
     let text = to_string_pretty_exact(&Value::Object(merged)).map_err(|error| {
         SettingsWriteError::Write {
             path: path.to_path_buf(),
@@ -885,6 +897,106 @@ mod tests {
                 .and_then(Value::as_str),
             Some(device.as_str())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ill_typed_thinking_levels_survive_absent_removal_verbatim() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("agent")).unwrap();
+        let file = temp.path().join("agent/settings.json");
+        let original = r#"{"modelThinkingLevels":[{"p/b":"high"}],"theme":"light"}"#;
+        fs::write(&file, original).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        let mut manager = manager(temp.path());
+        manager.remove_model_thinking_level("p", "a").unwrap();
+        manager.reload();
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+        let saved: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(saved.get("modelThinkingLevels").is_some());
+        assert_eq!(saved.get("theme").and_then(Value::as_str), Some("light"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn absent_model_thinking_level_leaves_real_maps_verbatim() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for original in [
+            r#"{"modelThinkingLevels":{"p/b":"high"},"theme":"light"}"#,
+            r#"{"modelThinkingLevels":{},"theme":"light"}"#,
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            fs::create_dir_all(temp.path().join("agent")).unwrap();
+            let file = temp.path().join("agent/settings.json");
+            fs::write(&file, original).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+            let mut manager = manager(temp.path());
+            manager.remove_model_thinking_level("p", "a").unwrap();
+            manager.reload();
+            assert_eq!(fs::read_to_string(&file).unwrap(), original);
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+        }
+    }
+
+    #[test]
+    fn removing_last_model_thinking_level_deletes_only_the_container() {
+        use ovo_ai::types::model::ModelThinkingLevel;
+
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("agent")).unwrap();
+        let file = temp.path().join("agent/settings.json");
+        fs::write(
+            &file,
+            r#"{"modelThinkingLevels":{"p/a":"low"},"theme":"light"}"#,
+        )
+        .unwrap();
+        let mut manager = manager(temp.path());
+        assert_eq!(
+            manager.model_thinking_level("p", "a"),
+            Some(ModelThinkingLevel::Low)
+        );
+        manager.remove_model_thinking_level("p", "a").unwrap();
+        let saved: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({"theme":"light"}));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn absent_top_level_removal_leaves_file_verbatim() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("agent")).unwrap();
+        let file = temp.path().join("agent/settings.json");
+        let original = r#"{"theme":"light"}"#;
+        fs::write(&file, original).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        let mut manager = manager(temp.path());
+        manager.set_shell_path(None).unwrap();
+        manager.reload();
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    #[test]
+    fn explicit_retry_persists_top_level_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut first = manager(temp.path());
+        first.set_shell_path(Some("/bin/sh")).unwrap();
+        let file = first.path(SettingsScope::Global).unwrap();
+        let original = fs::read(&file).unwrap();
+        fs::write(&file, "{").unwrap();
+        assert!(first.set_shell_path(None).is_err());
+        fs::write(&file, original).unwrap();
+        first.set_shell_path(None).unwrap();
+        first.reload();
+        assert_eq!(first.shell_path(temp.path()), None);
+        let saved: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(saved.get("shellPath").is_none());
     }
 
     #[test]
