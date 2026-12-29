@@ -978,6 +978,43 @@ async fn google_interactions_plain_fetch_redirects() {
     );
 }
 
+#[tokio::test]
+async fn google_interactions_keeps_custom_credentials_on_origin() {
+    let target = serve_completed().await;
+    let source = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", target.uri()))
+        .mount(&source)
+        .await;
+    let (model, context) = fixture(source.uri());
+    let api = new_api();
+    for header in [
+        "Api-Key",
+        "X-Goog-Api-Key",
+        "CF-Aig-Authorization",
+        "X-Session-Token",
+    ] {
+        let mut options = token_options("origin-only");
+        options.base.headers.get_or_insert_default().insert(
+            header.into(),
+            Value::from(format!("Origin{:016x}", std::process::id())),
+        );
+        let result = api
+            .stream_with(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        assert!(
+            target
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty(),
+            "redirect forwarded {header}"
+        );
+        assert_eq!(result.error_message.as_deref(), Some("307"));
+    }
+}
+
 fn recording_header(
     name: &'static str,
 ) -> (GoogleInteractionsOptions, Arc<Mutex<Vec<Option<String>>>>) {
@@ -1337,6 +1374,49 @@ async fn google_interactions_cancellation_interrupts_pending_hooks() {
     assert_payload_hook_cancellation().await;
     assert_response_hook_cancellation().await;
     assert_provider_hook_cancellation().await;
+}
+
+#[tokio::test]
+async fn google_interactions_stops_when_a_ready_hook_cancels() {
+    let server = serve_completed().await;
+    let (model, context) = fixture(server.uri());
+    for phase in ["response", "step.delta", "interaction.completed"] {
+        let signal = tokio_util::sync::CancellationToken::new();
+        let mut options = token_options("cancel-ready");
+        options.base.signal = Some(signal.clone());
+        if phase == "response" {
+            options.base.on_response = Some(Arc::new(move |_, _| {
+                signal.cancel();
+                Box::pin(async {})
+            }));
+        } else {
+            options.base.on_provider_stream_event = Some(Arc::new(move |event, _| {
+                if event["event_type"] == phase {
+                    signal.cancel();
+                }
+                Box::pin(async {})
+            }));
+        }
+        let mut stream = new_api().stream_with(&model, normalize_context(&context), options);
+        let mut errors = 0;
+        while let Some(event) = stream.next().await {
+            match event {
+                AssistantMessageEvent::Error { .. } => errors += 1,
+                AssistantMessageEvent::Done { .. } => panic!("success after {phase} abort"),
+                _ => assert_ne!(phase, "response", "started after response hook aborted"),
+            }
+        }
+        let result = stream.result().await;
+        assert_eq!(errors, 1, "{phase}");
+        assert_eq!(result.stop_reason, StopReason::Aborted, "{phase}");
+        assert!(result.raw_stop_reason.is_none(), "{phase}");
+        if phase == "step.delta" {
+            assert_eq!(
+                ovo_ai::json::to_string(&result.content).unwrap_or_default(),
+                r#"[{"type":"text","text":""}]"#
+            );
+        }
+    }
 }
 
 #[tokio::test]

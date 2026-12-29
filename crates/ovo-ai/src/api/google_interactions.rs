@@ -2,7 +2,9 @@
 //!
 //! Supply the authorized
 //! `Authorization` header in [`StreamOptions::headers`] on every call. There is
-//! no API-key substitution, OAuth flow or provider registration here.
+//! no API-key substitution, OAuth flow or provider registration here. Requests
+//! with custom credential headers do not follow redirects, since the HTTP
+//! client only strips standard credentials on cross-origin redirects.
 //!
 //! Error classification reads through EOF independently of display. A selected
 //! message or trimmed fallback above 65,536 UTF-8 bytes is withheld in full.
@@ -156,7 +158,7 @@ impl GoogleInteractionsApi {
                 Ok(response) => tokio::select! {
                     biased;
                     () = signal.cancelled() => Err(String::from("This operation was aborted")),
-                    result = steps::fold_response(response, &model, &options.base, &mut sender) => result,
+                    result = steps::fold_response(response, &model, &options.base, &signal, &mut sender) => result,
                 },
             };
             finish(sender, outcome, signal.is_cancelled()).await;
@@ -351,6 +353,9 @@ async fn exchange(
         };
         if let Some(hook) = &base.on_response {
             hook(&metadata, model).await;
+            if signal.is_cancelled() {
+                return Err(String::from("Request aborted"));
+            }
         }
         if response.status().is_success() {
             if matches!(metadata.status, 204 | 205) {

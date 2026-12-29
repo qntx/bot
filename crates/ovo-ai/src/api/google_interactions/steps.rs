@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use futures::TryStreamExt;
 use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
 
 use super::super::stream_support::{bounded_sse, on_provider_stream_event};
 use crate::cost::calculate_cost;
@@ -17,6 +18,7 @@ pub(super) async fn fold_response(
     response: reqwest::Response,
     model: &Model,
     base: &StreamOptions,
+    signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
 ) -> Result<DoneReason, String> {
     let mut converter = StepConverter::default();
@@ -28,6 +30,10 @@ pub(super) async fn fold_response(
         let parsed: Value =
             crate::json::from_str(&event.data).map_err(|error| error.to_string())?;
         on_provider_stream_event(base, &parsed, model).await;
+        // A hook can cancel and return ready in the same poll as the terminal frame.
+        if signal.is_cancelled() {
+            return Err(String::from("This operation was aborted"));
+        }
         converter.handle(&parsed, model, sender).await?;
         if converter.status.is_some() {
             break;

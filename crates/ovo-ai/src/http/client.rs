@@ -290,13 +290,25 @@ impl HttpClient {
         headers: &[(&str, Vec<u8>)],
         redactor: &mut CredentialRedactor,
     ) -> Result<FetchPost, SendError> {
-        let route = self.client_for(&url, Redirects::Fetch)?;
+        let headers = request_headers(headers)?;
+        // reqwest strips standard credentials across origins, not custom keys.
+        let redirects = if headers.keys().any(|name| {
+            !matches!(
+                name.as_str(),
+                "authorization" | "cookie" | "proxy-authorization"
+            ) && crate::auth::is_credential_header(name.as_str())
+        }) {
+            Redirects::Manual
+        } else {
+            Redirects::Fetch
+        };
+        let route = self.client_for(&url, redirects)?;
         redactor.add_proxy(route.proxy.as_ref());
         Ok(FetchPost {
             client: route.client,
             url,
             body,
-            headers: request_headers(headers)?,
+            headers,
         })
     }
 
