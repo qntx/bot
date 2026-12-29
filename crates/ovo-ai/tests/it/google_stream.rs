@@ -137,6 +137,8 @@ fn expected_responses(case: &Value) -> Vec<Value> {
 #[tokio::test]
 async fn google_stream_replays_upstream_events() {
     let vectors = vector("vectors/ai/google-stream.json");
+    let pending = GoogleGenerativeAiApi::new(Arc::new(HttpClient::default()));
+    super::provider_retry::pending_success(&pending, &vectors).await;
     let context: Context = serde_json::from_value(vectors["context"].clone())
         .unwrap_or_else(|e| panic!("context: {e}"));
     let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
@@ -149,13 +151,8 @@ async fn google_stream_replays_upstream_events() {
         model.base_url = server.uri();
         let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
         let api = GoogleGenerativeAiApi::new(http);
-        let mut options = {
-            let mut value = StreamOptions::default();
-            value.api_key = Some(secrecy::SecretString::from(String::from(
-                case["apiKey"].as_str().unwrap_or("google-test-key"),
-            )));
-            value
-        };
+        let mut options = StreamOptions::default();
+        options.api_key = Some(case["apiKey"].as_str().unwrap_or("google-test-key").into());
         let calls = super::provider_retry::observe(case, &mut options);
         let provider_events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         {
@@ -377,6 +374,12 @@ async fn google_error(
 
 #[tokio::test]
 async fn google_retry_error_redacts_effective_key() {
+    for idle in [None, Some(std::time::Duration::from_secs(30))] {
+        let mut config = HttpClientConfig::default();
+        config.idle_timeout = idle;
+        let api = GoogleGenerativeAiApi::new(Arc::new(HttpClient::new(config)));
+        super::provider_retry::body_schedules(&api, &vector("vectors/ai/google-stream.json")).await;
+    }
     let key = format!("synthetic-key-{}", std::process::id());
     let bearer = format!("synthetic-bearer-{}", std::process::id());
     let response = ResponseTemplate::new(429)
@@ -418,7 +421,12 @@ async fn google_retry_error_redacts_effective_key_at_cut() {
         for body in super::provider_retry::cut_echoes(marker) {
             let response = ResponseTemplate::new(400).set_body_raw(body, "text/plain");
             let result = google_error(response, &key, &bearer, 1).await;
-            assert!(result.error_message.unwrap().contains("<redacted>"));
+            assert_eq!(
+                result.error_message.as_deref(),
+                Some(
+                    r#"{"error":{"message":"response body exceeded 65536 bytes","code":400,"status":""}}"#
+                )
+            );
         }
     }
 }

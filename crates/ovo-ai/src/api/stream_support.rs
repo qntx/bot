@@ -7,8 +7,10 @@ use std::sync::Arc;
 use futures::{Stream, StreamExt, TryStreamExt};
 use serde_json::{Map, Value};
 
+use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{
-    ErrorResponseObserver, HttpClient, PostHeaders, RequestPolicy, SendError,
+    ErrorHeaders, ErrorResponseObserver, HttpClient, PostHeaders, RequestPolicy, Responses,
+    SendError,
 };
 use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
@@ -147,29 +149,116 @@ pub(super) fn error_response_observer(
     }))
 }
 
-/// POST one JSON body through the shared retrying client, notifying
-/// `onResponse` for error responses inside the retry loop as well as for
-/// the successful response the caller reports after this returns.
-pub(super) async fn post_json(
+/// Most adapters publish success themselves. SDKs with a scoped error
+/// projection instead report both statuses at the same response boundary.
+pub(super) enum ResponsePolicy<'a> {
+    Default(&'a Model),
+    All(&'a Model, ErrorHeaders),
+}
+
+impl<'a> From<&'a Model> for ResponsePolicy<'a> {
+    fn from(model: &'a Model) -> Self {
+        Self::Default(model)
+    }
+}
+
+pub(super) async fn post_json<'a>(
     http: &HttpClient,
     url: &str,
     body: &bytes::Bytes,
-    headers: PostHeaders<'_>,
+    request: PostHeaders<'_>,
     options: &StreamOptions,
     signal: &tokio_util::sync::CancellationToken,
-    model: &Model,
+    policy: impl Into<ResponsePolicy<'a>>,
 ) -> Result<reqwest::Response, SendError> {
-    let observer = error_response_observer(options, model);
+    let observer;
+    let notify;
+    let responses = match policy.into() {
+        ResponsePolicy::Default(model) => {
+            observer = error_response_observer(options, model);
+            Responses::Errors(observer.as_ref())
+        }
+        ResponsePolicy::All(model, errors) => {
+            notify = move |response: &reqwest::Response, redactor: &CredentialRedactor| {
+                let hook = options.on_response.as_ref()?;
+                Some(hook(&sdk_metadata(response, errors, redactor), model))
+            };
+            Responses::All {
+                errors,
+                notify: &notify,
+            }
+        }
+    };
     http.post_json_inner(
         url,
         body,
-        headers,
+        request,
         &request_policy(options),
         signal,
         &jitter,
-        observer.as_ref(),
+        responses,
     )
     .await
+}
+
+fn sdk_metadata(
+    response: &reqwest::Response,
+    errors: ErrorHeaders,
+    redactor: &CredentialRedactor,
+) -> ResponseMetadata {
+    let headers = if response.status().is_success() {
+        headers_to_record(response.headers())
+    } else {
+        match errors {
+            ErrorHeaders::Fetch => fetch_headers(response.headers()),
+            ErrorHeaders::StatusOnly => Map::new(),
+        }
+    };
+    let headers = headers
+        .into_iter()
+        .map(|(mut name, mut value)| {
+            redactor.redact_field(&mut name);
+            redactor.redact_json(&mut value);
+            (name, value)
+        })
+        .collect();
+    ResponseMetadata {
+        status: response.status().as_u16(),
+        headers,
+    }
+}
+
+/// Fetch joins ordinary field values in wire order. Set-Cookie entries
+/// iterate individually, so converting them to a record keeps the last.
+fn fetch_headers(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
+    let mut map = Map::new();
+    for (name, value) in headers {
+        let text = String::from_utf8_lossy(value.as_bytes());
+        if name != reqwest::header::SET_COOKIE
+            && let Some(Value::String(existing)) = map.get_mut(name.as_str())
+        {
+            existing.push_str(", ");
+            existing.push_str(&text);
+        } else {
+            map.insert(name.as_str().to_owned(), Value::from(text.into_owned()));
+        }
+    }
+    map
+}
+
+/// Only the callback sees the scrubbed copy. Classification and the fold
+/// use the original SDK event; the sender guards every published diagnostic.
+pub(super) async fn notify_sdk_event(
+    base: &StreamOptions,
+    event: &Value,
+    model: &Model,
+    sender: &AssistantStreamSender,
+) {
+    if let Some(hook) = &base.on_provider_stream_event {
+        let mut scrubbed = event.clone();
+        sender.redactor().redact_json(&mut scrubbed);
+        hook(&scrubbed, model).await;
+    }
 }
 
 /// `headersToRecord`: response headers with lowercase names.

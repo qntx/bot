@@ -583,6 +583,101 @@ async fn error_body_never_waits_for_a_byte_beyond_the_cap() {
 }
 
 #[tokio::test]
+async fn http_client_error_body_completion() {
+    use std::time::Duration;
+
+    use ovo_ai::http::client::MAX_ERROR_BODY_BYTES as CAP;
+
+    use super::provider_retry::{End, chunked};
+
+    let full = "s".repeat(CAP);
+    // A streaming consumer can take just the prefix without confirming EOF.
+    let prefix_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let prefix_url = format!("http://{}", prefix_listener.local_addr().unwrap());
+    let prefix = async {
+        let mut response = post_keyed(&client(), &prefix_url).await.unwrap();
+        let mut count = 0;
+        while count < CAP {
+            count += response.chunk().await.unwrap().unwrap().len();
+        }
+        assert_eq!(count, CAP);
+    };
+    let (prefix_socket, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(chunked(prefix_listener, &full, End::Held, 200), prefix)
+    })
+    .await
+    .expect("streaming prefix waited for EOF");
+    drop(prefix_socket.unwrap());
+    for (end, idle, cancel) in [
+        (End::Held, None, false),
+        (End::Held, Some(Duration::from_millis(100)), false),
+        (End::Held, None, true),
+        (End::Eof, None, false),
+        (End::Excess, None, false),
+    ] {
+        let mut config = HttpClientConfig::default();
+        config.idle_timeout = idle;
+        let http = HttpClient::new(config);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let token = CancellationToken::new();
+        let body = json_body();
+        let policy = policy(0, None);
+        let mut read = std::pin::pin!(http.post_json(&url, &body, &[], &policy, &token, &|| 0.5));
+        let _socket = tokio::select! {
+            biased;
+            socket = chunked(listener, &full, end, 400) => socket.unwrap(),
+            _ = &mut read => panic!("response finished before the server sent the cap"),
+        };
+        if matches!(end, End::Held) {
+            tokio::time::pause();
+            let start = tokio::time::Instant::now();
+            if cancel {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(500), &mut read)
+                        .await
+                        .is_err()
+                );
+                token.cancel();
+            }
+            let result = tokio::time::timeout(Duration::from_millis(1100), &mut read)
+                .await
+                .expect("unbounded EOF probe");
+            let elapsed = start.elapsed();
+            tokio::time::resume();
+            match result {
+                Err(SendError::Aborted) if cancel => (),
+                Err(SendError::Request(error)) if error.is_timeout() => {
+                    assert!(idle.is_some() && elapsed < Duration::from_secs(1));
+                }
+                Err(SendError::Provider(error)) => {
+                    assert!(!cancel && idle.is_none());
+                    assert!(elapsed >= Duration::from_secs(1));
+                    assert_eq!(error.body.as_deref(), Some("<truncated>"));
+                }
+                _ => panic!("wrong completion at the cap"),
+            }
+        } else {
+            let Err(SendError::Provider(error)) =
+                tokio::time::timeout(Duration::from_secs(2), read)
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected rejection")
+            };
+            assert_eq!(
+                error.body.as_deref(),
+                Some(if matches!(end, End::Eof) {
+                    &full
+                } else {
+                    "response body exceeded 65536 bytes"
+                })
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn error_body_is_capped() {
     let server = MockServer::start().await;
     let big = "x".repeat(10 * 1024 * 1024);

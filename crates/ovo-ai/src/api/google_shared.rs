@@ -1874,10 +1874,10 @@ pub(crate) mod stream {
         format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
     };
     use crate::api::stream_support::{
-        closed, header_pairs, notify_response, on_provider_stream_event, post_json,
+        ResponsePolicy, closed, header_pairs, notify_sdk_event, post_json,
     };
     use crate::cost::calculate_cost;
-    use crate::http::client::HttpClient;
+    use crate::http::client::{ErrorHeaders, HttpClient};
     use crate::options::StreamOptions;
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
     use crate::types::content::{
@@ -2022,7 +2022,7 @@ pub(crate) mod stream {
             },
             base,
             signal,
-            model,
+            ResponsePolicy::All(model, ErrorHeaders::StatusOnly),
         )
         .await;
         let response = match sent {
@@ -2036,7 +2036,6 @@ pub(crate) mod stream {
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         };
-        notify_response(base, &response, model).await;
         sender.start().await.map_err(|_| closed())?;
 
         // The SDK attaches the response headers to every chunk it yields
@@ -2236,7 +2235,7 @@ pub(crate) mod stream {
         if let Some(object) = converted.as_object_mut() {
             object.insert("sdkHttpResponse".into(), sdk_http_response.clone());
         }
-        on_provider_stream_event(base, &converted, model).await;
+        notify_sdk_event(base, &converted, model, sender).await;
         state.apply(&converted, model, sender).await
     }
 

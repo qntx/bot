@@ -131,6 +131,10 @@ async fn anthropic_error(
 
 #[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key() {
+    let mut config = HttpClientConfig::default();
+    config.idle_timeout = None;
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::new(config)));
+    super::provider_retry::body_schedules(&api, &vector("vectors/ai/anthropic-stream.json")).await;
     let marker = format!("synthetic-override-{}", std::process::id());
     let response = ResponseTemplate::new(429)
         .insert_header("retry-after", "61")
@@ -141,6 +145,15 @@ async fn anthropic_retry_error_redacts_effective_key() {
         result.error_message.as_deref(),
         Some("Server requested 61s retry delay (max: 60s). 429 busy <redacted>")
     );
+    // The observer's joined "true, false" must not replace the last wire
+    // value used by the existing retry classifier.
+    let veto = ResponseTemplate::new(429)
+        .append_header("x-should-retry", "true")
+        .append_header("x-should-retry", "false")
+        .insert_header("retry-after", "61")
+        .set_body_string("busy");
+    let vetoed = anthropic_error(veto, &marker, false).await;
+    assert_eq!(vetoed.error_message.as_deref(), Some("429 busy"));
 }
 
 #[tokio::test]
@@ -169,7 +182,10 @@ async fn anthropic_retry_error_redacts_effective_key_at_cut() {
     for body in super::provider_retry::cut_echoes(&marker) {
         let response = ResponseTemplate::new(400).set_body_string(body);
         let result = anthropic_error(response, &marker, false).await;
-        assert_eq!(result.error_message.as_deref(), Some("400 <redacted>"));
+        assert_eq!(
+            result.error_message.as_deref(),
+            Some("400 response body exceeded 65536 bytes")
+        );
     }
 }
 
@@ -301,6 +317,8 @@ async fn strict_fallback_and_stream_failure_hide_the_effective_key() {
 #[tokio::test]
 async fn anthropic_stream_replays_upstream_events() {
     let vectors = vector("vectors/ai/anthropic-stream.json");
+    let pending = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    super::provider_retry::pending_success(&pending, &vectors).await;
     let context: Context = serde_json::from_value(vectors["context"].clone())
         .unwrap_or_else(|e| panic!("context: {e}"));
     let cases = vectors["cases"].as_array().cloned().unwrap_or_default();

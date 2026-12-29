@@ -76,6 +76,7 @@ pub(super) fn observe(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<Ve
     let calls = Arc::new(Mutex::new(Vec::new()));
     let captured = Arc::clone(&calls);
     let cancel = case["abort"] == "on-response";
+    let cancel_success = case["abort"] == "on-success";
     options.on_response = Some(Arc::new(move |response, _| {
         let mut headers = response.headers.clone();
         // Wiremock supplies transport headers absent from the mock fetch.
@@ -91,9 +92,88 @@ pub(super) fn observe(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<Ve
             signal.cancel();
             return Box::pin(std::future::pending());
         }
+        if cancel_success && response.status == 200 {
+            signal.cancel();
+        }
         Box::pin(async {})
     }));
     calls
+}
+
+fn fixture(vectors: &Value) -> (Model, Context) {
+    let model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    let context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    (model, context)
+}
+
+/// A pending success observer must be dropped before the stream terminates.
+pub(super) async fn pending_success(api: &dyn ChatApi, vectors: &Value) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).set_body_json(json!({"error":"busy"})))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (mut model, context) = fixture(vectors);
+    model.base_url = server.uri();
+    let mut options = StreamOptions::default();
+    options.api_key = Some("synthetic-base".into());
+    options.max_retries = Some(1);
+    let signal = CancellationToken::new();
+    options.signal = Some(signal.clone());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&calls);
+    let dropped = CancellationToken::new();
+    let guard = dropped.clone();
+    options.on_response = Some(Arc::new(move |response, _| {
+        captured
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(response.status);
+        let signal = signal.clone();
+        let success = response.status == 200;
+        let guard = guard.clone();
+        Box::pin(async move {
+            if success {
+                let _guard = guard.drop_guard();
+                signal.cancel();
+                std::future::pending::<()>().await;
+            }
+        })
+    }));
+    let mut stream = api.stream(&model, normalize_context(&context), options);
+    let events = tokio::time::timeout(Duration::from_secs(5), stream.by_ref().collect::<Vec<_>>())
+        .await
+        .unwrap_or_else(|_| panic!("pending success observer stalled"));
+    assert_eq!(
+        *calls.lock().unwrap_or_else(PoisonError::into_inner),
+        [429, 200],
+        "response order"
+    );
+    assert!(dropped.is_cancelled(), "observer outlived the stream");
+    assert!(
+        matches!(
+            events.as_slice(),
+            [ovo_ai::stream::AssistantMessageEvent::Error {
+                reason: ovo_ai::stream::ErrorReason::Aborted,
+                ..
+            }]
+        ),
+        "expected a single abort before start"
+    );
+    assert_eq!(
+        stream.result().await.error_message.as_deref(),
+        Some("Request aborted"),
+        "abort before start"
+    );
 }
 
 pub(super) fn capture_callbacks(options: &mut StreamOptions) -> Arc<Mutex<Vec<Value>>> {
@@ -162,6 +242,86 @@ pub(super) async fn private_result(
     result
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum End {
+    Eof,
+    Held,
+    Excess,
+}
+
+/// The caller holds the socket until the client completes. Excess is a new
+/// HTTP chunk, not just another byte in the chunk that reached the cap.
+pub(super) async fn chunked(
+    listener: tokio::net::TcpListener,
+    body: &str,
+    end: End,
+    status: u16,
+) -> std::io::Result<tokio::net::TcpStream> {
+    let (mut socket, _) = listener.accept().await?;
+    socket.read_exact(&mut [0; 4]).await?;
+    let rest = match end {
+        End::Eof => "0\r\n\r\n",
+        End::Excess => "1\r\nx\r\n",
+        End::Held => "",
+    };
+    let response = format!(
+        "HTTP/1.1 {status} Response\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n{rest}",
+        body.len()
+    );
+    socket.write_all(response.as_bytes()).await?;
+    Ok(socket)
+}
+
+pub(super) async fn body_schedules(api: &dyn ChatApi, vectors: &Value) {
+    let (mut model, context) = fixture(vectors);
+    for end in [End::Held, End::Eof, End::Excess] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|e| panic!("listen: {e}"));
+        let address = listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("address: {e}"));
+        model.base_url = format!("http://{address}");
+        let marker = format!("synthetic-boundary-{}", address.port());
+        let mut options = StreamOptions::default();
+        options.api_key = Some(format!("{marker}+suffix").into());
+        let callbacks = capture_callbacks(&mut options);
+        let tail = if matches!(end, End::Eof) {
+            "clean"
+        } else {
+            &marker
+        };
+        let body = format!(
+            "{}{tail}",
+            "s".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES - tail.len())
+        );
+        let stream = api.stream(&model, normalize_context(&context), options);
+        let markers = [marker.as_str()];
+        let (socket, result) = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(
+                chunked(listener, &body, end, 400),
+                private_result(stream, &markers, &callbacks)
+            )
+        })
+        .await
+        .unwrap_or_else(|_| panic!("stalled EOF probe"));
+        drop(socket.unwrap_or_else(|e| panic!("chunked response: {e}")));
+        let message = result
+            .error_message
+            .unwrap_or_else(|| panic!("missing HTTP error"));
+        let expected = match end {
+            End::Held => "<truncated>",
+            End::Eof => &body,
+            End::Excess => "response body exceeded 65536 bytes",
+        };
+        assert!(message.contains(expected), "wrong completion for {end:?}");
+        assert!(
+            matches!(end, End::Eof) || !message.contains("ssss"),
+            "unconfirmed bytes for {end:?}"
+        );
+    }
+}
+
 pub(super) async fn interrupted_error(
     api: &dyn ChatApi,
     vectors: &Value,
@@ -199,11 +359,8 @@ pub(super) async fn interrupted_error(
                 .unwrap_or_else(|e| panic!("shutdown: {e}"));
         }
     };
-    let mut model: Model =
-        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    let (mut model, context) = fixture(vectors);
     model.base_url = format!("http://{addr}");
-    let context: Context = serde_json::from_value(vectors["context"].clone())
-        .unwrap_or_else(|e| panic!("context: {e}"));
     let mut options = StreamOptions::default();
     options.api_key = Some(format!("{marker}+suffix").into());
     options.max_retries = Some(1);

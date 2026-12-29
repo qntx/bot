@@ -87,6 +87,27 @@ pub type ErrorResponseObserver = Arc<
     dyn Fn(u16, HeaderRecord) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
 >;
 
+/// Whether the SDK exposes the error response's headers at all.
+#[derive(Clone, Copy)]
+pub(crate) enum ErrorHeaders {
+    Fetch,
+    StatusOnly,
+}
+
+type ResponseHook<'a> = dyn Fn(&reqwest::Response, &CredentialRedactor) -> Option<futures::future::BoxFuture<'static, ()>>
+    + Sync
+    + 'a;
+
+/// Default observers receive last-write headers on failures only. Adapters
+/// that own both statuses project their own metadata before the body is read.
+pub(crate) enum Responses<'a> {
+    Errors(Option<&'a ErrorResponseObserver>),
+    All {
+        errors: ErrorHeaders,
+        notify: &'a ResponseHook<'a>,
+    },
+}
+
 /// Pooled HTTP clients, one per proxy decision, so connections are reused
 /// across requests.
 #[derive(Default)]
@@ -304,7 +325,7 @@ impl HttpClient {
             policy,
             token,
             rand,
-            None,
+            Responses::Errors(None),
         )
         .await
     }
@@ -338,7 +359,7 @@ impl HttpClient {
             policy,
             token,
             rand,
-            Some(observer),
+            Responses::Errors(Some(observer)),
         )
         .await
     }
@@ -355,7 +376,7 @@ impl HttpClient {
         policy: &RequestPolicy,
         token: &CancellationToken,
         rand: &(dyn Fn() -> f64 + Send + Sync),
-        error_observer: Option<&ErrorResponseObserver>,
+        responses: Responses<'_>,
     ) -> Result<reqwest::Response, SendError> {
         // Credentialed key requests use `redirect: manual`: a redirect must
         // never forward the key. Cloudflare AI Gateway's bearer is such a key.
@@ -365,9 +386,16 @@ impl HttpClient {
         });
         let route = self.client_for(url, disable_redirects)?;
         let headers = request_headers(request.pairs)?;
-        if let Some(redactor) = request.redactor {
-            redactor.add_proxy(route.proxy.as_ref());
+        let mut snapshot = CredentialRedactor::unconfigured();
+        let redactor = request.redactor.unwrap_or(&mut snapshot);
+        if !redactor.is_configured() {
+            redactor.extend_headers(
+                headers.iter().map(|(name, value)| {
+                    (name.as_str(), String::from_utf8_lossy(value.as_bytes()))
+                }),
+            );
         }
+        redactor.add_proxy(route.proxy.as_ref());
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
@@ -381,20 +409,20 @@ impl HttpClient {
             )
             .await;
             let (status, response_headers) = match &sent {
-                Ok(response) if !response.status().is_success() => (
-                    Some(response.status().as_u16()),
-                    header_record(response.headers()),
+                Ok(response) => (
+                    Some(response.status()),
+                    responses.observe(response, redactor, token).await?,
                 ),
                 Err(SendError::Timeout { .. } | SendError::Connect(_)) => {
                     (None, HeaderRecord::default())
                 }
                 _ => return sent,
             };
-            if let (Some(status), Some(observer)) = (status, error_observer) {
-                observer(status, response_headers.clone()).await;
+            if status.is_some_and(|status| status.is_success()) {
+                return sent;
             }
             let outcome = decide(
-                status.map(u32::from),
+                status.map(|status| u32::from(status.as_u16())),
                 &response_headers,
                 attempt,
                 retries_remaining,
@@ -404,13 +432,7 @@ impl HttpClient {
             match outcome {
                 Outcome::Error { retry_delay_cap } => {
                     let error = self
-                        .finish_error(
-                            sent?,
-                            &headers,
-                            route.proxy.as_ref(),
-                            token,
-                            retry_delay_cap,
-                        )
+                        .finish_error(sent?, redactor, token, retry_delay_cap, &responses)
                         .await?;
                     return Err(SendError::Provider(error));
                 }
@@ -461,6 +483,44 @@ impl HttpClient {
         clients.insert(key, client.clone());
         drop(clients);
         Ok(Route { client, proxy })
+    }
+}
+
+impl Responses<'_> {
+    /// Callback headers never feed the retry classifier. In particular,
+    /// joining repeated values can change the meaning of a retry hint.
+    async fn observe(
+        &self,
+        response: &reqwest::Response,
+        redactor: &CredentialRedactor,
+        token: &CancellationToken,
+    ) -> Result<HeaderRecord, SendError> {
+        let success = response.status().is_success();
+        if let Self::All { errors, notify } = self {
+            if let Some(callback) = notify(response, redactor) {
+                // A ready success hook may itself cancel. It still precedes
+                // start; only an unfinished hook aborts at this boundary.
+                tokio::select! {
+                    biased;
+                    () = callback => (),
+                    () = token.cancelled() => return Err(SendError::Aborted),
+                }
+            }
+            if !success && token.is_cancelled() {
+                return Err(SendError::Aborted);
+            }
+            if matches!(errors, ErrorHeaders::StatusOnly) {
+                return Ok(HeaderRecord::default());
+            }
+        }
+        if success {
+            return Ok(HeaderRecord::default());
+        }
+        let hints = header_record(response.headers());
+        if let Self::Errors(Some(observer)) = self {
+            observer(response.status().as_u16(), hints.clone()).await;
+        }
+        Ok(hints)
     }
 }
 
@@ -586,72 +646,127 @@ pub(crate) fn now_ms() -> f64 {
 /// An HTTP error body must reach EOF within 65,536 bytes.
 ///
 /// A read failure is a transport error. At byte 65,537 the entire body is
-/// replaced with `response body exceeded 65536 bytes`. Only when idle timeouts
-/// are disabled does a one-second stall at the limit yield `<truncated>`.
+/// replaced with `response body exceeded 65536 bytes`. Diagnostic probes
+/// and reads without an idle timeout withhold unconfirmed bytes after a
+/// second at the cap.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// Only a confirmed body may carry provider bytes into diagnostics.
+pub(crate) enum WholeBody {
+    Complete(String),
+    Overflow,
+    Unconfirmed,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EofProbe {
+    Transport,
+    Diagnostic,
+}
+
+impl WholeBody {
+    /// Local notices are plain text even when the withheld body was JSON.
+    fn into_text(self, response: &mut reqwest::Response) -> String {
+        let notice = match self {
+            Self::Complete(body) => return body,
+            Self::Overflow => "response body exceeded 65536 bytes",
+            Self::Unconfirmed => "<truncated>",
+        };
+        response.headers_mut().remove(CONTENT_TYPE);
+        notice.into()
+    }
+}
+
 impl HttpClient {
-    /// Wait for EOF even at the limit. An incomplete prefix can expose part
-    /// of a credential that the redactor cannot recognize.
     pub(crate) async fn read_error_body(
         &self,
         response: &mut reqwest::Response,
         token: &CancellationToken,
     ) -> Result<String, SendError> {
+        Ok(self
+            .read_whole_body(response, token, EofProbe::Transport)
+            .await?
+            .into_text(response))
+    }
+
+    /// Wait for EOF even at the limit. An incomplete prefix can expose part
+    /// of a credential that the redactor cannot recognize.
+    pub(crate) async fn read_whole_body(
+        &self,
+        response: &mut reqwest::Response,
+        token: &CancellationToken,
+        probe: EofProbe,
+    ) -> Result<WholeBody, SendError> {
+        let bounded = self.config.idle_timeout.is_none() || matches!(probe, EofProbe::Diagnostic);
         let mut out = Vec::new();
+        let mut deadline = None;
         loop {
-            let next = tokio::select! {
+            let chunk = tokio::select! {
                 biased;
                 () = token.cancelled() => return Err(SendError::Aborted),
                 next = response.chunk() => next.map_err(SendError::Request)?,
-                // Otherwise reqwest's read timeout already bounds the EOF check.
-                () = tokio::time::sleep(Duration::from_secs(1)),
-                    if self.config.idle_timeout.is_none() && out.len() == MAX_ERROR_BODY_BYTES => {
-                    response.headers_mut().remove(CONTENT_TYPE);
-                    return Ok(String::from("<truncated>"));
-                }
+                () = async {
+                    match deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => return Ok(WholeBody::Unconfirmed),
             };
-            let Some(chunk) = next else {
-                return Ok(String::from_utf8_lossy(&out).into_owned());
-            };
+            let Some(chunk) = chunk else { break };
             if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
-                // The local notice is plain text even when the withheld body was JSON.
-                response.headers_mut().remove(CONTENT_TYPE);
-                return Ok(String::from("response body exceeded 65536 bytes"));
+                return Ok(WholeBody::Overflow);
             }
             out.extend_from_slice(&chunk);
+            if bounded && out.len() == MAX_ERROR_BODY_BYTES {
+                deadline
+                    .get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_secs(1));
+            }
         }
+        Ok(WholeBody::Complete(
+            String::from_utf8_lossy(&out).into_owned(),
+        ))
     }
 
-    /// Only an actual final HTTP response needs a credential snapshot for display.
+    /// Render a final rejection with the same snapshot used for callbacks.
     async fn finish_error(
         &self,
         mut response: reqwest::Response,
-        headers: &HeaderMap,
-        proxy: Option<&url::Url>,
+        redactor: &CredentialRedactor,
         token: &CancellationToken,
         retry_delay_cap: Option<RetryDelayCap>,
+        responses: &Responses<'_>,
     ) -> Result<HttpError, SendError> {
         let status = response.status().as_u16();
-        let wire = self.read_error_body(&mut response, token).await?;
+        let wire = match responses {
+            Responses::Errors(_) => self.read_error_body(&mut response, token).await?,
+            Responses::All { .. } => {
+                match self
+                    .read_whole_body(&mut response, token, EofProbe::Diagnostic)
+                    .await
+                {
+                    Ok(body) => body.into_text(&mut response),
+                    // A disconnected SDK rejection retains its status and delay
+                    // classification, never the fragment preceding the cut.
+                    Err(SendError::Request(error)) if !error.is_timeout() => {
+                        response.headers_mut().remove(CONTENT_TYPE);
+                        String::from("<redacted>")
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        };
         let mut content_type = response
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let mut redactor = CredentialRedactor::from_headers(
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
-        );
-        redactor.add_proxy(proxy);
         let json_content = content_type
             .as_ref()
             .is_some_and(|mime| mime.contains("application/json"));
         if let Some(mime) = &mut content_type {
             redactor.redact_field(mime);
         }
-        let body = display_body(&redactor, &Value::String(wire.clone()))
+        let body = display_body(redactor, &Value::String(wire.clone()))
             .unwrap_or_else(|error| error.to_string());
         let fields = serde_json::json!({"status":status,"body":body});
         let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
