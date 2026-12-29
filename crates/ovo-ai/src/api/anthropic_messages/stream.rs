@@ -19,12 +19,11 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    publish_effort, request_policy, send,
+    PayloadMerge, PostRequest, STREAM_CAPACITY, closed, finish, header_pairs, initial_message,
+    notify_stream_event, post_json, publish_effort, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
-use crate::http::client::{HttpClient, HttpError, SendError};
-use crate::http::retry::jitter;
+use crate::http::client::{ErrorHeaders, HttpClient, HttpError, SendError};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -168,20 +167,20 @@ async fn run(
             request.thread.as_ref().map(|thread| ("thread", thread)),
         )
         .await?;
-        let sent = http
-            .post_json_inner(
-                &request.url,
-                &Bytes::from(body),
-                crate::http::client::PostHeaders {
-                    pairs: &header_pairs(&request.headers),
-                    redactor: Some(sender.redactor_mut()),
-                },
-                &request_policy(base),
-                signal,
-                &jitter,
-                None,
-            )
-            .await;
+        let sent = post_json(
+            http,
+            &request.url,
+            &Bytes::from(body),
+            PostRequest::Stream {
+                pairs: &header_pairs(&request.headers),
+                redactor: sender.redactor_mut(),
+                errors: ErrorHeaders::Fetch,
+            },
+            base,
+            signal,
+            model,
+        )
+        .await;
         match sent {
             Ok(response) => break response,
             // `retryProviderRequest` replaces any failure of an aborted request.
@@ -200,12 +199,17 @@ async fn run(
                 )
                 .await?;
             }
-            Err(SendError::Provider(error)) => return Err(sdk_error_message(&error)),
+            Err(SendError::Provider(error)) => {
+                let message = sdk_error_message(&error);
+                return Err(
+                    crate::http::client::retry_delay_cap_error_message(&error, &message)
+                        .unwrap_or(message),
+                );
+            }
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }
     };
-    notify_response(base, &response, model).await;
     sender.start().await.map_err(|_| closed())?;
 
     let tools = get_current_tools(context.messages());
@@ -222,9 +226,7 @@ async fn run(
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
         if let Some(event) = gate.admit(&sse)? {
-            if let Some(hook) = &base.on_provider_stream_event {
-                hook(&event, model).await;
-            }
+            notify_stream_event(base, &event, model, sender.redactor()).await?;
             state.apply(&event, sender).await?;
         }
     }
@@ -247,12 +249,12 @@ fn sdk_error_message(error: &HttpError) -> String {
     };
     let message = crate::json::from_str::<Value>(body).map_or_else(
         |_| body.to_owned(),
-        |parsed| match parsed.get("message") {
-            Some(Value::String(text)) if !text.is_empty() => text.clone(),
-            Some(other) if !other.is_null() && other != &Value::Bool(false) => {
-                crate::json::to_string(other).unwrap_or_default()
-            }
-            _ => crate::json::to_string(&parsed).unwrap_or_default(),
+        |parsed| match parsed
+            .get("message")
+            .filter(|value| crate::json::is_truthy(value))
+        {
+            Some(Value::String(text)) => text.clone(),
+            other => crate::json::to_string(other.unwrap_or(&parsed)).unwrap_or_default(),
         },
     );
     match (error.status, message.is_empty()) {

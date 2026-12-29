@@ -186,8 +186,9 @@ fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage)
 /// tokens, form encoding and JSON string escaping. For pi-messages and Codex
 /// it includes both the prepared value and the UTF-8 interpretation of the
 /// transmitted bytes. Codex treats all final request headers as confidential
-/// and omits replay signatures containing echoes. Generated content and raw
-/// hooks are unchanged.
+/// and omits replay signatures containing echoes. Generated content is
+/// unchanged. Callback masking is adapter-specific; see [`crate::options::OnResponse`]
+/// and [`crate::options::OnProviderStreamEvent`].
 ///
 /// A field or key becomes `<redacted>` if different credentials overlap,
 /// decoding escapes reveals a remaining match, the string still changes

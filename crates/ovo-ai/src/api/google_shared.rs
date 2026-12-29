@@ -1874,11 +1874,10 @@ pub(crate) mod stream {
         format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
     };
     use crate::api::stream_support::{
-        closed, header_pairs, notify_response, on_provider_stream_event, request_policy,
+        PostRequest, closed, header_pairs, notify_stream_event, post_json,
     };
     use crate::cost::calculate_cost;
-    use crate::http::client::HttpClient;
-    use crate::http::retry::jitter;
+    use crate::http::client::{ErrorHeaders, HttpClient};
     use crate::options::StreamOptions;
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
     use crate::types::content::{
@@ -2013,20 +2012,20 @@ pub(crate) mod stream {
             tool_counter,
         } = input;
         sender.set_request_headers(headers);
-        let sent = http
-            .post_json_inner(
-                url,
-                &Bytes::from(body),
-                crate::http::client::PostHeaders {
-                    pairs: &header_pairs(headers),
-                    redactor: Some(sender.redactor_mut()),
-                },
-                &request_policy(base),
-                signal,
-                &jitter,
-                None,
-            )
-            .await;
+        let sent = post_json(
+            http,
+            url,
+            &Bytes::from(body),
+            PostRequest::Stream {
+                pairs: &header_pairs(headers),
+                redactor: sender.redactor_mut(),
+                errors: ErrorHeaders::StatusOnly,
+            },
+            base,
+            signal,
+            model,
+        )
+        .await;
         let response = match sent {
             Ok(response) => response,
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
@@ -2038,7 +2037,6 @@ pub(crate) mod stream {
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         };
-        notify_response(base, &response, model).await;
         sender.start().await.map_err(|_| closed())?;
 
         // The SDK attaches the response headers to every chunk it yields
@@ -2238,7 +2236,7 @@ pub(crate) mod stream {
         if let Some(object) = converted.as_object_mut() {
             object.insert("sdkHttpResponse".into(), sdk_http_response.clone());
         }
-        on_provider_stream_event(base, &converted, model).await;
+        notify_stream_event(base, &converted, model, sender.redactor()).await?;
         state.apply(&converted, model, sender).await
     }
 
@@ -2250,13 +2248,15 @@ pub(crate) mod stream {
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
     fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
-        let body = error.protocol_body().unwrap_or_default();
-        if error.json_content {
-            return match crate::json::from_str::<Value>(body) {
-                Ok(parsed) => crate::json::to_string(&parsed).unwrap_or_default(),
-                Err(parse_error) => parse_error.to_string(),
-            };
-        }
+        use secrecy::ExposeSecret as _;
+
+        use crate::http::client::ProtocolBody;
+
+        let body = match error.protocol_body.as_ref() {
+            ProtocolBody::Json(Ok(message)) => return message.expose_secret().to_owned(),
+            ProtocolBody::Json(Err(error)) => return error.to_string(),
+            ProtocolBody::Text(text) => text.expose_secret(),
+        };
         let mut synthetic = serde_json::Map::new();
         let mut inner = serde_json::Map::new();
         inner.insert("message".into(), Value::from(body));

@@ -80,12 +80,12 @@ impl Default for RequestPolicy {
     }
 }
 
+type ObserverFuture = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
 /// Observes every response that arrived with an error status, before the
 /// retry decision consumes or drops it. The owned status and headers match
 /// the metadata shape of `onResponse`.
-pub type ErrorResponseObserver = Arc<
-    dyn Fn(u16, HeaderRecord) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
->;
+pub type ErrorResponseObserver = Arc<dyn Fn(u16, HeaderRecord) -> ObserverFuture + Send + Sync>;
 
 /// Pooled HTTP clients, one per proxy decision, so connections are reused
 /// across requests.
@@ -104,6 +104,136 @@ struct Route {
 pub(crate) struct PostHeaders<'a> {
     pub pairs: &'a [(&'a str, &'a str)],
     pub redactor: Option<&'a mut CredentialRedactor>,
+}
+
+/// SDK errors either expose Fetch headers or carry only the status.
+#[derive(Clone, Copy)]
+pub(crate) enum ErrorHeaders {
+    Fetch,
+    StatusOnly,
+}
+
+type ResponseHook<'a> = dyn Fn(&reqwest::Response, &CredentialRedactor, ErrorHeaders) -> Option<ObserverFuture>
+    + Sync
+    + 'a;
+
+pub(crate) enum ResponsePolicy<'a> {
+    Default {
+        redactor: Option<&'a mut CredentialRedactor>,
+        observer: Option<&'a ErrorResponseObserver>,
+    },
+    Stream {
+        redactor: &'a mut CredentialRedactor,
+        errors: ErrorHeaders,
+        observe: &'a ResponseHook<'a>,
+    },
+}
+
+impl ResponsePolicy<'_> {
+    fn bind_credentials(&mut self, headers: &HeaderMap, proxy: Option<&url::Url>) {
+        if let Self::Stream {
+            errors: ErrorHeaders::Fetch,
+            redactor,
+            ..
+        } = self
+        {
+            // An echoed UTF-8 request field has a second spelling when Fetch
+            // presents each response byte as a separate character.
+            redactor.extend_headers(
+                headers
+                    .iter()
+                    .filter(|(_, value)| !value.as_bytes().is_ascii())
+                    .map(|(name, value)| (name.as_str(), crate::http::headers::byte_string(value))),
+            );
+        }
+        match self {
+            Self::Default {
+                redactor: Some(redactor),
+                ..
+            }
+            | Self::Stream { redactor, .. } => redactor.add_proxy(proxy),
+            Self::Default { redactor: None, .. } => {}
+        }
+    }
+
+    /// A status-only SDK constructs a retryable error only after `response.json()`
+    /// succeeds. Fetch exposes all Content-Type values, not just the first one.
+    fn parses_json(&self, response: &reqwest::Response) -> bool {
+        matches!(
+            self,
+            Self::Stream {
+                errors: ErrorHeaders::StatusOnly,
+                ..
+            }
+        ) && crate::http::headers::fetch_value(response.headers(), "content-type")
+            .is_some_and(|mime| mime.contains("application/json"))
+    }
+
+    /// Timer coercion must follow the cap check, which uses the full server delay.
+    async fn backoff(&self, delay_ms: f64, token: &CancellationToken) -> Result<(), SendError> {
+        let delay = if let Self::Stream {
+            errors: ErrorHeaders::Fetch,
+            ..
+        } = self
+        {
+            node_timeout(delay_ms)
+        } else {
+            let Ok(delay) = Duration::try_from_secs_f64(delay_ms.max(0.0) / 1000.0) else {
+                return Ok(());
+            };
+            delay
+        };
+        tokio::select! {
+            () = tokio::time::sleep(delay) => Ok(()),
+            () = token.cancelled() => Err(SendError::Aborted),
+        }
+    }
+
+    /// Observe the original response, never reusing a display projection for retry.
+    async fn received(
+        &self,
+        response: &reqwest::Response,
+        token: &CancellationToken,
+    ) -> Result<Option<HeaderRecord>, SendError> {
+        if let Self::Stream {
+            redactor,
+            observe,
+            errors,
+        } = self
+            && let Some(callback) = observe(response, redactor, *errors)
+        {
+            // A ready hook may cancel synchronously. Let the adapter start
+            // the stream before it observes that cancellation, as pi does.
+            tokio::select! {
+                biased;
+                () = callback => {}
+                () = token.cancelled() => return Err(SendError::Aborted),
+            }
+        }
+        let status = response.status();
+        if status.is_success() {
+            return Ok(None);
+        }
+        let hints = match self {
+            Self::Stream {
+                errors: ErrorHeaders::StatusOnly,
+                ..
+            } => HeaderRecord::default(),
+            Self::Stream {
+                errors: ErrorHeaders::Fetch,
+                ..
+            } => HeaderRecord::fetch_retry_hints(response.headers()),
+            Self::Default { .. } => header_record(response.headers()),
+        };
+        if let Self::Default {
+            observer: Some(observer),
+            ..
+        } = self
+        {
+            observer(status.as_u16(), hints.clone()).await;
+        }
+        Ok(Some(hints))
+    }
 }
 
 /// A server-requested retry delay rejected by `maxRetryDelayMs`.
@@ -126,19 +256,24 @@ pub struct HttpError {
     /// The credential-redacted response content type.
     pub content_type: Option<String>,
     /// Protocol selection must not depend on the redacted display text.
-    protocol_body: Option<secrecy::SecretString>,
-    pub(crate) json_content: bool,
+    pub(crate) protocol_body: Box<ProtocolBody>,
     /// Set when this response failed because its requested retry delay
     /// exceeded the cap; adapters render the plain upstream failover error.
     pub retry_delay_cap: Option<RetryDelayCap>,
 }
 
+pub(crate) enum ProtocolBody {
+    Text(secrecy::SecretString),
+    Json(Result<secrecy::SecretString, crate::json::JsonError>),
+}
+
 impl HttpError {
     /// Bounded wire data for adapter classification only, never for display.
     pub(crate) fn protocol_body(&self) -> Option<&str> {
-        self.protocol_body
-            .as_ref()
-            .map(secrecy::ExposeSecret::expose_secret)
+        match self.protocol_body.as_ref() {
+            ProtocolBody::Text(text) => Some(secrecy::ExposeSecret::expose_secret(text)),
+            ProtocolBody::Json(_) => None,
+        }
     }
 }
 
@@ -297,14 +432,14 @@ impl HttpClient {
         self.post_json_inner(
             url,
             body,
-            PostHeaders {
-                pairs: headers,
-                redactor: None,
-            },
+            headers,
             policy,
             token,
             rand,
-            None,
+            ResponsePolicy::Default {
+                redactor: None,
+                observer: None,
+            },
         )
         .await
     }
@@ -331,14 +466,14 @@ impl HttpClient {
         self.post_json_inner(
             url,
             body,
-            PostHeaders {
-                pairs: headers,
-                redactor: None,
-            },
+            headers,
             policy,
             token,
             rand,
-            Some(observer),
+            ResponsePolicy::Default {
+                redactor: None,
+                observer: Some(observer),
+            },
         )
         .await
     }
@@ -351,23 +486,21 @@ impl HttpClient {
         &self,
         url: &str,
         body: &Bytes,
-        request: PostHeaders<'_>,
+        pairs: &[(&str, &str)],
         policy: &RequestPolicy,
         token: &CancellationToken,
         rand: &(dyn Fn() -> f64 + Send + Sync),
-        error_observer: Option<&ErrorResponseObserver>,
+        mut responses: ResponsePolicy<'_>,
     ) -> Result<reqwest::Response, SendError> {
         // Credentialed key requests use `redirect: manual`: a redirect must
         // never forward the key. Cloudflare AI Gateway's bearer is such a key.
-        let disable_redirects = request.pairs.iter().any(|(name, _)| {
+        let disable_redirects = pairs.iter().any(|(name, _)| {
             name.eq_ignore_ascii_case("api-key")
                 || name.eq_ignore_ascii_case("cf-aig-authorization")
         });
         let route = self.client_for(url, disable_redirects)?;
-        let headers = request_headers(request.pairs)?;
-        if let Some(redactor) = request.redactor {
-            redactor.add_proxy(route.proxy.as_ref());
-        }
+        let headers = request_headers(pairs)?;
+        responses.bind_credentials(&headers, route.proxy.as_ref());
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
@@ -380,46 +513,44 @@ impl HttpClient {
                 token,
             )
             .await;
-            let (status, response_headers) = match &sent {
-                Ok(response) if !response.status().is_success() => (
-                    Some(response.status().as_u16()),
-                    header_record(response.headers()),
-                ),
+            let failure = match &sent {
+                Ok(response) => responses
+                    .received(response, token)
+                    .await?
+                    .map(|hints| (Some(u32::from(response.status().as_u16())), hints)),
                 Err(SendError::Timeout { .. } | SendError::Connect(_)) => {
-                    (None, HeaderRecord::default())
+                    Some((None, HeaderRecord::default()))
                 }
-                _ => return sent,
+                Err(_) => None,
             };
-            if let (Some(status), Some(observer)) = (status, error_observer) {
-                observer(status, response_headers.clone()).await;
-            }
+            let Some((status, response_headers)) = failure else {
+                return sent;
+            };
             let outcome = decide(
-                status.map(u32::from),
+                status,
                 &response_headers,
                 attempt,
                 retries_remaining,
                 policy,
                 rand,
             );
-            match outcome {
-                Outcome::Error { retry_delay_cap } => {
-                    let error = self
-                        .finish_error(
-                            sent?,
-                            &headers,
-                            route.proxy.as_ref(),
-                            token,
-                            retry_delay_cap,
-                        )
-                        .await?;
-                    return Err(SendError::Provider(error));
+            let delay_ms = match (sent, outcome) {
+                (Err(error), Outcome::Error { .. }) => return Err(error),
+                (Err(_), Outcome::Wait(delay_ms)) => delay_ms,
+                (Ok(response), outcome) => {
+                    self.response_delay(
+                        response,
+                        &headers,
+                        route.proxy.as_ref(),
+                        token,
+                        outcome,
+                        &responses,
+                    )
+                    .await?
                 }
-                Outcome::Wait(delay_ms) => {
-                    drop(sent);
-                    retries_remaining = retries_remaining.saturating_sub(1);
-                    backoff(delay_ms, token).await?;
-                }
-            }
+            };
+            retries_remaining = retries_remaining.saturating_sub(1);
+            responses.backoff(delay_ms, token).await?;
             attempt += 1;
         }
     }
@@ -532,16 +663,17 @@ async fn send_once(
     }
 }
 
-/// The backoff sleep, cancelled by `token`.
-async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendError> {
-    let delay = delay_ms.max(0.0);
-    if !delay.is_finite() {
-        return Ok(());
-    }
-    tokio::select! {
-        () = tokio::time::sleep(Duration::from_secs_f64(delay / 1000.0)) => Ok(()),
-        () = token.cancelled() => Err(SendError::Aborted),
-    }
+/// Node's `setTimeout` range coercion: non-numbers, values below 1 ms and
+/// values outside the signed 32-bit range become a 1 ms timer. pi's `sleep`
+/// inherits that behavior from the pinned runtime.
+pub(crate) fn node_timeout(delay_ms: f64) -> Duration {
+    const NODE_MAX_TIMEOUT_MS: f64 = 2_147_483_647.0;
+    let delay_ms = if (1.0..=NODE_MAX_TIMEOUT_MS).contains(&delay_ms) {
+        delay_ms
+    } else {
+        1.0
+    };
+    Duration::from_secs_f64(delay_ms / 1000.0)
 }
 
 /// The same case-insensitive last writes govern every attempt and its error.
@@ -586,54 +718,138 @@ pub(crate) fn now_ms() -> f64 {
 /// An HTTP error body must reach EOF within 65,536 bytes.
 ///
 /// A read failure is a transport error. At byte 65,537 the entire body is
-/// replaced with `response body exceeded 65536 bytes`. Only when idle timeouts
-/// are disabled does a one-second stall at the limit yield `<truncated>`.
+/// replaced with `response body exceeded 65536 bytes`. A stalled EOF probe
+/// yields `<truncated>` when the diagnostic deadline precedes the idle timeout.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// Only EOF confirms that a diagnostic contains no cut credential.
+pub(crate) enum ErrorBody {
+    Complete(String),
+    Overflow,
+    Unconfirmed,
+}
+
+impl ErrorBody {
+    fn diagnostic(self, response: &mut reqwest::Response) -> String {
+        let notice = match self {
+            Self::Complete(body) => return body,
+            Self::Overflow => "response body exceeded 65536 bytes",
+            Self::Unconfirmed => "<truncated>",
+        };
+        // Local notices are plain text even when the withheld response was JSON.
+        response.headers_mut().remove(CONTENT_TYPE);
+        notice.into()
+    }
+}
+
+/// When the one-second completion budget starts for an error response.
+pub(crate) enum EofProbe {
+    /// Rely on the transport's own read deadline.
+    Transport,
+    /// Only wait for EOF at the byte cap.
+    Diagnostic,
+    /// A retry must not wait indefinitely for even the first body byte.
+    Provisional,
+}
+
+pub(crate) async fn whole_error_body(
+    response: &mut reqwest::Response,
+    token: &CancellationToken,
+    probe: EofProbe,
+) -> Result<ErrorBody, SendError> {
+    let mut out = Vec::new();
+    // The first enabled poll starts one budget; later chunks cannot reset it.
+    let mut deadline = std::pin::pin!(async { tokio::time::sleep(Duration::from_secs(1)).await });
+    loop {
+        let bounded = match probe {
+            EofProbe::Transport => false,
+            EofProbe::Diagnostic => out.len() == MAX_ERROR_BODY_BYTES,
+            EofProbe::Provisional => true,
+        };
+        let next = tokio::select! {
+            biased;
+            () = token.cancelled() => return Err(SendError::Aborted),
+            next = response.chunk() => next.map_err(SendError::Request)?,
+            () = &mut deadline, if bounded => return Ok(ErrorBody::Unconfirmed),
+        };
+        let Some(chunk) = next else {
+            return Ok(ErrorBody::Complete(
+                String::from_utf8_lossy(&out).into_owned(),
+            ));
+        };
+        if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
+            return Ok(ErrorBody::Overflow);
+        }
+        out.extend_from_slice(&chunk);
+    }
+}
+
 impl HttpClient {
-    /// Wait for EOF even at the limit. An incomplete prefix can expose part
-    /// of a credential that the redactor cannot recognize.
     pub(crate) async fn read_error_body(
         &self,
         response: &mut reqwest::Response,
         token: &CancellationToken,
     ) -> Result<String, SendError> {
-        let mut out = Vec::new();
-        loop {
-            let next = tokio::select! {
-                biased;
-                () = token.cancelled() => return Err(SendError::Aborted),
-                next = response.chunk() => next.map_err(SendError::Request)?,
-                // Otherwise reqwest's read timeout already bounds the EOF check.
-                () = tokio::time::sleep(Duration::from_secs(1)),
-                    if self.config.idle_timeout.is_none() && out.len() == MAX_ERROR_BODY_BYTES => {
-                    response.headers_mut().remove(CONTENT_TYPE);
-                    return Ok(String::from("<truncated>"));
-                }
-            };
-            let Some(chunk) = next else {
-                return Ok(String::from_utf8_lossy(&out).into_owned());
-            };
-            if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
-                // The local notice is plain text even when the withheld body was JSON.
-                response.headers_mut().remove(CONTENT_TYPE);
-                return Ok(String::from("response body exceeded 65536 bytes"));
-            }
-            out.extend_from_slice(&chunk);
-        }
+        let probe = if self.config.idle_timeout.is_some() {
+            EofProbe::Transport
+        } else {
+            EofProbe::Diagnostic
+        };
+        Ok(whole_error_body(response, token, probe)
+            .await?
+            .diagnostic(response))
     }
 
+    /// A retryable status is provisional until the SDK has accepted the body.
     /// Only an actual final HTTP response needs a credential snapshot for display.
-    async fn finish_error(
+    async fn response_delay(
         &self,
         mut response: reqwest::Response,
         headers: &HeaderMap,
         proxy: Option<&url::Url>,
         token: &CancellationToken,
-        retry_delay_cap: Option<RetryDelayCap>,
-    ) -> Result<HttpError, SendError> {
+        outcome: Outcome,
+        responses: &ResponsePolicy<'_>,
+    ) -> Result<f64, SendError> {
+        let parse_json = responses.parses_json(&response);
+        if let Outcome::Wait(delay_ms) = outcome
+            && !parse_json
+        {
+            return Ok(delay_ms);
+        }
         let status = response.status().as_u16();
-        let wire = self.read_error_body(&mut response, token).await?;
+        let mut parsed = None;
+        let wire = match responses {
+            ResponsePolicy::Default { .. } => self.read_error_body(&mut response, token).await?,
+            ResponsePolicy::Stream { .. } => {
+                let probe = match (&outcome, self.config.idle_timeout) {
+                    (Outcome::Wait(_), None) => EofProbe::Provisional,
+                    _ => EofProbe::Diagnostic,
+                };
+                match whole_error_body(&mut response, token, probe).await {
+                    Ok(ErrorBody::Complete(body)) if parse_json => {
+                        parsed = Some(crate::json::from_str::<Value>(
+                            body.strip_prefix('\u{feff}').unwrap_or(&body),
+                        ));
+                        body
+                    }
+                    Ok(body) => body.diagnostic(&mut response),
+                    // Preserve the SDK status and retry classification, but never
+                    // publish any prefix from a disconnected transport.
+                    Err(SendError::Request(error)) if !error.is_timeout() => {
+                        response.headers_mut().remove(CONTENT_TYPE);
+                        String::from("<redacted>")
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        // Local notices for withheld bodies are not JSON parse failures.
+        let retry_delay_cap = match outcome {
+            Outcome::Wait(delay_ms) if !matches!(parsed, Some(Err(_))) => return Ok(delay_ms),
+            Outcome::Wait(_) => None,
+            Outcome::Error { retry_delay_cap } => retry_delay_cap,
+        };
         let mut content_type = response
             .headers()
             .get(CONTENT_TYPE)
@@ -645,24 +861,30 @@ impl HttpClient {
                 .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
         );
         redactor.add_proxy(proxy);
-        let json_content = content_type
-            .as_ref()
-            .is_some_and(|mime| mime.contains("application/json"));
+        let protocol_body = parsed.map_or_else(
+            || ProtocolBody::Text(wire.clone().into()),
+            |parsed| {
+                ProtocolBody::Json(
+                    parsed
+                        .and_then(|value| crate::json::to_string(&value))
+                        .map(Into::into),
+                )
+            },
+        );
         if let Some(mime) = &mut content_type {
             redactor.redact_field(mime);
         }
-        let body = display_body(&redactor, &Value::String(wire.clone()))
-            .unwrap_or_else(|error| error.to_string());
+        let body =
+            display_body(&redactor, &Value::String(wire)).unwrap_or_else(|error| error.to_string());
         let fields = serde_json::json!({"status":status,"body":body});
         let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
-        Ok(HttpError {
+        Err(SendError::Provider(HttpError {
             message,
             status: Some(status),
             body: Some(body),
-            protocol_body: Some(wire.into()),
-            json_content,
+            protocol_body: Box::new(protocol_body),
             content_type,
             retry_delay_cap,
-        })
+        }))
     }
 }
