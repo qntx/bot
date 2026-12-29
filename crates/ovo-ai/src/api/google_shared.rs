@@ -2056,6 +2056,7 @@ pub(crate) mod stream {
                 }
             }
         }
+        sender.redactor().redact_header_names(&mut header_map);
         let mut sdk_http_response = serde_json::Map::new();
         sdk_http_response.insert("headers".into(), Value::Object(header_map));
         let sdk_http_response = Value::Object(sdk_http_response);
@@ -2252,18 +2253,18 @@ pub(crate) mod stream {
 
         use crate::http::client::ProtocolBody;
 
-        let body = match error.protocol_body.as_ref() {
+        let (body, status_text) = match error.protocol_body.as_ref() {
             ProtocolBody::Json(Ok(message)) => return message.expose_secret().to_owned(),
             ProtocolBody::Json(Err(error)) => return error.to_string(),
-            ProtocolBody::Text(text) => text.expose_secret(),
+            ProtocolBody::Text { text, status_text } => {
+                (text.expose_secret(), status_text.expose_secret())
+            }
         };
         let mut synthetic = serde_json::Map::new();
         let mut inner = serde_json::Map::new();
         inner.insert("message".into(), Value::from(body));
         inner.insert("code".into(), error.status.map_or(Value::Null, Value::from));
-        // `response.statusText` — reqwest drops the reason phrase; empty
-        // (HTTP/2 has none either, the common case upstream).
-        inner.insert("status".into(), Value::from(""));
+        inner.insert("status".into(), Value::from(status_text));
         synthetic.insert("error".into(), Value::Object(inner));
         crate::json::to_string(&Value::Object(synthetic)).unwrap_or_default()
     }

@@ -64,16 +64,6 @@ pub(super) fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Ve
         .collect()
 }
 
-/// Fetch's HTTP/1 status text preserves one Unicode character per byte.
-pub(super) fn response_status_text(response: &reqwest::Response) -> String {
-    response
-        .extensions()
-        .get::<hyper::ext::ReasonPhrase>()
-        .map(|phrase| phrase.as_bytes().iter().copied().map(char::from).collect())
-        .or_else(|| response.status().canonical_reason().map(str::to_owned))
-        .unwrap_or_default()
-}
-
 #[derive(Debug)]
 enum BodyError {
     Read(reqwest::Error),
@@ -177,19 +167,15 @@ pub(super) async fn post_json<'a>(
 ) -> Result<reqwest::Response, SendError> {
     let observe = |response: &reqwest::Response, secrets: &CredentialRedactor, errors| {
         let hook = options.on_response.as_ref()?;
-        let headers = match (response.status().is_success(), errors) {
+        let mut headers = match (response.status().is_success(), errors) {
             (true, _) => headers_to_record(response.headers()),
             (false, ErrorHeaders::Fetch) => fetch_headers(response.headers()),
             (false, ErrorHeaders::StatusOnly) => Map::new(),
         };
-        let headers = headers
-            .into_iter()
-            .map(|(mut name, mut value)| {
-                secrets.redact_field(&mut name);
-                secrets.redact_json(&mut value);
-                (name, value)
-            })
-            .collect();
+        secrets.redact_header_names(&mut headers);
+        for value in headers.values_mut() {
+            secrets.redact_json(value);
+        }
         Some(hook(
             &ResponseMetadata {
                 status: response.status().as_u16(),

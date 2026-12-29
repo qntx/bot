@@ -285,6 +285,10 @@ fn has_request_auth(options: &StreamOptions) -> bool {
 
 /// A 400 `invalid_request_error` saying the strict tools exceed Claude's limits.
 fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
+    // A capped retry throws a plain error in pi, not a downgradeable APIError.
+    if error.status != Some(400) || error.retry_delay_cap.is_some() {
+        return false;
+    }
     let Some(body) = error.protocol_body() else {
         return false;
     };
@@ -294,8 +298,7 @@ fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
             .and_then(Value::as_str)
             .map(str::to_owned)
     });
-    error.status == Some(400)
-        && kind.as_deref() == Some("invalid_request_error")
+    kind.as_deref() == Some("invalid_request_error")
         && is_strict_tool_limit_error_message(&sdk_error_message(error))
 }
 

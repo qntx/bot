@@ -12,9 +12,11 @@ use super::{ABORTED, OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions, cance
 use crate::api::openai_responses::shared::ResponsesState;
 use crate::api::stream_support::{
     STREAM_CAPACITY, bounded_sse, byte_string_headers, closed, fetch_headers, finish, header_pairs,
-    initial_message, on_provider_stream_event, publish_effort, response_status_text, send,
+    initial_message, on_provider_stream_event, publish_effort, send,
 };
-use crate::http::client::{HttpClient, SendError, fetch_text, node_timeout, now_ms};
+use crate::http::client::{
+    HttpClient, SendError, fetch_text, node_timeout, now_ms, response_status_text,
+};
 use crate::http::error_body::with_cause_detail;
 use crate::http::retry::{DEFAULT_MAX_RETRY_DELAY_MS, codex_retry_after_delay_ms};
 use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions};

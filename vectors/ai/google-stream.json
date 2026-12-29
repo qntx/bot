@@ -1885,6 +1885,114 @@
       }
     },
     {
+      "name": "http-429-text-retries-0",
+      "maxRetries": 0,
+      "responses": [
+        {
+          "status": 429,
+          "statusText": "Too Many Requests",
+          "contentType": "text/plain",
+          "body": "busy"
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"message\":\"busy\",\"code\":429,\"status\":\"Too Many Requests\"}}"
+      }
+    },
+    {
+      "name": "http-429-text-retries-1",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "statusText": "Too Many Requests",
+          "contentType": "text/plain",
+          "body": "busy"
+        },
+        {
+          "status": 429,
+          "statusText": "Too Many Requests",
+          "contentType": "text/plain",
+          "body": "busy"
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        },
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"message\":\"busy\",\"code\":429,\"status\":\"Too Many Requests\"}}"
+      }
+    },
+    {
       "name": "http-429-retry-delay-over-cap-61",
       "responses": [
         {

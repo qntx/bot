@@ -51,13 +51,19 @@ impl HeaderRecord {
 }
 
 /// `Number.parseFloat` takes the longest decimal prefix, including on joined
-/// headers. Leave HTTP dates intact for the common retry decision.
+/// headers. Normalize legacy HTTP dates to the common retry parser's IMF format.
 fn delay_prefix(value: &str, seconds: bool) -> Option<String> {
     static DECIMAL: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
         regex::Regex::new(r"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?").ok()
     });
     let Some(prefix) = DECIMAL.as_ref()?.find(crate::text::js_trim_start(value)) else {
-        return (seconds && value.contains(',')).then(|| value.to_owned());
+        if !seconds {
+            return None;
+        }
+        return httpdate::parse_http_date(value)
+            .map(httpdate::fmt_http_date)
+            .ok()
+            .or_else(|| value.contains(',').then(|| value.to_owned()));
     };
     let number = prefix.as_str().parse::<f64>().ok()?;
     let millis = if seconds { number * 1000.0 } else { number };

@@ -316,6 +316,17 @@ const CASES: Case[] = [
       error: { type: "invalid_request_error", message: "max_tokens: too large" },
     }),
   },
+  ...[
+    { name: "asctime", date: "Sun Nov  6 08:49:37 2050" },
+    { name: "rfc850", date: "Sunday, 06-Nov-44 08:49:37 GMT" },
+    { name: "imf", date: "Sun, 06 Nov 2050 08:49:37 GMT" },
+  ].map(({ name, date }) => ({
+    name: `http-429-date-${name}`,
+    status: 429,
+    headers: { "retry-after": date },
+    body: "busy",
+    maxRetries: 1,
+  })),
   ...[61, 120].map((seconds) => ({
     name: `http-429-retry-delay-over-cap-${seconds}`,
     responses: [limited({ "retry-after": String(seconds), "x-detail": ["first", "second"] })],
@@ -608,6 +619,14 @@ for (const testCase of CASES) {
   }
   // oxlint-disable-next-line no-await-in-loop -- sequential by design
   const { timestamp: _timestamp, durationMs: _durationMs, ...message } = await stream.result();
+  // Only the remaining seconds to an absolute date depend on the wall clock.
+  const error = message["errorMessage"];
+  if (testCase.name.startsWith("http-429-date-") && typeof error === "string") {
+    message["errorMessage"] = error.replace(
+      /^Server requested \d+s retry delay/u,
+      "Server requested <seconds>s retry delay",
+    );
+  }
   // Diagnostic timestamps are wall-clock, like `timestamp`/`durationMs`.
   const { diagnostics } = message as { diagnostics?: Array<Record<string, unknown>> };
   if (Array.isArray(diagnostics)) {

@@ -91,6 +91,8 @@ const thinkingPart = (text: string, extra: Record<string, unknown> = {}) => ({
 
 type ScriptedResponse = {
   status?: number;
+  statusText?: string;
+  contentType?: string;
   body?: string;
   sse?: string;
   headers?: Record<string, string>;
@@ -244,6 +246,16 @@ const CASES: Case[] = [
     status: 500,
     body: "Internal error",
   },
+  ...[0, 1].map((maxRetries) => ({
+    name: `http-429-text-retries-${maxRetries}`,
+    maxRetries,
+    responses: Array.from({ length: maxRetries + 1 }, () => ({
+      status: 429,
+      statusText: "Too Many Requests",
+      contentType: "text/plain",
+      body: "busy",
+    })),
+  })),
   ...[61, 120].map((seconds) => ({
     name: `http-429-retry-delay-over-cap-${seconds}`,
     responses: [limited({ "retry-after": String(seconds) }), limited({}, "still busy")],
@@ -300,7 +312,8 @@ function respond(script: ScriptedResponse): Response {
   if (script.status !== undefined) {
     return new Response(script.body ?? "", {
       status: script.status,
-      headers: { "content-type": "application/json", ...script.headers },
+      statusText: script.statusText ?? "",
+      headers: { "content-type": script.contentType ?? "application/json", ...script.headers },
     });
   }
   return new Response(script.sse ?? "", {

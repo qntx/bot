@@ -3161,6 +3161,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
+ "httpdate",
  "hyper",
  "indexmap",
  "jsonwebtoken",
