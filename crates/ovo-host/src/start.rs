@@ -125,15 +125,8 @@ async fn build_models(
     let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> =
         Arc::<ovo_ai::auth::resolve::ProcessCommandRunner>::clone(&options.command_runner);
     let cache = Arc::new(ovo_ai::auth::config_value::CommandCache::default());
-    let auth_store = Arc::new(ovo_config::AuthStore::new(&options.agent_dir.auth_path()));
-    // pi writes `auth.json` = `{}` at startup; the store creates it on first
-    // locked access, so startup performs one regardless of later use. Its
-    // failure is deliberately latent here for CLI parity: credential
-    // resolution reports it when a lookup needs the store, while a runtime
-    // API key can satisfy the selected model without that lookup.
-    drop(auth_store.list());
     let stored = ovo_harness::credentials::AuthStoreCredentials::new(
-        auth_store,
+        ovo_config::AuthStore::new(&options.agent_dir.auth_path()),
         Arc::clone(&env),
         Arc::clone(&runner),
         Arc::clone(&cache),
@@ -143,6 +136,10 @@ async fn build_models(
     )));
     let credentials: Arc<dyn ovo_ai::auth::store::CredentialStore> =
         Arc::<ovo_ai::auth::store::RuntimeCredentials>::clone(&runtime_credentials);
+    // pi creates auth.json at startup. Wait off-thread: a different process
+    // may hold its lock through a refresh. As in pi, surface a store error
+    // only on lookup, so a runtime key can still satisfy the request.
+    drop(credentials.list().await);
     let mut create = CreateModelsOptions::default();
     create.env = Some(env);
     create.file_exists = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));

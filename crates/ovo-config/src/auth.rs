@@ -99,6 +99,7 @@ pub enum AuthStoreError {
 pub struct AuthStore {
     path: PathBuf,
     lock_options: LockOptions,
+    write_mode: Create,
 }
 
 impl std::fmt::Debug for AuthStore {
@@ -229,14 +230,24 @@ impl AuthStore {
         Self {
             path: path.to_path_buf(),
             lock_options: auth_lock_options(),
+            write_mode: Create::Private,
         }
+    }
+
+    /// Restrict replacement files to their owner, as required for runtime
+    /// credential writes. Direct pi configuration edits retain the existing
+    /// file mode. Both create new files privately.
+    #[must_use]
+    pub const fn owner_only(mut self) -> Self {
+        self.write_mode = Create::OwnerOnly;
+        self
     }
 
     #[cfg(test)]
     pub(crate) fn with_lock_options(path: &Path, lock_options: LockOptions) -> Self {
         Self {
-            path: path.to_path_buf(),
             lock_options,
+            ..Self::new(path)
         }
     }
 
@@ -268,7 +279,6 @@ impl AuthStore {
         &self,
         document: &Map<String, Value>,
         lock: &FileLock,
-        mode: Create,
     ) -> Result<(), AuthStoreError> {
         let text = serialize_document(document).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
@@ -277,7 +287,7 @@ impl AuthStore {
             path: self.path.clone(),
             source,
         })?;
-        write_atomic(&self.path, &text, mode).map_err(|source| self.io(source))
+        write_atomic(&self.path, &text, self.write_mode).map_err(|source| self.io(source))
     }
 
     /// Reads one unresolved credential.
@@ -331,13 +341,7 @@ impl AuthStore {
         insert_credential(&mut document, provider, &next).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
-        // An exchanged refresh token must be owner-only even when replacing
-        // a shared file. API-key edits retain pi's existing-mode semantics.
-        let mode = match next {
-            Credential::OAuth(_) => Create::OwnerOnly,
-            _ => Create::Private,
-        };
-        self.write_document(&document, &lock, mode)?;
+        self.write_document(&document, &lock)?;
         Ok(Some(next))
     }
 
@@ -357,7 +361,7 @@ impl AuthStore {
     pub fn remove(&self, provider: &str) -> Result<(), AuthStoreError> {
         let (mut document, lock) = self.load_locked()?;
         document.shift_remove(provider);
-        self.write_document(&document, &lock, Create::Private)
+        self.write_document(&document, &lock)
     }
 }
 
@@ -715,7 +719,7 @@ mod tests {
         std::fs::write(&path, to_string_pretty_exact(&original).unwrap()).unwrap();
         #[cfg(unix)]
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let store = AuthStore::new(&path);
+        let store = AuthStore::new(&path).owner_only();
         store.set("p", Credential::OAuth(oauth(1.0))).unwrap();
         let updated: Value = from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(updated.get("other"), original.get("other"));

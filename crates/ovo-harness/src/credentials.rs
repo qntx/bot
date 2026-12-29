@@ -42,13 +42,13 @@ impl AuthStoreCredentials {
     /// process-lifetime command cache.
     #[must_use]
     pub fn new(
-        store: Arc<ovo_config::AuthStore>,
+        store: ovo_config::AuthStore,
         env: Arc<dyn Env>,
         runner: Arc<dyn CommandRunner>,
         cache: Arc<CommandCache>,
     ) -> Self {
         Self {
-            store,
+            store: Arc::new(store.owner_only()),
             env,
             runner,
             cache,
@@ -222,7 +222,7 @@ mod tests {
     fn fixture(ambient: &[(&str, &str)]) -> Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
         let auth_path = dir.path().join("auth.json");
-        let store = Arc::new(ovo_config::AuthStore::new(&auth_path));
+        let store = ovo_config::AuthStore::new(&auth_path);
         let env: Arc<dyn Env> = Arc::new(MapEnv::new(
             ambient
                 .iter()
@@ -232,16 +232,12 @@ mod tests {
         let runner: Arc<dyn CommandRunner> = Arc::new(CountingRunner {
             calls: Arc::clone(&calls),
         });
-        let credentials = AuthStoreCredentials::new(
-            Arc::clone(&store),
-            env,
-            runner,
-            Arc::new(CommandCache::default()),
-        );
+        let credentials =
+            AuthStoreCredentials::new(store, env, runner, Arc::new(CommandCache::default()));
         Fixture {
             _dir: dir,
             auth_path,
-            store,
+            store: Arc::clone(&credentials.store),
             credentials,
             calls,
         }

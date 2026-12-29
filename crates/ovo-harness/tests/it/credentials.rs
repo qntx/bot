@@ -32,7 +32,7 @@ const EXPECTED: &str = "OVO_RACE_EXPECTED";
 
 fn file_credentials(dir: &Path) -> AuthStoreCredentials {
     AuthStoreCredentials::new(
-        Arc::new(AuthStore::new(&dir.join("auth.json"))),
+        AuthStore::new(&dir.join("auth.json")),
         Arc::new(MapEnv::new([])),
         Arc::new(ProcessCommandRunner::default()),
         Arc::new(CommandCache::default()),
@@ -54,7 +54,9 @@ fn seed(store: &AuthStore, remaining: u32) {
     original
         .extra
         .insert("future".into(), serde_json::json!({"id":u64::MAX}));
-    store.set(ID, Credential::OAuth(original)).unwrap();
+    store
+        .set(ID, Credential::OAuth(original))
+        .expect("seed OAuth");
 }
 
 fn key() -> Credential {
@@ -65,12 +67,12 @@ fn key() -> Credential {
 }
 
 async fn failed_changes_preserve_the_file() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("transaction directory");
     let path = dir.path().join("auth.json");
     let store = AuthStore::new(&path);
     let credentials = file_credentials(dir.path());
-    store.set(ID, key()).unwrap();
-    let before = std::fs::read(&path).unwrap();
+    store.set(ID, key()).expect("seed API key");
+    let before = std::fs::read(&path).expect("seed bytes");
     let failure = credentials
         .modify(
             ID,
@@ -84,21 +86,37 @@ async fn failed_changes_preserve_the_file() {
             }),
         )
         .await
-        .unwrap_err();
-    assert_eq!(failure.to_string(), "rejected callback");
-    assert_eq!(std::fs::read(&path).unwrap(), before);
+        .expect_err("callback rejection");
+    assert_eq!(
+        failure.to_string(),
+        "rejected callback",
+        "propagate rejection"
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("after rejection"),
+        before,
+        "rejection wrote bytes"
+    );
     let unchanged = credentials
         .modify(ID, Box::new(|_| Box::pin(async { Ok(None) })))
         .await
-        .unwrap();
-    assert_eq!(unchanged, Some(key()));
-    assert_eq!(std::fs::read(&path).unwrap(), before);
+        .expect("no-op modify");
+    assert_eq!(unchanged, Some(key()), "no-op must return the current key");
+    assert_eq!(
+        std::fs::read(&path).expect("after no-op"),
+        before,
+        "no-op wrote bytes"
+    );
     let write = |id| credentials.modify(id, Box::new(|_| Box::pin(async { Ok(Some(key())) })));
     let (first, second) = tokio::join!(write("first"), write("second"));
-    assert_eq!(first.unwrap(), Some(key()));
-    assert_eq!(second.unwrap(), Some(key()));
+    assert_eq!(first.expect("first write"), Some(key()), "first result");
+    assert_eq!(second.expect("second write"), Some(key()), "second result");
     for id in [ID, "first", "second"] {
-        assert_eq!(store.read(id).unwrap(), Some(key()));
+        assert_eq!(
+            store.read(id).expect("stored entry"),
+            Some(key()),
+            "lost {id}"
+        );
     }
 }
 
@@ -129,7 +147,7 @@ fn models(credentials: Arc<RuntimeCredentials>, refresh: OauthRefresh) -> Arc<Mo
             }),
         },
     )
-    .unwrap();
+    .expect("faux provider");
     models.set_provider(provider.provider);
     models
 }
@@ -144,10 +162,12 @@ impl CredentialStore for ReadBarrier {
             let current = self.0.read(id).await?;
             tokio::task::spawn_blocking(|| {
                 println!("read-ready");
-                std::io::stdin().read_line(&mut String::new()).unwrap();
+                std::io::stdin()
+                    .read_line(&mut String::new())
+                    .expect("parent release");
             })
             .await
-            .unwrap();
+            .expect("read barrier");
             Ok(current)
         })
     }
@@ -177,12 +197,16 @@ async fn race_child(dir: &Path) {
         Arc::new(move |credential, _| {
             let marker = marker.clone();
             Box::pin(async move {
-                assert_eq!(credential.refresh.expose_secret(), "original-refresh");
+                assert_eq!(
+                    credential.refresh.expose_secret(),
+                    "original-refresh",
+                    "wrong generation"
+                );
                 // The local double accepts each single-use generation exactly once.
                 tokio::task::spawn_blocking(move || std::fs::File::create_new(marker))
                     .await
-                    .unwrap()
-                    .unwrap();
+                    .expect("exchange marker task")
+                    .expect("generation already exchanged");
                 Ok(token("rotated", 3_600_000))
             })
         }),
@@ -190,17 +214,18 @@ async fn race_child(dir: &Path) {
     let resolved = models
         .get_auth(ProviderOrModel::Id(ID), &AuthResolutionOverrides::default())
         .await
-        .unwrap();
-    overlay.settled().await.unwrap();
+        .expect("child resolution");
+    overlay.settled().await.expect("child drain");
     let access = resolved.and_then(|result| result.auth.api_key);
     assert_eq!(
         access.as_ref().map_or("none", |key| key.expose_secret()),
-        std::env::var(EXPECTED).unwrap()
+        std::env::var(EXPECTED).expect("expected result"),
+        "child access"
     );
 }
 
 async fn waiting_child(dir: &Path, expected: &str) -> Child {
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(std::env::current_exe().expect("test binary"))
         .args(["credentials::oauth_process_race", "--exact", "--nocapture"])
         .env(CHILD_DIR, dir)
         .env(EXPECTED, expected)
@@ -208,9 +233,9 @@ async fn waiting_child(dir: &Path, expected: &str) -> Child {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stdout.as_mut().unwrap()).lines();
-    while let Some(line) = lines.next_line().await.unwrap() {
+        .expect("spawn race child");
+    let mut lines = BufReader::new(child.stdout.as_mut().expect("child stdout")).lines();
+    while let Some(line) = lines.next_line().await.expect("child read barrier") {
         if line.ends_with("read-ready") {
             return child;
         }
@@ -219,55 +244,107 @@ async fn waiting_child(dir: &Path, expected: &str) -> Child {
 }
 
 async fn race_two_processes(remaining: u32, expected: &str) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().expect("race directory");
     let dir = temp.path();
     let store = AuthStore::new(&dir.join("auth.json"));
     seed(&store, remaining);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(
+            dir.join("auth.json"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .expect("set initial mode");
+    }
     let (mut first, mut second) =
         tokio::join!(waiting_child(dir, expected), waiting_child(dir, expected));
     // Child::wait closes stdin, releasing each child after both reads.
     let (left, right) = tokio::join!(first.wait(), second.wait());
-    assert!(left.unwrap().success() && right.unwrap().success());
-    assert_eq!(dir.join("exchanged").exists(), expected == "rotated");
-    let Some(Credential::OAuth(persisted)) = store.read(ID).unwrap() else {
+    assert!(
+        left.expect("first").success() && right.expect("second").success(),
+        "child failed at {remaining} ms"
+    );
+    assert_eq!(
+        dir.join("exchanged").exists(),
+        expected == "rotated",
+        "exchange at {remaining} ms"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(dir.join("auth.json"))
+            .expect("file metadata")
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o777,
+            if expected == "rotated" { 0o600 } else { 0o644 },
+            "mode after {remaining} ms case"
+        );
+    }
+    let Some(Credential::OAuth(persisted)) = store.read(ID).expect("reread after race") else {
         panic!("lost credential");
     };
-    assert_eq!(persisted.access.expose_secret(), expected);
+    assert_eq!(
+        persisted.access.expose_secret(),
+        expected,
+        "persisted access"
+    );
     assert_eq!(
         persisted.refresh.expose_secret(),
-        format!("{expected}-refresh")
+        format!("{expected}-refresh"),
+        "persisted refresh"
     );
     assert_eq!(
         persisted.extra.get("future"),
-        Some(&serde_json::json!({"id":u64::MAX}))
+        Some(&serde_json::json!({"id":u64::MAX})),
+        "lost opaque field"
     );
     let mut restart = waiting_child(dir, expected).await;
-    assert!(restart.wait().await.unwrap().success());
-    assert_eq!(dir.join("exchanged").exists(), expected == "rotated");
+    assert!(
+        restart.wait().await.expect("restart").success(),
+        "restart failed"
+    );
+    assert_eq!(
+        dir.join("exchanged").exists(),
+        expected == "rotated",
+        "restart must not exchange"
+    );
 }
 
 async fn race_replacement(replacement: Option<Credential>, expected: &str) {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().expect("replacement directory");
     let store = AuthStore::new(&temp.path().join("auth.json"));
     seed(&store, 300_000);
     let mut child = waiting_child(temp.path(), expected).await;
     match &replacement {
-        Some(next) => store.set(ID, next.clone()).unwrap(),
-        None => store.remove(ID).unwrap(),
+        Some(next) => store.set(ID, next.clone()).expect("replace"),
+        None => store.remove(ID).expect("delete"),
     }
-    assert!(child.wait().await.unwrap().success());
-    assert_eq!(store.read(ID).unwrap(), replacement);
-    assert!(!temp.path().join("exchanged").exists());
+    assert!(
+        child.wait().await.expect("recheck").success(),
+        "recheck failed"
+    );
+    assert_eq!(
+        store.read(ID).expect("reread"),
+        replacement,
+        "replacement overwritten"
+    );
+    assert!(
+        !temp.path().join("exchanged").exists(),
+        "rotated replaced credential"
+    );
 }
 
 async fn race_drain_after_cancellation() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().expect("drain directory");
     let store = AuthStore::new(&temp.path().join("auth.json"));
     seed(&store, 300_000);
     let overlay = Arc::new(RuntimeCredentials::new(Box::new(file_credentials(
         temp.path(),
     ))));
-    overlay.settled().await.unwrap();
+    overlay.settled().await.expect("empty drain");
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let refresh: OauthRefresh = {
@@ -294,16 +371,23 @@ async fn race_drain_after_cancellation() {
         () = entered.notified() => signal.cancel(),
         result = &mut request => panic!("exchange never entered: {result:?}"),
     }
-    assert!(request.await.is_err());
+    assert!(request.await.is_err(), "request ignored cancellation");
     let drain = overlay.settled();
     tokio::pin!(drain);
-    assert!(futures::poll!(&mut drain).is_pending());
+    assert!(
+        futures::poll!(&mut drain).is_pending(),
+        "drain returned mid-exchange"
+    );
     release.notify_one();
-    drain.await.unwrap();
-    let Some(Credential::OAuth(rotated)) = store.read(ID).unwrap() else {
+    drain.await.expect("pending drain");
+    let Some(Credential::OAuth(rotated)) = store.read(ID).expect("reread after drain") else {
         panic!("missing rotation");
     };
-    assert_eq!(rotated.refresh.expose_secret(), "rotated-refresh");
+    assert_eq!(
+        rotated.refresh.expose_secret(),
+        "rotated-refresh",
+        "drained rotation"
+    );
 }
 
 /// parity: AI-AUTH-OAUTH
