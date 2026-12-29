@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 use super::redact::CredentialRedactor;
 use super::resolve::AuthClock;
 use super::types::OAuthCredential;
-use crate::http::client::HttpClient;
-use crate::models_error::{ModelsError, ModelsErrorCode};
+use crate::http::client::{HttpClient, SendError};
+use crate::models_error::{Dispatch, ModelsError, ModelsErrorCode};
 
 pub(super) const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -70,6 +70,22 @@ fn failed() -> ModelsError {
     )
 }
 
+fn send_failure(error: SendError) -> ModelsError {
+    // Only construction errors prove that no POST was attempted. Even a
+    // missing response or a cancelled send can mean the grant was spent.
+    let mut failure = failed();
+    failure.dispatch = match error {
+        SendError::InvalidHeaderName
+        | SendError::InvalidHeaderValue
+        | SendError::InvalidProxy {}
+        | SendError::ProxyResolution
+        | SendError::ClientBuild => Dispatch::NotSent,
+        SendError::Request(cause) if cause.is_builder() => Dispatch::NotSent,
+        _ => Dispatch::Unknown,
+    };
+    failure
+}
+
 /// A single-use grant must not be retried or forwarded by a redirect.
 pub(super) async fn refresh_access_token(
     http: &HttpClient,
@@ -93,7 +109,7 @@ pub(super) async fn refresh_access_token(
             signal,
         )
         .await
-        .map_err(|_| failed())?;
+        .map_err(send_failure)?;
     if !response.status().is_success() {
         return Err(failed());
     }

@@ -171,6 +171,16 @@ pub(crate) fn check_writable(path: &Path) -> io::Result<()> {
 /// Replace a file atomically. Hard links to the old inode keep the old
 /// contents, unlike upstream's in-place write.
 pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Result<()> {
+    publish_atomic(path, text, create)?.directory_sync
+}
+
+/// Rename has committed the replacement even if syncing the directory failed.
+/// A writer with a recovery record must retain it until durability is known.
+pub(crate) struct Published {
+    pub(crate) directory_sync: io::Result<()>,
+}
+
+pub(crate) fn publish_atomic(path: &Path, text: &str, create: Create) -> io::Result<Published> {
     let target = write_target(path);
     let Some(parent) = target.parent() else {
         return Err(io::Error::new(
@@ -221,8 +231,9 @@ pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Resul
             file.sync_all()?;
             drop(file);
             fs::rename(&temp, &target)?;
-            sync_dir(parent)?;
-            Ok(())
+            Ok(Published {
+                directory_sync: sync_dir(parent),
+            })
         })();
         return cleanup(&temp, result);
     }

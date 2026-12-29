@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio_util::task::TaskTracker;
 
-use crate::auth::types::{AuthError, Credential, CredentialInfo};
+use crate::auth::types::{AuthError, Credential, CredentialInfo, GrantChange};
 use crate::provider::BoxFuture;
 
 /// `ModifyFn`: the `modify` callback.
@@ -26,10 +26,11 @@ pub type WriteFuture = BoxFuture<'static, Result<Option<Credential>, AuthError>>
 pub enum Change {
     /// No longer due, deleted, or replaced by another kind.
     Unchanged,
-    /// An ordinary edit that does not spend the stored grant.
+    /// An ordinary edit that does not spend the stored grant. Keep any
+    /// reservation if the refresh token itself does not change.
     Update(WriteFuture),
-    /// Reserve the generation before polling this future. Leave it reserved
-    /// on failure, including failure to persist a successful exchange.
+    /// Reserve the generation before polling this future. Keep it reserved
+    /// on uncertain failure, including failure to persist a successful exchange.
     Exchange(WriteFuture),
 }
 
@@ -221,24 +222,35 @@ impl CredentialStore for InMemoryCredentialStore {
         Box::pin(async move {
             let _writer = self.writer(provider_id).await?;
             let current = self.read(provider_id).await?;
-            let write = match f(current.clone())? {
+            let (change, write) = match f(current.clone())? {
                 Change::Unchanged => return Ok(current),
-                Change::Update(write) => write,
+                Change::Update(write) => (GrantChange::Edit, write),
                 Change::Exchange(write) => {
                     Self::reserve(self.credentials.lock().await.get_mut(provider_id))?;
-                    write
+                    (GrantChange::Exchange, write)
                 }
             };
-            let Some(credential) = write.await? else {
+            let result = write.await;
+            if let Err(error) = &result
+                && change.release_on_failure(error)
+                && let Some(entry) = self.credentials.lock().await.get_mut(provider_id)
+            {
+                entry.pending = false;
+            }
+            let Some(credential) = result? else {
                 return Ok(current);
             };
-            self.credentials.lock().await.insert(
+            let mut entries = self.credentials.lock().await;
+            let pending = change.preserves_reservation(current.as_ref(), &credential)
+                && entries.get(provider_id).is_some_and(|entry| entry.pending);
+            entries.insert(
                 provider_id.to_owned(),
                 Stored {
                     credential: credential.clone(),
-                    pending: false,
+                    pending,
                 },
             );
+            drop(entries);
             Ok(Some(credential))
         })
     }

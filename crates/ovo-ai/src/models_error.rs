@@ -35,6 +35,14 @@ impl ModelsErrorCode {
     }
 }
 
+/// Only a local failure before sending can establish that a single-use
+/// operation remains safe. Provider callbacks are uncertain by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dispatch {
+    Unknown,
+    NotSent,
+}
+
 /// `ModelsError`: `new ModelsError(code, message, {cause})`.
 #[derive(Debug)]
 pub struct ModelsError {
@@ -42,6 +50,7 @@ pub struct ModelsError {
     pub code: ModelsErrorCode,
     /// `message`, with the cause detail appended like upstream.
     message: String,
+    pub(crate) dispatch: Dispatch,
 }
 
 impl ModelsError {
@@ -52,6 +61,7 @@ impl ModelsError {
         Self {
             code,
             message: message.into(),
+            dispatch: Dispatch::Unknown,
         }
     }
 
@@ -59,7 +69,7 @@ impl ModelsError {
     #[must_use]
     pub fn with_cause(code: ModelsErrorCode, message: impl Into<String>, cause: &str) -> Self {
         let message = with_cause_detail(message.into(), cause);
-        Self { code, message }
+        Self::new(code, message)
     }
 }
 

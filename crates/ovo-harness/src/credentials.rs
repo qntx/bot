@@ -140,7 +140,7 @@ impl CredentialStore for AuthStoreCredentials {
             let store = Arc::clone(&self.store);
             let provider = provider_id.to_owned();
             let handle = tokio::runtime::Handle::current();
-            let apply = move |current, reserve: &dyn Fn() -> Result<(), AuthStoreError>| {
+            let apply = move |current, reserve: &mut dyn FnMut() -> Result<(), AuthStoreError>| {
                 let write = match f(current)? {
                     Change::Unchanged => return Ok(None),
                     Change::Update(write) => write,

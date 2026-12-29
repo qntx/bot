@@ -460,7 +460,7 @@ pub type OauthToAuth = Arc<dyn Fn(&OAuthCredential) -> OauthToAuthFuture + Send 
 
 /// `refresh(credential, signal)` — exchange the refresh token.
 ///
-/// The provider may rotate the token, so a failure loses the login;
+/// The provider may rotate the token, so an uncertain failure requires a new login;
 /// `signal` is the fifteen-second exchange deadline, never the
 /// caller's cancellation.
 pub type OauthRefresh = Arc<
@@ -509,12 +509,13 @@ async fn exchange_grant(
     let exchange = refresh(current, timeout.clone());
     let mut refreshed = match tokio::time::timeout(limit, exchange).await {
         Ok(Ok(next)) if next.expires.is_finite() => next,
-        _ => {
+        outcome => {
             timeout.cancel();
-            return Err(AuthError::models(
-                ModelsErrorCode::Oauth,
-                "OAuth refresh failed",
-            ));
+            let mut failure = ModelsError::new(ModelsErrorCode::Oauth, "OAuth refresh failed");
+            if let Ok(Err(error)) = outcome {
+                failure.dispatch = error.dispatch;
+            }
+            return Err(failure.into());
         }
     };
     for (key, value) in extra {

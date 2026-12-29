@@ -4936,6 +4936,56 @@ async fn oauth_rotation_failed_refresh() {
         1,
         "uncertain grant replayed in memory"
     );
+    edits_keep_pending_grant(&rig).await;
+}
+
+async fn edits_keep_pending_grant(rig: &oauth_rotation_rig::Rig) {
+    use oauth_rotation_support::{NOW, oauth_credential};
+
+    for field in ["label", "access", "expires"] {
+        rig.store
+            .modify(
+                "rotating",
+                Box::new(move |current| {
+                    Box::pin(async move {
+                        let Some(Credential::OAuth(mut credential)) = current else {
+                            panic!("lost OAuth entry")
+                        };
+                        match field {
+                            "access" => credential.access = "changed".into(),
+                            "expires" => credential.expires -= 1.0,
+                            _ => {
+                                credential
+                                    .extra
+                                    .insert(field.into(), serde_json::json!("edited"));
+                            }
+                        }
+                        Ok(Some(Credential::OAuth(credential)))
+                    })
+                }),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("edit: {error}"));
+        let result = rig.resolve().await;
+        assert_eq!(
+            rig.scripted.count(),
+            1,
+            "{field} edit replayed a spent grant"
+        );
+        assert!(
+            result.is_err_and(|e| e.to_string().contains("sign in again")),
+            "pending after {field} edit"
+        );
+    }
+    rig.models
+        .login(
+            "rotating",
+            Credential::OAuth(oauth_credential("new", "new-refresh", NOW)),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("replace: {error}"));
+    assert!(rig.resolve().await.is_ok(), "new grant was blocked");
+    assert_eq!(rig.scripted.count(), 2, "new grant did not rotate");
 }
 
 /// A store decorator whose first transaction deletes the provider entry

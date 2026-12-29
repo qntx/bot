@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use ovo_ai::auth::{
-    ApiKeyCredential, Credential, CredentialInfo, Env, OAuthCredential, OverlayEnv,
+    ApiKeyCredential, Credential, CredentialInfo, Env, GrantChange, OAuthCredential, OverlayEnv,
     get_missing_config_value_env_var_names, is_command_config_value, parse_config_value_template,
     resolve_template,
 };
@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::storage::{
     Create, FileLock, LockError, LockOptions, auth_lock_options, create_file_if_missing,
-    read_text_strict, write_atomic,
+    publish_atomic, read_text_strict,
 };
 
 mod pending;
@@ -286,16 +286,30 @@ impl AuthStore {
 
     fn write_document(
         &self,
-        provider: &str,
+        release: Option<&str>,
         document: &Map<String, Value>,
         lock: &FileLock,
     ) -> Result<(), AuthStoreError> {
         let text = serialize_document(document).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
+        let cleanup = release
+            .map(|id| self.pending_cleanup(lock, id))
+            .transpose()?
+            .flatten();
         self.verify(lock)?;
-        write_atomic(&self.path, &text, self.write_mode).map_err(|source| self.io(source))?;
-        self.clear_pending(lock, provider)
+        let published =
+            publish_atomic(&self.path, &text, self.write_mode).map_err(|source| self.io(source))?;
+        // The rename committed. Never report a rejected mutation after that
+        // point. Retain the marker on uncertain durability or lock loss; a
+        // later reservation reconciles stale markers by grant fingerprint.
+        if let Some(path) = cleanup
+            && published.directory_sync.is_ok()
+            && lock.verify().is_ok()
+        {
+            drop(std::fs::remove_file(path));
+        }
+        Ok(())
     }
 
     /// Reads one unresolved credential.
@@ -343,7 +357,8 @@ impl AuthStore {
 
     /// Run a locked change with a reservation for single-use grants. Call
     /// `reserve` after rechecking the credential, before dispatching. A failed
-    /// exchange leaves the reservation in place until replacement or removal.
+    /// exchange with an uncertain outcome leaves the reservation in place
+    /// until grant replacement or removal, even across metadata edits.
     ///
     /// # Errors
     /// Returns a storage or callback error, including a pending reservation
@@ -353,19 +368,31 @@ impl AuthStore {
         provider: &str,
         f: impl FnOnce(
             Option<Credential>,
-            &dyn Fn() -> Result<(), AuthStoreError>,
+            &mut dyn FnMut() -> Result<(), AuthStoreError>,
         ) -> Result<Option<Credential>, AuthStoreError>,
     ) -> Result<Option<Credential>, AuthStoreError> {
         let (mut document, lock) = self.load_locked()?;
         let current = read_credential(&document, provider)?;
-        let reserve = || self.reserve(&lock, provider, current.as_ref());
-        let Some(next) = f(current.clone(), &reserve)? else {
+        let mut change = GrantChange::Edit;
+        let mut reserve = || {
+            self.reserve(&lock, provider, current.as_ref())?;
+            change = GrantChange::Exchange;
+            Ok(())
+        };
+        let result = f(current.clone(), &mut reserve);
+        if let Err(AuthStoreError::Rejected(cause)) = &result
+            && change.release_on_failure(cause)
+        {
+            self.release_unsent(&lock, provider)?;
+        }
+        let Some(next) = result? else {
             return Ok(current);
         };
         insert_credential(&mut document, provider, &next).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
-        self.write_document(provider, &document, &lock)?;
+        let release = (!change.preserves_reservation(current.as_ref(), &next)).then_some(provider);
+        self.write_document(release, &document, &lock)?;
         Ok(Some(next))
     }
 
@@ -385,7 +412,7 @@ impl AuthStore {
     pub fn remove(&self, provider: &str) -> Result<(), AuthStoreError> {
         let (mut document, lock) = self.load_locked()?;
         document.shift_remove(provider);
-        self.write_document(provider, &document, &lock)
+        self.write_document(Some(provider), &document, &lock)
     }
 }
 
@@ -749,6 +776,38 @@ mod tests {
         }
         assert_eq!(std::fs::metadata(&path).unwrap().permissions(), permissions);
         assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn oauth_invalid_marker_refuses_edits_before_commit() {
+        use sha2::{Digest as _, Sha256};
+        for remove in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("auth.json");
+            let store = AuthStore::new(&path).owner_only();
+            store.set("p", Credential::OAuth(oauth(0.0))).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let permissions = std::fs::metadata(&path).unwrap().permissions();
+            let marker = temp.path().join(format!(
+                "auth.json.oauth-{:x}.pending",
+                Sha256::digest(b"p")
+            ));
+            std::fs::create_dir(&marker).unwrap();
+            let result = if remove {
+                store.remove("p")
+            } else {
+                let mut replacement = oauth(1.0);
+                replacement.refresh = "new-grant".into();
+                store.set("p", Credential::OAuth(replacement))
+            };
+            assert!(result.is_err(), "invalid marker accepted");
+            assert!(
+                std::fs::read(&path).unwrap() == before,
+                "failed edit committed"
+            );
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions(), permissions);
+            assert!(marker.is_dir(), "invalid marker removed");
+        }
     }
 
     #[test]

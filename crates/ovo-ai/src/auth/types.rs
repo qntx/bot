@@ -4,7 +4,7 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::models_error::{ModelsError, ModelsErrorCode};
+use crate::models_error::{Dispatch, ModelsError, ModelsErrorCode};
 
 /// `ModelAuth`: request auth for a single model request.
 #[derive(Clone, Default)]
@@ -108,6 +108,34 @@ pub enum Credential {
     ApiKey(ApiKeyCredential),
     /// `{type: "oauth"}`.
     OAuth(OAuthCredential),
+}
+
+/// What a transaction did with the current single-use grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantChange {
+    /// A local credential edit, including a login.
+    Edit,
+    /// The store reserved the grant for a provider exchange.
+    Exchange,
+}
+
+impl GrantChange {
+    /// Only undo this transaction's own reservation, and only when the
+    /// transport established that the exchange was never sent.
+    #[must_use]
+    pub fn release_on_failure(self, cause: &AuthError) -> bool {
+        matches!((self, cause), (Self::Exchange, AuthError::Models(error)) if error.dispatch == Dispatch::NotSent)
+    }
+
+    /// Only a committed exchange or an actual grant replacement resolves
+    /// uncertainty. Access, expiry and opaque metadata do not identify a grant.
+    #[must_use]
+    pub fn preserves_reservation(self, current: Option<&Credential>, next: &Credential) -> bool {
+        use secrecy::ExposeSecret as _;
+        matches!((self, current, next),
+            (Self::Edit, Some(Credential::OAuth(old)), Credential::OAuth(new))
+                if old.refresh.expose_secret() == new.refresh.expose_secret())
+    }
 }
 
 impl Credential {

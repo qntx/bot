@@ -459,6 +459,34 @@ async fn oauth_lost_reply() {
         "uncertain exchange replaced credential"
     );
     let overlay = Arc::new(RuntimeCredentials::new(Box::new(file_credentials(dir))));
+    overlay
+        .modify(
+            ID,
+            Box::new(|current| {
+                Box::pin(async move {
+                    let Some(Credential::OAuth(mut grant)) = current else {
+                        panic!("lost OAuth entry")
+                    };
+                    grant
+                        .extra
+                        .insert("label".into(), serde_json::json!("updated"));
+                    Ok(Some(Credential::OAuth(grant)))
+                })
+            }),
+        )
+        .await
+        .expect("edit label");
+    let mut edited = waiting_child(dir, "pending").await;
+    let status = edited.wait().await.expect("restart after edit");
+    assert_eq!(
+        std::fs::read(dir.join("exchanged")).expect("grant uses"),
+        b"x",
+        "metadata edit replayed a spent grant"
+    );
+    assert!(
+        status.success(),
+        "missing pending state after metadata edit"
+    );
     let recovered = models(
         overlay,
         Arc::new(|current, _| {

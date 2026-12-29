@@ -3,26 +3,36 @@
 
 use std::fs;
 use std::io::{self, Read as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use secrecy::ExposeSecret as _;
 use sha2::{Digest as _, Sha256};
 
 use super::{AuthStore, AuthStoreError, Credential, FileLock};
-use crate::storage::{Create, check_writable, write_atomic};
+use crate::storage::{Create, check_writable, publish_atomic};
 
 fn marker(lock: &FileLock, provider: &str) -> PathBuf {
     let key = Sha256::digest(provider.as_bytes());
     lock.path().with_extension(format!("oauth-{key:x}.pending"))
 }
 
-fn read_marker(path: &std::path::Path) -> io::Result<Option<[u8; 64]>> {
+fn marker_size(path: &Path) -> io::Result<Option<u64>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if !metadata.is_file() || metadata.len() != 64 {
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(metadata.len()))
+}
+
+fn read_marker(path: &Path) -> io::Result<Option<[u8; 64]>> {
+    let Some(size) = marker_size(path)? else {
+        return Ok(None);
+    };
+    if size != 64 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut digest = [0; 64];
@@ -61,20 +71,34 @@ impl AuthStore {
         }
         check_writable(&self.path).map_err(|error| self.io(error))?;
         self.verify(lock)?;
-        write_atomic(&path, &digest, Create::OwnerOnly).map_err(|error| self.io(error))?;
+        let published =
+            publish_atomic(&path, &digest, Create::OwnerOnly).map_err(|error| self.io(error))?;
+        if let Err(error) = published.directory_sync {
+            self.release_unsent(lock, provider)?;
+            return Err(self.io(error));
+        }
         self.verify(lock)
     }
 
-    pub(super) fn clear_pending(
+    pub(super) fn release_unsent(
         &self,
         lock: &FileLock,
         provider: &str,
     ) -> Result<(), AuthStoreError> {
         self.verify(lock)?;
-        match fs::remove_file(marker(lock, provider)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(self.io(error)),
-        }
+        fs::remove_file(marker(lock, provider)).map_err(|source| self.io(source))
+    }
+
+    /// Reject a directory, symlink or special file before the credential
+    /// rename. Logout can still clear a truncated regular marker.
+    pub(super) fn pending_cleanup(
+        &self,
+        lock: &FileLock,
+        provider: &str,
+    ) -> Result<Option<PathBuf>, AuthStoreError> {
+        let path = marker(lock, provider);
+        Ok(marker_size(&path)
+            .map_err(|error| self.io(error))?
+            .map(|_| path))
     }
 }
