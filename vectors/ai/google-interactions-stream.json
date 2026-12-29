@@ -565,6 +565,94 @@
       }
     },
     {
+      "name": "usage-with-unrelated-lone-surrogate-key",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "646174613a",
+            "207b225c75",
+            "6438303022",
+            "3a302c2265",
+            "76656e745f",
+            "7479706522",
+            "3a22696e74",
+            "6572616374",
+            "696f6e2e63",
+            "6f6d706c65",
+            "746564222c",
+            "22696e7465",
+            "7261637469",
+            "6f6e223a7b",
+            "2273746174",
+            "7573223a22",
+            "636f6d706c",
+            "6574656422",
+            "2c22757361",
+            "6765223a7b",
+            "22746f7461",
+            "6c5f746f6b",
+            "656e73223a",
+            "377d7d7d0a",
+            "0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "\ud800": 0,
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed",
+            "usage": {
+              "total_tokens": 7
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "reasoning": 0,
+          "totalTokens": 7,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
       "name": "null-usage-is-not-written",
       "responses": [
         {

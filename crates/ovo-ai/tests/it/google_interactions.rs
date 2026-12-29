@@ -19,7 +19,7 @@ use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::ChatApi;
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
-use ovo_ai::types::content::StopReason;
+use ovo_ai::types::content::{AssistantContentBlock, StopReason};
 use ovo_ai::types::context::Context;
 use ovo_ai::types::message::Message;
 use ovo_ai::types::model::Model;
@@ -1097,14 +1097,27 @@ async fn google_interactions_offline_terminates_in_band() {
 
 #[tokio::test]
 async fn google_interactions_initial_signature_is_live_at_thinking_start() {
-    let sse = concat!(
+    assert_initial_signature("live-marker-token", "", Some("initial-sig")).await;
+}
+
+#[tokio::test]
+async fn google_interactions_releases_clean_pending_signature() {
+    // The original control overlaps: "initial-sig" ends with the token prefix "sig".
+    for stop in ["", "data: {\"event_type\":\"step.stop\",\"index\":1}\n\n"] {
+        assert_initial_signature("signature-live-marker-token", stop, None).await;
+    }
+}
+
+async fn assert_initial_signature(token: &str, stop: &str, expected: Option<&str>) {
+    let sse = [
         "event: interaction.start\n",
         "data: {\"event_type\":\"interaction.start\",\"interaction\":{\"id\":\"sig-live\",\"status\":\"in_progress\"}}\n\n",
         "event: step.start\n",
         "data: {\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"thought\",\"signature\":\"initial-sig\"}}\n\n",
+        stop,
         "event: interaction.completed\n",
-        "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"sig-live\",\"status\":\"completed\"}}\n\n"
-    );
+        "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"sig-live\",\"status\":\"completed\"}}\n\n",
+    ].concat();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
@@ -1112,27 +1125,32 @@ async fn google_interactions_initial_signature_is_live_at_thinking_start() {
         .await;
     let (model, context) = fixture(server.uri());
     let api = new_api();
-    let mut stream = api.stream_with(
-        &model,
-        normalize_context(&context),
-        token_options("signature-live-marker-token"),
+    let mut stream = api.stream_with(&model, normalize_context(&context), token_options(token));
+    assert!(
+        matches!(stream.next().await, Some(AssistantMessageEvent::Start)),
+        "stream start"
     );
-    assert!(matches!(
-        stream.next().await,
-        Some(AssistantMessageEvent::Start)
-    ));
-    assert!(matches!(
-        stream.next().await,
-        Some(AssistantMessageEvent::ThinkingStart { .. })
-    ));
-    let Some(ovo_ai::types::content::AssistantContentBlock::Thinking(block)) =
-        stream.partial().content.first()
-    else {
+    assert!(
+        matches!(
+            stream.next().await,
+            Some(AssistantMessageEvent::ThinkingStart { .. })
+        ),
+        "first observable thought"
+    );
+    let Some(AssistantContentBlock::Thinking(block)) = stream.partial().content.first() else {
         panic!("thinking block missing at thinking_start")
     };
-    assert_eq!(block.thinking_signature.as_deref(), Some("initial-sig"));
+    assert_eq!(
+        block.thinking_signature.as_deref(),
+        expected,
+        "initial publication"
+    );
     let message = stream.result().await;
-    assert_eq!(message.stop_reason, StopReason::Stop);
+    assert_eq!(message.stop_reason, StopReason::Stop, "clean thought");
+    assert!(
+        matches!(message.content.as_slice(), [AssistantContentBlock::Thinking(final_block)] if final_block.thinking_signature.as_deref() == Some("initial-sig")),
+        "release at step stop or interaction completion"
+    );
 }
 
 #[tokio::test]
@@ -1150,7 +1168,32 @@ async fn google_interactions_checks_replay_fields_before_publication() {
             events.push(serde_json::json!({"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"text","text":"kept"}}}));
             events.push(serde_json::json!({"event_type":"step.stop","index":0}));
         }
-        assert_safe_replay(&marker, events, false).await;
+        assert_safe_replay(&marker, &marker, events, false).await;
+    }
+}
+
+#[tokio::test]
+async fn google_interactions_holds_credential_prefix_at_thinking_start() {
+    let marker = format!("Replay{:016x}End", std::process::id());
+    let token = format!("{marker}Btail");
+    for (credential, prefix, tail) in [
+        (token.clone(), "", "Btail"),
+        (token.clone(), "signed-", "Btail"),
+        (format!("key/{token}"), "key%2F", "Btail"),
+        (format!("key\"{token}"), r#"key\""#, "Btail"),
+        (format!("key/{token}"), r"key\u002f", "Btail"),
+        (format!(r#"key\"{token}"#), "key\"", "Btail"),
+        (token.clone(), "", r"\u0042tail"),
+    ] {
+        for split in 0..tail.len() {
+            let (initial, rest) = tail.split_at(split);
+            let events = vec![
+                serde_json::json!({"event_type":"step.start","index":0,"step":{"type":"thought","signature":format!("{prefix}{marker}{initial}")}}),
+                serde_json::json!({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":rest}}),
+                serde_json::json!({"event_type":"step.stop","index":0}),
+            ];
+            assert_safe_replay(&credential, &marker, events, false).await;
+        }
     }
 }
 
@@ -1161,11 +1204,11 @@ async fn google_interactions_rejects_unsafe_call_identity() {
         let mut step = serde_json::json!({"type":"function_call","id":"call1","name":"read"});
         step[field] = Value::from(format!("call-{marker}"));
         let start = serde_json::json!({"event_type":"step.start","index":0,"step":step});
-        assert_safe_replay(&marker, vec![start], true).await;
+        assert_safe_replay(&marker, &marker, vec![start], true).await;
     }
 }
 
-async fn assert_safe_replay(marker: &str, mut events: Vec<Value>, tool: bool) {
+async fn assert_safe_replay(token: &str, marker: &str, mut events: Vec<Value>, tool: bool) {
     events.push(serde_json::json!({"event_type":"error","error":{"message":"denied"}}));
     let mut body = String::new();
     for event in &events {
@@ -1181,7 +1224,7 @@ async fn assert_safe_replay(marker: &str, mut events: Vec<Value>, tool: bool) {
     let mut options = token_options("overridden");
     options.base.headers.get_or_insert_default().insert(
         "AUTHORIZATION".into(),
-        Value::from(format!("Bearer {marker}")),
+        Value::from(format!("Bearer {token}")),
     );
     let signal = tokio_util::sync::CancellationToken::new();
     let (_, raw) = install_stream_observers(&mut options, &signal, false);
@@ -1207,7 +1250,13 @@ async fn assert_safe_replay(marker: &str, mut events: Vec<Value>, tool: bool) {
         events.truncate(1);
         "Invalid Google function call identity"
     } else {
-        assert!(result.content.iter().all(|block| matches!(block, ovo_ai::types::content::AssistantContentBlock::Thinking(thought) if thought.thinking_signature.is_none())), "unsafe signature retained");
+        assert!(
+            matches!(
+                result.content.as_slice(),
+                [AssistantContentBlock::Thinking(_)]
+            ),
+            "thought content retained"
+        );
         "denied"
     };
     assert_eq!(
@@ -1232,6 +1281,10 @@ fn assert_no_replay_echo(message: &ovo_ai::types::message::AssistantMessage, mar
     let serialized =
         ovo_ai::json::to_string(message).unwrap_or_else(|e| panic!("message JSON: {e}"));
     assert!(!serialized.contains(marker), "echo in message JSON");
+    assert!(
+        !serialized.contains("thinkingSignature"),
+        "unsafe or incomplete signature published"
+    );
 }
 
 #[tokio::test]
@@ -2122,6 +2175,48 @@ async fn google_interactions_usage_range() {
 }
 
 #[tokio::test]
+async fn google_interactions_usage_uses_repaired_frame() {
+    for key in [r"\ufffd", r"\ud800", r"\udfff"] {
+        for (count, expected) in [("7", 7), ("9007199254740993.0", 9_007_199_254_740_993)] {
+            let frame = format!(
+                r#"{{"{key}":0,"event_type":"interaction.completed","interaction":{{"{key}":1,"status":"completed","usage":{{"{key}":2,"total_tokens":99,"total\u005ftokens":{count}}}}}}}"#
+            );
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_string(format!("data: {frame}\n\n")),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let (model, context) = fixture(server.uri());
+            let mut options = token_options("test");
+            let (_, raw) = install_stream_observers(
+                &mut options,
+                &tokio_util::sync::CancellationToken::new(),
+                false,
+            );
+            let result = new_api()
+                .stream_with(&model, normalize_context(&context), options)
+                .result()
+                .await;
+            let events = raw
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(events.len(), 1, "one raw completion");
+            assert_eq!(events[0]["\u{fffd}"], 0, "repaired hook key");
+            assert_eq!(
+                events[0]["interaction"]["usage"]["total_tokens"].as_f64(),
+                count.parse::<f64>().ok(),
+                "hook number"
+            );
+            assert_eq!(result.stop_reason, StopReason::Stop, "{key}: {count}");
+            assert_eq!(result.usage.total_tokens, expected, "{key}: {count}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn google_interactions_usage_range_exact_decimals() {
     for value in [0, 1, 9_007_199_254_740_993, u64::MAX - 1, u64::MAX] {
         for literal in [
@@ -2319,6 +2414,87 @@ async fn google_interactions_classifies_wrapped_delay_cap() {
     }
 }
 
+// Use the existing Smithy HTTP-date formatter in the all-features suite.
+#[cfg(feature = "bedrock")]
+#[tokio::test]
+async fn google_interactions_retry_deadline_passes_during_body() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use aws_smithy_types::date_time::{DateTime, Format};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind: {e}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("address: {e}"));
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|e| panic!("first POST: {e}"));
+        read_request(&mut socket).await;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_else(|e| panic!("clock: {e}"));
+        let deadline = UNIX_EPOCH + Duration::from_secs(now.as_secs() + 3);
+        let date = DateTime::from(deadline)
+            .fmt(Format::HttpDate)
+            .unwrap_or_else(|e| panic!("date: {e}"));
+        let headers = format!(
+            "HTTP/1.1 500 Error\r\nRetry-After: {date}\r\nContent-Length: 6\r\nConnection: close\r\n\r\n"
+        );
+        socket
+            .write_all(headers.as_bytes())
+            .await
+            .unwrap_or_else(|e| panic!("headers: {e}"));
+        tokio::time::sleep(
+            deadline
+                .duration_since(SystemTime::now())
+                .unwrap_or_default()
+                + Duration::from_millis(50),
+        )
+        .await;
+        socket
+            .write_all(b"denied")
+            .await
+            .unwrap_or_else(|e| panic!("body: {e}"));
+        let (mut retry, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|e| panic!("second POST: {e}"));
+        read_request(&mut retry).await;
+        write_scripted_response(
+            &mut retry,
+            &serde_json::json!({"status":200,"chunks":[hex_chunk(COMPLETED_SSE)]}),
+        )
+        .await;
+    });
+    let _server = tokio_util::task::AbortOnDropHandle::new(server);
+    let (model, context) = fixture(format!("http://{address}"));
+    let mut options = token_options("test");
+    options.base.max_retries = Some(1);
+    options.base.max_retry_delay_ms = Some(500.0);
+    let (statuses, _) = install_stream_observers(
+        &mut options,
+        &tokio_util::sync::CancellationToken::new(),
+        false,
+    );
+    let result = new_api()
+        .stream_with(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(
+        statuses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        [500, 200],
+        "retry after expired deadline"
+    );
+    assert_answer_message(&result, "deadline passed during read");
+}
+
 #[tokio::test]
 async fn google_interactions_http_dates_use_server_delay() {
     for date in [
@@ -2485,8 +2661,8 @@ async fn google_interactions_replays_upstream_events() {
         .as_array()
         .unwrap_or_else(|| panic!("missing stream vectors"));
     assert!(
-        cases.len() >= 135,
-        "original, selection, grammar and delay cases"
+        cases.len() >= 136,
+        "original, selection, grammar, delay and repaired usage cases"
     );
     for case in cases {
         check_stream_case(case).await;

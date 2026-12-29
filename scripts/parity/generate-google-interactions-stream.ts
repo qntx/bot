@@ -537,6 +537,15 @@ const CASES: Case[] = [
     ],
   },
   {
+    name: "usage-with-unrelated-lone-surrogate-key",
+    responses: [
+      success(
+        'data: {"\\ud800":0,"event_type":"interaction.completed","interaction":{"status":"completed","usage":{"total_tokens":7}}}\n\n',
+        5,
+      ),
+    ],
+  },
+  {
     name: "null-usage-is-not-written",
     responses: [
       success(

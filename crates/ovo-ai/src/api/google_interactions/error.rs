@@ -4,11 +4,13 @@
 mod json;
 mod message;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use self::message::{Limit, Message, Rate};
+use crate::http::client::now_ms;
 use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, display_body, truncate_error_text};
-use crate::http::retry::{RetryDecision, retry_delay_cap_message};
+use crate::http::retry::{RetryDecision, jitter, provider_retry_decision, retry_delay_cap_message};
+use crate::options::StreamOptions;
 use crate::stream::AssistantStreamSender;
 use crate::stream::recovery::Recovery;
 use crate::text::{js_number_from_str, js_number_to_string};
@@ -48,38 +50,31 @@ impl Extracted {
 #[derive(Clone)]
 struct Candidates {
     plain: Recovery,
-    capped: Option<Recovery>,
+    capped: Recovery,
 }
 
 impl Candidates {
     fn push(&mut self, text: &str) -> Result<(), &'static str> {
         self.plain.push(text)?;
-        if let Some(capped) = &mut self.capped {
-            capped.push(text)?;
-        }
-        Ok(())
+        self.capped.push(text)
     }
 }
 
 pub(super) async fn retry_delay(
     response: reqwest::Response,
-    retry_after: Option<&str>,
+    headers: Map<String, Value>,
     model: &str,
-    proposal: RetryDecision,
+    base: &StreamOptions,
+    attempt: u32,
     sender: &mut AssistantStreamSender,
 ) -> Result<f64, String> {
     let status = response.status().as_u16();
     let prefix = status.to_string();
-    let cap = match proposal {
-        RetryDecision::FailOverCap {
-            requested_ms,
-            max_ms,
-        } => Some(retry_delay_cap_message(requested_ms, max_ms, &prefix)),
-        _ => None,
-    };
+    // The duration digits contribute no recovery matches. Seed the wrapped
+    // matcher with the same wording and status, without sampling the clock.
     let seed = Candidates {
         plain: Recovery::new(&prefix)?,
-        capped: cap.as_deref().map(Recovery::new).transpose()?,
+        capped: Recovery::new(&retry_delay_cap_message(0.0, 0.0, &prefix))?,
     };
     let Extracted {
         message,
@@ -88,6 +83,7 @@ pub(super) async fn retry_delay(
     } = json::extract(response, seed).await?;
     let quota = quota?;
     let (facts, display, candidates) = message.finish();
+    let retry_after = headers.get("retry-after").and_then(Value::as_str);
     let hint = match status {
         429 => rate_hint(&facts.rate, quota, retry_after, model),
         400 if facts.unsupported => Some(not_on_plan(model)),
@@ -101,13 +97,31 @@ pub(super) async fn retry_delay(
         )),
         _ => None,
     };
-    let final_limit = status == 429 && hint.is_some();
-    if !final_limit && let RetryDecision::Retry { delay_ms } = proposal {
-        return Ok(delay_ms);
-    }
-    let (mut diagnostic, mut recovery) = match cap.zip(candidates.capped) {
-        Some(wrapped) if !final_limit => wrapped,
-        _ => (prefix, candidates.plain),
+    // A server deadline may have passed while the response was streaming.
+    let decision = if status == 429 && hint.is_some() {
+        RetryDecision::GiveUp
+    } else {
+        provider_retry_decision(
+            Some(u32::from(status)),
+            &super::retry_headers(headers)?,
+            attempt,
+            base.max_retries.unwrap_or_default() - attempt,
+            &[],
+            base.max_retry_delay_ms,
+            now_ms(),
+            &jitter,
+        )
+    };
+    let (mut diagnostic, mut recovery) = match decision {
+        RetryDecision::Retry { delay_ms } => return Ok(delay_ms),
+        RetryDecision::GiveUp => (prefix, candidates.plain),
+        RetryDecision::FailOverCap {
+            requested_ms,
+            max_ms,
+        } => (
+            retry_delay_cap_message(requested_ms, max_ms, &prefix),
+            candidates.capped,
+        ),
     };
     let text = match display {
         None => String::from("response body exceeded 65536 bytes"),

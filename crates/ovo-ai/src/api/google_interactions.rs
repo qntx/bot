@@ -5,15 +5,17 @@
 //! no API-key substitution, OAuth flow or provider registration here. Only
 //! same-origin redirects may receive the transcript or credentials.
 //!
-//! Error classification reads through EOF independently of display. A selected
+//! Error classification reads through EOF independently of display. Absolute
+//! retry deadlines are evaluated only after the body is complete. A selected
 //! message or trimmed fallback above 65,536 UTF-8 bytes is withheld in full.
 //! Otherwise effective credentials are masked before the 4,000 UTF-16 unit
 //! display limit. The [sender](crate::stream::AssistantStreamSender) protects
 //! metadata and terminal errors; raw provider hooks still receive wire data.
 //!
-//! A thought signature is replayable only if the intact field is safe. Signature
-//! deltas stay private until assembled. Unsafe tool identifiers and names fail
-//! before the call starts. Raw callbacks still see the original provider events.
+//! A thought signature is replayable only if the intact field is safe. Deltas
+//! and initial signatures ending in a possible credential prefix stay private
+//! until step stop or interaction completion. Unsafe tool identifiers and names
+//! fail before the call starts.
 //!
 //! Counts must be exact nonnegative integers fitting `u64`, including decimal
 //! and exponent spellings. Only missing or null counts default to zero. Invalid counts, cached
@@ -35,12 +37,11 @@ use super::stream_support::{
     self, STREAM_CAPACITY, byte_string_headers, closed, finish, initial_message,
 };
 use crate::cost::clamp_thinking_level;
-use crate::http::client::{HttpClient, SendError, backoff, node_timer, now_ms};
+use crate::http::client::{HttpClient, SendError, backoff, node_timer};
 use crate::http::headers::{
     HeaderRecord, byte_string_error, normalized_header_value, provider_headers_to_record,
     validate_header_name,
 };
-use crate::http::retry::{jitter, provider_retry_decision};
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
 use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
@@ -375,7 +376,6 @@ async fn exchange(
         .timeout_ms
         .filter(|ms| *ms != 0)
         .map(|ms| node_timer(ms as f64));
-    let budget = base.max_retries.unwrap_or_default();
     let mut attempt = 0;
     loop {
         if signal.is_cancelled() {
@@ -402,31 +402,9 @@ async fn exchange(
             sender.start().await.map_err(|_| closed())?;
             return Ok(response);
         }
-        // The header policy can propose a delay or a cap prefix. Only the
-        // completed body can authorize the retry or select that prefix.
-        let retry_after = metadata
-            .headers
-            .get("retry-after")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let proposal = provider_retry_decision(
-            Some(u32::from(metadata.status)),
-            &retry_headers(metadata.headers)?,
-            attempt,
-            budget - attempt,
-            &[],
-            base.max_retry_delay_ms,
-            now_ms(),
-            &jitter,
-        );
-        let delay_ms = error::retry_delay(
-            response,
-            retry_after.as_deref(),
-            &model.id,
-            proposal,
-            sender,
-        )
-        .await?;
+        let delay_ms =
+            error::retry_delay(response, metadata.headers, &model.id, base, attempt, sender)
+                .await?;
         backoff(delay_ms, signal)
             .await
             .map_err(|_| String::from("Request aborted"))?;

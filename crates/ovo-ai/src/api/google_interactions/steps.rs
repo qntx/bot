@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::super::stream_support::{bounded_sse, on_provider_stream_event};
+use crate::auth::redact::ReplayFragment;
 use crate::json::is_truthy;
 use crate::options::StreamOptions;
 use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
@@ -25,16 +26,14 @@ pub(super) async fn fold_response(
         if event.data.is_empty() || event.data == "[DONE]" {
             continue;
         }
-        let parsed: Value =
-            crate::json::from_str(&event.data).map_err(|error| error.to_string())?;
+        let (parsed, frame) = crate::json::from_str_with_source::<Value>(&event.data)
+            .map_err(|error| error.to_string())?;
         on_provider_stream_event(base, &parsed, model).await;
         // A hook can cancel and return ready in the same poll as the terminal frame.
         if signal.is_cancelled() {
             return Err(String::from("This operation was aborted"));
         }
-        converter
-            .handle(&parsed, &event.data, model, sender)
-            .await?;
+        converter.handle(&parsed, &frame, model, sender).await?;
         if converter.status.is_some() {
             break;
         }
@@ -49,10 +48,10 @@ pub(super) async fn fold_response(
         if let OpenBlock::Thinking {
             index,
             thinking,
-            signature: Signature::Pending(value),
+            signature: pending @ Signature::Pending(_),
         } = block
         {
-            let content = Signature::checked(Some(value), sender).content(thinking);
+            let content = pending.finish(sender).content(thinking);
             sender
                 .patch(index, AssistantContentBlock::Thinking(content))
                 .await
@@ -116,20 +115,30 @@ enum OpenBlock {
 /// Deltas are not independently replayable: a credential can cross any
 /// fragment boundary. Only publish the intact field, never a masked signature.
 enum Signature {
-    Initial(Option<String>),
+    Ready(Option<String>),
     Pending(String),
     Withheld,
 }
 
 impl Signature {
-    fn checked(value: Option<String>, sender: &AssistantStreamSender) -> Self {
-        if value
-            .as_deref()
-            .is_some_and(|s| !sender.redactor().safe_to_replay(s))
-        {
-            Self::Withheld
-        } else {
-            Self::Initial(value)
+    fn initial(value: Option<String>, sender: &AssistantStreamSender) -> Self {
+        let Some(text) = value else {
+            return Self::Ready(None);
+        };
+        match sender.redactor().replay_fragment(&text) {
+            ReplayFragment::Safe => Self::Ready(Some(text)),
+            ReplayFragment::Pending => Self::Pending(text),
+            ReplayFragment::Withhold => Self::Withheld,
+        }
+    }
+
+    fn finish(self, sender: &AssistantStreamSender) -> Self {
+        match self {
+            Self::Pending(value) if sender.redactor().safe_to_replay(&value) => {
+                Self::Ready(Some(value))
+            }
+            Self::Pending(_) => Self::Withheld,
+            other => other,
         }
     }
 
@@ -137,7 +146,7 @@ impl Signature {
         ThinkingContent {
             thinking,
             thinking_signature: match self {
-                Self::Initial(value) => value.clone(),
+                Self::Ready(value) => value.clone(),
                 Self::Pending(_) | Self::Withheld => None,
             },
             redacted: None,
@@ -154,7 +163,7 @@ impl Signature {
         match self {
             Self::Withheld => {}
             Self::Pending(value) => value.push_str(piece),
-            Self::Initial(value) => {
+            Self::Ready(value) => {
                 let published = value.is_some();
                 let mut combined = value.take().unwrap_or_default();
                 combined.push_str(piece);
@@ -279,7 +288,7 @@ impl StepConverter {
                     .and_then(Value::as_str)
                     .filter(|signature| !signature.is_empty())
                     .map(str::to_owned);
-                let signature = Signature::checked(signature, sender);
+                let signature = Signature::initial(signature, sender);
                 let index = sender
                     .thinking_start_with(signature.content(String::new()))
                     .await
@@ -443,12 +452,9 @@ impl StepConverter {
                 thinking,
                 signature,
             } => {
-                let signature = match signature {
-                    Signature::Pending(value) => Signature::checked(Some(value), sender),
-                    other => other,
-                };
+                let content = signature.finish(sender).content(thinking);
                 sender
-                    .thinking_end(index, signature.content(thinking))
+                    .thinking_end(index, content)
                     .await
                     .map_err(|_| super::stream_support::closed())?;
             }
