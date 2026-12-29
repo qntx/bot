@@ -944,36 +944,41 @@ struct ToolExecutor {
     backend: Arc<dyn Executor>,
 }
 
+impl ToolExecutor {
+    fn dispatch<T>(
+        &self,
+        request: ovo_tools::ExecRequest,
+        start: impl FnOnce(ovo_tools::ExecRequest) -> T,
+    ) -> Option<T> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.run_token.is_cancelled() || request.signal.is_cancelled() {
+            return None;
+        }
+        let run = start(request);
+        drop(state);
+        Some(run)
+    }
+}
+
 impl Executor for ToolExecutor {
     fn open_stdio(
         &self,
         request: ovo_tools::ExecRequest,
     ) -> BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.run_token.is_cancelled() || request.signal.is_cancelled() {
-            return Box::pin(async { Err(ovo_tools::ExecError::Aborted) });
-        }
-        let opening = self.backend.open_stdio(request);
-        drop(state);
-        opening
+        self.dispatch(request, |req| self.backend.open_stdio(req))
+            .unwrap_or_else(|| Box::pin(async { Err(ovo_tools::ExecError::Aborted) }))
     }
 
     fn exec(&self, request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.run_token.is_cancelled() || request.signal.is_cancelled() {
-            return Box::pin(futures::stream::once(async {
-                ovo_tools::ExecEvent::Exit(Err(ovo_tools::ExecError::Aborted))
-            }));
-        }
-        let run = self.backend.exec(request);
-        drop(state);
-        run
+        self.dispatch(request, |req| self.backend.exec(req))
+            .unwrap_or_else(|| {
+                Box::pin(futures::stream::once(async {
+                    ovo_tools::ExecEvent::Exit(Err(ovo_tools::ExecError::Aborted))
+                }))
+            })
     }
 }
 

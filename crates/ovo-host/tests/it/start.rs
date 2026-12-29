@@ -703,10 +703,15 @@ impl ovo_tools::Executor for Recorder {
     }
 
     fn exec(&self, request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
+        let mut events = Vec::new();
+        if matches!(request.command, ovo_tools::ExecCommand::Program { .. }) {
+            events.push(ovo_tools::ExecEvent::Output("resolved\n".into()));
+        }
         self.requests.lock().expect("requests").push(request);
-        Box::pin(futures::stream::iter([ovo_tools::ExecEvent::Exit(Ok(
-            ovo_tools::ExecExit::new(Some(0)),
-        ))]))
+        events.push(ovo_tools::ExecEvent::Exit(Ok(ovo_tools::ExecExit::new(
+            Some(0),
+        ))));
+        Box::pin(futures::stream::iter(events))
     }
 }
 
@@ -755,33 +760,54 @@ async fn mcp_stdio_sandbox() {
         )
         .await
         .expect("session");
-        let request = ovo_tools::ExecRequest::new(
-            ovo_tools::ExecCommand::Program {
-                program: "server".into(),
-                args: vec![],
-            },
-            ovo_tools::ExecPolicy::new(work.clone()),
-            tokio_util::sync::CancellationToken::new(),
-        );
-        let opened = runtime
-            .session()
-            .session_executor()
-            .open_stdio(request)
+        let host = Arc::new(ovo_mcp::McpHost {
+            executor: Arc::clone(runtime.session().session_executor()),
+            cwd: work.clone(),
+            home: work.clone(),
+            agent: ovo_config::AgentDir::new(agent.clone()),
+            env: Arc::new(ovo_ai::auth::env::MapEnv::new([])),
+            runtime: tokio::runtime::Handle::current(),
+            trusted: false,
+        });
+        let mut server = ovo_config::mcp::McpServer::stdio("local", "server");
+        let refused = policy == "null" || (policy == "true" && !accepts);
+        if refused {
+            let direct =
+                ovo_mcp::McpConnection::new(Arc::clone(&host), server.clone()).expect("direct");
+            assert_eq!(
+                direct
+                    .connect(tokio_util::sync::CancellationToken::new())
+                    .await,
+                Err(ovo_mcp::McpError::Transport)
+            );
+        }
+        if let ovo_config::mcp::McpTransport::Stdio { env, .. } = &mut server.transport {
+            env.insert("LABEL".into(), serde_json::json!("!echo resolved"));
+        }
+        server.project = true;
+        assert!(matches!(
+            ovo_mcp::McpConnection::new(Arc::clone(&host), server.clone()),
+            Err(ovo_mcp::McpError::Config)
+        ));
+        assert!(executor.requests.lock().expect("requests").is_empty());
+        server.project = false;
+        let client = ovo_mcp::McpConnection::new(host, server).expect("configured");
+        let opened = client
+            .connect(tokio_util::sync::CancellationToken::new())
             .await;
-        let expression = run_bash(&runtime).await;
-        if policy == "null" || (policy == "true" && !accepts) {
-            assert!(matches!(
-                opened,
-                Err(ovo_tools::ExecError::SandboxUnavailable | ovo_tools::ExecError::Backend(_))
-            ));
-            assert!(expression.is_err());
+        if refused {
+            assert_eq!(opened, Err(ovo_mcp::McpError::Config));
             assert!(executor.requests.lock().expect("requests").is_empty());
         } else {
-            expression.expect("expression");
-            let shell = executor.take_request();
+            assert_eq!(opened, Err(ovo_mcp::McpError::Transport));
             let program = executor.take_request();
+            let expression = executor.take_request();
+            assert_eq!(
+                program.policy.env.set,
+                [("LABEL".into(), "resolved".into())]
+            );
             assert_eq!(program.policy.sandbox.is_some(), policy == "true");
-            assert_eq!(program.policy.sandbox, shell.policy.sandbox);
+            assert_eq!(program.policy.sandbox, expression.policy.sandbox);
         }
         runtime.dispose().await;
     }

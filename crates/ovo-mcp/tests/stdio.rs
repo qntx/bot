@@ -18,7 +18,7 @@ use ovo_config::AgentDir;
 use ovo_config::mcp::{McpProtocol, McpServer, McpTransport};
 use ovo_mcp::{ConnectionState, McpConnection, McpError, McpHost};
 use ovo_tools::LocalExecutor;
-use serde_json::json;
+use serde_json::{Map, json};
 use tokio_util::sync::CancellationToken;
 
 const SERVER: &str = r"#!/usr/bin/env python3
@@ -50,11 +50,31 @@ for line in sys.stdin:
         assert msg['result']['roots'] == [{'name':home.name, 'uri':home.as_uri()}]
         send(id=initial, result=dict(protocolVersion='2025-11-25', capabilities={'tools':{}},serverInfo={'name':'test','version':'1'}))
     elif method == 'notifications/initialized': ready = True
+    elif method == 'tools/call':
+        assert ready and msg['params']['_meta']['progressToken'] == msg['id']
+        name = msg['params']['name']
+        if name == 'effect':
+            with open('effects', 'a') as f: print(msg['id'], file=f)
+            sys.exit()
+        if name == 'reject':
+            send(id=msg['id'],error={'code':-32602,'message':sys.argv[3]})
+            continue
+        assert msg['params']['arguments'] == {'test':42}
+        send(id=msg['id'],result={'content':[{'type':'text','text':'ok'}]})
     elif method == 'tools/list':
         assert ready
+        if mode == 'stall': continue
         page = msg['params'].get('cursor', 'first')
         result = {'tools':[dict(name=page,inputSchema={'type':'object'})]}
         if page == 'first' or mode == 'repeat': result['nextCursor'] = 'second'
+        if mode in ['limit','over']:
+            payload = json.dumps(dict(jsonrpc='2.0',id=msg['id'],result=result))
+            print(payload.ljust(2**24 + int(mode == 'over')),flush=True)
+            continue
+        if mode in ['aggregate','excess']:
+            result['pad'] = ''
+            size = 2**23 + int(mode == 'excess' and page == 'second')
+            result['pad'] = 'a' * (size - len(json.dumps(result,separators=(',',':'))))
         send(id=msg['id'],result=result)
         send(id=msg['id'],result={})
 Path('closed').touch()
@@ -124,6 +144,19 @@ impl Fixture {
         }
     }
 
+    fn assert_reaped(&self) {
+        let starts = fs::read_to_string(self.host.cwd.join("work/starts")).expect("processes");
+        for line in starts.lines() {
+            let pid =
+                rustix::process::Pid::from_raw(line.parse().expect("PID")).expect("positive PID");
+            assert_eq!(
+                rustix::process::test_kill_process(pid),
+                Err(rustix::io::Errno::SRCH),
+                "reap before close returns"
+            );
+        }
+    }
+
     fn connection(&self) -> McpConnection {
         McpConnection::new(Arc::clone(&self.host), self.server.clone()).expect("handle")
     }
@@ -165,11 +198,58 @@ async fn process_lifecycle() {
             .collect::<Vec<_>>(),
         ["first", "second"]
     );
+    let args = Map::from_iter([("test".into(), json!(42))]);
+    let response = connection
+        .call_tool("echo", args, token())
+        .await
+        .expect("tool");
+    assert_eq!(response.content.len(), 1);
+    let error = connection
+        .call_tool("reject", Map::new(), token())
+        .await
+        .expect_err("explicit rejection");
+    assert_eq!(error, McpError::Protocol);
+    assert!(!format!("{error:?} {error} {connection:?}").contains(&fixture.marker));
+    assert_eq!(connection.state(), ConnectionState::Connected);
     connection.close().await.expect("close");
     assert!(host.cwd.join("work/closed").exists());
+    fixture.assert_reaped();
     connection.close().await.expect("idempotent");
     assert_eq!(connection.state(), ConnectionState::Closed);
     assert_eq!(connection.connect(token()).await, Err(McpError::Closed));
+    real_timeout().await;
+    invalid_inputs().await;
+    uncertain_effect().await;
+    boundaries().await;
+    controlled::interleavings().await;
+}
+
+async fn real_timeout() {
+    let mut fixture = Fixture::new("stall");
+    fixture.server.timeout_seconds = 5.0;
+    if let McpTransport::Stdio { cwd, .. } = &mut fixture.server.transport {
+        *cwd = Some("~/work".into());
+    }
+    let client = fixture.connection();
+    client.connect(token()).await.expect("server ready");
+    tokio::time::pause();
+    let list = client.list_tools(token());
+    tokio::pin!(list);
+    assert!(futures::poll!(&mut list).is_pending(), "dispatched");
+    tokio::time::advance(std::time::Duration::from_secs(6)).await;
+    assert!(
+        matches!(
+            futures::poll!(&mut list),
+            std::task::Poll::Ready(Err(McpError::Timeout))
+        ),
+        "configured idle interval"
+    );
+    tokio::time::resume();
+    client.close().await.expect("cleanup");
+    fixture.assert_reaped();
+}
+
+async fn invalid_inputs() {
     for (mode, expected) in [
         ("bad", McpError::Protocol),
         ("exit", McpError::Transport),
@@ -178,8 +258,11 @@ async fn process_lifecycle() {
         let case = Fixture::new(mode);
         let client = case.connection();
         let error = client.list_tools(token()).await.expect_err("failure");
-        assert_eq!(error, expected);
-        assert!(!format!("{error:?} {error}").contains(&case.marker));
+        assert_eq!(error, expected, "classify {mode}");
+        assert!(
+            !format!("{error:?} {error}").contains(&case.marker),
+            "redact server output"
+        );
         client.close().await.expect("cleanup");
     }
     let mut case = Fixture::new("normal");
@@ -193,16 +276,115 @@ async fn process_lifecycle() {
             4 => invalid.override_path = Some("project".into()),
             _ => invalid.name.clear(),
         }
-        assert!(matches!(
-            McpConnection::new(Arc::clone(&case.host), invalid),
-            Err(McpError::Config)
-        ));
+        assert!(
+            matches!(
+                McpConnection::new(Arc::clone(&case.host), invalid),
+                Err(McpError::Config)
+            ),
+            "reject invalid definition {index}"
+        );
     }
-    assert!(!case.host.cwd.join("expressions").exists());
+    assert!(
+        !case.host.cwd.join("expressions").exists(),
+        "no expression before validation"
+    );
     if let McpTransport::Stdio { command, .. } = &mut case.server.transport {
         *command = "missing command".into();
     }
     let client = case.connection();
-    assert_eq!(client.connect(token()).await, Err(McpError::Transport));
-    assert_eq!(client.state(), ConnectionState::Disconnected);
+    assert_eq!(
+        client.connect(token()).await,
+        Err(McpError::Transport),
+        "lookup failure"
+    );
+    assert_eq!(
+        client.state(),
+        ConnectionState::Disconnected,
+        "failed opening"
+    );
+    for value in ["$ABSENT", "!head -c 1048577 /dev/zero | tr '\\0' x"] {
+        if let McpTransport::Stdio { env, .. } = &mut case.server.transport {
+            env.insert("LEFT".into(), json!(value));
+        }
+        assert_eq!(
+            case.connection().connect(token()).await,
+            Err(McpError::Config),
+            "missing or oversized resolution"
+        );
+    }
 }
+
+async fn uncertain_effect() {
+    let fixture = Fixture::new("normal");
+    let client = fixture.connection();
+    let cancelled = token();
+    cancelled.cancel();
+    assert_eq!(
+        client
+            .call_tool("effect", Map::new(), cancelled)
+            .await
+            .expect_err("cancel"),
+        McpError::Cancelled,
+        "safe pre-dispatch cancellation"
+    );
+    assert!(
+        !fixture.host.cwd.join("expressions").exists(),
+        "no start on cancellation"
+    );
+    let error = client
+        .call_tool("effect", Map::new(), token())
+        .await
+        .expect_err("lost reply");
+    assert_eq!(
+        error,
+        McpError::OutcomeUnknown { request_id: 2 },
+        "preserve original dispatch"
+    );
+    assert_eq!(
+        client.state(),
+        ConnectionState::Disconnected,
+        "retire generation"
+    );
+    client.list_tools(token()).await.expect("fresh generation");
+    client.close().await.expect("reap");
+    fixture.assert_reaped();
+    let work = fixture.host.cwd.join("work");
+    assert_eq!(
+        fs::read_to_string(work.join("effects")).expect("committed"),
+        "2\n",
+        "no replay"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("starts"))
+            .expect("processes")
+            .lines()
+            .count(),
+        2,
+        "only explicit restart"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.host.cwd.join("expressions")).expect("cache"),
+        "run\n",
+        "cache belongs to the connection"
+    );
+}
+
+async fn boundaries() {
+    for mode in ["limit", "over", "aggregate", "excess"] {
+        let fixture = Fixture::new(mode);
+        let client = fixture.connection();
+        let result = client.list_tools(token()).await;
+        if matches!(mode, "limit" | "aggregate") {
+            assert_eq!(result.expect("inclusive bytes").len(), 2, "{mode}");
+        } else {
+            assert_eq!(
+                result.expect_err("one byte over"),
+                McpError::Protocol,
+                "{mode}"
+            );
+        }
+        client.close().await.expect("cleanup");
+    }
+}
+
+mod controlled;

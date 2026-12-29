@@ -23,6 +23,7 @@ tokio-util          = { workspace = true, features = ["codec"] }
 url.workspace       = true
 
 [dev-dependencies]
+rustix             = { workspace = true, features = ["process"] }
 tempfile.workspace = true
 tokio              = { workspace = true, features = ["test-util"] }
 

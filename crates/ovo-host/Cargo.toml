@@ -29,6 +29,7 @@ name = "it"
 path = "tests/it/main.rs"
 
 [dev-dependencies]
+ovo-mcp     = { path = "../ovo-mcp", version = "=0.10.0" }
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
 tempfile    = { workspace = true }
 tokio-util  = { workspace = true }

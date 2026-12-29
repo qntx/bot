@@ -12,13 +12,17 @@ use ovo_ai::auth::env::Env;
 use ovo_config::AgentDir;
 use ovo_config::mcp::McpServer;
 use ovo_tools::Executor;
-use rmcp::model::{ListToolsRequest, ListToolsResult, PaginatedRequestParams, Tool};
+use rmcp::model::{
+    CallToolRequest, CallToolRequestParams, CallToolResult, ListToolsRequest, ListToolsResult,
+    PaginatedRequestParams, Tool,
+};
+use serde_json::{Map, Value};
 use tokio::runtime::Handle;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::stdio::{Generation, LIMIT, Program};
+use crate::stdio::{Generation, LIMIT, Opening, Program};
 
 /// Session context shared by connections created for the same workspace.
 pub struct McpHost {
@@ -109,6 +113,11 @@ impl std::fmt::Debug for McpConnection {
     }
 }
 
+enum Access {
+    Join(Opening),
+    Reaping(CancellationToken),
+}
+
 impl McpConnection {
     /// Validate without I/O. The first operation starts the program.
     ///
@@ -138,7 +147,7 @@ impl McpConnection {
             })
     }
 
-    fn generation(&self) -> Result<Arc<Generation>, McpError> {
+    fn generation(&self) -> Result<Access, McpError> {
         let mut slot = self
             .current
             .lock()
@@ -146,16 +155,19 @@ impl McpConnection {
         if self.closed.is_cancelled() {
             return Err(McpError::Closed);
         }
-        if slot
-            .as_ref()
-            .is_none_or(|current| current.done.is_cancelled())
+        if let Some(current) = slot.as_ref()
+            && !current.done.is_cancelled()
         {
-            *slot = Some(Generation::start(
-                Arc::clone(&self.program),
-                self.closed.child_token(),
-            ));
+            return Ok(if current.stop.is_cancelled() {
+                Access::Reaping(current.done.clone())
+            } else {
+                Access::Join(current.opening())
+            });
         }
-        slot.as_ref().cloned().ok_or(McpError::Closed)
+        let opening = Generation::start(Arc::clone(&self.program), self.closed.clone());
+        *slot = Some(Arc::clone(&opening.generation));
+        drop(slot);
+        Ok(Access::Join(opening))
     }
 
     async fn ready(
@@ -167,17 +179,16 @@ impl McpConnection {
             if signal.is_cancelled() {
                 return Err(McpError::Cancelled);
             }
-            let generation = self.generation()?;
-            if !generation.stop.is_cancelled() {
-                generation.wait(signal, until).await?;
-                return Ok(generation);
-            }
+            let done = match self.generation()? {
+                Access::Join(opening) => return opening.wait(signal, until).await,
+                Access::Reaping(done) => done,
+            };
             // A replacement cannot start until the previous process has been reaped.
             tokio::select! {
                 () = self.closed.cancelled() => return Err(McpError::Closed),
                 () = signal.cancelled() => return Err(McpError::Cancelled),
                 () = tokio::time::sleep_until(until) => return Err(McpError::Timeout),
-                () = generation.done.cancelled() => {}
+                () = done.cancelled() => {}
             }
         }
     }
@@ -192,14 +203,28 @@ impl McpConnection {
             .map(drop)
     }
 
+    async fn begin(
+        &self,
+        signal: &CancellationToken,
+    ) -> Result<(SemaphorePermit<'_>, Arc<Generation>, Instant), McpError> {
+        let slot = self.slots.try_acquire().map_err(|_| {
+            if self.closed.is_cancelled() {
+                McpError::Closed
+            } else {
+                McpError::Busy
+            }
+        })?;
+        let until = self.program.deadline()?;
+        let generation = self.ready(signal, until).await?;
+        Ok((slot, generation, until))
+    }
+
     /// Fetch all pages on the same generation, subject to one overall deadline.
     ///
     /// # Errors
     /// Returns a request failure or [`McpError::Protocol`] for a cursor cycle or oversized list.
     pub async fn list_tools(&self, signal: CancellationToken) -> Result<Vec<Tool>, McpError> {
-        let _slot = self.slots.try_acquire().map_err(|_| McpError::Busy)?;
-        let until = self.program.deadline()?;
-        let generation = self.ready(&signal, until).await?;
+        let (_slot, generation, until) = self.begin(&signal).await?;
         let mut cursor = None;
         let mut seen = HashSet::new();
         let mut tools = Vec::new();
@@ -224,6 +249,25 @@ impl McpConnection {
             }
             cursor = Some(next);
         }
+    }
+
+    /// Invoke a tool once. Cancelling after dispatch disconnects the generation.
+    ///
+    /// # Errors
+    /// A missing acknowledgement returns [`McpError::OutcomeUnknown`], never a retry.
+    /// An explicit JSON-RPC error returns [`McpError::Protocol`].
+    pub async fn call_tool(
+        &self,
+        name: &str,
+        args: Map<String, Value>,
+        signal: CancellationToken,
+    ) -> Result<CallToolResult, McpError> {
+        let (_slot, generation, until) = self.begin(&signal).await?;
+        let params = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
+        let result = generation
+            .request(CallToolRequest::new(params).into(), &signal, until)
+            .await?;
+        serde_json::from_value(result).map_err(|_| McpError::Protocol)
     }
 
     /// Cancel all requests and wait for process cleanup. Safe to call repeatedly.

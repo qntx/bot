@@ -298,10 +298,17 @@ impl Executor for LocalExecutor {
             }
             let (guard, mut child, _) = launch(&request, tracked, true).await?;
             let (stdin, input) = mpsc::channel(32);
-            let stop = request.signal.child_token();
+            let stop = CancellationToken::new();
             let owner = stop.clone().drop_guard();
             let streams = pipes(&mut child, Some(stop.clone()))?;
-            let driver = tokio::spawn(supervise(child, guard, input, stop, request.policy.timeout));
+            let driver = tokio::spawn(supervise(
+                child,
+                guard,
+                input,
+                stop,
+                request.signal,
+                request.policy.timeout,
+            ));
             let output = streams
                 .map(|bytes| bytes.into_event(true))
                 .chain(stream::once(async move {
@@ -343,10 +350,13 @@ async fn supervise(
     mut guard: Option<KillGuard>,
     mut input: mpsc::Receiver<Bytes>,
     stop: CancellationToken,
+    signal: CancellationToken,
     timeout: Option<Duration>,
 ) -> Result<ExecExit, ExecError> {
     let mut pipe = child.stdin.take().ok_or_else(missing_pipe)?;
     let reason = tokio::select! {
+        biased;
+        () = signal.cancelled() => Some(ExecError::Aborted),
         status = child.wait() => return finish(status, &mut guard),
         () = stop.cancelled() => None,
         error = async {

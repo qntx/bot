@@ -235,15 +235,15 @@ enum SessionExecutor {
 
 impl SessionExecutor {
     fn authorize(&self, request: &mut ExecRequest) -> Result<&dyn Executor, ExecError> {
-        Err(match self {
-            _ if request.signal.is_cancelled() => ExecError::Aborted,
-            Self::Invalid(error) => ExecError::Backend(error.public_message().to_owned()),
-            Self::Unavailable => ExecError::SandboxUnavailable,
+        match self {
+            _ if request.signal.is_cancelled() => Err(ExecError::Aborted),
+            Self::Invalid(error) => Err(ExecError::Backend(error.public_message().to_owned())),
+            Self::Unavailable => Err(ExecError::SandboxUnavailable),
             Self::Sandboxed { inner, policy } => {
                 request.policy.sandbox = Some(policy.clone());
-                return Ok(inner.as_ref());
+                Ok(inner.as_ref())
             }
-        })
+        }
     }
 }
 

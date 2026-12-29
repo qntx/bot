@@ -76,9 +76,10 @@ impl Program {
         {
             return Err(McpError::Config);
         }
-        let expand = |path: &Path| {
-            path.strip_prefix("~")
-                .map_or_else(|_| path.to_owned(), |rest| host.home.join(rest))
+        let expand = |path: &Path| match path.strip_prefix("~") {
+            Ok(rest) if rest.as_os_str().is_empty() => host.home.clone(),
+            Ok(rest) => host.home.join(rest),
+            Err(_) => path.to_owned(),
         };
         let command = ExecCommand::Program {
             program: expand(Path::new(&command)),
@@ -202,40 +203,89 @@ enum Phase {
     Failed(McpError),
 }
 
+// Like pi, accept canonical decimal strings echoed by JSON-RPC bridges.
+fn local_id(id: &RequestId) -> Option<i64> {
+    match id {
+        RequestId::Number(number) => Some(*number),
+        RequestId::String(text) => text
+            .parse::<i64>()
+            .ok()
+            .filter(|n| n.to_string() == text.as_ref()),
+    }
+}
+
 struct Pending {
     reply: oneshot::Sender<Result<Value, McpError>>,
-    progress: watch::Sender<Instant>,
+    expires: watch::Sender<Instant>,
+    until: Instant,
+}
+
+pub(super) struct Opening {
+    pub(super) generation: Arc<Generation>,
+    phase: watch::Receiver<Phase>,
+}
+
+impl Opening {
+    pub(super) async fn wait(
+        mut self,
+        signal: &CancellationToken,
+        until: Instant,
+    ) -> Result<Arc<Generation>, McpError> {
+        loop {
+            match &*self.phase.borrow_and_update() {
+                Phase::Ready(_) => return Ok(self.generation),
+                Phase::Failed(error) => return Err(*error),
+                _ => {}
+            }
+            tokio::select! {
+                biased;
+                _ = self.phase.changed() => {},
+                () = signal.cancelled() => return Err(McpError::Cancelled),
+                () = self.generation.done.cancelled() => return Err(McpError::Transport),
+                () = sleep_until(until) => return Err(McpError::Timeout),
+            }
+        }
+    }
 }
 
 pub(super) struct Generation {
     phase: watch::Sender<Phase>,
+    closed: CancellationToken,
     pub(super) stop: CancellationToken,
     pub(super) done: CancellationToken,
     next: AtomicI64,
-    pending: Mutex<HashMap<RequestId, Pending>>,
+    pending: Mutex<HashMap<i64, Pending>>,
     interval: Duration,
 }
 
 impl Generation {
-    pub(super) fn start(program: Arc<Program>, stop: CancellationToken) -> Arc<Self> {
+    pub(super) fn opening(self: &Arc<Self>) -> Opening {
+        Opening {
+            generation: Arc::clone(self),
+            phase: self.phase.subscribe(),
+        }
+    }
+
+    pub(super) fn start(program: Arc<Program>, closed: CancellationToken) -> Opening {
         let generation = Arc::new(Self {
             phase: watch::Sender::new(Phase::Opening),
-            stop,
+            stop: closed.child_token(),
+            closed,
             done: CancellationToken::new(),
             next: AtomicI64::new(1),
             pending: Mutex::default(),
             interval: program.interval,
         });
-        let task = Arc::clone(&generation);
-        let done = task.done.clone().drop_guard();
+        let opening = generation.opening();
+        let done = generation.done.clone().drop_guard();
         let runtime = program.host.runtime.clone();
         runtime.spawn(async move {
             let _done = done;
-            if let Err(error) = task.run(&program).await {
-                task.fail(error);
+            if let Err(error) = generation.run(&program).await {
+                generation.fail(error);
             }
         });
-        generation
+        opening
     }
 
     pub(super) fn state(&self) -> ConnectionState {
@@ -252,6 +302,17 @@ impl Generation {
     fn fail(&self, error: McpError) {
         self.phase.send_replace(Phase::Failed(error));
         self.stop.cancel();
+        self.pending().clear();
+    }
+
+    fn interruption(&self) -> McpError {
+        if let Phase::Failed(error) = *self.phase.borrow() {
+            error
+        } else if self.closed.is_cancelled() {
+            McpError::Closed
+        } else {
+            McpError::Transport
+        }
     }
 
     fn writer(&self) -> Result<Writer, McpError> {
@@ -262,51 +323,52 @@ impl Generation {
         }
     }
 
-    pub(super) async fn wait(
-        &self,
-        signal: &CancellationToken,
-        until: Instant,
-    ) -> Result<(), McpError> {
-        let mut phase = self.phase.subscribe();
-        loop {
-            match &*phase.borrow_and_update() {
-                Phase::Ready(_) => return Ok(()),
-                Phase::Failed(error) => return Err(*error),
-                _ => {}
-            }
-            tokio::select! {
-                biased;
-                _ = phase.changed() => {},
-                () = signal.cancelled() => return Err(McpError::Cancelled),
-                () = self.done.cancelled() => return Err(McpError::Transport),
-                () = sleep_until(until) => return Err(McpError::Timeout),
-            }
-        }
-    }
-
     async fn run(&self, program: &Program) -> Result<(), McpError> {
         let until = program.deadline()?;
         let idle = deadline(self.interval)?;
         let mut run = tokio::select! {
             biased;
             () = self.stop.cancelled() => return Err(McpError::Closed),
+            () = self.phase.closed() => return Err(McpError::Cancelled),
             () = sleep_until(idle) => return Err(McpError::Timeout),
             result = program.open(&self.stop) => result?,
         };
         self.phase.send_replace(Phase::Initializing(run.stdin));
         let result = tokio::select! {
             biased;
-            () = self.stop.cancelled() => Err(McpError::Closed),
-            result = self.initialize(until) => result,
-            result = self.read(&mut run.output,&program.root) => result,
+            () = self.stop.cancelled() => Err(self.interruption()),
+            result = self.serve(&mut run.output,&program.root,until) => result,
         };
-        self.fail(result.err().unwrap_or(McpError::Transport));
+        // A successful read loop already consumed the terminal event. Only
+        // interrupted reads need draining while the executor reaps the child.
+        let Err(error) = result else {
+            return Err(McpError::Transport);
+        };
+        self.fail(error);
         while let Some(event) = run.output.next().await {
             if matches!(event, ExecEvent::Exit(_)) {
                 break;
             }
         }
         Ok(())
+    }
+
+    async fn serve(
+        &self,
+        output: &mut ExecRun,
+        root: &Root,
+        until: Instant,
+    ) -> Result<(), McpError> {
+        let read = self.read(output, root);
+        tokio::pin!(read);
+        // Before `initialized`, the last waiting caller owns cancellation.
+        tokio::select! {
+            biased;
+            () = self.phase.closed() => return Err(McpError::Cancelled),
+            result = self.initialize(until) => result?,
+            result = &mut read => return result,
+        }
+        read.await
     }
 
     async fn initialize(&self, until: Instant) -> Result<(), McpError> {
@@ -337,7 +399,7 @@ impl Generation {
             ClientJsonRpcMessage::notification(InitializedNotification::default().into());
         send(&writer, initialized)?;
         self.phase.send_replace(Phase::Ready(writer));
-        std::future::pending().await
+        Ok(())
     }
 
     async fn read(&self, output: &mut ExecRun, root: &Root) -> Result<(), McpError> {
@@ -355,7 +417,7 @@ impl Generation {
                 self.route(&line, root)?;
             }
         }
-        Err(McpError::Transport)
+        Ok(())
     }
 
     fn route(&self, line: &str, root: &Root) -> Result<(), McpError> {
@@ -396,22 +458,37 @@ impl Generation {
         Ok(())
     }
 
-    fn pending(&self) -> std::sync::MutexGuard<'_, HashMap<RequestId, Pending>> {
+    fn pending(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Pending>> {
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn progress(&self, token: &RequestId) {
+        let Some(id) = local_id(token) else {
+            return;
+        };
         let pending = self.pending();
-        if let Some(entry) = pending.get(token) {
-            entry.progress.send_replace(Instant::now());
+        let now = Instant::now();
+        let Some(entry) = pending.get(&id) else {
+            return;
+        };
+        if now >= *entry.expires.borrow() {
+            return;
         }
+        let next = now.checked_add(self.interval).unwrap_or(entry.until);
+        entry.expires.send_replace(next.min(entry.until));
+        drop(pending);
     }
 
     fn reply(&self, id: &RequestId, result: Result<Value, McpError>) {
-        let entry = self.pending().remove(id);
-        if let Some(pending) = entry {
+        let Some(number) = local_id(id) else {
+            return;
+        };
+        let mut entries = self.pending();
+        if let Some(pending) = entries.remove(&number)
+            && Instant::now() < *pending.expires.borrow()
+        {
             drop(pending.reply.send(result));
         }
     }
@@ -422,40 +499,77 @@ impl Generation {
         signal: &CancellationToken,
         until: Instant,
     ) -> Result<Value, McpError> {
-        let id = RequestId::Number(self.next.fetch_add(1, Ordering::Relaxed));
+        let number = self.next.fetch_add(1, Ordering::Relaxed);
+        let id = RequestId::Number(number);
+        let tool = matches!(request, ClientRequest::CallToolRequest(_));
         request
             .get_meta_mut()
             .set_progress_token(ProgressToken(id.clone()));
-        let frame = encode(ClientJsonRpcMessage::request(request, id.clone()))?;
+        let frame = encode(ClientJsonRpcMessage::request(request, id))?;
         let writer = self.writer()?;
         let idle = deadline(self.interval)?.min(until);
         let permit = tokio::select! {
             biased;
             () = signal.cancelled() => return Err(McpError::Cancelled),
-            () = self.stop.cancelled() => return Err(McpError::Closed),
-            () = sleep_until(idle) => return Err(McpError::Timeout),
-            permit = writer.reserve() => permit.map_err(|_| McpError::Transport)?,
+            () = self.stop.cancelled() => return Err(self.interruption()),
+            () = sleep_until(idle) => {
+                self.stop.cancel();
+                return Err(McpError::Timeout);
+            }
+            permit = writer.reserve() => permit.map_err(|_| {
+                self.stop.cancel();
+                McpError::Transport
+            })?,
         };
         let (reply, mut response) = oneshot::channel();
-        let (progress, mut updates) = watch::channel(Instant::now());
-        self.pending()
-            .insert(id.clone(), Pending { reply, progress });
-        permit.send(frame);
-        let mut expires = idle;
+        let (expires, mut updates) = watch::channel(idle);
+        {
+            let mut entries = self.pending();
+            if self.stop.is_cancelled() {
+                return Err(self.interruption());
+            }
+            if signal.is_cancelled() {
+                return Err(McpError::Cancelled);
+            }
+            if Instant::now() >= idle {
+                self.stop.cancel();
+                return Err(McpError::Timeout);
+            }
+            entries.insert(
+                number,
+                Pending {
+                    reply,
+                    expires,
+                    until,
+                },
+            );
+            permit.send(frame);
+            drop(entries);
+        }
+        drop(writer);
+        // A dropped caller must also retire its generation. Only a matching
+        // response (including a JSON-RPC error) disarms this guard.
+        let retire = self.stop.clone().drop_guard();
         let error = loop {
+            let wake = *updates.borrow_and_update();
             tokio::select! {
                 biased;
-                result = &mut response => return result.map_err(|_|McpError::Transport)?,
+                result = &mut response => match result {
+                    Ok(result) => { retire.disarm(); return result; }
+                    Err(_) if Instant::now() >= wake => break McpError::Timeout,
+                    Err(_) => break self.interruption(),
+                },
                 () = signal.cancelled() => break McpError::Cancelled,
-                () = self.stop.cancelled() => break self.writer().err().unwrap_or(McpError::Closed),
-                () = sleep_until(until) => break McpError::Timeout,
-                Ok(()) = updates.changed() => {
-                    expires = updates.borrow_and_update().checked_add(self.interval).unwrap_or(until).min(until);
-                }
-                () = sleep_until(expires) => break McpError::Timeout,
+                () = self.stop.cancelled() => break self.interruption(),
+                Ok(()) = updates.changed() => {},
+                () = sleep_until(wake) => break McpError::Timeout,
             }
         };
-        self.pending().remove(&id);
+        if tool {
+            return Err(McpError::OutcomeUnknown {
+                request_id: number.unsigned_abs(),
+            });
+        }
         Err(error)
     }
 }

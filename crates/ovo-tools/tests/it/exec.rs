@@ -89,6 +89,42 @@ async fn mcp_stdio_policy() {
     ));
     req.policy.sandbox = None;
     req.command = ExecCommand::Program {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "trap 'echo term > terminated' TERM; echo $$ > parent; read line || touch eof; sleep 30 & echo $! > descendant; wait; while :; do sleep 30; done".into()],
+    };
+    let run = executor
+        .open_stdio(req.clone())
+        .await
+        .expect("stubborn program");
+    let parent = wait_for_file_pid(&temp.path().join("parent")).await;
+    drop(run.stdin);
+    let descendant = wait_for_file_pid(&temp.path().join("descendant")).await;
+    let status = tokio::time::timeout(EVENT_TIMEOUT, drain(run.output))
+        .await
+        .expect("force cleanup")
+        .expect("status");
+    assert_eq!(status.code, Some(137));
+    assert!(temp.path().join("eof").exists());
+    assert!(temp.path().join("terminated").exists());
+    assert!(!pid_alive(parent));
+    wait_pid_gone(descendant).await;
+    req.command = ExecCommand::Program {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "echo $$ > owned; cat".into()],
+    };
+    let run = executor.open_stdio(req.clone()).await.expect("owned");
+    let owned = wait_for_file_pid(&temp.path().join("owned")).await;
+    let retained = run.stdin.clone();
+    drop(run);
+    wait_pid_gone(owned).await;
+    assert!(retained.is_closed());
+    let cancelled = req.signal.child_token();
+    let mut abort = req.clone();
+    abort.signal = cancelled.clone();
+    let run = executor.open_stdio(abort).await.expect("cancel");
+    cancelled.cancel();
+    assert!(matches!(drain(run.output).await, Err(ExecError::Aborted)));
+    req.command = ExecCommand::Program {
         program: "touch unexpected".into(),
         args: vec![],
     };
