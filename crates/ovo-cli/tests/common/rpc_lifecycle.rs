@@ -1639,12 +1639,16 @@ async fn eof_cancels_before_stdout_resumes() {
 async fn pipe_failure_settles_live_shell() {
     let dir = tempfile::tempdir().expect("temp");
     for read in [true, false] {
-        check_pipe_failure(dir.path(), read).await;
+        for probing in [false, true] {
+            check_pipe_failure(dir.path(), read, probing).await;
+        }
     }
 }
 
-async fn check_pipe_failure(root: &Path, read: bool) {
+async fn check_pipe_failure(root: &Path, read: bool, probing: bool) {
     let host = Host::memory(root).await;
+    host.hold.store(probing, Ordering::SeqCst);
+    let probes = Arc::clone(&host.probes);
     let session = Arc::clone(host.runtime.session());
     let (mut client, input, mut output) = pipes();
     let (open, gate) = oneshot::channel();
@@ -1661,6 +1665,10 @@ async fn check_pipe_failure(root: &Path, read: bool) {
             .trim()
             .parse()
             .expect("group");
+        if probing {
+            client.send(json!({"type":"get_available_models"})).await;
+            probes.acquire().await.expect("credential probe").forget();
+        }
         if read {
             open.send(()).expect("ack");
             client.input.shutdown().await.expect("fail read");

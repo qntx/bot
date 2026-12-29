@@ -476,7 +476,9 @@ pub async fn run_rpc_mode(
                 let stopped = live
                     .drive(&mut input, &mut writer, &mut shutdown, cancel, &mut report)
                     .await;
-                // On signal or pipe failure drive dropped both receivers.
+                // EOF already drained queries. After a signal or pipe failure
+                // no reply can be delivered; don't wait on credential probes.
+                live.queries.clear();
                 // A shell still owns its cancellation, recording and token cleanup.
                 let settled = live.settle().await;
                 runtime.dispose().await;
