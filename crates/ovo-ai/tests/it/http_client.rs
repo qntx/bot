@@ -623,12 +623,36 @@ async fn http_client_error_body_completion() {
         let token = CancellationToken::new();
         let body = json_body();
         let policy = policy(0, None);
-        let mut read = std::pin::pin!(http.post_json(&url, &body, &[], &policy, &token, &|| 0.5));
+        // Do not advance the clock while reqwest is still waiting for
+        // headers. Hold the observer until the server has sent the body.
+        let received = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release = std::sync::Arc::new(tokio::sync::Notify::new());
+        let headers = std::sync::Arc::clone(&received);
+        let gate = std::sync::Arc::clone(&release);
+        let observer: ovo_ai::http::client::ErrorResponseObserver =
+            std::sync::Arc::new(move |status, _| {
+                assert_eq!(status, 400);
+                headers.notify_one();
+                Box::pin(std::sync::Arc::clone(&gate).notified_owned())
+            });
+        let mut read = std::pin::pin!(http.post_json_with_error_observer(
+            &url,
+            &body,
+            &[],
+            &policy,
+            &token,
+            &|| 0.5,
+            &observer
+        ));
         let _socket = tokio::select! {
-            biased;
-            socket = chunked(listener, &full, end, 400) => socket.unwrap(),
-            _ = &mut read => panic!("response finished before the server sent the cap"),
+            socket = async {
+                let socket = chunked(listener, &full, end, 400).await.unwrap();
+                received.notified().await;
+                socket
+            } => socket,
+            result = &mut read => panic!("request ended before body read: {result:?}"),
         };
+        release.notify_one();
         if matches!(end, End::Held) {
             tokio::time::pause();
             let start = tokio::time::Instant::now();
@@ -655,7 +679,7 @@ async fn http_client_error_body_completion() {
                     assert!(elapsed >= Duration::from_secs(1));
                     assert_eq!(error.body.as_deref(), Some("<truncated>"));
                 }
-                _ => panic!("wrong completion at the cap"),
+                other => panic!("wrong cap completion (idle={idle:?}, cancel={cancel}): {other:?}"),
             }
         } else {
             let Err(SendError::Provider(error)) =
