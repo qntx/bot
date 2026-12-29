@@ -731,7 +731,7 @@ impl Listener {
             let write = self.shared.append(AppendSource::Prompt, entry);
             let restore = if let AgentMessage::Assistant(answer) = message
                 && let Some(model) = compaction::current_model(&self.shared)
-                && (answer.provider != model.provider || answer.model != model.id)
+                && (&answer.provider, &answer.model) != (&model.provider, &model.id)
             {
                 Some(
                     self.shared

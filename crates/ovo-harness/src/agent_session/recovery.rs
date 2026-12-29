@@ -419,13 +419,7 @@ async fn post_run_step(
     }
     let aborted = shared.lock().run_token.is_cancelled();
     if aborted {
-        let cancelled_attempt = {
-            let mut state = shared.lock();
-            let cancelled_attempt = state.retry_attempt;
-            state.retry_attempt = 0;
-            drop(state);
-            cancelled_attempt
-        };
+        let cancelled_attempt = std::mem::take(&mut shared.lock().retry_attempt);
         if cancelled_attempt > 0 {
             shared.emit(&SessionEvent::AutoRetryEnd {
                 success: false,

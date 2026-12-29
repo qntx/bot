@@ -789,8 +789,8 @@ mod tests {
         assert!(written.get("theme").is_none());
         assert_eq!(written.get("collapseChangelog"), Some(&Value::Bool(true)));
         manager.set_theme("dark").unwrap();
-        let written: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(written.get("theme").and_then(Value::as_str), Some("dark"));
+        let resaved: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(resaved.get("theme").and_then(Value::as_str), Some("dark"));
     }
 
     #[test]
