@@ -123,6 +123,9 @@ checkWorkspaceDeps("ovo-session", ["ovo-ai", "ovo-agent"], true);
 forbid("ovo-session", "-p ovo-session -e normal", RUNTIME, "async runtime");
 forbid("ovo-session", "-p ovo-session -e normal", HTTP_STACK, "HTTP stack");
 
+checkWorkspaceDeps("ovo-mcp", ["ovo-ai", "ovo-config", "ovo-tools"], true);
+forbid("ovo-mcp", "-p ovo-mcp -e normal", HTTP_STACK, "HTTP stack");
+
 checkWorkspaceDeps("ovo-ext", ["ovo-ai", "ovo-agent", "ovo-session"], true);
 forbid("ovo-ext", "-p ovo-ext -e normal", HTTP_STACK, "HTTP stack");
 forbidTokioHostFeatures("ovo-ext", "-p ovo-ext");

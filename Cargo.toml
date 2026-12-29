@@ -1,5 +1,5 @@
 [workspace]
-members  = ["apps/desktop/src-tauri", "crates/ovo-ai", "crates/ovo-schema", "crates/ovo-agent", "crates/ovo-config", "crates/ovo-testkit", "crates/ovo-session", "crates/ovo-tools", "crates/ovo-ext", "crates/ovo-harness", "crates/ovo-host", "crates/ovo-rpc", "crates/ovo-cli"]
+members  = ["apps/desktop/src-tauri", "crates/ovo-ai", "crates/ovo-schema", "crates/ovo-agent", "crates/ovo-config", "crates/ovo-testkit", "crates/ovo-session", "crates/ovo-tools", "crates/ovo-mcp", "crates/ovo-ext", "crates/ovo-harness", "crates/ovo-host", "crates/ovo-rpc", "crates/ovo-cli"]
 exclude  = ["fuzz"]
 resolver = "3"
 
@@ -32,6 +32,7 @@ referencing            = "=0.63.2"
 ryu-js                 = "1"
 tokio                  = { version = "1.54", features = [] }
 tokio-util             = "0.7"
+rmcp                   = { version = "=3.17.0", default-features = false, features = ["client", "transport-async-rw"] }
 rustix                 = "1.1"
 landlock               = "0.4.8"
 libc                   = "0.2.191"

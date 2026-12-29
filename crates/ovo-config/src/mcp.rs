@@ -255,13 +255,13 @@ impl std::fmt::Debug for McpTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Stdio {
-                command,
+                command: _,
                 args,
                 env,
                 cwd,
             } => f
                 .debug_struct("Stdio")
-                .field("command", command)
+                .field("command", &"<redacted>")
                 .field("args", &RedactedArgs(args))
                 .field("env", &RedactedMap(env))
                 .field("cwd", cwd)
@@ -379,6 +379,14 @@ impl McpServer {
                 auth_provider: None,
             },
         }
+    }
+
+    /// Recheck an in-memory definition before use, including edits made after loading.
+    ///
+    /// # Errors
+    /// Returns the same validation failures as [`McpConfig::add`].
+    pub fn validate(&self) -> Result<(), McpConfigError> {
+        validated_server_json(&self.source, &self.name, self).map(drop)
     }
 
     /// The exposure of one tool: an exact entry, then the first matching

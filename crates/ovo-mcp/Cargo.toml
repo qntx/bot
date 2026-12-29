@@ -1,0 +1,30 @@
+[package]
+name                   = "ovo-mcp"
+description            = "Stateful MCP clients over policy-bound process transports"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+readme                 = "README.md"
+
+[dependencies]
+ovo-ai              = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
+ovo-config          = { path = "../ovo-config", version = "=0.10.0", default-features = false }
+ovo-tools           = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
+bytes.workspace     = true
+futures.workspace   = true
+rmcp.workspace      = true
+serde_json          = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+thiserror.workspace = true
+tokio               = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tokio-util          = { workspace = true, features = ["codec"] }
+url.workspace       = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio              = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
