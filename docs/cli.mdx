@@ -107,7 +107,9 @@ History queries include other branches. Treat stdout as private session data.
   and returns the saved summary and cut point. `abort` can cancel it.
 - `set_auto_compaction` and `set_auto_retry` take a boolean `enabled` and save
   global settings. Project overrides still apply. A failed save returns an
-  error but leaves the live edit in place. A file with a lone surrogate escape
+  error but leaves the live edit in place. Saving another setting does not
+  retry the failed edit. Send the original setter again to persist it.
+  A file with a lone surrogate escape
   or a floating-point value outside the safe integer range can still supply
   settings, but ovo refuses to rewrite it. `abort_retry` cancels only a pending
   retry delay, without changing future retry settings.

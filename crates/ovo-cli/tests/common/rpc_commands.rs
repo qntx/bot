@@ -487,6 +487,50 @@ async fn check_image_blocking(value: &str, before_startup: bool) {
 }
 
 #[tokio::test]
+async fn failed_recovery_edits_do_not_overwrite_another_host() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for (failed, unrelated) in [("retry", "compaction"), ("compaction", "retry")] {
+        let dir = tempfile::tempdir().expect("temp");
+        let file = dir.path().join("agent/settings.json");
+        std::fs::create_dir(dir.path().join("agent")).expect("agent");
+        std::fs::write(&file, "{}").expect("settings");
+        let first = Host::memory(dir.path()).await;
+        let other = Host::memory(dir.path()).await;
+        let live = Arc::clone(first.runtime.session());
+        exercise(first, async move |a| {
+            let edit = |key: &str, enabled: bool| {
+                json!({"type":format!("set_auto_{key}"),"enabled":enabled})
+            };
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).expect("deny");
+            assert_eq!(
+                a.command(edit(failed, true)).await["error"],
+                "Failed to save setting"
+            );
+            assert_eq!(std::fs::read(&file).expect("refused"), b"{}");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("allow");
+            exercise(other, async |b| {
+                assert_eq!(b.command(edit(failed, false)).await["success"], true);
+            })
+            .await;
+            let read = || {
+                serde_json::from_slice::<Value>(&std::fs::read(&file).expect("read"))
+                    .expect("settings")
+            };
+            assert_eq!(read()[failed]["enabled"], false);
+            assert_eq!(a.command(edit(unrelated, false)).await["success"], true);
+            let saved = read();
+            assert_eq!(saved[failed]["enabled"], false);
+            assert_eq!(saved[unrelated]["enabled"], false);
+            assert_eq!(live.auto_retry_enabled(), failed == "retry");
+            assert_eq!(live.auto_compaction_enabled(), failed == "compaction");
+            assert_eq!(a.command(edit(failed, true)).await["success"], true);
+            assert_eq!(read()[failed]["enabled"], true);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn recovery_settings_survive_restart_and_report_failed_writes() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().expect("temp");

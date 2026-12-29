@@ -10,8 +10,8 @@ use serde_json::{Map, Number, Value};
 use super::{
     BranchSummarySettings, CacheWarmingMode, CompactionSettings, DefaultProjectTrust,
     PackageSource, ProviderRetrySettings, QuietStartup, RetrySettings, SessionShareDestination,
-    SettingsManager, SettingsValueError, SettingsWriteError, SteeringMode, Transport, bool_value,
-    nested, number_value, object, strings,
+    SettingsManager, SettingsScope, SettingsValueError, SettingsWriteError, SteeringMode,
+    Transport, bool_value, nested, number_value, object, strings,
 };
 use crate::paths;
 
@@ -298,9 +298,11 @@ impl SettingsManager {
         );
         self.global
             .insert("defaultModel".to_owned(), Value::String(model.to_owned()));
-        super::mark(&mut self.modified_global, "defaultProvider");
-        super::mark(&mut self.modified_global, "defaultModel");
-        self.save_global()
+        self.persist(
+            SettingsScope::Global,
+            &["defaultProvider".into(), "defaultModel".into()],
+            &[],
+        )
     }
 
     /// Steering mode; invalid or empty values fall back to one-at-a-time.
@@ -425,19 +427,11 @@ impl SettingsManager {
         model: &str,
         level: ModelThinkingLevel,
     ) -> Result<(), SettingsWriteError> {
-        let key = format!("{provider}/{model}");
-        if !matches!(
-            self.global.get("modelThinkingLevels"),
-            Some(Value::Object(_))
-        ) {
-            self.global
-                .insert("modelThinkingLevels".to_owned(), Value::Object(Map::new()));
-        }
-        if let Some(Value::Object(levels)) = self.global.get_mut("modelThinkingLevels") {
-            levels.insert(key, Value::String(thinking_name(level).to_owned()));
-        }
-        super::mark(&mut self.modified_global, "modelThinkingLevels");
-        self.save_global()
+        self.set_global_nested(
+            "modelThinkingLevels",
+            &format!("{provider}/{model}"),
+            Value::String(thinking_name(level).to_owned()),
+        )
     }
 
     /// Removes one model thinking level and removes an empty map.
@@ -457,8 +451,11 @@ impl SettingsManager {
         if levels.is_empty() {
             self.global.shift_remove("modelThinkingLevels");
         }
-        super::mark(&mut self.modified_global, "modelThinkingLevels");
-        self.save_global()
+        self.persist(
+            SettingsScope::Global,
+            &["modelThinkingLevels".into()],
+            &[("modelThinkingLevels".into(), vec![key])],
+        )
     }
 
     /// Transport setting.
@@ -876,7 +873,7 @@ impl SettingsManager {
     ) -> Result<(), SettingsWriteError> {
         self.global
             .insert("enableAnalytics".to_owned(), Value::Bool(enabled));
-        super::mark(&mut self.modified_global, "enableAnalytics");
+        let mut fields = vec!["enableAnalytics".into()];
         if enabled
             && self
                 .global
@@ -886,9 +883,9 @@ impl SettingsManager {
         {
             self.global
                 .insert("trackingId".to_owned(), Value::String(new_id()));
-            super::mark(&mut self.modified_global, "trackingId");
+            fields.push("trackingId".into());
         }
-        self.save_global()
+        self.persist(SettingsScope::Global, &fields, &[])
     }
 
     /// Returns the stable global device id, creating it on first use.
@@ -903,10 +900,7 @@ impl SettingsManager {
             return Ok(id);
         }
         let id = new_id();
-        self.global
-            .insert("deviceId".to_owned(), Value::String(id.clone()));
-        super::mark(&mut self.modified_global, "deviceId");
-        self.save_global()?;
+        self.set_global_value("deviceId", Some(Value::String(id.clone())))?;
         Ok(id)
     }
 }

@@ -12,10 +12,10 @@ mod types;
 use std::path::{Path, PathBuf};
 
 use document::deep_merge;
+pub(crate) use document::persist_merge;
 pub use document::{
     SettingsError, SettingsErrorKind, SettingsScope, SettingsValueError, SettingsWriteError,
 };
-pub(crate) use document::{mark, mark_nested, persist_merge};
 use ovo_ai::json::{from_str, to_string_pretty_exact};
 use serde_json::{Map, Value};
 pub use types::*;
@@ -116,6 +116,7 @@ enum Backend {
 }
 
 /// Settings manager holding global, project, and effective documents.
+/// A failed save leaves its edit live, but later saves persist only their own keys.
 ///
 /// A JSON value of the wrong type is treated as absent by typed accessors,
 /// matching the documented `settings-ill-typed` behavior. Legacy settings
@@ -129,10 +130,6 @@ pub struct SettingsManager {
     project: Map<String, Value>,
     effective: Map<String, Value>,
     trusted: bool,
-    modified_global: Vec<String>,
-    nested_global: Vec<(String, Vec<String>)>,
-    modified_project: Vec<String>,
-    nested_project: Vec<(String, Vec<String>)>,
     global_load_error: bool,
     project_load_error: bool,
     errors: Vec<SettingsError>,
@@ -190,10 +187,6 @@ impl SettingsManager {
             project: project_load.document,
             effective,
             trusted,
-            modified_global: Vec::new(),
-            nested_global: Vec::new(),
-            modified_project: Vec::new(),
-            nested_project: Vec::new(),
             global_load_error: global_load.failed,
             project_load_error: project_load.failed,
             errors,
@@ -230,8 +223,6 @@ impl SettingsManager {
             return;
         }
         self.trusted = trusted;
-        self.modified_project.clear();
-        self.nested_project.clear();
         if !trusted {
             self.project = Map::new();
             self.project_load_error = false;
@@ -262,10 +253,6 @@ impl SettingsManager {
             self.global_load_error = false;
         }
         self.errors.extend(loaded.errors);
-        self.modified_global.clear();
-        self.nested_global.clear();
-        self.modified_project.clear();
-        self.nested_project.clear();
         let project_path = self.path(SettingsScope::Project);
         let project_load = load_scope(
             &self.backend,
@@ -315,8 +302,7 @@ impl SettingsManager {
         } else {
             self.global.shift_remove(key);
         }
-        mark(&mut self.modified_global, key);
-        self.save_global()
+        self.persist(SettingsScope::Global, &[key.to_owned()], &[])
     }
 
     pub(crate) fn set_global_nested(
@@ -332,9 +318,11 @@ impl SettingsManager {
         if let Some(Value::Object(object)) = self.global.get_mut(key) {
             object.insert(nested.to_owned(), value);
         }
-        mark(&mut self.modified_global, key);
-        mark_nested(&mut self.nested_global, key, nested);
-        self.save_global()
+        self.persist(
+            SettingsScope::Global,
+            &[key.to_owned()],
+            &[(key.to_owned(), vec![nested.to_owned()])],
+        )
     }
 
     pub(crate) fn set_project_value(
@@ -346,63 +334,26 @@ impl SettingsManager {
             return Err(SettingsWriteError::Untrusted);
         }
         self.project.insert(key.to_owned(), value);
-        mark(&mut self.modified_project, key);
-        self.save_project()
-    }
-
-    pub(crate) fn save_global(&mut self) -> Result<(), SettingsWriteError> {
-        self.recompute();
-        if self.global_load_error {
-            return Err(SettingsWriteError::NotLoaded {
-                scope: SettingsScope::Global,
-                path: self.path(SettingsScope::Global),
-            });
-        }
-        let fields = self.modified_global.clone();
-        let nested = self.nested_global.clone();
-        let result = self.persist(
-            SettingsScope::Global,
-            &self.global.clone(),
-            &fields,
-            &nested,
-        );
-        if result.is_ok() {
-            self.modified_global.clear();
-            self.nested_global.clear();
-        }
-        result
-    }
-
-    fn save_project(&mut self) -> Result<(), SettingsWriteError> {
-        self.recompute();
-        if self.project_load_error {
-            return Err(SettingsWriteError::NotLoaded {
-                scope: SettingsScope::Project,
-                path: self.path(SettingsScope::Project),
-            });
-        }
-        let fields = self.modified_project.clone();
-        let nested = self.nested_project.clone();
-        let result = self.persist(
-            SettingsScope::Project,
-            &self.project.clone(),
-            &fields,
-            &nested,
-        );
-        if result.is_ok() {
-            self.modified_project.clear();
-            self.nested_project.clear();
-        }
-        result
+        self.persist(SettingsScope::Project, &[key.to_owned()], &[])
     }
 
     fn persist(
         &mut self,
         scope: SettingsScope,
-        snapshot: &Map<String, Value>,
         fields: &[String],
         nested: &[(String, Vec<String>)],
     ) -> Result<(), SettingsWriteError> {
+        self.recompute();
+        let (snapshot, load_error) = match scope {
+            SettingsScope::Global => (&self.global, self.global_load_error),
+            SettingsScope::Project => (&self.project, self.project_load_error),
+        };
+        if load_error {
+            return Err(SettingsWriteError::NotLoaded {
+                scope,
+                path: self.path(scope),
+            });
+        }
         match &mut self.backend {
             Backend::Memory { global, project } => {
                 let slot = match scope {
@@ -821,7 +772,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_error_keeps_the_modified_set() {
+    fn write_error_keeps_only_the_live_edit() {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir().unwrap();
@@ -834,11 +785,58 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         manager.set_collapse_changelog(true).unwrap();
         let written: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(
-            written.get("theme"),
-            Some(&Value::String("dark".to_owned()))
-        );
+        assert_eq!(manager.theme().as_deref(), Some("dark"));
+        assert!(written.get("theme").is_none());
         assert_eq!(written.get("collapseChangelog"), Some(&Value::Bool(true)));
+        manager.set_theme("dark").unwrap();
+        let written: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(written.get("theme").and_then(Value::as_str), Some("dark"));
+    }
+
+    #[test]
+    fn project_save_never_replays_a_refused_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut manager = manager(temp.path());
+        let file = manager.path(SettingsScope::Project).unwrap();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "{").unwrap();
+        assert!(
+            manager
+                .set_project_skill_paths(vec!["local".into()])
+                .is_err()
+        );
+        fs::write(&file, r#"{"skills":["other"]}"#).unwrap();
+        manager
+            .set_project_extension_paths(vec!["ext".into()])
+            .unwrap();
+        assert_eq!(manager.skill_paths(), ["local"]);
+        let written: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({"skills":["other"],"extensions":["ext"]})
+        );
+    }
+
+    #[test]
+    fn removing_the_last_local_preference_preserves_other_writers() {
+        use ovo_ai::types::model::ModelThinkingLevel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut first = manager(temp.path());
+        first
+            .set_model_thinking_level("p", "a", ModelThinkingLevel::Low)
+            .unwrap();
+        let mut second = manager(temp.path());
+        second
+            .set_model_thinking_level("p", "b", ModelThinkingLevel::High)
+            .unwrap();
+        first.remove_model_thinking_level("p", "a").unwrap();
+        let reopened = manager(temp.path());
+        assert_eq!(reopened.model_thinking_level("p", "a"), None);
+        assert_eq!(
+            reopened.model_thinking_level("p", "b"),
+            Some(ModelThinkingLevel::High)
+        );
     }
 
     #[test]
