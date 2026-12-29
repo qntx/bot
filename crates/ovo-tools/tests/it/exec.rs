@@ -38,6 +38,67 @@ fn request(
     )
 }
 
+/// parity: MCP-TRANSPORT
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_stdio_policy() {
+    let temp = tempfile::tempdir().expect("cwd");
+    let executor = LocalExecutor::new();
+    let mut policy = ExecPolicy::new(temp.path().to_owned());
+    policy.env.set.push(("LABEL".into(), "echo".into()));
+    let mut req = ExecRequest::new(
+        ExecCommand::Program {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "read line; echo $LABEL:$line; echo err >&2; touch ready; cat".into(),
+            ],
+        },
+        policy,
+        CancellationToken::new(),
+    );
+    let mut run = executor.open_stdio(req.clone()).await.expect("launch");
+    run.stdin.send("one\n".into()).await.expect("write");
+    drop(run.stdin);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    loop {
+        match tokio::time::timeout(EVENT_TIMEOUT, run.output.next())
+            .await
+            .expect("shutdown")
+        {
+            Some(ExecEvent::Output(bytes)) => stdout.extend(bytes),
+            Some(ExecEvent::Stderr(bytes)) => stderr.extend(bytes),
+            Some(ExecEvent::Exit(Ok(status))) => {
+                assert_eq!(status.code, Some(0));
+                break;
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(stdout, b"echo:one\n");
+    assert_eq!(stderr, b"err\n");
+    assert!(temp.path().join("ready").exists());
+    req.policy.sandbox = Some(ovo_tools::SandboxPolicy {
+        writable_roots: vec!["/".into()],
+        allow_network: false,
+    });
+    assert!(matches!(
+        executor.open_stdio(req.clone()).await,
+        Err(ExecError::SandboxUnavailable)
+    ));
+    req.policy.sandbox = None;
+    req.command = ExecCommand::Program {
+        program: "touch unexpected".into(),
+        args: vec![],
+    };
+    assert!(matches!(
+        executor.open_stdio(req).await,
+        Err(ExecError::Spawn { .. })
+    ));
+    assert!(!temp.path().join("unexpected").exists());
+}
+
 #[tokio::test]
 async fn sandbox_unavailable() {
     let temp = tempfile::tempdir().expect("tempdir");

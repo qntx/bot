@@ -17,6 +17,14 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct DummyExecutor;
 
 impl Executor for DummyExecutor {
+    fn open_stdio(
+        &self,
+        _: ovo_tools::ExecRequest,
+    ) -> futures::future::BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>>
+    {
+        panic!("unexpected stdio launch")
+    }
+
     fn exec(&self, _request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
         futures::stream::empty().boxed()
     }
@@ -104,6 +112,14 @@ impl ScriptedExecutor {
 }
 
 impl Executor for ScriptedExecutor {
+    fn open_stdio(
+        &self,
+        _: ovo_tools::ExecRequest,
+    ) -> futures::future::BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>>
+    {
+        panic!("unexpected stdio launch")
+    }
+
     fn exec(&self, _request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
         futures::stream::iter(script_events(&self.script)).boxed()
     }

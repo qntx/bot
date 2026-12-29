@@ -945,6 +945,22 @@ struct ToolExecutor {
 }
 
 impl Executor for ToolExecutor {
+    fn open_stdio(
+        &self,
+        request: ovo_tools::ExecRequest,
+    ) -> BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.run_token.is_cancelled() || request.signal.is_cancelled() {
+            return Box::pin(async { Err(ovo_tools::ExecError::Aborted) });
+        }
+        let opening = self.backend.open_stdio(request);
+        drop(state);
+        opening
+    }
+
     fn exec(&self, request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
         let state = self
             .state
@@ -1721,6 +1737,12 @@ impl AgentSession {
         })
     }
 
+    /// Policy-bound backend for session services independent of a prompt run.
+    #[must_use]
+    pub const fn session_executor(&self) -> &Arc<dyn Executor> {
+        &self.shell_executor
+    }
+
     /// Read the selected model and its effective thinking level together.
     #[must_use]
     pub fn model_selection(&self) -> (Option<Model>, ModelThinkingLevel) {
@@ -2340,17 +2362,18 @@ impl AgentSession {
             self.shell_environment().temp_dir,
             token.clone(),
         );
-        let result = ovo_tools::execute_user_bash(self.shell_executor.as_ref(), request, |chunk| {
-            on_chunk(&chunk);
-            self.shared.emit_output(
-                SessionEvent::BashExecutionUpdate {
-                    id: options.id.clone(),
-                    delta: chunk,
-                },
-                &token,
-            )
-        })
-        .await;
+        let result =
+            ovo_tools::execute_user_bash(self.session_executor().as_ref(), request, |chunk| {
+                on_chunk(&chunk);
+                self.shared.emit_output(
+                    SessionEvent::BashExecutionUpdate {
+                        id: options.id.clone(),
+                        delta: chunk,
+                    },
+                    &token,
+                )
+            })
+            .await;
         if let Ok(result) = &result {
             bash::record_bash_result(&self.shared, &command, result, options.exclude_from_context)
                 .await;

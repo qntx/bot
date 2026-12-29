@@ -693,6 +693,15 @@ impl ovo_tools::Executor for Recorder {
         self.accepts
     }
 
+    fn open_stdio(
+        &self,
+        request: ovo_tools::ExecRequest,
+    ) -> futures::future::BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>>
+    {
+        self.requests.lock().expect("requests").push(request);
+        Box::pin(async { Err(ovo_tools::ExecError::Aborted) })
+    }
+
     fn exec(&self, request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
         self.requests.lock().expect("requests").push(request);
         Box::pin(futures::stream::iter([ovo_tools::ExecEvent::Exit(Ok(
@@ -717,6 +726,64 @@ impl Recorder {
             .expect("requests")
             .pop()
             .expect("dispatch")
+    }
+}
+
+/// parity: MCP-TRANSPORT
+#[tokio::test]
+async fn mcp_stdio_sandbox() {
+    let (_temp, work, agent) = fixture();
+    for (accepts, policy) in [
+        (false, "true"),
+        (true, "null"),
+        (true, "true"),
+        (false, "false"),
+    ] {
+        std::fs::write(
+            agent.join("settings.json"),
+            format!(r#"{{"processSandbox":{policy}}}"#),
+        )
+        .expect("settings");
+        let executor = Arc::new(Recorder {
+            accepts,
+            ..Recorder::default()
+        });
+        let runtime = start(
+            faux_options(work.clone(), agent.clone()),
+            Arc::<Recorder>::clone(&executor),
+            |_| {},
+        )
+        .await
+        .expect("session");
+        let request = ovo_tools::ExecRequest::new(
+            ovo_tools::ExecCommand::Program {
+                program: "server".into(),
+                args: vec![],
+            },
+            ovo_tools::ExecPolicy::new(work.clone()),
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let opened = runtime
+            .session()
+            .session_executor()
+            .open_stdio(request)
+            .await;
+        let expression = run_bash(&runtime).await;
+        if policy == "null" || (policy == "true" && !accepts) {
+            assert!(matches!(
+                opened,
+                Err(ovo_tools::ExecError::SandboxUnavailable | ovo_tools::ExecError::Backend(_))
+            ));
+            assert!(expression.is_err());
+            assert!(executor.requests.lock().expect("requests").is_empty());
+        } else {
+            expression.expect("expression");
+            let shell = executor.take_request();
+            let program = executor.take_request();
+            assert_eq!(program.policy.sandbox.is_some(), policy == "true");
+            assert_eq!(program.policy.sandbox, shell.policy.sandbox);
+        }
+        runtime.dispose().await;
     }
 }
 

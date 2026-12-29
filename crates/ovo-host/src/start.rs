@@ -233,18 +233,36 @@ enum SessionExecutor {
     Unavailable,
 }
 
-impl Executor for SessionExecutor {
-    fn exec(&self, mut request: ExecRequest) -> ExecRun {
-        let error = match self {
+impl SessionExecutor {
+    fn authorize(&self, request: &mut ExecRequest) -> Result<&dyn Executor, ExecError> {
+        Err(match self {
             _ if request.signal.is_cancelled() => ExecError::Aborted,
             Self::Invalid(error) => ExecError::Backend(error.public_message().to_owned()),
             Self::Unavailable => ExecError::SandboxUnavailable,
             Self::Sandboxed { inner, policy } => {
                 request.policy.sandbox = Some(policy.clone());
-                return inner.exec(request);
+                return Ok(inner.as_ref());
             }
-        };
-        Box::pin(futures::stream::iter([ExecEvent::Exit(Err(error))]))
+        })
+    }
+}
+
+impl Executor for SessionExecutor {
+    fn exec(&self, mut request: ExecRequest) -> ExecRun {
+        match self.authorize(&mut request) {
+            Ok(inner) => inner.exec(request),
+            Err(error) => Box::pin(futures::stream::iter([ExecEvent::Exit(Err(error))])),
+        }
+    }
+
+    fn open_stdio(
+        &self,
+        mut request: ExecRequest,
+    ) -> BoxFuture<'static, Result<ovo_tools::StdioRun, ExecError>> {
+        match self.authorize(&mut request) {
+            Ok(inner) => inner.open_stdio(request),
+            Err(error) => Box::pin(async { Err(error) }),
+        }
     }
 }
 

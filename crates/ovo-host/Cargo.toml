@@ -31,6 +31,7 @@ path = "tests/it/main.rs"
 [dev-dependencies]
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
 tempfile    = { workspace = true }
+tokio-util  = { workspace = true }
 tokio       = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

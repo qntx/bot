@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use tokio_util::sync::CancellationToken;
 
@@ -33,6 +34,21 @@ pub use shell::{CommandTransport, ShellConfig, resolve_shell_config};
 /// A running process as a stream of output and one terminal exit item.
 pub type ExecRun = BoxStream<'static, ExecEvent>;
 
+/// Duplex program execution. Drop stdin to request EOF and drain output
+/// through `Exit` to wait for cleanup. Dropping output cancels the run.
+pub struct StdioRun {
+    /// Bounded queue serviced independently of output.
+    pub stdin: tokio::sync::mpsc::Sender<Bytes>,
+    /// Separate stdout and stderr events, followed by the exit status.
+    pub output: ExecRun,
+}
+
+impl std::fmt::Debug for StdioRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StdioRun").finish_non_exhaustive()
+    }
+}
+
 /// Process executor backend.
 pub trait Executor: Send + Sync + 'static {
     /// Opt in only if the backend enforces requested sandbox policies or refuses execution.
@@ -42,6 +58,9 @@ pub trait Executor: Send + Sync + 'static {
 
     /// Start one command execution.
     fn exec(&self, request: ExecRequest) -> ExecRun;
+
+    /// Launch a direct program with writable stdin under the same policy as `exec`.
+    fn open_stdio(&self, request: ExecRequest) -> BoxFuture<'static, Result<StdioRun, ExecError>>;
 }
 
 /// One execution stream item. Items after `Exit` are never polled; dropping
