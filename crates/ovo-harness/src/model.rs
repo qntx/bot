@@ -815,67 +815,23 @@ pub fn format_no_api_key_found_message(provider: &str, package_dir: &std::path::
     )
 }
 
-fn branch_model_selection(
-    branch_entries: &[serde_json::Map<String, serde_json::Value>],
-) -> Option<(String, String)> {
-    for entry in branch_entries.iter().rev() {
-        let (provider, id) =
-            if entry.get("type").and_then(serde_json::Value::as_str) == Some("model_change") {
-                (
-                    entry.get("provider").and_then(serde_json::Value::as_str),
-                    entry.get("modelId").and_then(serde_json::Value::as_str),
-                )
-            } else if entry.get("type").and_then(serde_json::Value::as_str) == Some("message") {
-                let message = entry.get("message");
-                if message
-                    .and_then(|message| message.get("role"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some("assistant")
-                {
-                    (
-                        message
-                            .and_then(|message| message.get("provider"))
-                            .and_then(serde_json::Value::as_str),
-                        message
-                            .and_then(|message| message.get("model"))
-                            .and_then(serde_json::Value::as_str),
-                    )
-                } else {
-                    (None, None)
-                }
-            } else {
-                (None, None)
-            };
-        if let (Some(provider), Some(id)) = (provider, id) {
-            return Some((provider.to_owned(), id.to_owned()));
-        }
-    }
-    None
-}
-
 pub(crate) async fn initial_model_runtime(
     models: &Models,
-    branch_entries: &[serde_json::Map<String, serde_json::Value>],
-    has_existing: bool,
+    selection: Option<&ovo_session::ModelSelection>,
     package_dir: &std::path::Path,
     default_provider: Option<&str>,
     default_model: Option<&str>,
 ) -> Result<(Option<Model>, Option<String>), ModelError> {
-    let registered = models.get_models(None);
-    let fallback_message = if has_existing
-        && let Some((provider, model_id)) = branch_model_selection(branch_entries)
-    {
-        let restored = registered
-            .iter()
-            .find(|model| model.provider.as_str() == provider && model.id == model_id)
-            .cloned();
-        let authed = restored.is_some()
+    let fallback_message = if let Some(selection) = selection {
+        let provider = selection.provider.as_str();
+        let model_id = selection.model_id.as_str();
+        if let Some(model) = models.get_model(provider, model_id)
             && models
-                .check_auth(&provider)
+                .check_auth(provider)
                 .await
                 .map_err(ModelError::Auth)?
-                .is_some();
-        if let Some(model) = restored.filter(|_| authed) {
+                .is_some()
+        {
             return Ok((Some(model), None));
         }
         Some(format!("Could not restore model {provider}/{model_id}"))

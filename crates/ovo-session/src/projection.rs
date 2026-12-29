@@ -205,7 +205,7 @@ fn settings(path: &[&Entry]) -> (String, Option<ModelSelection>) {
                     });
                 }
             }
-            Some("message") => {
+            Some("message") if entry.as_map().get("preserveModel") != Some(&Value::Bool(true)) => {
                 let message = entry.as_map().get("message");
                 let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
                 if role == Some("assistant") {

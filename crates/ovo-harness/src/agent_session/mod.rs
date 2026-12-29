@@ -723,29 +723,22 @@ impl Listener {
         message: &AgentMessage,
     ) -> Result<(), crate::writer::WriteError> {
         let entry = message_entry(message);
-        let (write, restore) = {
-            // Resume treats each assistant as a model selection. If this turn
-            // finished after a switch, enqueue both records under the same
-            // lock as selection changes without changing who answered.
+        let write = {
+            // Classify and enqueue under the same lock as model changes.
+            // A later corrective append could be lost on a crash.
             let _state = self.shared.lock();
-            let write = self.shared.append(AppendSource::Prompt, entry);
-            let restore = if let AgentMessage::Assistant(answer) = message
-                && let Some(model) = compaction::current_model(&self.shared)
-                && (&answer.provider, &answer.model) != (&model.provider, &model.id)
-            {
-                Some(
-                    self.shared
-                        .append(AppendSource::Prompt, model_entry(&model)),
-                )
-            } else {
-                None
+            let entry = match entry {
+                NewEntry::Message(AgentMessage::Assistant(answer))
+                    if let Some(model) = compaction::current_model(&self.shared)
+                        && (&answer.provider, &answer.model) != (&model.provider, &model.id) =>
+                {
+                    NewEntry::LateAssistant(answer)
+                }
+                other => other,
             };
-            (write, restore)
+            self.shared.append(AppendSource::Prompt, entry)
         };
         write.await?;
-        if let Some(restore) = restore {
-            restore.await?;
-        }
         Ok(())
     }
 
@@ -1265,7 +1258,7 @@ fn thinking_budgets_from_raw(
 /// Resolve the initial model (main.ts L536-L560 + sdk.ts `findInitialModel`):
 /// an explicit `--model` wins; a non-empty scope with no continued session
 /// picks the saved default when it is in scope, else the first scoped model;
-/// otherwise the branch entries drive `initial_model_runtime`. The third
+/// otherwise the session projection drives `initial_model_runtime`. The third
 /// return value is the scoped pattern's explicit thinking level.
 async fn resolve_initial_model(
     options: &AgentSessionOptions,
@@ -1299,8 +1292,11 @@ async fn resolve_initial_model(
     }
     let (model, fallback) = crate::model::initial_model_runtime(
         &options.models,
-        &snapshot.branch_entries,
-        snapshot.has_existing,
+        snapshot
+            .existing_context
+            .model
+            .as_ref()
+            .filter(|_| snapshot.has_existing),
         &options.package_dir,
         options.settings.default_provider().as_deref(),
         options.settings.default_model().as_deref(),

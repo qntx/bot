@@ -26,6 +26,7 @@ use ovo_ai::json::{self, JsonError};
 use ovo_ai::text::js_trim;
 use ovo_ai::transcript::get_current_system_message_raw;
 use ovo_ai::types::content::TextOrBlocksWithImages;
+use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::usage::Usage;
 use serde_json::{Map, Value};
 
@@ -130,6 +131,9 @@ pub enum NewEntry {
     /// A message entry; compaction and branch summaries are entries of their
     /// own and cannot be appended as messages.
     Message(AgentMessage),
+    /// An answer completed after a model switch. Its attribution must not
+    /// change the model selected on the branch.
+    LateAssistant(Box<AssistantMessage>),
     /// A thinking level change.
     ThinkingLevelChange {
         /// The new thinking level.
@@ -755,6 +759,28 @@ impl Session {
         id
     }
 
+    fn append_message(
+        &mut self,
+        message: AgentMessage,
+        preserve_model: bool,
+    ) -> Result<String, AppendError> {
+        let id = self.mint_id();
+        let mut map = self.base_object("message", &id);
+        let value =
+            json::from_str::<Value>(&json::to_string(&message).map_err(AppendError::Serialize)?)
+                .map_err(AppendError::Serialize)?;
+        map.insert("message".to_owned(), value);
+        if preserve_model {
+            // Keep this in the same durable record, outside the provider message.
+            map.insert("preserveModel".to_owned(), Value::Bool(true));
+        }
+        let mut record = Entry::from_map(map);
+        if let AgentMessage::Assistant(assistant) = message {
+            record.error_classification = assistant.error_classification;
+        }
+        Ok(self.finish_append(record))
+    }
+
     /// Append an entry as a child of the current leaf and advance the leaf.
     /// Never fails for I/O; persistence is the storage layer's concern.
     ///
@@ -763,19 +789,9 @@ impl Session {
     /// branch targets, and serialization failures.
     pub fn append(&mut self, entry: NewEntry) -> Result<String, AppendError> {
         match entry {
-            NewEntry::Message(message) => {
-                let id = self.mint_id();
-                let mut map = self.base_object("message", &id);
-                let value = json::from_str::<Value>(
-                    &json::to_string(&message).map_err(AppendError::Serialize)?,
-                )
-                .map_err(AppendError::Serialize)?;
-                map.insert("message".to_owned(), value);
-                let mut record = Entry::from_map(map);
-                if let AgentMessage::Assistant(assistant) = message {
-                    record.error_classification = assistant.error_classification;
-                }
-                Ok(self.finish_append(record))
+            NewEntry::Message(message) => self.append_message(message, false),
+            NewEntry::LateAssistant(answer) => {
+                self.append_message(AgentMessage::Assistant(answer), true)
             }
             NewEntry::ThinkingLevelChange { thinking_level } => {
                 let id = self.mint_id();

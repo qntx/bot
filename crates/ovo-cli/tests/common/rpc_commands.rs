@@ -268,9 +268,6 @@ async fn restart_preserves_selection_across_in_flight_answers() {
 }
 
 async fn reopen_after_switch(cycle: bool, select_first: bool) {
-    use ovo_session::SystemSources;
-    use ovo_tools::LocalExecutor;
-
     let dir = tempfile::tempdir().expect("temp");
     let root = dir.path();
     let host = Host::start(root, "agent", SessionMode::Create, FAUX_MODEL, None).await;
@@ -301,6 +298,33 @@ async fn reopen_after_switch(cycle: bool, select_first: bool) {
         assert_eq!(state["data"]["model"]["id"], "reasoner");
     })
     .await;
+    // A crash can leave any complete JSONL prefix after the acknowledged switch.
+    let history = std::fs::read_to_string(&file).expect("history");
+    let mut prefix = String::new();
+    let mut switched = false;
+    let mut answered = false;
+    for line in history.split_inclusive('\n') {
+        prefix.push_str(line);
+        let entry: Value = serde_json::from_str(line).expect("entry");
+        switched |= entry["type"] == "model_change" && entry["modelId"] == "reasoner";
+        answered |= entry["message"]["role"] == "assistant";
+        if switched {
+            std::fs::write(&file, &prefix).expect("crash prefix");
+            check_reopened_selection(root, &file, providers.clone(), answered).await;
+        }
+    }
+    assert!(switched && answered);
+}
+
+async fn check_reopened_selection(
+    root: &std::path::Path,
+    file: &std::path::Path,
+    providers: Vec<Arc<dyn ovo_ai::provider::Provider>>,
+    answered: bool,
+) {
+    use ovo_session::SystemSources;
+    use ovo_tools::LocalExecutor;
+
     let mut options = ovo_host::HostOptions::new(
         root.to_owned(),
         ovo_config::AgentDir::new(root.join("agent")),
@@ -327,9 +351,13 @@ async fn reopen_after_switch(cycle: bool, select_first: bool) {
         .expect("messages")
         .last()
         .expect("answer");
-    assert_eq!(answer["role"], "assistant");
-    assert_eq!(answer["provider"], "faux");
-    assert_eq!(answer["model"], "faux-1");
+    if answered {
+        assert_eq!(answer["role"], "assistant");
+        assert_eq!(answer["provider"], "faux");
+        assert_eq!(answer["model"], "faux-1");
+    } else {
+        assert_eq!(answer["role"], "user");
+    }
     reopened.dispose().await;
 }
 
