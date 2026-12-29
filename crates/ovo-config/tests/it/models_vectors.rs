@@ -145,7 +145,7 @@ fn config_models_vectors() {
             use sha2::Digest;
             let digest = sha2::Sha256::digest(include_bytes!("../../schemas/models.schema.json"));
             assert_eq!(
-                format!("{digest:x}"),
+                hex::encode(digest),
                 case["expected"]["sha256"].as_str().unwrap_or_default()
             );
             assert_eq!(

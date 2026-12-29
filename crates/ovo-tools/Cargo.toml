@@ -39,6 +39,7 @@ path = "tests/it/main.rs"
 
 [dev-dependencies]
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
+hex         = { workspace = true }
 proptest    = { workspace = true }
 sha2        = { workspace = true }
 tempfile    = { workspace = true }
