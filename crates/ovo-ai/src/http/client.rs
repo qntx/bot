@@ -140,7 +140,10 @@ pub struct RetryDelayCap {
 /// Only status-only SDKs consume a JSON rejection before retrying. Retain
 /// the result of that parse, not a second copy of the wire body.
 pub(crate) enum ProtocolBody {
-    Text(secrecy::SecretString),
+    Text {
+        text: secrecy::SecretString,
+        status_text: secrecy::SecretString,
+    },
     Json(Result<secrecy::SecretString, crate::json::JsonError>),
 }
 
@@ -165,7 +168,7 @@ impl HttpError {
     /// Bounded wire data for adapter classification only, never for display.
     pub(crate) fn protocol_body(&self) -> Option<&str> {
         match self.protocol_body.as_ref() {
-            ProtocolBody::Text(text) | ProtocolBody::Json(Ok(text)) => {
+            ProtocolBody::Text { text, .. } | ProtocolBody::Json(Ok(text)) => {
                 Some(secrecy::ExposeSecret::expose_secret(text))
             }
             ProtocolBody::Json(Err(_)) => None,
@@ -406,6 +409,9 @@ impl HttpClient {
             );
         }
         redactor.add_proxy(route.proxy.as_ref());
+        if matches!(responses, Responses::All { .. }) {
+            redactor.include_fetch_values();
+        }
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
@@ -488,19 +494,35 @@ impl HttpClient {
     }
 }
 
+enum ErrorFormat {
+    Transport,
+    Fetch,
+    StatusText,
+    StatusJson,
+}
+
 impl Responses<'_> {
-    fn requires_json(&self, response: &reqwest::Response) -> bool {
-        matches!(
-            self,
+    fn error_format(&self, response: &reqwest::Response) -> ErrorFormat {
+        match self {
+            Self::Errors(_) => ErrorFormat::Transport,
+            Self::All {
+                errors: SdkErrors::Fetch,
+                ..
+            } => ErrorFormat::Fetch,
             Self::All {
                 errors: SdkErrors::StatusOnly,
                 ..
+            } => {
+                // Fetch exposes all Content-Type fields, not only the first.
+                if crate::http::headers::fetch_value(response.headers(), "content-type")
+                    .is_some_and(|mime| mime.contains("application/json"))
+                {
+                    ErrorFormat::StatusJson
+                } else {
+                    ErrorFormat::StatusText
+                }
             }
-        ) && response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|mime| mime.contains("application/json"))
+        }
     }
 
     /// Callback headers never feed the retry classifier. In particular,
@@ -667,6 +689,23 @@ pub(crate) fn now_ms() -> f64 {
 /// second at the cap.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// Fetch's HTTP/1 status text preserves one Unicode character per byte.
+pub(crate) fn response_status_text(response: &reqwest::Response) -> String {
+    response
+        .extensions()
+        .get::<hyper::ext::ReasonPhrase>()
+        .map(|phrase| crate::http::headers::byte_string(phrase.as_bytes()))
+        .or_else(|| response.status().canonical_reason().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Pinned Node strips one BOM in Fetch and one in its UTF-8 decoder.
+pub(crate) fn fetch_text(body: &str) -> &str {
+    body.strip_prefix("\u{feff}\u{feff}")
+        .or_else(|| body.strip_prefix('\u{feff}'))
+        .unwrap_or(body)
+}
+
 /// Only a confirmed body may carry provider bytes into diagnostics.
 pub(crate) enum WholeBody {
     Complete(String),
@@ -679,6 +718,8 @@ pub(crate) enum WholeBody {
 pub(crate) enum EofProbe {
     Transport,
     Diagnostic,
+    /// Without an idle timeout a provisional rejection may stall before the first byte.
+    Provisional,
 }
 
 impl WholeBody {
@@ -692,6 +733,44 @@ impl WholeBody {
         };
         response.headers_mut().remove(CONTENT_TYPE);
         notice.into()
+    }
+}
+
+impl ErrorFormat {
+    /// Only confirmed SDK bodies undergo Fetch decoding. The retry decision
+    /// and terminal error consume the same parse; local notices are never JSON.
+    fn decode(self, body: WholeBody, response: &mut reqwest::Response) -> (Value, ProtocolBody) {
+        let (format, wire) = match body {
+            WholeBody::Complete(wire) => (self, wire),
+            notice => (Self::Transport, notice.into_text(response)),
+        };
+        let text = match format {
+            Self::Transport => wire.as_str(),
+            _ => fetch_text(&wire),
+        };
+        let status_text = match format {
+            Self::StatusJson => {
+                return match crate::json::from_str::<Value>(text) {
+                    Ok(value) => {
+                        let message = crate::json::to_string(&value).map(Into::into);
+                        (value, ProtocolBody::Json(message))
+                    }
+                    Err(error) => (
+                        Value::String(error.to_string()),
+                        ProtocolBody::Json(Err(error)),
+                    ),
+                };
+            }
+            Self::StatusText => response_status_text(response),
+            Self::Fetch | Self::Transport => String::new(),
+        };
+        (
+            Value::from(text),
+            ProtocolBody::Text {
+                text: text.into(),
+                status_text: status_text.into(),
+            },
+        )
     }
 }
 
@@ -715,30 +794,27 @@ impl HttpClient {
         token: &CancellationToken,
         probe: EofProbe,
     ) -> Result<WholeBody, SendError> {
-        let bounded = self.config.idle_timeout.is_none() || matches!(probe, EofProbe::Diagnostic);
         let mut out = Vec::new();
-        let mut deadline = None;
+        // The first enabled poll starts one budget; later chunks cannot reset it.
+        let mut deadline =
+            std::pin::pin!(async { tokio::time::sleep(Duration::from_secs(1)).await });
         loop {
+            let bounded = match probe {
+                EofProbe::Transport if self.config.idle_timeout.is_some() => false,
+                EofProbe::Transport | EofProbe::Diagnostic => out.len() == MAX_ERROR_BODY_BYTES,
+                EofProbe::Provisional => true,
+            };
             let chunk = tokio::select! {
                 biased;
                 () = token.cancelled() => return Err(SendError::Aborted),
                 next = response.chunk() => next.map_err(SendError::Request)?,
-                () = async {
-                    match deadline {
-                        Some(at) => tokio::time::sleep_until(at).await,
-                        None => std::future::pending().await,
-                    }
-                } => return Ok(WholeBody::Unconfirmed),
+                () = &mut deadline, if bounded => return Ok(WholeBody::Unconfirmed),
             };
             let Some(chunk) = chunk else { break };
             if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
                 return Ok(WholeBody::Overflow);
             }
             out.extend_from_slice(&chunk);
-            if bounded && out.len() == MAX_ERROR_BODY_BYTES {
-                deadline
-                    .get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_secs(1));
-            }
         }
         Ok(WholeBody::Complete(
             String::from_utf8_lossy(&out).into_owned(),
@@ -755,41 +831,40 @@ impl HttpClient {
         redactor: &CredentialRedactor,
         token: &CancellationToken,
     ) -> Result<f64, SendError> {
-        let json = sent
-            .as_ref()
-            .is_ok_and(|response| responses.requires_json(response));
-        if let Outcome::Wait(delay) = outcome
-            && !json
-        {
-            return Ok(delay);
-        }
-        let mut response = sent?;
+        let mut response = match (sent, &outcome) {
+            (Err(_), Outcome::Wait(delay)) => return Ok(*delay),
+            (result, _) => result?,
+        };
         let status = response.status().as_u16();
-        let probe = match responses {
-            Responses::Errors(_) => EofProbe::Transport,
-            Responses::All { .. } => EofProbe::Diagnostic,
+        let format = responses.error_format(&response);
+        let probe = match (&outcome, &format) {
+            (Outcome::Wait(_), ErrorFormat::StatusJson) if self.config.idle_timeout.is_none() => {
+                EofProbe::Provisional
+            }
+            (Outcome::Wait(_), ErrorFormat::StatusJson) => EofProbe::Diagnostic,
+            (Outcome::Wait(delay), _) => return Ok(*delay),
+            (_, ErrorFormat::Transport) => EofProbe::Transport,
+            _ => EofProbe::Diagnostic,
         };
         let completion = match self.read_whole_body(&mut response, token, probe).await {
             Ok(body) => body,
             // A disconnected SDK rejection retains its status and delay
             // classification, never the fragment preceding the cut.
             Err(SendError::Request(error))
-                if matches!(probe, EofProbe::Diagnostic) && !error.is_timeout() =>
+                if !matches!(probe, EofProbe::Transport) && !error.is_timeout() =>
             {
                 WholeBody::Disconnected
             }
             Err(error) => return Err(error),
         };
-        let parsed = match &completion {
-            WholeBody::Complete(wire) if json => Some(crate::json::from_str::<Value>(wire)),
-            _ => None,
-        };
+        let (display, protocol_body) = format.decode(completion, &mut response);
         let retry_delay_cap = match outcome {
-            Outcome::Wait(delay) if !matches!(parsed, Some(Err(_))) => return Ok(delay),
+            Outcome::Wait(delay) if !matches!(protocol_body, ProtocolBody::Json(Err(_))) => {
+                return Ok(delay);
+            }
             Outcome::Wait(_) => None,
             Outcome::Error { retry_delay_cap } => retry_delay_cap,
         };
-        let wire = completion.into_text(&mut response);
         let mut content_type = response
             .headers()
             .get(CONTENT_TYPE)
@@ -798,17 +873,6 @@ impl HttpClient {
         if let Some(mime) = &mut content_type {
             redactor.redact_field(mime);
         }
-        let (display, protocol_body) = match parsed {
-            Some(Ok(value)) => {
-                let message = crate::json::to_string(&value).map(Into::into);
-                (value, ProtocolBody::Json(message))
-            }
-            Some(Err(error)) => (
-                Value::String(error.to_string()),
-                ProtocolBody::Json(Err(error)),
-            ),
-            None => (Value::String(wire.clone()), ProtocolBody::Text(wire.into())),
-        };
         let body = display_body(redactor, &display).unwrap_or_else(|error| error.to_string());
         let fields = serde_json::json!({"status":status,"body":body});
         let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);

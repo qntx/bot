@@ -63,16 +63,6 @@ pub(super) fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Ve
         .collect()
 }
 
-/// Fetch's HTTP/1 status text preserves one Unicode character per byte.
-pub(super) fn response_status_text(response: &reqwest::Response) -> String {
-    response
-        .extensions()
-        .get::<hyper::ext::ReasonPhrase>()
-        .map(|phrase| phrase.as_bytes().iter().copied().map(char::from).collect())
-        .or_else(|| response.status().canonical_reason().map(str::to_owned))
-        .unwrap_or_default()
-}
-
 #[derive(Debug)]
 enum BodyError {
     Read(reqwest::Error),
@@ -126,7 +116,7 @@ pub(super) async fn notify_response(
 
 /// The retry-loop error-response observer that forwards upstream's
 /// `onErrorResponse` notifications to `options.onResponse`.
-pub(super) fn error_response_observer(
+fn error_response_observer(
     options: &StreamOptions,
     model: &Model,
 ) -> Option<ErrorResponseObserver> {
@@ -206,7 +196,7 @@ fn sdk_metadata(
     redactor: &CredentialRedactor,
 ) -> ResponseMetadata {
     let headers = if response.status().is_success() || matches!(errors, SdkErrors::Fetch) {
-        fetch_headers(response.headers(), redactor)
+        stream_headers(response.headers(), redactor)
     } else {
         Map::new()
     };
@@ -216,33 +206,22 @@ fn sdk_metadata(
     }
 }
 
-/// Fetch joins ordinary field values in wire order. Set-Cookie entries
-/// iterate individually, so converting them to a record keeps the last.
-pub(super) fn fetch_headers(
+pub(super) fn fetch_headers(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
+    headers
+        .keys()
+        .filter_map(|name| {
+            let value = crate::http::headers::fetch_value(headers, name.as_str())?;
+            Some((name.as_str().to_owned(), Value::String(value)))
+        })
+        .collect()
+}
+
+/// Use the same projection for response callbacks and nested SDK event metadata.
+pub(super) fn stream_headers(
     headers: &reqwest::header::HeaderMap,
     redactor: &CredentialRedactor,
 ) -> Map<String, Value> {
-    let mut map = Map::new();
-    for (name, value) in headers {
-        let text: String = value.as_bytes().iter().copied().map(char::from).collect();
-        if name != reqwest::header::SET_COOKIE
-            && let Some(Value::String(existing)) = map.get_mut(name.as_str())
-        {
-            existing.push_str(", ");
-            existing.push_str(&text);
-        } else {
-            map.insert(name.as_str().to_owned(), Value::String(text));
-        }
-    }
-    let names = redactor.for_header_names();
-    let values = redactor.for_fetch_values();
-    map.into_iter()
-        .map(|(mut name, mut value)| {
-            names.redact_field(&mut name);
-            values.redact_json(&mut value);
-            (name, value)
-        })
-        .collect()
+    redactor.redact_response_headers(fetch_headers(headers))
 }
 
 /// Only the callback sees the scrubbed copy. Classification and the fold

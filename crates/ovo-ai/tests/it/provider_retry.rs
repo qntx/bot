@@ -37,7 +37,11 @@ pub(super) async fn serve(case: &Value, route: &str, query: (&str, &str)) -> Moc
                 serde_json::from_value::<u16>(status.clone())
                     .unwrap_or_else(|e| panic!("status: {e}")),
             )
-            .set_body_raw(script_text(&script["body"]), "application/json")
+            .set_body_bytes(script_text(&script["body"]))
+            .append_header(
+                "content-type",
+                script["contentType"].as_str().unwrap_or("application/json"),
+            )
         } else {
             ResponseTemplate::new(200)
                 .set_body_raw(script_text(&script["sse"]), "text/event-stream")
@@ -205,7 +209,7 @@ pub(super) async fn header_callbacks(
     header: &str,
     key: &str,
     reply: &[u8],
-) -> Vec<Value> {
+) -> (Vec<Value>, AssistantMessage) {
     use tokio::io::{AsyncBufReadExt as _, BufReader};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -227,7 +231,7 @@ pub(super) async fn header_callbacks(
     options.max_retries = Some(1);
     let callbacks = capture_callbacks(&mut options);
     let stream = api.stream(&model, normalize_context(&context), options);
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
         let (socket, _) = listener
             .accept()
             .await
@@ -253,14 +257,15 @@ pub(super) async fn header_callbacks(
             .write_all(reply)
             .await
             .unwrap_or_else(|e| panic!("write: {e}"));
-        private_result(stream, &[key], &callbacks).await;
+        private_result(stream, &[key], &callbacks).await
     })
     .await
     .unwrap_or_else(|_| panic!("header callback stalled"));
-    callbacks
+    let calls = callbacks
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+        .clone();
+    (calls, result)
 }
 
 /// Slide the HTTP body limit across every byte of each encoded credential suffix.

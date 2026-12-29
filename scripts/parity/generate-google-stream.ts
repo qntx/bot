@@ -91,6 +91,8 @@ const thinkingPart = (text: string, extra: Record<string, unknown> = {}) => ({
 
 type ScriptedResponse = {
   status?: number;
+  statusText?: string;
+  contentType?: string;
   body?: string;
   sse?: string;
   headers?: Record<string, string>;
@@ -251,6 +253,35 @@ const CASES: Case[] = [
     body: "Internal error",
     maxRetries: 1,
   },
+  {
+    name: "http-429-malformed-json-repeated-content-type",
+    status: 429,
+    contentType: "text/plain",
+    headers: { "content-type": "application/json" },
+    body: "Internal error",
+    maxRetries: 1,
+  },
+  ...[0, 1, 2, 3].map((count) => ({
+    name: `http-429-leading-boms-${count}`,
+    responses: [
+      {
+        status: 429,
+        body: "\uFEFF".repeat(count) + JSON.stringify({ error: { message: "busy" } }),
+      },
+      { sse: chunk(undefined, "STOP") },
+    ],
+    maxRetries: 1,
+  })),
+  ...[0, 1].map((maxRetries) => ({
+    name: `http-429-text-retries-${maxRetries}`,
+    maxRetries,
+    responses: Array.from({ length: maxRetries + 1 }, () => ({
+      status: 429,
+      statusText: "Too Many Requests",
+      contentType: "text/plain",
+      body: "\uFEFFbusy",
+    })),
+  })),
   ...[61, 120].map((seconds) => ({
     name: `http-429-retry-delay-over-cap-${seconds}`,
     responses: [limited({ "retry-after": String(seconds) }), limited({}, "still busy")],
@@ -293,9 +324,14 @@ const CASES: Case[] = [
 
 function respond(script: ScriptedResponse): Response {
   if (script.status !== undefined) {
+    const headers = new Headers({ "content-type": script.contentType ?? "application/json" });
+    for (const [name, value] of Object.entries(script.headers ?? {})) {
+      headers.append(name, value);
+    }
     return new Response(script.body ?? "", {
       status: script.status,
-      headers: { "content-type": "application/json", ...script.headers },
+      statusText: script.statusText ?? "",
+      headers,
     });
   }
   return new Response(script.sse ?? "", {

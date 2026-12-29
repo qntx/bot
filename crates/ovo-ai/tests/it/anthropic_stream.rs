@@ -48,10 +48,16 @@ fn recorded(
     }
 }
 
+enum StrictTools {
+    Off,
+    Downgrade,
+    Capped,
+}
+
 async fn anthropic_error(
     response: ResponseTemplate,
     marker: &str,
-    strict: bool,
+    strict: StrictTools,
 ) -> ovo_ai::types::message::AssistantMessage {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -65,7 +71,7 @@ async fn anthropic_error(
     let mut model: Model =
         serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
     model.base_url = server.uri();
-    if strict {
+    if !matches!(strict, StrictTools::Off) {
         model.compat = Some(serde_json::Map::from_iter([(
             "supportsStrictTools".into(),
             Value::Bool(true),
@@ -101,7 +107,11 @@ async fn anthropic_error(
         .unwrap_or_else(|| panic!("request recording disabled"));
     assert_eq!(
         requests.len(),
-        if strict { 2 } else { 1 },
+        if matches!(strict, StrictTools::Downgrade) {
+            2
+        } else {
+            1
+        },
         "Anthropic request count"
     );
     for request in &requests {
@@ -110,17 +120,19 @@ async fn anthropic_error(
             "unexpected effective x-api-key"
         );
     }
-    if strict {
+    if !matches!(strict, StrictTools::Off) {
         let first: Value = requests[0]
-            .body_json()
-            .unwrap_or_else(|e| panic!("request JSON: {e}"));
-        let retry: Value = requests[1]
             .body_json()
             .unwrap_or_else(|e| panic!("request JSON: {e}"));
         assert_eq!(
             first["tools"][0]["strict"], true,
             "first attempt must be strict"
         );
+    }
+    if matches!(strict, StrictTools::Downgrade) {
+        let retry: Value = requests[1]
+            .body_json()
+            .unwrap_or_else(|e| panic!("request JSON: {e}"));
         assert!(
             retry["tools"][0].get("strict").is_none(),
             "retry must drop strict mode"
@@ -140,7 +152,7 @@ async fn anthropic_retry_error_redacts_effective_key() {
         .insert_header("retry-after", "61")
         .insert_header("x-echo", format!("{marker}+suffix"))
         .set_body_json(serde_json::json!({ "message": format!("busy {marker}+suffix") }));
-    let result = anthropic_error(response, &marker, false).await;
+    let result = anthropic_error(response, &marker, StrictTools::Off).await;
     assert_eq!(
         result.error_message.as_deref(),
         Some("Server requested 61s retry delay (max: 60s). 429 busy <redacted>")
@@ -152,7 +164,7 @@ async fn anthropic_retry_error_redacts_effective_key() {
         .append_header("x-should-retry", "false")
         .insert_header("retry-after", "61")
         .set_body_string("busy");
-    let vetoed = anthropic_error(veto, &marker, false).await;
+    let vetoed = anthropic_error(veto, &marker, StrictTools::Off).await;
     assert_eq!(vetoed.error_message.as_deref(), Some("429 busy"));
 }
 
@@ -167,7 +179,7 @@ async fn anthropic_retry_error_redacts_effective_key_in_header_names() {
         let reply = format!(
             "HTTP/1.1 429 Busy\r\nRetry-After: 61\r\nX-{key}: foo\r\nX-Control: {control}\r\nContent-Length: 0\r\n\r\n"
         );
-        let calls = super::provider_retry::header_callbacks(
+        let (calls, _) = super::provider_retry::header_callbacks(
             &api,
             &vectors,
             "x-api-key",
@@ -197,7 +209,7 @@ async fn anthropic_retry_error_redacts_effective_key_in_fetch_bytes() {
     let mut reply = b"HTTP/1.1 429 Busy\r\nRetry-After: 61\r\nX-Detail: caf\xe9\r\n".to_vec();
     reply.extend_from_slice(format!("X-Wire: {key}\r\nX-Latin: {marker}").as_bytes());
     reply.extend_from_slice(b"\xe9\r\nContent-Length: 0\r\n\r\n");
-    let calls =
+    let (calls, _) =
         super::provider_retry::header_callbacks(&api, &vectors, "x-api-key", &key, &reply).await;
     let headers = &calls[0]["headers"];
     assert_eq!(headers["x-detail"], "café");
@@ -224,7 +236,7 @@ async fn anthropic_retry_error_redacts_effective_key_complete_boundary() {
     let key = format!("synthetic-boundary-{}", std::process::id());
     let body = "s".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES);
     let response = ResponseTemplate::new(400).set_body_raw(body.clone(), "text/plain");
-    let result = anthropic_error(response, &key, false).await;
+    let result = anthropic_error(response, &key, StrictTools::Off).await;
     assert_eq!(result.error_message.unwrap(), format!("400 {body}"));
 }
 
@@ -233,7 +245,7 @@ async fn anthropic_retry_error_redacts_effective_key_at_cut() {
     let marker = format!("synthetic-cut-{}", std::process::id());
     for body in super::provider_retry::cut_echoes(&marker) {
         let response = ResponseTemplate::new(400).set_body_string(body);
-        let result = anthropic_error(response, &marker, false).await;
+        let result = anthropic_error(response, &marker, StrictTools::Off).await;
         assert_eq!(
             result.error_message.as_deref(),
             Some("400 response body exceeded 65536 bytes")
@@ -247,7 +259,11 @@ async fn anthropic_retry_error_redacts_effective_key_in_strict_fallback() {
     let response = ResponseTemplate::new(400).set_body_json(serde_json::json!({
         "error": {"type":"invalid_request_error","message":format!("The compiled grammar is too large {marker}+suffix")}
     }));
-    let result = anthropic_error(response, &marker, true).await;
+    let capped = response
+        .clone()
+        .insert_header("x-should-retry", "true")
+        .insert_header("retry-after", "61");
+    let result = anthropic_error(response, &marker, StrictTools::Downgrade).await;
     assert_eq!(result.stop_reason, ovo_ai::types::content::StopReason::Stop);
     let diagnostics = result.diagnostics.unwrap();
     assert_eq!(diagnostics[0].kind, "anthropic_strict_tools_fallback");
@@ -259,6 +275,18 @@ async fn anthropic_retry_error_redacts_effective_key_in_strict_fallback() {
             .message
             .contains("The compiled grammar is too large")
     );
+    let failure = anthropic_error(capped, &marker, StrictTools::Capped).await;
+    assert_eq!(
+        failure.stop_reason,
+        ovo_ai::types::content::StopReason::Error
+    );
+    assert!(failure.diagnostics.is_none());
+    assert!(
+        failure
+            .error_message
+            .unwrap()
+            .starts_with("Server requested 61s retry delay (max: 60s). 400 ")
+    );
 }
 
 #[tokio::test]
@@ -268,7 +296,7 @@ async fn anthropic_retry_error_redacts_effective_key_in_stream() {
         "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{marker}+suffix\"}}}}\n\n"
     );
     let response = ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream");
-    let result = anthropic_error(response, &marker, false).await;
+    let result = anthropic_error(response, &marker, StrictTools::Off).await;
     assert_eq!(
         result.stop_reason,
         ovo_ai::types::content::StopReason::Error
@@ -288,7 +316,7 @@ async fn anthropic_retry_error_redacts_effective_key_in_sse_error() {
         "event: message_start\ndata: {start}\n\nevent: error\ndata: busy {marker}+suffix\n\n"
     );
     let response = ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream");
-    let result = anthropic_error(response, &marker, false).await;
+    let result = anthropic_error(response, &marker, StrictTools::Off).await;
     assert_eq!(result.response_id.as_deref(), Some("id-<redacted>"));
     assert_eq!(result.response_model.as_deref(), Some("model-<redacted>"));
     assert_eq!(result.error_message.as_deref(), Some("busy <redacted>"));

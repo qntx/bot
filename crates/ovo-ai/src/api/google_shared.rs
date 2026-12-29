@@ -1874,7 +1874,7 @@ pub(crate) mod stream {
         format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
     };
     use crate::api::stream_support::{
-        ResponsePolicy, closed, fetch_headers, header_pairs, notify_sdk_event, post_json,
+        ResponsePolicy, closed, header_pairs, notify_sdk_event, post_json, stream_headers,
     };
     use crate::cost::calculate_cost;
     use crate::http::client::{HttpClient, ProtocolBody, SdkErrors};
@@ -2040,7 +2040,7 @@ pub(crate) mod stream {
 
         // The SDK attaches the Fetch headers to every yielded chunk.
         let sdk_http_response = serde_json::json!({
-            "headers": fetch_headers(response.headers(), sender.redactor())
+            "headers": stream_headers(response.headers(), sender.redactor())
         });
 
         let mut state = StreamState::new(label, tool_counter);
@@ -2232,18 +2232,19 @@ pub(crate) mod stream {
     /// text, an `engine-error-text` difference at replay).
     fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
         use secrecy::ExposeSecret as _;
-        let body = match error.protocol_body.as_ref() {
-            ProtocolBody::Text(body) => body.expose_secret(),
+
+        let (body, status_text) = match error.protocol_body.as_ref() {
             ProtocolBody::Json(Ok(message)) => return message.expose_secret().to_owned(),
-            ProtocolBody::Json(Err(parse_error)) => return parse_error.to_string(),
+            ProtocolBody::Json(Err(error)) => return error.to_string(),
+            ProtocolBody::Text { text, status_text } => {
+                (text.expose_secret(), status_text.expose_secret())
+            }
         };
         let mut synthetic = serde_json::Map::new();
         let mut inner = serde_json::Map::new();
         inner.insert("message".into(), Value::from(body));
         inner.insert("code".into(), error.status.map_or(Value::Null, Value::from));
-        // `response.statusText` — reqwest drops the reason phrase; empty
-        // (HTTP/2 has none either, the common case upstream).
-        inner.insert("status".into(), Value::from(""));
+        inner.insert("status".into(), Value::from(status_text));
         synthetic.insert("error".into(), Value::Object(inner));
         crate::json::to_string(&Value::Object(synthetic)).unwrap_or_default()
     }

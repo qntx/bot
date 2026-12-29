@@ -1926,6 +1926,399 @@
       }
     },
     {
+      "name": "http-429-malformed-json-repeated-content-type",
+      "status": 429,
+      "contentType": "text/plain",
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "Internal error",
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Unexpected token 'I', \"Internal error\" is not valid JSON"
+      }
+    },
+    {
+      "name": "http-429-leading-boms-0",
+      "responses": [
+        {
+          "status": 429,
+          "body": "{\"error\":{\"message\":\"busy\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "http-429-leading-boms-1",
+      "responses": [
+        {
+          "status": 429,
+          "body": "﻿{\"error\":{\"message\":\"busy\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "http-429-leading-boms-2",
+      "responses": [
+        {
+          "status": 429,
+          "body": "﻿﻿{\"error\":{\"message\":\"busy\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "http-429-leading-boms-3",
+      "responses": [
+        {
+          "status": 429,
+          "body": "﻿﻿﻿{\"error\":{\"message\":\"busy\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "maxRetries": 1,
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Unexpected token '﻿', \"﻿{\"error\":\"... is not valid JSON"
+      }
+    },
+    {
+      "name": "http-429-text-retries-0",
+      "maxRetries": 0,
+      "responses": [
+        {
+          "status": 429,
+          "statusText": "Too Many Requests",
+          "contentType": "text/plain",
+          "body": "﻿busy"
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 1,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"message\":\"busy\",\"code\":429,\"status\":\"Too Many Requests\"}}"
+      }
+    },
+    {
+      "name": "http-429-text-retries-1",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "statusText": "Too Many Requests",
+          "contentType": "text/plain",
+          "body": "﻿busy"
+        },
+        {
+          "status": 429,
+          "statusText": "Too Many Requests",
+          "contentType": "text/plain",
+          "body": "﻿busy"
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "responseCalls": [
+        {
+          "status": 429,
+          "headers": {}
+        },
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "requestCount": 2,
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"message\":\"busy\",\"code\":429,\"status\":\"Too Many Requests\"}}"
+      }
+    },
+    {
       "name": "http-429-retry-delay-over-cap-61",
       "responses": [
         {

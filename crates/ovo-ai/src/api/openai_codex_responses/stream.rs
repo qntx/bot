@@ -11,10 +11,10 @@ use tokio_util::sync::CancellationToken;
 use super::{ABORTED, OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions, cancellable};
 use crate::api::openai_responses::shared::ResponsesState;
 use crate::api::stream_support::{
-    STREAM_CAPACITY, bounded_sse, byte_string_headers, closed, finish, header_pairs,
-    initial_message, on_provider_stream_event, publish_effort, response_status_text, send,
+    STREAM_CAPACITY, bounded_sse, byte_string_headers, closed, fetch_headers, finish, header_pairs,
+    initial_message, on_provider_stream_event, publish_effort, send,
 };
-use crate::http::client::{HttpClient, SendError, now_ms};
+use crate::http::client::{HttpClient, SendError, fetch_text, now_ms, response_status_text};
 use crate::http::error_body::with_cause_detail;
 use crate::http::retry::{DEFAULT_MAX_RETRY_DELAY_MS, codex_retry_after_delay_ms};
 use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions};
@@ -267,7 +267,10 @@ async fn send_attempt(
         .await
         .map_err(transport)?;
     let status = response.status();
-    let metadata = fetch_metadata(&response);
+    let metadata = ResponseMetadata {
+        status: status.as_u16(),
+        headers: fetch_headers(response.headers()),
+    };
     if let Some(hook) = &input.base.on_response {
         cancellable(hook(&metadata, input.model), input.signal).await?;
     }
@@ -289,38 +292,6 @@ async fn send_attempt(
     }
     // pi wraps the text in a new Response and reads it again for the denial.
     Err(parse_error_response(&response, fetch_text(body), sender))
-}
-
-/// Pinned Node strips one BOM in Fetch and one in its UTF-8 decoder.
-fn fetch_text(body: &str) -> &str {
-    body.strip_prefix("\u{feff}\u{feff}")
-        .or_else(|| body.strip_prefix('\u{feff}'))
-        .unwrap_or(body)
-}
-
-/// The callback and the retry decision see the same Fetch header values.
-fn fetch_metadata(response: &reqwest::Response) -> ResponseMetadata {
-    let headers = response.headers();
-    let mut metadata = ResponseMetadata {
-        status: response.status().as_u16(),
-        ..ResponseMetadata::default()
-    };
-    for name in headers.keys() {
-        let mut value = String::new();
-        for (index, part) in headers.get_all(name).iter().enumerate() {
-            // Headers.entries exposes Set-Cookie separately; the last record wins.
-            if name == reqwest::header::SET_COOKIE {
-                value.clear();
-            } else if index != 0 {
-                value.push_str(", ");
-            }
-            value.extend(part.as_bytes().iter().copied().map(char::from));
-        }
-        metadata
-            .headers
-            .insert(name.as_str().into(), Value::String(value));
-    }
-    metadata
 }
 
 fn header_timeout(timeout_ms: Option<u64>) -> Option<Duration> {

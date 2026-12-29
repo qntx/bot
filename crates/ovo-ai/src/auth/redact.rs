@@ -197,35 +197,6 @@ impl CredentialRedactor {
         forms.dedup_by(|a, b| a.0.expose_secret() == b.0.expose_secret());
     }
 
-    /// HTTP field names arrive ASCII-lowercased. Limit this equivalence to
-    /// names: a case change in a field value can be meaningful.
-    pub(crate) fn for_header_names(&self) -> Self {
-        let forms = self
-            .forms()
-            .iter()
-            .map(|(form, id)| {
-                (
-                    SecretString::from(form.expose_secret().to_ascii_lowercase()),
-                    *id,
-                )
-            })
-            .collect();
-        Self { forms: Some(forms) }
-    }
-
-    /// Fetch maps each wire byte to one character. A peer can echo either
-    /// the original credential or the UTF-8 bytes sent by the HTTP client.
-    pub(crate) fn for_fetch_values(&self) -> Self {
-        let mut fields = Self {
-            forms: Some(self.forms().to_vec()),
-        };
-        fields.extend(self.forms().iter().filter_map(|(form, id)| {
-            let text = form.expose_secret();
-            (!text.is_ascii()).then(|| (*id, text.bytes().map(char::from).collect::<String>()))
-        }));
-        fields
-    }
-
     /// Merge matches on the intact input. A bearer and its own token can
     /// nest; intersecting credentials cannot safely be edited in place.
     fn literals(&self, text: &str) -> Option<String> {
@@ -273,6 +244,45 @@ impl CredentialRedactor {
     fn agrees(&self, original: &str, masked: &str) -> bool {
         !self.contains_form(masked)
             && (!self.contains_form(original) || self.literals(original).as_deref() == Some(masked))
+    }
+
+    /// A peer can echo the bytes of an outgoing credential as a Fetch string
+    /// in any response field, including JSON and later provider events.
+    pub(crate) fn include_fetch_values(&mut self) {
+        let projected: Vec<_> = self
+            .forms()
+            .iter()
+            .filter_map(|(form, id)| {
+                let bytes = form.expose_secret().as_bytes();
+                (!bytes.is_ascii()).then(|| (*id, crate::http::headers::byte_string(bytes)))
+            })
+            .collect();
+        self.extend(projected);
+    }
+
+    /// HTTP lowercases names before we see them. Fold only the name matcher;
+    /// values and the original credentials used for diagnostics stay case-sensitive.
+    pub(crate) fn redact_response_headers(
+        &self,
+        headers: crate::http::headers::ProviderHeaders,
+    ) -> crate::http::headers::ProviderHeaders {
+        let forms = self
+            .forms()
+            .iter()
+            .map(|(form, id)| {
+                let folded = form.expose_secret().to_ascii_lowercase();
+                (SecretString::from(folded), *id)
+            })
+            .collect();
+        let names = Self { forms: Some(forms) };
+        headers
+            .into_iter()
+            .map(|(mut name, mut value)| {
+                names.redact_field(&mut name);
+                self.redact_json(&mut value);
+                (name, value)
+            })
+            .collect()
     }
 
     /// Commit only after checking the intact field and its proposed display.
