@@ -1874,11 +1874,10 @@ pub(crate) mod stream {
         format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
     };
     use crate::api::stream_support::{
-        closed, header_pairs, notify_response, on_provider_stream_event, request_policy,
+        closed, header_pairs, notify_response, on_provider_stream_event, post_json,
     };
     use crate::cost::calculate_cost;
     use crate::http::client::HttpClient;
-    use crate::http::retry::jitter;
     use crate::options::StreamOptions;
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
     use crate::types::content::{
@@ -2013,20 +2012,19 @@ pub(crate) mod stream {
             tool_counter,
         } = input;
         sender.set_request_headers(headers);
-        let sent = http
-            .post_json_inner(
-                url,
-                &Bytes::from(body),
-                crate::http::client::PostHeaders {
-                    pairs: &header_pairs(headers),
-                    redactor: Some(sender.redactor_mut()),
-                },
-                &request_policy(base),
-                signal,
-                &jitter,
-                None,
-            )
-            .await;
+        let sent = post_json(
+            http,
+            url,
+            &Bytes::from(body),
+            crate::http::client::PostHeaders {
+                pairs: &header_pairs(headers),
+                redactor: Some(sender.redactor_mut()),
+            },
+            base,
+            signal,
+            model,
+        )
+        .await;
         let response = match sent {
             Ok(response) => response,
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),

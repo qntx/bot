@@ -20,11 +20,10 @@ use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claud
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
     PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    publish_effort, request_policy, send,
+    post_json, publish_effort, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, HttpError, SendError};
-use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -168,20 +167,19 @@ async fn run(
             request.thread.as_ref().map(|thread| ("thread", thread)),
         )
         .await?;
-        let sent = http
-            .post_json_inner(
-                &request.url,
-                &Bytes::from(body),
-                crate::http::client::PostHeaders {
-                    pairs: &header_pairs(&request.headers),
-                    redactor: Some(sender.redactor_mut()),
-                },
-                &request_policy(base),
-                signal,
-                &jitter,
-                None,
-            )
-            .await;
+        let sent = post_json(
+            http,
+            &request.url,
+            &Bytes::from(body),
+            crate::http::client::PostHeaders {
+                pairs: &header_pairs(&request.headers),
+                redactor: Some(sender.redactor_mut()),
+            },
+            base,
+            signal,
+            model,
+        )
+        .await;
         match sent {
             Ok(response) => break response,
             // `retryProviderRequest` replaces any failure of an aborted request.
@@ -200,7 +198,11 @@ async fn run(
                 )
                 .await?;
             }
-            Err(SendError::Provider(error)) => return Err(sdk_error_message(&error)),
+            Err(SendError::Provider(error)) => {
+                let message = sdk_error_message(&error);
+                return Err(crate::http::client::retry_delay_cap_error_message(&error, &message)
+                    .unwrap_or(message));
+            }
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }
