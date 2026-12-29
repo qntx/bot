@@ -1,4 +1,9 @@
-//! Codex Responses request preparation and SSE transport.
+//! Codex Responses request preparation and its two transports.
+//!
+//! The default auto mode opens a WebSocket first and falls back to compressed
+//! SSE when the connection fails before the first mapped event;
+//! `Transport::Sse` skips the WebSocket entirely. pi's session socket cache
+//! is not ported (qntx/bot#253).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,6 +34,7 @@ use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevelMapValue};
 use crate::types::tool::ToolChoice;
 
 mod stream;
+mod websocket;
 
 const INVALID_TOKEN: &str = "Failed to extract accountId from token";
 const ABORTED: &str = "Request was aborted";
@@ -171,14 +177,22 @@ impl OpenAiCodexResponsesOptions {
     }
 }
 
-/// Owned Codex SSE request, with uncompressed JSON and replay metadata.
+/// Owned Codex request, with uncompressed JSON and replay metadata.
 pub struct CodexRequest {
     /// Normalized Responses endpoint.
     pub url: String,
+    /// `resolveCodexWebSocketUrl`: the same endpoint with `https` upgraded
+    /// to `wss` and `http` to `ws`.
+    pub websocket_url: String,
     /// Includes the bearer token and account routing header. Keep private.
     pub headers: ProviderHeaders,
     /// Exact JSON bytes after the payload hook.
     pub body: Vec<u8>,
+    /// Exact `response.create` frame bytes for the WebSocket transport.
+    pub frame: Vec<u8>,
+    /// `session-id`/`x-client-request-id` for the WebSocket transport: the
+    /// clamped cache session or one `UUIDv7` for the whole turn.
+    pub websocket_request_id: String,
     /// Input property by custom grammar tool name.
     pub grammar_tool_input_properties: BTreeMap<String, String>,
     /// Current mapped effort for the reply, independent of the initial request effort.
@@ -284,10 +298,16 @@ impl OpenAiCodexResponsesApi {
                 body = next;
             }
         }
+        let websocket_request_id = session
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
         Ok(CodexRequest {
+            websocket_url: websocket_url(&url),
             url,
             headers,
+            frame: websocket::response_create_frame(&body)?,
             body: crate::json::to_vec(&body).map_err(|e| e.to_string())?,
+            websocket_request_id,
             grammar_tool_input_properties,
             provider_thinking_level: current.map(str::to_owned),
         })
@@ -436,6 +456,17 @@ fn codex_url(base: &str) -> Result<String, String> {
     } else {
         format!("{base}/codex/responses")
     })
+}
+
+/// `resolveCodexWebSocketUrl`: the Responses endpoint with its secure
+/// scheme upgraded. `codex_url` only admits `http` and `https`, so the
+/// prefix rewrite is total.
+fn websocket_url(url: &str) -> String {
+    match url.split_once("://") {
+        Some(("https", rest)) => format!("wss://{rest}"),
+        Some(("http", rest)) => format!("ws://{rest}"),
+        _ => url.to_owned(),
+    }
 }
 
 fn request_headers(

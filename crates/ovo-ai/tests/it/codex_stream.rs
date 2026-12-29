@@ -105,6 +105,7 @@ struct Capture {
 
 fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptions, Capture) {
     let mut options = StreamOptions::default();
+    options.transport = Some(ovo_ai::options::Transport::Sse);
     options.api_key = Some(secrecy::SecretString::from(token(account)));
     options.headers = case["options"]["headers"].as_object().cloned();
     options.max_retries = case["options"]["maxRetries"]
@@ -528,6 +529,7 @@ async fn codex_denial_redacts_token_account_and_header_echoes() {
         let context: Context = serde_json::from_value(case["context"].clone())
             .unwrap_or_else(|e| panic!("context: {e}"));
         let mut base = StreamOptions::default();
+        base.transport = Some(ovo_ai::options::Transport::Sse);
         base.api_key = Some(secrecy::SecretString::from(access.clone()));
         base.headers = Some(
             json!({"x-denial-secret": header_secret})
@@ -600,6 +602,7 @@ async fn assert_blocked_hook_cancellable(kind: BlockedHook) {
     let signal = CancellationToken::new();
     let entered = Arc::new(tokio::sync::Notify::new());
     let mut base = StreamOptions::default();
+    base.transport = Some(ovo_ai::options::Transport::Sse);
     base.api_key = Some(secrecy::SecretString::from(token("blocked-hook")));
     base.max_retries = Some(0);
     base.signal = Some(signal.clone());
@@ -1382,6 +1385,7 @@ async fn codex_sse_handles_chunked_split_utf8() {
     let context: Context =
         serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
     let mut base = StreamOptions::default();
+    base.transport = Some(ovo_ai::options::Transport::Sse);
     base.api_key = Some(secrecy::SecretString::from(token("chunks")));
     base.max_retries = Some(0);
     let mut full = OpenAiCodexResponsesOptions::default();

@@ -32,6 +32,7 @@ referencing            = "=0.63.2"
 ryu-js                 = "1"
 tokio                  = { version = "1.54", features = [] }
 tokio-util             = "0.7"
+tokio-tungstenite      = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 rustix                 = "1.1"
 landlock               = "0.4.8"
 libc                   = "0.2.191"

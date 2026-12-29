@@ -315,7 +315,21 @@ impl<'a> ResponsesState<'a> {
                 }
             }
             Some("response.completed" | "response.incomplete") => {
-                let response = event.get("response").unwrap_or(&Value::Null);
+                // upstream reads `response.output` unconditionally: undefined
+                // and null fail as TypeErrors before the fold continues.
+                let response = match event.get("response") {
+                    None => {
+                        return Err(String::from(
+                            "Cannot read properties of undefined (reading 'output')",
+                        ));
+                    }
+                    Some(Value::Null) => {
+                        return Err(String::from(
+                            "Cannot read properties of null (reading 'output')",
+                        ));
+                    }
+                    Some(response) => response,
+                };
                 self.finalize(response, sender).await?;
             }
             Some("error") => {
