@@ -70,7 +70,7 @@ pub(super) async fn fold_response(
         Some("incomplete") => Ok(DoneReason::Length),
         _ => Err(format!(
             "Interaction ended with status {}",
-            crate::json::js_string(&status)
+            crate::json::try_js_string(&status)?
         )),
     }
 }
@@ -121,7 +121,7 @@ enum Signature {
 }
 
 impl Signature {
-    fn initial(value: Option<String>, sender: &AssistantStreamSender) -> Self {
+    fn classify(value: Option<String>, sender: &AssistantStreamSender) -> Self {
         let Some(text) = value else {
             return Self::Ready(None);
         };
@@ -160,24 +160,22 @@ impl Signature {
         thinking: &str,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
-        match self {
-            Self::Withheld => {}
-            Self::Pending(value) => value.push_str(piece),
-            Self::Ready(value) => {
-                let published = value.is_some();
-                let mut combined = value.take().unwrap_or_default();
-                combined.push_str(piece);
-                *self = Self::Pending(combined);
-                if published {
-                    sender
-                        .patch(
-                            index,
-                            AssistantContentBlock::Thinking(self.content(thinking.to_owned())),
-                        )
-                        .await
-                        .map_err(|_| super::stream_support::closed())?;
-                }
-            }
+        let published = matches!(self, Self::Ready(Some(_)));
+        let mut combined = match std::mem::replace(self, Self::Withheld) {
+            Self::Withheld => return Ok(()),
+            Self::Pending(value) | Self::Ready(Some(value)) => value,
+            Self::Ready(None) => String::new(),
+        };
+        combined.push_str(piece);
+        *self = Self::classify(Some(combined), sender);
+        if published || matches!(self, Self::Ready(Some(_))) {
+            sender
+                .patch(
+                    index,
+                    AssistantContentBlock::Thinking(self.content(thinking.to_owned())),
+                )
+                .await
+                .map_err(|_| super::stream_support::closed())?;
         }
         Ok(())
     }
@@ -254,12 +252,11 @@ impl StepConverter {
                     .await?;
             }
             Some("error") => {
-                let message = event
-                    .get("error")
-                    .and_then(|error| error.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Google stream error");
-                return Err(message.to_owned());
+                let message = event.get("error").and_then(|error| error.get("message"));
+                return Err(match message {
+                    None | Some(Value::Null) => String::from("Google stream error"),
+                    Some(value) => crate::json::try_js_string(value)?,
+                });
             }
             _ => {}
         }
@@ -288,7 +285,7 @@ impl StepConverter {
                     .and_then(Value::as_str)
                     .filter(|signature| !signature.is_empty())
                     .map(str::to_owned);
-                let signature = Signature::initial(signature, sender);
+                let signature = Signature::classify(signature, sender);
                 let index = sender
                     .thinking_start_with(signature.content(String::new()))
                     .await

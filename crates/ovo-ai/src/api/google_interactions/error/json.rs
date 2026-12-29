@@ -359,6 +359,8 @@ enum Slot {
     Details,
     Detail,
     Type,
+    TypeElement,
+    ToString,
     Reason,
     Violations,
     Violation,
@@ -375,6 +377,7 @@ impl Slot {
             (Self::Error, "message") => Self::Message,
             (Self::Error, "details") => Self::Details,
             (Self::Detail, "@type") => Self::Type,
+            (Self::Type | Self::TypeElement, "toString") => Self::ToString,
             (Self::Detail, "reason") => Self::Reason,
             (Self::Detail, "violations") => Self::Violations,
             (Self::Violation, "quotaId") => Self::Id,
@@ -388,8 +391,9 @@ impl Slot {
             Self::Root if first => Self::Envelope,
             Self::Details => Self::Detail,
             Self::Violations => Self::Violation,
-            // String(array) ends in the stringification of its last item.
-            Self::Type => Self::Type,
+            // Array.join converts every item, even though only the last
+            // one's suffix can match a detail type.
+            Self::Type | Self::TypeElement => Self::TypeElement,
             _ => Self::Ignored,
         }
     }
@@ -424,7 +428,7 @@ impl Capture {
                 self.text.push(c);
             }
             Slot::Key | Slot::Reason if self.text.len() < 48 => self.text.push(c),
-            Slot::Type | Slot::Id => {
+            Slot::Type | Slot::TypeElement | Slot::Id => {
                 if self.text.len() >= 32 {
                     self.text.remove(0);
                 }
@@ -453,12 +457,21 @@ struct Selection {
 struct Details {
     reason: Option<Reason>,
     quota: Option<Result<Quota, &'static str>>,
-    null: bool,
+    fault: Option<&'static str>,
+}
+
+#[derive(Default)]
+enum DetailType {
+    #[default]
+    Other,
+    ErrorInfo,
+    QuotaFailure,
+    Invalid(&'static str),
 }
 
 #[derive(Default)]
 struct Detail {
-    kind: String,
+    kind: DetailType,
     reason: Reason,
     selected: Option<Result<Quota, &'static str>>,
 }
@@ -473,11 +486,16 @@ impl Selection {
             Slot::Details => self.details = Details::default(),
             Slot::Detail => {
                 self.detail = Detail::default();
-                if first == 'n' && (self.details.reason.is_none() || self.details.quota.is_none()) {
-                    self.details.null = true;
+                if first == 'n' {
+                    self.detail.kind =
+                        DetailType::Invalid("Cannot read properties of null (reading '@type')");
                 }
             }
-            Slot::Type => self.detail.kind.clear(),
+            Slot::Type => self.detail.kind = DetailType::Other,
+            Slot::TypeElement if !matches!(self.detail.kind, DetailType::Invalid(_)) => {
+                self.detail.kind = DetailType::Other;
+            }
+            Slot::ToString => self.detail.kind = DetailType::Invalid(crate::json::PRIMITIVE_ERROR),
             Slot::Reason => self.detail.reason = Reason::Other,
             Slot::Violations => self.detail.selected = None,
             Slot::Violation => {
@@ -504,7 +522,17 @@ impl Selection {
     fn string(&mut self, slot: Slot, capture: Capture) {
         match slot {
             Slot::Message => self.message = capture.message,
-            Slot::Type => self.detail.kind = capture.text,
+            Slot::Type | Slot::TypeElement
+                if !matches!(self.detail.kind, DetailType::Invalid(_)) =>
+            {
+                self.detail.kind = if capture.text.ends_with("google.rpc.ErrorInfo") {
+                    DetailType::ErrorInfo
+                } else if capture.text.ends_with("google.rpc.QuotaFailure") {
+                    DetailType::QuotaFailure
+                } else {
+                    DetailType::Other
+                };
+            }
             Slot::Reason => {
                 self.detail.reason = match capture.text.as_str() {
                     "ACCESS_TOKEN_SCOPE_INSUFFICIENT" => Reason::Scopes,
@@ -537,14 +565,24 @@ impl Selection {
                     self.detail.selected = Some(Ok(self.violation));
                 }
             }
-            Slot::Detail if self.detail.kind.ends_with("google.rpc.ErrorInfo") => {
-                self.details.reason.get_or_insert(self.detail.reason);
-            }
-            Slot::Detail if self.detail.kind.ends_with("google.rpc.QuotaFailure") => {
-                self.details.quota.get_or_insert_with(|| {
-                    self.detail.selected.unwrap_or_else(|| Ok(Quota::default()))
-                });
-            }
+            Slot::Detail => match self.detail.kind {
+                DetailType::ErrorInfo => {
+                    self.details.reason.get_or_insert(self.detail.reason);
+                }
+                DetailType::QuotaFailure => {
+                    self.details.quota.get_or_insert_with(|| {
+                        self.detail.selected.unwrap_or_else(|| Ok(Quota::default()))
+                    });
+                }
+                // Both find operations precede the violation lookup. Once both
+                // find their first match, later types are never converted.
+                DetailType::Invalid(error)
+                    if self.details.reason.is_none() || self.details.quota.is_none() =>
+                {
+                    self.details.fault.get_or_insert(error);
+                }
+                DetailType::Other | DetailType::Invalid(_) => {}
+            },
             _ => {}
         }
     }
@@ -553,10 +591,9 @@ impl Selection {
         let Some(message) = self.message else {
             return Extracted::plain(fallback);
         };
-        let quota = if self.details.null {
-            Err("Cannot read properties of null (reading '@type')")
-        } else {
-            self.details.quota.unwrap_or_else(|| Ok(Quota::default()))
+        let quota = match self.details.fault {
+            Some(error) => Err(error),
+            None => self.details.quota.unwrap_or_else(|| Ok(Quota::default())),
         };
         Extracted {
             message,

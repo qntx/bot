@@ -45,6 +45,26 @@ pub fn is_truthy(value: &serde_json::Value) -> bool {
     }
 }
 
+#[cfg(feature = "http")]
+pub(crate) const PRIMITIVE_ERROR: &str = "Cannot convert object to primitive value";
+
+/// JSON cannot supply a callable replacement for Object.prototype.toString.
+/// Array.join implicitly converts every non-null element in turn.
+#[cfg(feature = "http")]
+pub(crate) fn try_js_string(value: &serde_json::Value) -> Result<String, &'static str> {
+    fn throws(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Array(items) => items.iter().any(throws),
+            serde_json::Value::Object(object) => object.contains_key("toString"),
+            _ => false,
+        }
+    }
+    if throws(value) {
+        return Err(PRIMITIVE_ERROR);
+    }
+    Ok(js_string(value))
+}
+
 /// Render a JSON value like `String(value)` with the built-in object methods.
 #[cfg(feature = "http")]
 pub(crate) fn js_string(value: &serde_json::Value) -> String {

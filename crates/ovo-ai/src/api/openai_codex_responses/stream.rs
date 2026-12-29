@@ -426,11 +426,11 @@ fn provider_message(
             .filter(|value| crate::json::is_truthy(value))
     };
     let usage_limited = match truthy("code").or_else(|| truthy("type")) {
-        Some(value) => matches(&USAGE_LIMIT, &denial_string(value)?),
+        Some(value) => matches(&USAGE_LIMIT, &crate::json::try_js_string(value).ok()?),
         None => false,
     };
     if !usage_limited && status != 429 {
-        return truthy("message").and_then(denial_string);
+        return crate::json::try_js_string(truthy("message")?).ok();
     }
     let when = match truthy("resets_at") {
         Some(value) => reset_suffix(reset_seconds(value)?, now_ms()),
@@ -449,24 +449,13 @@ fn provider_message(
     Some(render(&plan))
 }
 
-/// JSON cannot supply a callable replacement for Object.prototype.toString.
-/// Array.join implicitly converts every non-null element in turn.
-fn denial_string(value: &Value) -> Option<String> {
-    fn throws(value: &Value) -> bool {
-        match value {
-            Value::Array(items) => items.iter().any(throws),
-            Value::Object(object) => object.contains_key("toString"),
-            _ => false,
-        }
-    }
-    (!throws(value)).then(|| crate::json::js_string(value))
-}
-
 fn reset_seconds(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => number.as_f64(),
         Value::Bool(_) => Some(1.0),
-        _ => Some(crate::text::js_number_from_str(&denial_string(value)?)),
+        _ => Some(crate::text::js_number_from_str(
+            &crate::json::try_js_string(value).ok()?,
+        )),
     }
 }
 

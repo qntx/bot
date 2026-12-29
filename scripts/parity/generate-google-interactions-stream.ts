@@ -231,7 +231,7 @@ const missingStatusEmptyResponseId = [
   }),
 ].join("");
 
-const initialSignature = [
+const signedSummary = [
   frame({ event_type: "step.start", index: 0, step: { type: "thought", signature: "ab" } }),
   frame({
     event_type: "step.delta",
@@ -243,6 +243,9 @@ const initialSignature = [
     index: 0,
     delta: { type: "thought_summary", content: { type: "text", text: "signed" } },
   }),
+].join("");
+const initialSignature = [
+  signedSummary,
   frame({ event_type: "step.stop", index: 0 }),
   frame({
     event_type: "interaction.completed",
@@ -589,6 +592,12 @@ const CASES: Case[] = [
   {
     name: "initial-thought-signature-and-partial-usage",
     responses: [success(initialSignature, 11)],
+  },
+  {
+    name: "signed-summary-interrupted",
+    responses: [
+      success(signedSummary + frame({ event_type: "error", error: { message: "denied" } }), 7),
+    ],
   },
   { name: "empty-body", responses: [success("")] },
   {
@@ -1146,6 +1155,29 @@ const CASES: Case[] = [
   },
 ];
 
+for (const [label, message] of Object.entries({
+  number: 429,
+  array: ["overloaded"],
+  nested: [null, [false, 429], { value: "ignored" }],
+  falsy: false,
+  empty: "",
+  null: null,
+  throwing: [[{ toString: null }]],
+})) {
+  CASES.push({
+    name: `stream-error-${label}`,
+    responses: [success(frame({ event_type: "error", error: { message } }), 7)],
+  });
+}
+CASES.push({
+  name: "throwing-status",
+  responses: [
+    success(
+      frame({ event_type: "interaction.completed", interaction: { status: { toString: 0 } } }),
+    ),
+  ],
+});
+
 // Keep duplicate fields on the wire; constructing these as objects would erase the test.
 const quota = `{"message":"denied","details":[{"@type":"google.rpc.QuotaFailure","violations":[{"quotaId":"PerDay","quotaValue":7}]}]}`;
 const other = `"other":${"[".repeat(129)}0${"]".repeat(129)}`;
@@ -1176,6 +1208,32 @@ for (const [shape, json] of Object.entries({
   }
 }
 CASES.push({ name: "padded-denial", responses: [failure(500, `${largePadding}denied`)] });
+
+const throwingType = `{"@type":{"toString":null}}`;
+const reasonType = `{"@type":"google.rpc.ErrorInfo"}`;
+const quotaType = `{"@type":"google.rpc.QuotaFailure"}`;
+for (const [label, details] of Object.entries({
+  object: throwingType,
+  array: `{"@type":[[{"toString":false}],"google.rpc.QuotaFailure"]}`,
+  sibling: `{"other":${throwingType},"@type":{"other":{"toString":null}}}`,
+  replaced: `{"@type":{"toString":0},"@type":"ignored"}`,
+  replacement: `{"@type":"ignored","@type":{"toString":[]}}`,
+  afterBoth: `${reasonType},${quotaType},${throwingType}`,
+  afterReason: `${reasonType},${throwingType},${quotaType}`,
+  afterQuota: `${quotaType},${throwingType},${reasonType}`,
+  beforeNull: `${throwingType},null`,
+  afterNull: `null,${throwingType}`,
+  beforeViolations: `{"@type":"google.rpc.QuotaFailure","violations":[null]},${throwingType}`,
+})) {
+  const body = `{"error":{"message":"denied","details":[${details}]}}`;
+  const first = failure(429, body, { "retry-after-ms": "1" });
+  first.chunks = chunksEvery(body, 7);
+  CASES.push({
+    name: `detail-conversion-${label}`,
+    responses: [first, success(textFrames("recovered", "completed"))],
+    maxRetries: 1,
+  });
+}
 
 const zeroLimit = "RATE LIMIT EXCEEDED (LIMIT: 0 requests per day)";
 for (const [label, body] of Object.entries({
@@ -1239,12 +1297,17 @@ function responseFor(script: ResponseScript): Response {
   return new Response(body, responseInit(script));
 }
 
-/** Events without `partial`, except `toolcall_start` with its push-time snapshot. */
+function capturePartial(event: Record<string, unknown>): boolean {
+  return ["toolcall_start", "thinking_start", "thinking_delta", "thinking_end"].includes(
+    String(event["type"]),
+  );
+}
+
 function recordEvent(event: Record<string, unknown>): Record<string, unknown> {
   if (event["type"] === "done" || event["type"] === "error") {
     return { type: event["type"], reason: event["reason"] };
   }
-  if (event["type"] === "toolcall_start") {
+  if (capturePartial(event)) {
     return event;
   }
   const { partial: _partial, ...rest } = event;
@@ -1261,14 +1324,10 @@ function snapshot(partial: unknown): unknown {
   return copy;
 }
 
-function snapshotToolcallStart(stream: StreamResult): void {
+function snapshotPartials(stream: StreamResult): void {
   const push = stream.push.bind(stream);
   stream.push = (event) => {
-    push(
-      event["type"] === "toolcall_start"
-        ? { ...event, partial: snapshot(event["partial"]) }
-        : event,
-    );
+    push(capturePartial(event) ? { ...event, partial: snapshot(event["partial"]) } : event);
   };
 }
 
@@ -1314,7 +1373,7 @@ for (const testCase of CASES) {
   if (testCase.abort === "before") {
     controller.abort();
   }
-  snapshotToolcallStart(stream);
+  snapshotPartials(stream);
   const events: Array<Record<string, unknown>> = [];
   // oxlint-disable-next-line no-await-in-loop -- sequential by design
   for await (const event of stream) {

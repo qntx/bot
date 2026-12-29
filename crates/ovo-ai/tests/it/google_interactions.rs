@@ -235,7 +235,10 @@ fn recorded(
         AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
             serde_json::json!({ "type": value["type"], "reason": value["reason"] })
         }
-        AssistantMessageEvent::ToolcallStart { .. } => {
+        AssistantMessageEvent::ToolcallStart { .. }
+        | AssistantMessageEvent::ThinkingStart { .. }
+        | AssistantMessageEvent::ThinkingDelta { .. }
+        | AssistantMessageEvent::ThinkingEnd { .. } => {
             let mut partial: Value =
                 ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
                     .and_then(|text| ovo_ai::json::from_str(&text))
@@ -689,6 +692,7 @@ async fn google_interactions_wire() {
         "truncated-valid-step",
         "http-403-scope",
         "http-500-plain",
+        "detail-conversion-object",
         "abort-on-first-response-suppresses-retry",
     ] {
         check_stream_case(&stream_case(name)).await;
@@ -1194,6 +1198,50 @@ async fn google_interactions_holds_credential_prefix_at_thinking_start() {
             ];
             assert_safe_replay(&credential, &marker, events, false).await;
         }
+    }
+}
+
+#[tokio::test]
+async fn google_interactions_rechecks_open_signature_after_each_delta() {
+    let marker = format!("Replay{:016x}End", std::process::id());
+    let token = format!("{marker}Btail");
+    for suffix in ["Btail", "clean"] {
+        let mut body = String::from(
+            "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\",\"signature\":\"safe-\"}}\n\n",
+        );
+        for piece in [marker.as_str(), suffix] {
+            let signature = serde_json::json!({"type":"thought_signature","signature":piece});
+            let summary = serde_json::json!({"type":"thought_summary","content":{"type":"text","text":"kept"}});
+            for delta in [signature, summary] {
+                let event = serde_json::json!({"event_type":"step.delta","index":0,"delta":delta});
+                write!(body, "data: {event}\n\n").unwrap_or_else(|e| panic!("frame: {e}"));
+            }
+        }
+        body.push_str("data: {\"event_type\":\"error\",\"error\":{\"message\":\"denied\"}}\n\n");
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (model, context) = fixture(server.uri());
+        let mut stream =
+            new_api().stream_with(&model, normalize_context(&context), token_options(&token));
+        let mut seen = Vec::new();
+        while let Some(event) = stream.next().await {
+            if matches!(
+                event,
+                AssistantMessageEvent::ThinkingDelta { .. } | AssistantMessageEvent::Error { .. }
+            ) {
+                let [AssistantContentBlock::Thinking(block)] = stream.partial().content.as_slice()
+                else {
+                    panic!("missing signed thought");
+                };
+                seen.push(block.thinking_signature.clone());
+            }
+        }
+        let final_signature = (suffix == "clean").then(|| format!("safe-{marker}clean"));
+        assert_eq!(seen, [None, final_signature.clone(), final_signature]);
     }
 }
 
@@ -1776,6 +1824,27 @@ async fn google_interactions_errors_redact_credentials() {
             !serialized.contains(token),
             "credential in serialized result: {serialized}"
         );
+    }
+}
+
+#[tokio::test]
+async fn google_interactions_stream_error_conversion() {
+    for (label, expected) in [("number", "429"), ("array", "overloaded")] {
+        let case = stream_case(&format!("stream-error-{label}"));
+        for (token, display) in [("control", expected), (expected, "<redacted>")] {
+            let (url, calls, _server) = serve_stream_case(&case).await;
+            let (model, context) = fixture(url);
+            let result = new_api()
+                .stream_with(&model, normalize_context(&context), token_options(token))
+                .result()
+                .await;
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(result.error_message.as_deref(), Some(display), "{label}");
+            assert!(
+                ovo_ai::retry::is_retryable_assistant_error(&result),
+                "{label}"
+            );
+        }
     }
 }
 
@@ -2497,6 +2566,45 @@ async fn google_interactions_retry_deadline_passes_during_body() {
 
 #[tokio::test]
 async fn google_interactions_http_dates_use_server_delay() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    };
+    // UTC epoch seconds from Node 26 Date.parse for each spelling.
+    for (zone, deadline) in [
+        (" +0000", 4_070_908_800),
+        (" UTC", 4_070_908_800),
+        ("+0530", 4_070_889_000),
+        (" +05:30", 4_070_889_000),
+        (" GMT+0530", 4_070_889_000),
+        (" UTC+0530", 4_070_889_000),
+        ("-03:30", 4_070_921_400),
+        (" -0330", 4_070_921_400),
+        (" -03", 4_070_919_600),
+        ("Z", 4_070_908_800),
+        (" EST", 4_070_926_800),
+    ] {
+        let date = format!("Thu, 01 Jan 2099 00:00:00{zone}");
+        let before = now();
+        let (result, calls) = retry_after_failure(500, &date, "denied").await;
+        let after = now();
+        assert_eq!(calls, 1, "{date}");
+        let delay = result
+            .error_message
+            .as_deref()
+            .and_then(|s| s.strip_prefix("Server requested "))
+            .and_then(|s| s.strip_suffix("s retry delay (max: 60s). 500 denied"))
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("missing delay cap for {date}"));
+        assert!(
+            (deadline - after..=deadline - before).contains(&delay),
+            "{date}"
+        );
+    }
     let dates = [
         "Thu, 01 Jan 2099 00:00:00 GMT",
         "Thu Jan  1 00:00:00 2099",
@@ -2666,8 +2774,8 @@ async fn google_interactions_replays_upstream_events() {
         .as_array()
         .unwrap_or_else(|| panic!("missing stream vectors"));
     assert!(
-        cases.len() >= 136,
-        "original, selection, grammar, delay and repaired usage cases"
+        cases.len() >= 156,
+        "original, selection, grammar, delay, usage, partial and conversion cases"
     );
     for case in cases {
         check_stream_case(case).await;

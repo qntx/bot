@@ -12,10 +12,10 @@
 //! display limit. The [sender](crate::stream::AssistantStreamSender) protects
 //! metadata and terminal errors; raw provider hooks still receive wire data.
 //!
-//! A thought signature is replayable only if the intact field is safe. Deltas
-//! and initial signatures ending in a possible credential prefix stay private
-//! until step stop or interaction completion. Unsafe tool identifiers and names
-//! fail before the call starts.
+//! Each assembled thought signature is checked before publication. Safe updates
+//! are visible on the next partial and survive interruption. Ambiguous credential
+//! prefixes stay private until resolved or the thought is complete. Unsafe tool
+//! identifiers and names fail before the call starts.
 //!
 //! Counts must be exact nonnegative integers fitting `u64`, including decimal
 //! and exponent spellings. Only missing or null counts default to zero. Invalid counts, cached
@@ -271,64 +271,112 @@ fn response_headers(response: &reqwest::Response) -> Map<String, Value> {
 
 /// Only the delay policy uses `parseFloat`. The hook and quota classifier
 /// must see the unmodified Fetch values, including comma-joined duplicates.
-fn retry_headers(mut headers: Map<String, Value>) -> Result<HeaderRecord, String> {
+fn retry_headers(mut headers: Map<String, Value>, now_ms: f64) -> Result<HeaderRecord, String> {
     static DECIMAL: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
         std::sync::LazyLock::new(|| {
             regex::Regex::new(r"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
         });
     let decimal = DECIMAL.as_ref().map_err(ToString::to_string)?;
-    for (name, scale) in [("retry-after-ms", 1.0), ("retry-after", 1000.0)] {
-        let Some(Value::String(value)) = headers.get_mut(name) else {
-            continue;
-        };
-        if let Some(prefix) = decimal.find(crate::text::js_trim_start(value)) {
-            let seconds_or_ms = crate::text::js_number_from_str(prefix.as_str());
-            if (seconds_or_ms * scale).is_finite() {
-                *value = prefix.as_str().to_owned();
-            } else {
-                value.clear();
+    let number = |value: &str| {
+        decimal
+            .find(crate::text::js_trim_start(value))
+            .map(|prefix| crate::text::js_number_from_str(prefix.as_str()))
+    };
+    let millis = headers.shift_remove("retry-after-ms");
+    let retry = headers.shift_remove("retry-after");
+    let delay = millis
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(number)
+        .filter(|ms| ms.is_finite())
+        .or_else(|| {
+            let value = retry.as_ref()?.as_str()?;
+            match number(value) {
+                Some(seconds) => Some(seconds * 1000.0).filter(|ms| ms.is_finite()),
+                None => Some(http_date_ms(value)? - now_ms),
             }
-        } else if value.parse::<f64>().is_ok() {
-            // Rust accepts Infinity and inf, neither of which is a usable delay.
-            value.clear();
-        } else if name == "retry-after"
-            && let Some(date) = http_date(value)
-        {
-            *value = date;
-        }
+        });
+    if let Some(ms) = delay {
+        headers.insert(
+            "retry-after-ms".into(),
+            Value::from(crate::text::js_number_to_string(ms)),
+        );
     }
     Ok(HeaderRecord::from_record(&headers))
 }
 
-/// V8 accepts case-insensitive months in all three HTTP date formats. Normalize
-/// for the SDK parser without changing its matching rules or sampling the clock.
-fn http_date(value: &str) -> Option<String> {
-    let fields = value.split_ascii_whitespace().collect::<Vec<_>>();
-    let (weekday, day, month, year, clock, zone) = match *fields.as_slice() {
-        [weekday, day, month, year, clock, zone] if weekday.ends_with(',') => {
-            (weekday, day, month, year.to_owned(), clock, zone)
-        }
-        [weekday, month, day, clock, year] if weekday.len() == 3 => {
-            (weekday, day, month, year.to_owned(), clock, "GMT")
-        }
-        [weekday, date, clock, zone] if weekday.ends_with(',') => {
-            let mut parts = date.split('-');
-            let day = parts.next()?;
-            let month = parts.next()?;
-            let year = parts.next()?;
-            if parts.next().is_some() || year.len() != 2 {
+/// V8 accepts case-insensitive months and explicit offsets. Parse the local
+/// clock with the shared GMT grammar, then translate the deadline to UTC.
+fn http_date_ms(value: &str) -> Option<f64> {
+    let (local, zone) = if let Some((weekday, rest)) = value.split_once(',') {
+        // Both IMF-fixdate and RFC 850 allow the same clock and zone in V8,
+        // including offsets attached directly to HH:MM:SS.
+        let colon = rest.find(':')?;
+        let (date, time) = rest.split_at_checked(colon.checked_sub(2)?)?;
+        let (clock, zone) = time.split_at_checked(8)?;
+        let date = date.trim();
+        let local = if let Some((day, month_year)) = date.split_once('-') {
+            let (month, year) = month_year.split_once('-')?;
+            if year.len() != 2 {
                 return None;
             }
             // V8 interprets years 00..49 in the 2000s and 50..99 in the 1900s.
             let century = if year < "50" { 20 } else { 19 };
-            (weekday, day, month, format!("{century}{year}"), clock, zone)
+            format!("{weekday}, {day} {month} {century}{year} {clock} GMT")
+        } else {
+            format!("{weekday}, {date} {clock} GMT")
+        };
+        (local, zone.trim())
+    } else {
+        let fields = value.split_ascii_whitespace().collect::<Vec<_>>();
+        let [weekday, month, day, clock, year] = fields.as_slice() else {
+            return None;
+        };
+        if weekday.len() != 3 {
+            return None;
         }
-        _ => return None,
+        (
+            format!("{weekday}, {day} {month} {year} {clock} GMT"),
+            "GMT",
+        )
     };
-    let weekday = weekday.trim_end_matches(',');
-    let mut month = month.to_ascii_lowercase();
-    month.get_mut(..1)?.make_ascii_uppercase();
-    Some(format!("{weekday}, {day} {month} {year} {clock} {zone}"))
+    let ms = crate::http::retry::httpdate_ms(&local, str::eq_ignore_ascii_case)?;
+    Some(f64::from(zone_minutes(zone)?).mul_add(-60_000.0, ms))
+}
+
+fn zone_minutes(zone: &str) -> Option<i32> {
+    match zone.to_ascii_uppercase().as_str() {
+        "GMT" | "UTC" | "UT" | "Z" => Some(0),
+        "EDT" => Some(-240),
+        "EST" | "CDT" => Some(-300),
+        "CST" | "MDT" => Some(-360),
+        "MST" | "PDT" => Some(-420),
+        "PST" => Some(-480),
+        numeric => {
+            let offset = numeric
+                .strip_prefix("GMT")
+                .or_else(|| numeric.strip_prefix("UTC"))
+                .unwrap_or(numeric);
+            let digits = offset.strip_prefix(['+', '-'])?;
+            let (hours, minutes) = match digits.split_once(':') {
+                Some(pair) => pair,
+                None if digits.len() <= 2 => (digits, "0"),
+                None => digits.split_at_checked(digits.len() - 2)?,
+            };
+            let field = |s: &str| {
+                if s.len() > 2 || !s.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                s.parse::<i32>().ok()
+            };
+            let minutes = field(hours)? * 60 + field(minutes)?;
+            Some(if offset.starts_with('-') {
+                -minutes
+            } else {
+                minutes
+            })
+        }
+    }
 }
 
 async fn exchange(

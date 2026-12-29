@@ -101,14 +101,15 @@ pub(super) async fn retry_delay(
     let decision = if status == 429 && hint.is_some() {
         RetryDecision::GiveUp
     } else {
+        let now = now_ms();
         provider_retry_decision(
             Some(u32::from(status)),
-            &super::retry_headers(headers)?,
+            &super::retry_headers(headers, now)?,
             attempt,
             base.max_retries.unwrap_or_default() - attempt,
             &[],
             base.max_retry_delay_ms,
-            now_ms(),
+            now,
             &jitter,
         )
     };
