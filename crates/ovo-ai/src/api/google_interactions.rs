@@ -300,13 +300,16 @@ fn retry_headers(mut headers: Map<String, Value>) -> Result<HeaderRecord, String
     Ok(HeaderRecord::from_record(&headers))
 }
 
-/// Normalize obsolete HTTP dates to IMF-fixdate. The shared policy subtracts
-/// its single clock sample, just as it does for an ordinary GMT header.
+/// V8 accepts case-insensitive months in all three HTTP date formats. Normalize
+/// for the SDK parser without changing its matching rules or sampling the clock.
 fn http_date(value: &str) -> Option<String> {
     let fields = value.split_ascii_whitespace().collect::<Vec<_>>();
-    match fields.as_slice() {
+    let (weekday, day, month, year, clock, zone) = match *fields.as_slice() {
+        [weekday, day, month, year, clock, zone] if weekday.ends_with(',') => {
+            (weekday, day, month, year.to_owned(), clock, zone)
+        }
         [weekday, month, day, clock, year] if weekday.len() == 3 => {
-            Some(format!("{weekday}, {day} {month} {year} {clock} GMT"))
+            (weekday, day, month, year.to_owned(), clock, "GMT")
         }
         [weekday, date, clock, zone] if weekday.ends_with(',') => {
             let mut parts = date.split('-');
@@ -318,12 +321,14 @@ fn http_date(value: &str) -> Option<String> {
             }
             // V8 interprets years 00..49 in the 2000s and 50..99 in the 1900s.
             let century = if year < "50" { 20 } else { 19 };
-            Some(format!(
-                "{weekday} {day} {month} {century}{year} {clock} {zone}"
-            ))
+            (weekday, day, month, format!("{century}{year}"), clock, zone)
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    let weekday = weekday.trim_end_matches(',');
+    let mut month = month.to_ascii_lowercase();
+    month.get_mut(..1)?.make_ascii_uppercase();
+    Some(format!("{weekday}, {day} {month} {year} {clock} {zone}"))
 }
 
 async fn exchange(

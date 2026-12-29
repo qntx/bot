@@ -2497,16 +2497,21 @@ async fn google_interactions_retry_deadline_passes_during_body() {
 
 #[tokio::test]
 async fn google_interactions_http_dates_use_server_delay() {
-    for date in [
+    let dates = [
         "Thu, 01 Jan 2099 00:00:00 GMT",
         "Thu Jan  1 00:00:00 2099",
         "Friday, 01-Jan-49 00:00:00 GMT",
         "Friday, 01-Jan-99 00:00:00 GMT",
-    ] {
-        let (result, calls) = retry_after_failure(500, date, "denied").await;
+    ];
+    for date in dates.into_iter().flat_map(|date| {
+        ["Jan", "JAN", "jan", "jAn"]
+            .into_iter()
+            .map(move |month| date.replace("Jan", month))
+    }) {
+        let (result, calls) = retry_after_failure(500, &date, "denied").await;
         if date.contains("-99") {
             assert_eq!(calls, 2, "1999 is in the past");
-            assert_answer_message(&result, date);
+            assert_answer_message(&result, &date);
         } else {
             assert_eq!(calls, 1, "{date}");
             assert!(
