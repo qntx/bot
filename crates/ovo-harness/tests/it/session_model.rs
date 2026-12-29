@@ -1305,15 +1305,21 @@ impl Journal {
 }
 
 // A writer fence would itself block behind the append being observed.
-async fn await_dispatch(mut entered: oneshot::Receiver<()>) {
-    for _ in 0..4096 {
-        if let Some(result) = (&mut entered).now_or_never() {
-            result.expect("append gate");
-            return;
-        }
-        tokio::time::advance(Duration::from_millis(1)).await;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the watchdog must use wall-clock time while Tokio time is paused"
+)]
+async fn await_dispatch(entered: oneshot::Receiver<()>) {
+    let (timeout_sender, timeout) = oneshot::channel::<()>();
+    let _watchdog = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        drop(timeout_sender);
+    });
+    tokio::select! {
+        biased;
+        result = entered => result.expect("append gate"),
+        _ = timeout => panic!("no writer dispatch within 5 seconds"),
     }
-    panic!("no writer dispatch within 4096 steps");
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
