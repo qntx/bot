@@ -7,13 +7,13 @@ use ovo_ai::auth::{
     get_missing_config_value_env_var_names, is_command_config_value, parse_config_value_template,
     resolve_template,
 };
-use ovo_ai::json::{from_str, to_string_pretty};
+use ovo_ai::json::{from_str, to_string_pretty_exact};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value};
 
 use crate::storage::{
-    Create, DirMode, FileLock, LockError, LockOptions, auth_lock_options, ensure_dir, read_text,
-    write_atomic,
+    Create, FileLock, LockError, LockOptions, auth_lock_options, create_file_if_missing,
+    read_text_strict, write_atomic,
 };
 
 /// OAuth usability for a point in time.
@@ -51,6 +51,9 @@ fn io_error_text(source: &std::io::Error, path: &Path) -> String {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuthStoreError {
+    /// The lock-held change was rejected before writing.
+    #[error("credential change rejected")]
+    Rejected(#[from] ovo_ai::auth::AuthError),
     /// The document is not a JSON object.
     #[error("Invalid auth.json: expected an object")]
     NotAnObject {
@@ -216,7 +219,7 @@ pub(crate) fn insert_credential(
 pub(crate) fn serialize_document(
     document: &Map<String, Value>,
 ) -> Result<String, ovo_ai::json::JsonError> {
-    to_string_pretty(&Value::Object(document.clone()))
+    to_string_pretty_exact(document)
 }
 
 impl AuthStore {
@@ -244,25 +247,17 @@ impl AuthStore {
         }
     }
 
-    fn ensure_file(&self) -> Result<(), AuthStoreError> {
-        if let Some(parent) = self.path.parent() {
-            ensure_dir(parent, DirMode::Private).map_err(|source| self.io(source))?;
-        }
-        if !self.path.exists() {
-            write_atomic(&self.path, "{}", Create::Private).map_err(|source| self.io(source))?;
-        }
-        Ok(())
-    }
-
     fn load_locked(&self) -> Result<(Map<String, Value>, FileLock), AuthStoreError> {
-        self.ensure_file()?;
+        // Creating the lock target must never replace another process's first write.
+        create_file_if_missing(&self.path, "{}", Create::Private)
+            .map_err(|source| self.io(source))?;
         let lock = FileLock::acquire(&self.path, &self.lock_options).map_err(|source| {
             AuthStoreError::Lock {
                 path: self.path.clone(),
                 source,
             }
         })?;
-        let text = read_text(&self.path)
+        let text = read_text_strict(&self.path)
             .map_err(|source| self.io(source))?
             .unwrap_or_default();
         let document = parse_document(&self.path, &text)?;
@@ -273,6 +268,7 @@ impl AuthStore {
         &self,
         document: &Map<String, Value>,
         lock: &FileLock,
+        mode: Create,
     ) -> Result<(), AuthStoreError> {
         let text = serialize_document(document).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
@@ -281,7 +277,7 @@ impl AuthStore {
             path: self.path.clone(),
             source,
         })?;
-        write_atomic(&self.path, &text, Create::Private).map_err(|source| self.io(source))
+        write_atomic(&self.path, &text, mode).map_err(|source| self.io(source))
     }
 
     /// Reads one unresolved credential.
@@ -335,7 +331,13 @@ impl AuthStore {
         insert_credential(&mut document, provider, &next).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
-        self.write_document(&document, &lock)?;
+        // An exchanged refresh token must be owner-only even when replacing
+        // a shared file. API-key edits retain pi's existing-mode semantics.
+        let mode = match next {
+            Credential::OAuth(_) => Create::OwnerOnly,
+            _ => Create::Private,
+        };
+        self.write_document(&document, &lock, mode)?;
         Ok(Some(next))
     }
 
@@ -355,7 +357,7 @@ impl AuthStore {
     pub fn remove(&self, provider: &str) -> Result<(), AuthStoreError> {
         let (mut document, lock) = self.load_locked()?;
         document.shift_remove(provider);
-        self.write_document(&document, &lock)
+        self.write_document(&document, &lock, Create::Private)
     }
 }
 
@@ -693,6 +695,38 @@ mod tests {
     }
 
     #[test]
+    fn oauth_modify_refuses_undecodable_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let bytes = b"{\"other\":\"\xff\"}";
+        std::fs::write(&path, bytes).unwrap();
+        let store = AuthStore::new(&path);
+        assert!(store.set("p", Credential::OAuth(oauth(1.0))).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn oauth_replacement_is_private_and_preserves_integers() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let original = serde_json::json!({"other": {"type":"oauth", "access":"a", "refresh":"r", "expires":1, "ids":[i64::MIN, u64::MAX, 9_007_199_254_740_993_u64]}});
+        std::fs::write(&path, to_string_pretty_exact(&original).unwrap()).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let store = AuthStore::new(&path);
+        store.set("p", Credential::OAuth(oauth(1.0))).unwrap();
+        let updated: Value = from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(updated.get("other"), original.get("other"));
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
     fn oauth_status_table() {
         let credential = oauth(400_000.0);
         for (now, expected) in [
@@ -901,7 +935,7 @@ mod tests {
                 env: None,
             })
         };
-        let expected = to_string_pretty(&serde_json::json!({
+        let expected = ovo_ai::json::to_string_pretty(&serde_json::json!({
             "second": {"type": "api_key", "key": "$SECOND"}
         }))
         .unwrap();
