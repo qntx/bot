@@ -3370,7 +3370,6 @@ dependencies = [
 name = "ovo-harness"
 version = "0.10.0"
 dependencies = [
- "base64 0.22.1",
  "futures",
  "globset",
  "ignore",
@@ -3389,7 +3388,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "wiremock",
  "yaml-rust2",
 ]
 
