@@ -343,6 +343,16 @@ impl SettingsManager {
         fields: &[String],
         nested: &[(String, Vec<String>)],
     ) -> Result<(), SettingsWriteError> {
+        self.save(scope, |current, snapshot| {
+            persist_merge(current, snapshot, fields, nested)
+        })
+    }
+
+    fn save(
+        &mut self,
+        scope: SettingsScope,
+        merge: impl FnOnce(&Map<String, Value>, &Map<String, Value>) -> Map<String, Value>,
+    ) -> Result<(), SettingsWriteError> {
         self.recompute();
         let (snapshot, load_error) = match scope {
             SettingsScope::Global => (&self.global, self.global_load_error),
@@ -361,7 +371,7 @@ impl SettingsManager {
                     SettingsScope::Project => project,
                 };
                 let current = parse_for_write(Path::new(""), slot.as_deref())?;
-                let merged = persist_merge(&current, snapshot, fields, nested);
+                let merged = merge(&current, snapshot);
                 *slot = Some(to_string_pretty_exact(&Value::Object(merged)).unwrap_or_default());
                 Ok(())
             }
@@ -370,7 +380,7 @@ impl SettingsManager {
                     SettingsScope::Global => &*global,
                     SettingsScope::Project => &*project,
                 };
-                persist_file(path, snapshot, fields, nested)
+                persist_file(path, |current| merge(current, snapshot))
             }
         }
     }
@@ -649,9 +659,7 @@ fn unsafe_number(value: &Value) -> bool {
 
 fn persist_file(
     path: &Path,
-    snapshot: &Map<String, Value>,
-    fields: &[String],
-    nested: &[(String, Vec<String>)],
+    merge: impl FnOnce(&Map<String, Value>) -> Map<String, Value>,
 ) -> Result<(), SettingsWriteError> {
     if let Some(parent) = path.parent() {
         ensure_dir(parent, DirMode::Private).map_err(|source| SettingsWriteError::Write {
@@ -666,7 +674,7 @@ fn persist_file(
         source,
     })?;
     let current = parse_for_write(path, existing.as_deref())?;
-    let merged = persist_merge(&current, snapshot, fields, nested);
+    let merged = merge(&current);
     let text = to_string_pretty_exact(&Value::Object(merged)).map_err(|error| {
         SettingsWriteError::Write {
             path: path.to_path_buf(),
@@ -791,6 +799,111 @@ mod tests {
         manager.set_theme("dark").unwrap();
         let resaved: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(resaved.get("theme").and_then(Value::as_str), Some("dark"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicit_opt_in_retry_commits_the_first_tracking_id() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for competing in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let file = temp.path().join("agent/settings.json");
+            fs::create_dir_all(temp.path().join("agent")).unwrap();
+            let original = r#"{"keep":18446744073709551615}"#;
+            fs::write(&file, original).unwrap();
+            let mut first = manager(temp.path());
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).unwrap();
+            assert!(first.set_enable_analytics(true, || "first".into()).is_err());
+            assert_eq!(first.tracking_id().as_deref(), Some("first"));
+            assert_eq!(fs::read_to_string(&file).unwrap(), original);
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o400);
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            first.set_theme("dark").unwrap();
+            let unrelated = manager(temp.path());
+            assert!(!unrelated.enable_analytics());
+            assert_eq!(unrelated.tracking_id(), None);
+            let expected = if competing {
+                manager(temp.path())
+                    .set_enable_analytics(true, || "other".into())
+                    .unwrap();
+                "other"
+            } else {
+                "first"
+            };
+            first
+                .set_enable_analytics(true, || "replacement".into())
+                .unwrap();
+            assert_eq!(first.tracking_id().as_deref(), Some(expected));
+            first.reload();
+            assert!(first.enable_analytics());
+            assert_eq!(first.tracking_id().as_deref(), Some(expected));
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert_eq!(saved.get("keep").and_then(Value::as_u64), Some(u64::MAX));
+        }
+    }
+
+    #[test]
+    fn stale_managers_adopt_the_first_persisted_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut first = manager(temp.path());
+        let mut other = manager(temp.path());
+        first
+            .set_enable_analytics(true, || "tracking".into())
+            .unwrap();
+        first.device_id_or_create(|| "device".into()).unwrap();
+        other.set_enable_analytics(true, || "late".into()).unwrap();
+        assert_eq!(other.tracking_id().as_deref(), Some("tracking"));
+        assert_eq!(
+            other.device_id_or_create(|| "late".into()).unwrap(),
+            "device"
+        );
+        first.reload();
+        assert_eq!(first.tracking_id().as_deref(), Some("tracking"));
+        assert_eq!(
+            first.device_id_or_create(|| "late".into()).unwrap(),
+            "device"
+        );
+    }
+
+    #[test]
+    fn explicit_retry_persists_device_creation() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut first = manager(temp.path());
+        let file = first.path(SettingsScope::Global).unwrap();
+        fs::create_dir_all(temp.path().join("agent")).unwrap();
+        fs::write(&file, "{").unwrap();
+        assert!(first.device_id_or_create(|| "first".into()).is_err());
+        fs::write(&file, "{}").unwrap();
+        let device = first.device_id_or_create(|| "retry".into()).unwrap();
+        first.reload();
+        assert_eq!(
+            first
+                .global_settings()
+                .get("deviceId")
+                .and_then(Value::as_str),
+            Some(device.as_str())
+        );
+    }
+
+    #[test]
+    fn explicit_retry_persists_last_key_removal() {
+        use ovo_ai::types::model::ModelThinkingLevel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut first = manager(temp.path());
+        first
+            .set_model_thinking_level("p", "a", ModelThinkingLevel::Low)
+            .unwrap();
+        let file = first.path(SettingsScope::Global).unwrap();
+        let original = fs::read(&file).unwrap();
+        fs::write(&file, "{").unwrap();
+        assert!(first.remove_model_thinking_level("p", "a").is_err());
+        fs::write(&file, original).unwrap();
+        first.remove_model_thinking_level("p", "a").unwrap();
+        first.reload();
+        assert_eq!(first.model_thinking_level("p", "a"), None);
     }
 
     #[test]

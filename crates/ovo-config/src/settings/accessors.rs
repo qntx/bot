@@ -444,12 +444,11 @@ impl SettingsManager {
         model: &str,
     ) -> Result<(), SettingsWriteError> {
         let key = format!("{provider}/{model}");
-        let Some(Value::Object(levels)) = self.global.get_mut("modelThinkingLevels") else {
-            return Ok(());
-        };
-        levels.shift_remove(&key);
-        if levels.is_empty() {
-            self.global.shift_remove("modelThinkingLevels");
+        if let Some(Value::Object(levels)) = self.global.get_mut("modelThinkingLevels") {
+            levels.shift_remove(&key);
+            if levels.is_empty() {
+                self.global.shift_remove("modelThinkingLevels");
+            }
         }
         self.persist(
             SettingsScope::Global,
@@ -862,7 +861,31 @@ impl SettingsManager {
         string(self.settings(), "trackingId")
     }
 
+    // A generated id is only a candidate until the locked document is read.
+    // Publish the winning id together with the fields that require it.
+    fn persist_id(
+        &mut self,
+        key: &str,
+        mut id: String,
+        fields: &[String],
+    ) -> Result<String, SettingsWriteError> {
+        self.save(SettingsScope::Global, |current, snapshot| {
+            let mut merged = super::persist_merge(current, snapshot, fields, &[]);
+            if let Some(existing) = string(current, key).filter(|value| !value.is_empty()) {
+                id = existing;
+            } else {
+                merged.insert(key.to_owned(), Value::String(id.clone()));
+            }
+            merged
+        })?;
+        self.global
+            .insert(key.to_owned(), Value::String(id.clone()));
+        self.recompute();
+        Ok(id)
+    }
+
     /// Sets analytics opt-in and creates a tracking id on first opt-in.
+    /// An explicit retry reuses the live id unless another writer saved one first.
     ///
     /// # Errors
     /// Returns an error when validation or persistence fails.
@@ -871,21 +894,18 @@ impl SettingsManager {
         enabled: bool,
         new_id: impl FnOnce() -> String,
     ) -> Result<(), SettingsWriteError> {
-        self.global
-            .insert("enableAnalytics".to_owned(), Value::Bool(enabled));
-        let mut fields = vec!["enableAnalytics".into()];
-        if enabled
-            && self
-                .global
-                .get("trackingId")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-        {
-            self.global
-                .insert("trackingId".to_owned(), Value::String(new_id()));
-            fields.push("trackingId".into());
+        if !enabled {
+            return self.set_global_value("enableAnalytics", Some(Value::Bool(false)));
         }
-        self.persist(SettingsScope::Global, &fields, &[])
+        let id = string(&self.global, "trackingId")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(new_id);
+        self.global
+            .insert("enableAnalytics".to_owned(), Value::Bool(true));
+        self.global
+            .insert("trackingId".to_owned(), Value::String(id.clone()));
+        self.persist_id("trackingId", id, &["enableAnalytics".into()])?;
+        Ok(())
     }
 
     /// Returns the stable global device id, creating it on first use.
@@ -899,9 +919,7 @@ impl SettingsManager {
         if let Some(id) = string(self.global_settings(), "deviceId").filter(|id| !id.is_empty()) {
             return Ok(id);
         }
-        let id = new_id();
-        self.set_global_value("deviceId", Some(Value::String(id.clone())))?;
-        Ok(id)
+        self.persist_id("deviceId", new_id(), &[])
     }
 }
 
