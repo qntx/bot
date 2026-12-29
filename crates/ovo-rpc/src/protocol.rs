@@ -451,9 +451,10 @@ struct RpcSessionState {
 impl RpcSessionState {
     async fn read(session: &AgentSession) -> Result<Self, WriteError> {
         let session_name = session.session_name().await?;
+        let (model, thinking_level) = session.model_selection();
         Ok(Self {
-            model: session.model().map(public_model),
-            thinking_level: session.thinking_level(),
+            model: model.map(public_model),
+            thinking_level,
             is_streaming: session.is_streaming(),
             is_compacting: session.is_compacting(),
             steering_mode: session.steering_mode(),

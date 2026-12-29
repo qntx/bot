@@ -102,13 +102,17 @@ History queries include other branches. Treat stdout as private session data.
   and returns the saved summary and cut point. `abort` can cancel it.
 - `set_auto_compaction` and `set_auto_retry` take a boolean `enabled` and save
   global settings. Project overrides still apply. A failed save returns an
-  error but leaves the live edit in place. `abort_retry` cancels only a pending
+  error but leaves the live edit in place. A file with a lone surrogate escape
+  or a floating-point value outside the safe integer range can still supply
+  settings, but ovo refuses to rewrite it. `abort_retry` cancels only a pending
   retry delay, without changing future retry settings.
 
 Model and thinking changes are recorded in the session, not written to global
 model defaults. A failed history write does not undo a live change. Wait for
-success before sending a prompt that must use the new selection. Setters
-other than `set_model` and the abort commands omit `data` on success.
+success before sending a prompt that must use the new selection. Switching
+models does not interrupt an in-flight request. The next turn or summary
+attempt uses the new selection, even within the same run. Setters other than
+`set_model` and the abort commands omit `data` on success.
 
 ### Prompts and queues
 

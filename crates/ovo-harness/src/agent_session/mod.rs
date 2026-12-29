@@ -492,6 +492,12 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn model_selection(&self, agent: &Agent) -> (Option<Model>, ModelThinkingLevel) {
+        // A model change and its clamped level are published under the session lock.
+        let _state = self.lock();
+        (agent.selected_model(), agent.thinking_level())
+    }
+
     fn context_window(&self) -> u64 {
         compaction::current_model(self).map_or(0, |model| model.context_window)
     }
@@ -1699,6 +1705,12 @@ impl AgentSession {
         })
     }
 
+    /// Read the selected model and its effective thinking level together.
+    #[must_use]
+    pub fn model_selection(&self) -> (Option<Model>, ModelThinkingLevel) {
+        self.shared.model_selection(&self.agent)
+    }
+
     /// Currently selected model (`this.model`): the live selection,
     /// which `set_model`/`cycle_model` replace.
     #[must_use]
@@ -1909,13 +1921,13 @@ impl AgentSession {
 
     async fn thinking_selection_change(&self) -> Option<NewEntry> {
         let entries = self.shared.writer.branch_entries().await?;
-        let model = self.model()?;
+        let (model, thinking) = self.model_selection();
+        let model = model?;
         let latest = entries.iter().rev().find_map(|entry| {
             (entry.get("type").and_then(Value::as_str) == Some("thinking_level_change"))
                 .then(|| entry.get("thinkingLevel").and_then(Value::as_str))
                 .flatten()
         })?;
-        let thinking = self.thinking_level();
         (clamp_thinking_level(&model, thinking_from_wire(latest)) != thinking).then(|| {
             NewEntry::ThinkingLevelChange {
                 thinking_level: thinking_wire(thinking).to_owned(),

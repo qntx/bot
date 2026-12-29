@@ -409,21 +409,7 @@ impl SettingsManager {
                     SettingsScope::Global => global,
                     SettingsScope::Project => project,
                 };
-                let current = slot
-                    .as_deref()
-                    .filter(|text| !text.is_empty())
-                    .map(parse_object_text)
-                    .transpose()
-                    .map_err(|kind| match kind {
-                        SettingsErrorKind::Parse(source) => SettingsWriteError::Parse {
-                            path: PathBuf::new(),
-                            source,
-                        },
-                        _ => SettingsWriteError::NotAnObject {
-                            path: PathBuf::new(),
-                        },
-                    })?
-                    .unwrap_or_default();
+                let current = parse_for_write(Path::new(""), slot.as_deref())?;
                 let merged = persist_merge(&current, snapshot, fields, nested);
                 *slot = Some(to_string_pretty_exact(&Value::Object(merged)).unwrap_or_default());
                 Ok(())
@@ -673,6 +659,43 @@ fn load_scope(
     }
 }
 
+// Loading follows pi's JSON.parse semantics. A rewrite must not replace a
+// lone surrogate or persist an integer that overflowed i64/u64 as a float.
+fn parse_for_write(
+    path: &Path,
+    text: Option<&str>,
+) -> Result<Map<String, Value>, SettingsWriteError> {
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return Ok(Map::new());
+    };
+    let value = serde_json::from_str(text).map_err(|source| SettingsWriteError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let Value::Object(document) = value else {
+        return Err(SettingsWriteError::NotAnObject {
+            path: path.to_path_buf(),
+        });
+    };
+    if document.values().any(unsafe_number) {
+        return Err(SettingsWriteError::UnsafeNumber {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(document)
+}
+
+fn unsafe_number(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(unsafe_number),
+        Value::Object(fields) => fields.values().any(unsafe_number),
+        Value::Number(n) if n.is_f64() => n
+            .as_f64()
+            .is_some_and(|v| v.abs() > 9_007_199_254_740_991.0),
+        _ => false,
+    }
+}
+
 fn persist_file(
     path: &Path,
     snapshot: &Map<String, Value>,
@@ -691,18 +714,7 @@ fn persist_file(
         path: path.to_path_buf(),
         source,
     })?;
-    let current = match existing.as_deref() {
-        None | Some("") => Map::new(),
-        Some(text) => parse_object_text(text).map_err(|kind| match kind {
-            SettingsErrorKind::Parse(source) => SettingsWriteError::Parse {
-                path: path.to_path_buf(),
-                source,
-            },
-            _ => SettingsWriteError::NotAnObject {
-                path: path.to_path_buf(),
-            },
-        })?,
-    };
+    let current = parse_for_write(path, existing.as_deref())?;
     let merged = persist_merge(&current, snapshot, fields, nested);
     let text = to_string_pretty_exact(&Value::Object(merged)).map_err(|error| {
         SettingsWriteError::Write {

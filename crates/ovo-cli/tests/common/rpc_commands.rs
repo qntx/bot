@@ -28,6 +28,13 @@ impl Client {
         assert_eq!(reply["command"], request["type"]);
         reply
     }
+
+    async fn select_reasoner(&mut self) {
+        let switched = self
+            .command(json!({"type":"set_model","provider":"second","modelId":"reasoner"}))
+            .await;
+        assert_eq!(switched["success"], true);
+    }
 }
 
 /// parity: RPC-COMMANDS
@@ -100,6 +107,120 @@ async fn available_models_follow_live_credentials() {
     .await;
 }
 
+struct Call {
+    model: String,
+    reasoning: Value,
+    messages: Value,
+    respond: tokio::sync::oneshot::Sender<ovo_ai::types::message::AssistantMessage>,
+}
+
+impl Call {
+    fn answer(self) {
+        self.respond
+            .send(faux_assistant_message(vec![faux_text("answer")]))
+            .expect("complete");
+    }
+}
+
+fn gate_requests(
+    providers: &[&ovo_testkit::faux::FauxProvider],
+) -> tokio::sync::mpsc::UnboundedReceiver<Call> {
+    let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
+    let step = || {
+        let tx = tx.clone();
+        FauxResponseStep::Factory(Box::new(move |ctx, options, _, model| {
+            let (respond, wait) = tokio::sync::oneshot::channel();
+            tx.send(Call {
+                model: format!("{}/{}", model.provider, model.id),
+                reasoning: json!(options.reasoning),
+                messages: json!(ctx.messages()),
+                respond,
+            })
+            .expect("request");
+            Box::pin(async move { Ok(wait.await.expect("release")) })
+        }))
+    };
+    for provider in providers {
+        provider.set_responses(std::iter::repeat_with(step).take(4).collect());
+    }
+    requests
+}
+
+fn gated_providers(host: &Host) -> tokio::sync::mpsc::UnboundedReceiver<Call> {
+    use ovo_testkit::faux::{FauxModelDefinition, faux_provider};
+
+    let second = faux_provider(FauxOptions {
+        provider: Some("second".into()),
+        models: vec![FauxModelDefinition {
+            id: "reasoner".into(),
+            name: None,
+            reasoning: true,
+            context_window: 128_000,
+            max_tokens: 16_384,
+            input: None,
+            rank: None,
+            label: None,
+        }],
+        ..FauxOptions::default()
+    })
+    .expect("second");
+    let models = host.runtime.session().models();
+    models.clear_providers();
+    models.set_provider(Arc::clone(&host.faux.provider));
+    models.set_provider(Arc::clone(&second.provider));
+    gate_requests(&[&host.faux, &second])
+}
+
+#[tokio::test]
+async fn queued_turns_use_the_last_selection_before_dispatch() {
+    for queue in ["steer", "follow_up"] {
+        for select_first in [false, true] {
+            switch_during_turn(queue, select_first).await;
+        }
+    }
+}
+
+async fn switch_during_turn(queue: &str, select_first: bool) {
+    let dir = tempfile::tempdir().expect("temp");
+    let host = Host::memory(dir.path()).await;
+    let mut requests = gated_providers(&host);
+    exercise(host, async move |client| {
+        client
+            .send(json!({"type":"prompt","message":"start"}))
+            .await;
+        assert_eq!(client.next().await["data"]["disposition"], "started");
+        let mut call = requests.recv().await.expect("active call");
+        assert_eq!(call.model, FAUX_MODEL);
+        for (level, expected) in [
+            ("high", json!("high")),
+            ("low", json!("low")),
+            ("off", Value::Null),
+        ] {
+            let enqueue = json!({"type":queue,"message":"next"});
+            if !select_first {
+                assert_eq!(client.command(enqueue.clone()).await["success"], true);
+            }
+            if level == "high" {
+                client.select_reasoner().await;
+            }
+            let changed = client
+                .command(json!({"type":"set_thinking_level","level":level}))
+                .await;
+            assert_eq!(changed["success"], true);
+            if select_first {
+                assert_eq!(client.command(enqueue).await["success"], true);
+            }
+            call.answer();
+            call = requests.recv().await.expect("queued call");
+            assert_eq!(call.model, "second/reasoner");
+            assert_eq!(call.reasoning, expected);
+        }
+        call.answer();
+        client.until("agent_settled").await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn failed_selection_write_is_one_error_reply() {
     let dir = tempfile::tempdir().expect("temp");
@@ -149,6 +270,44 @@ async fn compact_aborts_the_active_run_first() {
 }
 
 #[tokio::test]
+async fn summary_retries_use_the_selection_after_the_failed_attempt() {
+    let dir = tempfile::tempdir().expect("temp");
+    std::fs::create_dir(dir.path().join("agent")).expect("agent");
+    std::fs::write(
+        dir.path().join("agent/settings.json"),
+        r#"{"compaction":{"reserveTokens":8,"keepRecentTokens":8},"retry":{"baseDelayMs":1}}"#,
+    )
+    .expect("settings");
+    let host = Host::memory(dir.path()).await;
+    let mut requests = gated_providers(&host);
+    exercise(host, async move |client| {
+        for message in ["first exchange", "second exchange"] {
+            client
+                .send(json!({"type":"prompt","message":message}))
+                .await;
+            requests.recv().await.expect("turn").answer();
+            client.until("agent_settled").await;
+        }
+        client.send(json!({"type":"compact"})).await;
+        let first = requests.recv().await.expect("summary");
+        assert_eq!(first.model, FAUX_MODEL);
+        client.select_reasoner().await;
+        let changed = client
+            .command(json!({"type":"set_thinking_level","level":"high"}))
+            .await;
+        assert_eq!(changed["success"], true);
+        first.respond.send(overload()).expect("fail first attempt");
+        let retry = requests.recv().await.expect("retry");
+        assert_eq!(retry.model, "second/reasoner");
+        assert_eq!(retry.reasoning, "high");
+        retry.answer();
+        let records = client.until("response").await;
+        assert_eq!(records.last().expect("compact")["success"], true);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn cancelled_summary_has_one_reply() {
     let dir = tempfile::tempdir().expect("temp");
     std::fs::create_dir(dir.path().join("agent")).expect("agent");
@@ -165,7 +324,7 @@ async fn cancelled_summary_has_one_reply() {
         answer("first answer"),
         answer("second answer"),
         held,
-        overload(),
+        FauxResponseStep::Message(Box::new(overload())),
         answer("unexpected retry"),
     ]);
     exercise(host, async move |client| {
@@ -200,17 +359,16 @@ async fn cancelled_summary_has_one_reply() {
     .await;
 }
 
-fn overload() -> FauxResponseStep {
+fn overload() -> ovo_ai::types::message::AssistantMessage {
     use ovo_testkit::faux::{FauxMessageOptions, faux_assistant_message_with};
-    let error = faux_assistant_message_with(
+    faux_assistant_message_with(
         vec![],
         &FauxMessageOptions {
             stop_reason: Some(ovo_ai::types::content::StopReason::Error),
             error_message: Some("529 overloaded_error: Overloaded".into()),
             ..FauxMessageOptions::default()
         },
-    );
-    FauxResponseStep::Message(Box::new(error))
+    )
 }
 
 #[tokio::test]
@@ -226,7 +384,8 @@ async fn abort_retry_does_not_wait_for_stdout() {
     )
     .expect("settings");
     let host = Host::memory(dir.path()).await;
-    host.faux.set_responses(vec![overload()]);
+    host.faux
+        .set_responses(vec![FauxResponseStep::Message(Box::new(overload()))]);
     let session = Arc::clone(host.runtime.session());
     let (mut client, input, mut output) = pipes();
     let (release, gate) = tokio::sync::oneshot::channel();
@@ -258,12 +417,73 @@ async fn abort_retry_does_not_wait_for_stdout() {
 }
 
 #[tokio::test]
+async fn unsafe_settings_rewrites_do_not_disable_image_blocking() {
+    for before_startup in [true, false] {
+        for value in [
+            "18446744073709551617",
+            "-9223372036854775809",
+            r#""\ud800""#,
+        ] {
+            check_image_blocking(value, before_startup).await;
+        }
+    }
+}
+
+async fn check_image_blocking(value: &str, before_startup: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let dir = tempfile::tempdir().expect("temp");
+    let file = dir.path().join("agent/settings.json");
+    std::fs::create_dir(dir.path().join("agent")).expect("agent");
+    let original = format!(r#"{{"images":{{"blockImages":true}},"retry":{{"other":[{value}]}}}}"#);
+    let initial = if before_startup {
+        &original
+    } else {
+        r#"{"images":{"blockImages":true}}"#
+    };
+    std::fs::write(&file, initial).expect("settings");
+    let host = Host::memory(dir.path()).await;
+    if !before_startup {
+        std::fs::write(&file, &original).expect("concurrent edit");
+    }
+    let mode = std::fs::metadata(&file).expect("file").permissions().mode();
+    let mut requests = gate_requests(&[&host.faux]);
+    exercise(host, async move |client| {
+        for command in ["set_auto_compaction", "set_auto_retry"] {
+            client
+                .send(json!({
+                    "type":"prompt", "message":"look",
+                    "images":[{"type":"image","data":PNG,"mimeType":"image/png"}]
+                }))
+                .await;
+            let call = requests.recv().await.expect("provider");
+            let input = call.messages.to_string();
+            assert!(input.contains("Image reading is disabled."));
+            assert!(!input.contains("\"type\":\"image\""));
+            call.answer();
+            client.until("agent_settled").await;
+            let reply = client
+                .command(json!({"type":command,"enabled":false}))
+                .await;
+            assert_eq!(reply["error"], "Failed to save setting", "{value}");
+        }
+    })
+    .await;
+    assert_eq!(std::fs::read_to_string(&file).expect("unchanged"), original);
+    assert_eq!(
+        std::fs::metadata(&file).expect("file").permissions().mode(),
+        mode
+    );
+}
+
+#[tokio::test]
 async fn recovery_settings_survive_restart_and_report_failed_writes() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().expect("temp");
     let file = dir.path().join("agent/settings.json");
     std::fs::create_dir(dir.path().join("agent")).expect("agent");
-    std::fs::write(&file, r#"{"unrelated":9007199254740993}"#).expect("settings");
+    let unrelated = json!([9_007_199_254_740_993_u64, u64::MAX, i64::MIN, 0.25]);
+    std::fs::write(&file, json!({"unrelated": unrelated}).to_string()).expect("settings");
     let host = Host::memory(dir.path()).await;
     let session = Arc::clone(host.runtime.session());
     exercise(host, async move |client| {
@@ -278,7 +498,7 @@ async fn recovery_settings_survive_restart_and_report_failed_writes() {
     .await;
     let settings: Value =
         serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("settings");
-    assert_eq!(settings["unrelated"], 9_007_199_254_740_993_u64);
+    assert_eq!(settings["unrelated"], unrelated);
     let mode = std::fs::metadata(&file)
         .expect("metadata")
         .permissions()

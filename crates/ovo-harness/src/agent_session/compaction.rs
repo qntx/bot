@@ -134,15 +134,28 @@ pub(super) fn current_model(shared: &Shared) -> Option<Model> {
 }
 
 pub(super) fn summarization_request(
-    shared: &Shared,
-    model: Model,
-    thinking_level: ovo_ai::types::model::ModelThinkingLevel,
+    shared: &Arc<Shared>,
+    agent: &Arc<ovo_agent::Agent>,
     token: CancellationToken,
 ) -> Option<SummarizationRequest> {
     let (stream_fn, options) = stream_parts(shared)?;
+    let (model, thinking_level) = shared.model_selection(agent);
+    // Preparation needs a context budget, but split summaries and retries
+    // can span a selection change. Route each attempt like a normal turn.
+    let session = Arc::clone(shared);
+    let agent = Arc::clone(agent);
+    let stream_fn = Arc::new(
+        move |_: &Model, context, mut attempt: SimpleStreamOptions| {
+            let (selected, level) = session.model_selection(&agent);
+            let selected = selected
+                .ok_or_else(|| RunFailure("No model available for summarization".into()))?;
+            attempt.reasoning = level.thinking();
+            stream_fn.stream(&selected, context, attempt)
+        },
+    );
     Some(SummarizationRequest {
         stream_fn,
-        model,
+        model: model?,
         options,
         thinking_level,
         session_id: None,
@@ -400,8 +413,7 @@ pub(crate) async fn run_auto_compaction(
         );
         token
     };
-    let Some(request) = summarization_request(shared, model, agent.thinking_level(), token.clone())
-    else {
+    let Some(request) = summarization_request(shared, &agent, token.clone()) else {
         shared.lock().compaction_token = None;
         return Ok(false);
     };
@@ -498,9 +510,15 @@ impl AgentHooks for Hooks {
     ) -> BoxFuture<'a, Option<AgentRequestUpdate>> {
         Box::pin(async move {
             let pairs = self.shared.lock().normalized_messages.clone();
-            let messages = request_messages_with_normalized(&request.context.messages, &pairs)?;
             let mut update = AgentRequestUpdate::new();
-            update.context = Some(AgentContext::new(messages, request.context.tools.clone()));
+            update.context = request_messages_with_normalized(&request.context.messages, &pairs)
+                .map(|messages| AgentContext::new(messages, request.context.tools.clone()));
+            // The loop's initial config outlives model switches during tools,
+            // steering and follow-ups. Bind each turn at request preparation.
+            let agent = agent(&self.shared)?;
+            let (model, level) = self.shared.model_selection(&agent);
+            update.model = model;
+            update.thinking_level = Some(level);
             Some(update)
         })
     }
@@ -692,9 +710,7 @@ pub(crate) async fn run_manual_compaction(
         let Some(agent) = agent(&shared) else {
             return Err(CompactError::Cancelled);
         };
-        let Some(request) =
-            summarization_request(&shared, model, agent.thinking_level(), token.clone())
-        else {
+        let Some(request) = summarization_request(&shared, &agent, token.clone()) else {
             return Err(CompactError::Cancelled);
         };
         let result = summarize_with_retry_events(

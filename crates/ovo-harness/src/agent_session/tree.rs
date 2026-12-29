@@ -349,13 +349,9 @@ async fn summarize_navigation(
     if !context.options.summarize || context.entries.is_empty() {
         return Ok(NavigationSummary::None);
     }
-    let Some(model) = super::compaction::current_model(&context.shared) else {
-        return Err(NavigateTreeError::NoModel);
-    };
     let Some(request) = super::compaction::summarization_request(
         &context.shared,
-        model,
-        context.agent.thinking_level(),
+        &context.agent,
         context.token.clone(),
     ) else {
         return Err(NavigateTreeError::Persist(WriteError::Closed));
