@@ -262,6 +262,8 @@ pub(crate) struct MutableState {
     active_sender: Option<Route>,
     active: bool,
     run_token: CancellationToken,
+    /// A live level edit supersedes startup's transcript lookup, not the run.
+    startup_thinking: CancellationToken,
     retry_attempt: u32,
     retry_cancel: Option<Arc<tokio::sync::Notify>>,
     settled: Option<Settled>,
@@ -1060,11 +1062,11 @@ fn decode_base64_lenient(data: &str) -> Vec<u8> {
 
 fn normalize_prompt_images(
     images: Vec<ovo_ai::types::content::ImageContent>,
-    model: &Model,
+    model: Option<&Model>,
     auto_resize: bool,
 ) -> (Vec<ovo_ai::types::content::ImageContent>, Vec<String>) {
     let resize = model
-        .input_limits
+        .and_then(|model| model.input_limits)
         .and_then(|limits| limits.images)
         .and_then(|image_limits| image_limits.resize);
     let mut normalized = Vec::new();
@@ -1143,22 +1145,7 @@ fn normalize_queued_message_images(
             _ => None,
         })
         .collect::<Vec<_>>();
-    let resize = model
-        .and_then(|model| model.input_limits)
-        .and_then(|limits| limits.images)
-        .and_then(|image_limits| image_limits.resize);
-    let mut normalized_images = Vec::new();
-    let mut hints = Vec::new();
-    for image in images {
-        let bytes = decode_base64_lenient(&image.data);
-        match ovo_tools::process_image(&bytes, &image.mime_type, auto_resize, resize) {
-            ovo_tools::ProcessedImage::Pass { data, mime_type } => {
-                normalized_images.push(ovo_ai::types::content::ImageContent { data, mime_type });
-            }
-            ovo_tools::ProcessedImage::Failed { message: hint } => hints.push(hint),
-            _ => {}
-        }
-    }
+    let (normalized_images, hints) = normalize_prompt_images(images, model, auto_resize);
     let text = if hints.is_empty() {
         first_text.text.clone()
     } else {
@@ -1794,7 +1781,7 @@ impl AgentSession {
     /// Current structured system prompt text.
     #[must_use]
     pub fn system_prompt(&self) -> String {
-        build_system_prompt(&self.prompt_options())
+        build_system_prompt(&self.prompt_options(self.model().as_ref()))
     }
 
     /// Active built-in tool names.
@@ -1880,18 +1867,18 @@ impl AgentSession {
         }
     }
 
-    fn prompt_options(&self) -> SystemPromptOptions {
+    fn prompt_options(&self, model: Option<&Model>) -> SystemPromptOptions {
         let mut options = self
             .system_base
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         options.selected_tools = self.active_tool_names();
-        options.model = self.model().as_ref().map(SystemPromptModel::from);
+        options.model = model.map(SystemPromptModel::from);
         options
     }
 
-    fn system_patch(&self, now: i64) -> Option<AgentMessage> {
+    fn system_patch(&self, now: i64, model: Option<&Model>) -> Option<AgentMessage> {
         let llm_messages = self
             .agent
             .state()
@@ -1902,7 +1889,7 @@ impl AgentSession {
         let current = get_current_system_message(&llm_messages)
             .and_then(|message| message.sections)
             .unwrap_or_default();
-        let desired = build_system_prompt_sections(&self.prompt_options());
+        let desired = build_system_prompt_sections(&self.prompt_options(model));
         let patch = diff_system_prompt_sections(&current, &desired)?;
         Some(AgentMessage::System(SystemMessage {
             content: TextOrBlocks::Text(String::new()),
@@ -1917,15 +1904,15 @@ impl AgentSession {
         &self,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
-        model: &Model,
     ) -> Vec<AgentMessage> {
         let now = self.sources.now_ms();
+        let model = self.model();
         let mut starting = Vec::new();
-        if let Some(system) = self.system_patch(now) {
+        if let Some(system) = self.system_patch(now, model.as_ref()) {
             starting.push(system);
         }
         let (images, hints) =
-            normalize_prompt_images(images, model, self.shared.image_auto_resize());
+            normalize_prompt_images(images, model.as_ref(), self.shared.image_auto_resize());
         let text = if hints.is_empty() {
             text
         } else {
@@ -2022,7 +2009,7 @@ impl AgentSession {
         let (sender, receiver) = Route::channel();
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         let (settled_sender, settled) = Settled::new();
-        let token = {
+        let startup_thinking = {
             let mut state = self.shared.lock();
             state.check_prompt(&preflight.token)?;
             if auth
@@ -2044,7 +2031,8 @@ impl AgentSession {
             state.run_last_assistant = None;
             state.settled = Some(settled.clone());
             state.active_sender = Some(sender);
-            state.run_token.clone()
+            state.startup_thinking = state.run_token.child_token();
+            state.startup_thinking.clone()
         };
         let mut startup = PromptStartup {
             session: self,
@@ -2067,8 +2055,7 @@ impl AgentSession {
             return Err(PromptError::Settings(error));
         }
 
-        let starting = self.starting_messages(text, options.images, &model);
-        startup.record_thinking_selection(token).await;
+        startup.record_thinking_selection(startup_thinking).await;
         // agent-session.ts L2019: bash output recorded while idle or while
         // an earlier run streamed lands ahead of this run's messages.
         startup
@@ -2077,6 +2064,8 @@ impl AgentSession {
         if let Some(on_started) = options.on_started {
             on_started.await?;
         }
+        // Compaction and the start acknowledgement can both span a model switch.
+        let starting = self.starting_messages(text, options.images);
         let admission = {
             let state = self.shared.lock();
             if state.run_token.is_cancelled() {

@@ -1611,30 +1611,93 @@ async fn block_append(path: &std::path::Path) {
     tokio::fs::create_dir(path).await.expect("block appends");
 }
 
+async fn resume_with_high_thinking(
+    cwd: &std::path::Path,
+    faux: &ovo_testkit::faux::FauxProvider,
+    workers: Arc<dyn ovo_agent::Spawn>,
+    sources: Arc<TestSources>,
+) -> (AgentSession, String) {
+    let store = ovo_session::SessionStore::new(cwd.join("agent"), sources.clone());
+    let (manager, prefix) = navigation_history(&store, cwd, History::Normal).await;
+    let mut options = scripted_options(
+        cwd,
+        super::models_with(faux),
+        Arc::new(Shell),
+        workers,
+        sources,
+    );
+    let mut model = faux.get_model().clone();
+    model.reasoning = true;
+    options.model = Some(model);
+    options.thinking_level = Some(ovo_ai::types::model::ModelThinkingLevel::High);
+    (
+        AgentSession::new(options, manager).await.expect("resume"),
+        prefix,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_thinking_changes_supersede_the_startup_lookup() {
+    use ovo_ai::types::model::ModelThinkingLevel::{High, Low};
+
+    for change_before_lookup in [true, false] {
+        for restore in [false, true] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let faux = provider();
+            faux.set_responses(vec![text_message("answer")]);
+            let workers = Arc::new(Workers::default());
+            let (session, _) =
+                resume_with_high_thinking(temp.path(), &faux, workers.clone(), Arc::default())
+                    .await;
+            let start = support::entry_count(&session).await;
+            let mut prompt = Box::pin(session.prompt("start".into(), PromptOptions::default()));
+            let branch = hold_writer(&session).await;
+            assert!(prompt.as_mut().now_or_never().is_none() && session.is_streaming());
+            branch.send(()).expect("release branch");
+            if !change_before_lookup {
+                let lookup = hold_writer(&session).await;
+                assert!(prompt.as_mut().now_or_never().is_none());
+                lookup.send(()).expect("release lookup");
+            }
+            session.set_thinking_level(Low).await.expect("lower");
+            if restore {
+                session.set_thinking_level(High).await.expect("restore");
+            }
+            let Ok(PromptOutcome::Started(run)) = bounded(&session, prompt).await else {
+                panic!("prompt rejected")
+            };
+            bounded(&session, run.outcome()).await.expect("outcome");
+            bounded(&session, workers.join()).await;
+            let entries = support::entries_from(&session, start).await;
+            let recorded = entries
+                .iter()
+                .filter_map(|entry| entry["thinkingLevel"].as_str())
+                .collect::<Vec<_>>();
+            let expected = if restore {
+                vec!["low", "high"]
+            } else {
+                vec!["low"]
+            };
+            assert_eq!(recorded, expected, "each change is recorded once");
+            session.close().await;
+        }
+    }
+}
+
 async fn thinking_startup(cut: ThinkingCut) {
     use ovo_ai::types::model::ModelThinkingLevel;
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
     let sources = Arc::new(TestSources::default());
-    let store = ovo_session::SessionStore::new(temp.path().join("agent"), sources.clone());
-    let (manager, prefix) = navigation_history(&store, temp.path(), History::Normal).await;
     let workers = Arc::new(Workers::default());
     let cleanup = Arc::new(NavigationWorker::default());
-    let mut options = scripted_options(
-        temp.path(),
-        super::models_with(&faux),
-        Arc::new(Shell),
-        workers.clone(),
-        sources.clone(),
-    );
-    let mut model = faux.get_model().clone();
-    model.reasoning = true;
-    options.model = Some(model);
-    options.thinking_level = Some(ModelThinkingLevel::High);
-    if cut != ThinkingCut::Before {
-        options.spawner = cleanup.clone();
-    }
-    let session = AgentSession::new(options, manager).await.expect("resume");
+    let spawner: Arc<dyn ovo_agent::Spawn> = if cut == ThinkingCut::Before {
+        workers.clone()
+    } else {
+        cleanup.clone()
+    };
+    let (session, prefix) =
+        resume_with_high_thinking(temp.path(), &faux, spawner, sources.clone()).await;
     let path = session.session_file().expect("file");
     let mut journal = Journal::new(&session).await;
     assert_eq!(
@@ -3582,6 +3645,59 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
     available
 }
 
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+#[tokio::test(start_paused = true)]
+async fn prompt_images_follow_selection_through_start_acknowledgement() {
+    for switch_at_ack in [false, true] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sources = Arc::new(TestSources::default());
+        let store = ovo_session::SessionStore::new(temp.path().join("agent"), sources.clone());
+        let manager = seeded_manager(&store, temp.path());
+        let faux = provider();
+        let requests = recorded_answers(&faux);
+        let workers = Arc::new(Workers::default());
+        let mut options = scripted_options(
+            temp.path(),
+            super::models_with(&faux),
+            Arc::new(Shell),
+            workers.clone(),
+            sources,
+        );
+        let mut limited = faux.get_model().clone();
+        limited.id = "limited".into();
+        limited.input_limits = Some(
+            serde_json::from_value(serde_json::json!({
+                "images": {"resize": {"maxBytes": 8}}
+            }))
+            .expect("image limits"),
+        );
+        options.model = Some(limited);
+        let session = Arc::new(AgentSession::new(options, manager).await.expect("session"));
+        let mut prompt = PromptOptions::default();
+        prompt.images.push(image(PNG));
+        let live = session.clone();
+        let select = async move {
+            live.set_model("faux", "faux-1").await.expect("switch");
+            Ok(())
+        };
+        if switch_at_ack {
+            prompt.on_started = Some(Box::pin(select));
+        } else {
+            select.await.expect("select before startup");
+        }
+        let Ok(PromptOutcome::Started(run)) = session.prompt("look".into(), prompt).await else {
+            panic!("prompt rejected")
+        };
+        bounded(&session, run.outcome()).await.expect("outcome");
+        bounded(&session, workers.join()).await;
+        let messages = requests.lock().expect("requests")[0]["context"]["messages"].clone();
+        let user = messages.as_array().expect("messages").last().expect("user");
+        assert_eq!(user["content"][1]["data"], PNG);
+        session.close().await;
+    }
+}
+
 fn image(data: &str) -> ImageContent {
     ImageContent {
         data: data.to_owned(),
@@ -3696,9 +3812,8 @@ async fn clear_claimed(command: Command, mode: ovo_agent::QueueMode) {
         .set_follow_up_mode(mode)
         .expect("save follow-up mode");
     let duplicate = "queued-image";
-    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     direct(session, command, duplicate.to_owned(), vec![image("AQ==")]).await;
-    direct(session, command, duplicate.to_owned(), vec![image(png)]).await;
+    direct(session, command, duplicate.to_owned(), vec![image(PNG)]).await;
     direct(session, command, "queued-last".to_owned(), vec![]).await;
     let mut driver = scenario.workers.hold_after(0);
     post_run.release();
@@ -3763,7 +3878,7 @@ async fn clear_claimed(command: Command, mode: ovo_agent::QueueMode) {
     assert_eq!(delivered, count, "updates for claimed batch");
     let expected = [
         text_blocks(OMITTED),
-        serde_json::json!([{"type":"text","text":duplicate},{"type":"image","data":png,"mimeType":"image/png"}]),
+        serde_json::json!([{"type":"text","text":duplicate},{"type":"image","data":PNG,"mimeType":"image/png"}]),
         text_blocks("queued-last"),
     ];
     assert_eq!(scenario.calls(), 2, "continuation count");

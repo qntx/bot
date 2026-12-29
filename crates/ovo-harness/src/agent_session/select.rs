@@ -82,6 +82,7 @@ impl AgentSession {
             .model()
             .map_or(requested, |model| clamp_thinking_level(&model, requested));
         let write = (self.thinking_level() != level).then(|| {
+            state.startup_thinking.cancel();
             self.agent.set_thinking_level(level);
             let level = thinking_wire(level).to_owned();
             let write = self.shared.append(
