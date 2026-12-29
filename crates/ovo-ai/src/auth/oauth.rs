@@ -117,7 +117,7 @@ pub async fn refresh_access_token_for_url(
         )
         .await
         .map_err(|error| exchange_error(format!("OpenAI Codex token refresh error: {error}")))?;
-    let body = read_bounded_body(response).await?;
+    let body = read_bounded_body(response, signal).await?;
     let text = String::from_utf8_lossy(&body);
     let json: Value = crate::json::from_str(&text)
         .map_err(|error| exchange_error(format!("OpenAI Codex token refresh response: {error}")))?;
@@ -154,23 +154,39 @@ pub async fn refresh_access_token_for_url(
 /// Collect the response body with the token-size ceiling. At one byte
 /// over the limit the whole exchange fails; an empty body fails the
 /// field check afterwards.
-async fn read_bounded_body(response: reqwest::Response) -> Result<bytes::Bytes, ModelsError> {
+///
+/// The read races the exchange signal: upstream's timeout signal
+/// aborts the whole fetch, headers and body alike. A reply whose body
+/// never arrives must fail within the deadline — the rotation holds
+/// the credential-store lock for the duration, and other processes
+/// are entitled to their turn once the exchange can no longer win.
+async fn read_bounded_body(
+    response: reqwest::Response,
+    signal: &CancellationToken,
+) -> Result<bytes::Bytes, ModelsError> {
     use futures::StreamExt as _;
 
     let mut stream = response.bytes_stream();
     let mut body = bytes::BytesMut::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|error| {
-            exchange_error(format!("OpenAI Codex token refresh read error: {error}"))
-        })?;
-        if body.len().saturating_add(chunk.len()) > MAX_TOKEN_RESPONSE_BYTES {
-            return Err(exchange_error(
-                "OpenAI Codex token refresh response too large",
-            ));
+    let collect = async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|error| {
+                exchange_error(format!("OpenAI Codex token refresh read error: {error}"))
+            })?;
+            if body.len().saturating_add(chunk.len()) > MAX_TOKEN_RESPONSE_BYTES {
+                return Err(exchange_error(
+                    "OpenAI Codex token refresh response too large",
+                ));
+            }
+            body.extend_from_slice(&chunk);
         }
-        body.extend_from_slice(&chunk);
+        Ok(body.freeze())
+    };
+    tokio::select! {
+        biased;
+        () = signal.cancelled() => Err(exchange_error("OpenAI Codex token refresh aborted")),
+        collected = collect => collected,
     }
-    Ok(body.freeze())
 }
 
 #[cfg(test)]

@@ -5469,6 +5469,7 @@ async fn oauth_rotation() {
     codex_exchange_valid().await;
     codex_exchange_body_limits().await;
     codex_exchange_rejections().await;
+    codex_exchange_deadline_covers_a_stalled_body().await;
 }
 
 /// Build a test JWT carrying `account` as the `ChatGPT` account id.
@@ -5490,6 +5491,74 @@ fn codex_http() -> Arc<ovo_ai::http::client::HttpClient> {
     Arc::new(ovo_ai::http::client::HttpClient::new(
         ovo_ai::http::client::HttpClientConfig::default(),
     ))
+}
+
+/// A server that answers the headers and then stalls the body
+/// forever — the lost reply. The exchange deadline must cover the
+/// body read: the credential-store lock the caller holds while
+/// waiting is only mutually exclusive for a bounded time, so an
+/// unbounded read outlives it and a second transaction overlaps the
+/// first.
+async fn codex_exchange_deadline_covers_a_stalled_body() {
+    use oauth_rotation_support::oauth_credential;
+
+    let listener =
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|error| panic!("bind: {error}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("addr: {error}"))
+        .port();
+    std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut request = [0_u8; 2048];
+        let mut filled = 0_usize;
+        loop {
+            let Ok(read) = stream.read(&mut request[filled..]) else {
+                return;
+            };
+            if read == 0 {
+                return;
+            }
+            filled += read;
+            if request[..filled].windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let headers = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 1048576\r\n\r\n{}";
+        if stream.write_all(headers).is_err() {
+            return;
+        }
+        // The reply never completes: hold the connection without
+        // sending the announced body. Reading blocks until the
+        // exchange aborts and its connection drops, which ends the
+        // server thread.
+        let mut drain = [0_u8; 256];
+        loop {
+            match stream.read(&mut drain) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    });
+
+    let token_url = format!("http://127.0.0.1:{port}/oauth/token");
+    let signal = CancellationToken::new();
+    let canceller = signal.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        canceller.cancel();
+    });
+    let http = codex_http();
+    let credential = oauth_credential("old-access", "old-refresh", 0.0);
+    let exchange =
+        ovo_ai::auth::oauth::refresh_access_token_for_url(&http, &credential, &signal, &token_url);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), exchange).await;
+    let result =
+        outcome.unwrap_or_else(|_| panic!("a stalled body must not outlive the exchange deadline"));
+    assert!(result.is_err(), "the aborted exchange must fail");
 }
 
 /// A valid exchange: exact form body, accountId out of the JWT, expiry
