@@ -47,13 +47,24 @@ impl From<AppendError> for WriteError {
     }
 }
 
+type EntryFactory = Box<dyn FnOnce(&SessionManager) -> Option<NewEntry> + Send>;
+
+/// Resolve conditional appends against all preceding writes on the active branch.
+pub(crate) struct PendingEntry(pub EntryFactory);
+
+impl From<NewEntry> for PendingEntry {
+    fn from(entry: NewEntry) -> Self {
+        Self(Box::new(move |_| Some(entry)))
+    }
+}
+
 type ReadCommand = Box<dyn FnOnce(&SessionManager) -> Box<dyn Any + Send> + Send>;
 type MutateCommand = Box<dyn FnOnce(&mut SessionManager) -> Box<dyn Any + Send> + Send>;
 
 /// Commands owned by the writer thread. Entry order is channel order.
 enum WriterCommand {
     Append {
-        entry: Box<NewEntry>,
+        entry: PendingEntry,
         reply: oneshot::Sender<Result<Vec<Map<String, Value>>, WriteError>>,
     },
     Read {
@@ -106,13 +117,13 @@ impl SessionWriter {
     /// Enqueue immediately and return the pending filesystem write result.
     pub(crate) fn append(
         &self,
-        entry: NewEntry,
+        entry: impl Into<PendingEntry>,
     ) -> impl Future<Output = Result<Vec<Map<String, Value>>, WriteError>> {
         let (reply, response) = oneshot::channel();
         let sent = self
             .sender
             .send(WriterCommand::Append {
-                entry: Box::new(entry),
+                entry: entry.into(),
                 reply,
             })
             .map_err(|_| WriteError::Closed);
@@ -253,7 +264,7 @@ fn writer_thread(mut session: SessionManager, receiver: &std_mpsc::Receiver<Writ
     while let Ok(command) = receiver.recv() {
         match command {
             WriterCommand::Append { entry, reply } => {
-                let result = append_entry(&mut session, &mut poisoned, *entry);
+                let result = append_entry(&mut session, &mut poisoned, entry);
                 respond(reply, result);
             }
             WriterCommand::Read { read, reply } => {
@@ -276,10 +287,13 @@ fn writer_thread(mut session: SessionManager, receiver: &std_mpsc::Receiver<Writ
 fn append_entry(
     session: &mut SessionManager,
     poisoned: &mut Option<WriteError>,
-    entry: NewEntry,
+    PendingEntry(resolve): PendingEntry,
 ) -> Result<Vec<Map<String, Value>>, WriteError> {
     let result = poisoned.as_ref().map_or_else(
         || {
+            let Some(entry) = resolve(session) else {
+                return Ok(Vec::new());
+            };
             let before = session.session().entry_count();
             session.append(entry).map_err(WriteError::from).map(|_| {
                 session

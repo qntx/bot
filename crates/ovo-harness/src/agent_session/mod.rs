@@ -577,7 +577,7 @@ impl Shared {
     fn append(
         &self,
         source: AppendSource,
-        entry: NewEntry,
+        entry: impl Into<crate::writer::PendingEntry>,
     ) -> impl Future<Output = Result<Vec<Map<String, Value>>, crate::writer::WriteError>> {
         self.writer.append(entry).inspect_err(move |error| {
             let mut state = self.lock();
@@ -1932,19 +1932,14 @@ impl AgentSession {
     }
 
     async fn thinking_selection_change(&self) -> Option<NewEntry> {
-        let entries = self.shared.writer.branch_entries().await?;
         let (model, thinking) = self.model_selection();
         let model = model?;
-        let latest = entries.iter().rev().find_map(|entry| {
-            (entry.get("type").and_then(Value::as_str) == Some("thinking_level_change"))
-                .then(|| entry.get("thinkingLevel").and_then(Value::as_str))
-                .flatten()
-        })?;
-        (clamp_thinking_level(&model, thinking_from_wire(latest)) != thinking).then(|| {
-            NewEntry::ThinkingLevelChange {
-                thinking_level: thinking_wire(thinking).to_owned(),
-            }
-        })
+        self.shared
+            .writer
+            // Starting a prompt only reconciles an existing selection; it
+            // must not seed an unconfigured branch after tree navigation.
+            .read(move |manager| select::thinking_override(manager, &model, thinking, None))
+            .await?
     }
 
     /// Start one prompt, or queue it into the active run when

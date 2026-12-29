@@ -405,6 +405,92 @@ mod tests {
         }
     }
 
+    fn history_file(entries: &[Value]) -> Value {
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        for entry in entries {
+            writeln!(text, "{entry}").expect("history");
+        }
+        json!({"work/history.jsonl":text})
+    }
+
+    #[test]
+    fn model_switch_preserves_clamped_thinking_across_restart() {
+        // Resume a nonreasoning turn with a prior level it could not use.
+        let history = case("compaction-control")["expected"]["files"]["work/history.jsonl"].take();
+        let mut seed = history
+            .as_array()
+            .expect("entries")
+            .iter()
+            .take_while(|entry| entry["type"] != "compaction")
+            .cloned()
+            .collect::<Vec<_>>();
+        for saved in ["off", "low", "high"] {
+            for entry in seed
+                .iter_mut()
+                .filter(|entry| entry["type"] == "thinking_level_change")
+            {
+                entry["thinkingLevel"] = json!(saved);
+            }
+            for scoped in [true, false] {
+                check_switch_and_restart(&seed, saved, scoped);
+            }
+        }
+    }
+
+    fn check_switch_and_restart(seed: &[Value], saved: &str, scoped: bool) {
+        let mut input = case("model-control")["input"].take();
+        input["files"] = history_file(seed);
+        let argv = json!(["--mode", "rpc", "--session", "./history.jsonl"]);
+        input["argv"] = argv.clone();
+        let select = if scoped {
+            input["argv"]
+                .as_array_mut()
+                .expect("args")
+                .extend([json!("--models"), json!("faux/faux-2:off")]);
+            json!({"type":"cycle_model"})
+        } else {
+            json!({"type":"set_model","provider":"faux","modelId":"faux-2"})
+        };
+        let state = json!({"send":[r#"{"type":"get_state","id":"state"}"#],"waitFor":{"kind":"response","id":"state"}});
+        input["steps"] = json!([
+            {"send":[select.to_string()],"waitFor":{"kind":"response"}}, state,
+            {"send":[],"waitFor":{"kind":"quiet"}}
+        ]);
+        let selected = super::rpc::run_case(&input);
+        let records = selected["stdout"].as_array().expect("records");
+        assert_eq!(records.len(), 2, "no live thinking change");
+        assert_eq!(records[0]["success"], true);
+        if scoped {
+            assert_eq!(records[0]["data"]["thinkingLevel"], "off");
+        }
+        assert_eq!(records[1]["data"]["thinkingLevel"], "off");
+        assert_eq!(records[1]["data"]["model"]["id"], "faux-2");
+        let entries = selected["files"]["work/history.jsonl"]
+            .as_array()
+            .expect("history");
+        input["files"] = history_file(entries);
+        input["argv"] = argv;
+        input["steps"] = json!([
+            state,
+            {"send":[r#"{"type":"prompt","message":"next"}"#],"waitFor":{"kind":"event","type":"agent_settled"}},
+            {"send":[],"waitFor":{"kind":"quiet"}}
+        ]);
+        let reopened = super::rpc::run_case(&input);
+        let restored = &reopened["stdout"][0]["data"];
+        assert_eq!(restored["model"]["id"], "faux-2");
+        assert_eq!(
+            restored["thinkingLevel"], "off",
+            "saved={saved}, scoped={scoped}"
+        );
+        let requests = reopened["files"]["requests.jsonl"]
+            .as_array()
+            .expect("provider");
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0]["options"].get("reasoning").is_none());
+        assert_eq!(entries.len(), seed.len() + 1 + usize::from(saved != "off"));
+    }
+
     #[test]
     fn public_models_hide_endpoint_credentials() {
         let marker = format!("endpoint-{}", std::process::id());

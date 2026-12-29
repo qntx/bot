@@ -101,7 +101,9 @@ History queries include other branches. Treat stdout as private session data.
   or `data: null` on a nonreasoning model. On a model switch, an explicit
   cycle level wins over per-model settings, the global default and the previous
   level, in that order. The model clamps the result. Only effective changes
-  emit `thinking_level_changed`.
+  emit `thinking_level_changed`. If a previous model clamped the saved level,
+  ovo records the selected level when needed to restore it on restart, even
+  if the live level did not change.
 - `compact` accepts optional `customInstructions`. It cancels and waits for
   active work, including a previous compaction, then streams compaction events
   and returns the saved summary and cut point. `abort` can cancel it.

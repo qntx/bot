@@ -6,7 +6,7 @@ use ovo_session::NewEntry;
 
 use super::{AgentSession, AppendSource, MutableState, SessionEvent, thinking_wire};
 use crate::model::same_model;
-use crate::writer::WriteError;
+use crate::writer::{PendingEntry, WriteError};
 
 /// Selection errors never include credential-store diagnostics.
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +39,31 @@ pub struct CycledModel {
     pub thinking_level: ModelThinkingLevel,
     /// Whether the session has a nonempty scope.
     pub is_scoped: bool,
+}
+
+// A level clamped by the previous model may become available again on replay.
+// Compare with the branch under the target model, not the prior live selection.
+pub(super) fn thinking_override(
+    manager: &ovo_session::SessionManager,
+    model: &Model,
+    level: ModelThinkingLevel,
+    missing: Option<ModelThinkingLevel>,
+) -> Option<NewEntry> {
+    let saved = manager
+        .session()
+        .branch_path(None)
+        .into_iter()
+        .rev()
+        .filter(|entry| entry.entry_type() == Some("thinking_level_change"))
+        .find_map(|entry| entry.as_map().get("thinkingLevel")?.as_str())
+        .map(super::thinking_from_wire)
+        .or(missing)?;
+    if clamp_thinking_level(model, saved) == level {
+        return None;
+    }
+    Some(NewEntry::ThinkingLevelChange {
+        thinking_level: thinking_wire(level).to_owned(),
+    })
 }
 
 impl AgentSession {
@@ -78,31 +103,39 @@ impl AgentSession {
         state: &mut MutableState,
         requested: ModelThinkingLevel,
     ) -> impl Future<Output = Result<(), WriteError>> + use<'a> {
-        let level = self
-            .model()
-            .map_or(requested, |model| clamp_thinking_level(&model, requested));
-        let write = (self.thinking_level() != level).then(|| {
-            state.startup_thinking.cancel();
+        let model = self.model();
+        let level = model
+            .as_ref()
+            .map_or(requested, |model| clamp_thinking_level(model, requested));
+        state.startup_thinking.cancel();
+        let changed = self.thinking_level() != level;
+        let entry = if changed {
             self.agent.set_thinking_level(level);
-            let level = thinking_wire(level).to_owned();
-            let write = self.shared.append(
-                AppendSource::Session,
-                NewEntry::ThinkingLevelChange {
-                    thinking_level: level.clone(),
-                },
-            );
+            NewEntry::ThinkingLevelChange {
+                thinking_level: thinking_wire(level).to_owned(),
+            }
+            .into()
+        } else {
+            // Navigation can land on a branch without a recorded level.
+            let fallback = self
+                .shared
+                .settings()
+                .default_thinking_level()
+                .unwrap_or(ModelThinkingLevel::Medium);
+            PendingEntry(Box::new(move |manager| {
+                thinking_override(manager, model.as_ref()?, level, Some(fallback))
+            }))
+        };
+        let write = self.shared.append(AppendSource::Session, entry);
+        if changed {
             state.push(
-                &SessionEvent::ThinkingLevelChanged { level },
+                &SessionEvent::ThinkingLevelChanged {
+                    level: thinking_wire(level).to_owned(),
+                },
                 std::iter::empty(),
             );
-            write
-        });
-        async move {
-            if let Some(write) = write {
-                write.await?;
-            }
-            Ok(())
         }
+        async move { write.await.map(drop) }
     }
 
     fn change_model<'a>(
@@ -212,7 +245,8 @@ impl AgentSession {
         Ok(Some(selected))
     }
 
-    /// Clamp to supported levels and record only an effective change.
+    /// Clamp to supported levels. Only a live change emits an event; a level
+    /// that would otherwise reopen differently is recorded silently.
     ///
     /// # Errors
     /// Returns a transcript write failure.
