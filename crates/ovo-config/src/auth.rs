@@ -3,17 +3,18 @@
 use std::path::{Path, PathBuf};
 
 use ovo_ai::auth::{
-    ApiKeyCredential, Credential, CredentialInfo, Env, OAuthCredential, OverlayEnv,
-    get_missing_config_value_env_var_names, is_command_config_value, parse_config_value_template,
-    resolve_template,
+    ApiKeyCredential, Credential, CredentialInfo, Env, GrantReservation, OAuthCredential,
+    OverlayEnv, get_missing_config_value_env_var_names, is_command_config_value,
+    parse_config_value_template, resolve_template,
 };
-use ovo_ai::json::{from_str, to_string_pretty_exact};
+use ovo_ai::json::to_string_pretty_exact;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value};
+use sha2::{Digest as _, Sha256};
 
 use crate::storage::{
-    Create, DirMode, FileLock, LockError, LockOptions, auth_lock_options, create_file_if_missing,
-    ensure_dir, read_text_strict, write_atomic,
+    Create, DirMode, FileLock, LockError, LockOptions, auth_lock_options, check_writable,
+    create_file_if_missing, ensure_dir, read_text_strict, write_atomic,
 };
 
 /// OAuth usability for a point in time.
@@ -64,7 +65,7 @@ pub enum AuthStoreError {
         path: PathBuf,
         /// Parse error.
         #[source]
-        source: ovo_ai::json::JsonError,
+        source: serde_json::Error,
     },
     /// One entry is not a valid credential.
     #[error("Invalid auth.json credential for provider \"{provider}\"")]
@@ -168,7 +169,8 @@ pub(crate) fn parse_document(
     if text.is_empty() {
         return Ok(Map::new());
     }
-    let value = from_str::<Value>(text).map_err(|source| AuthStoreError::Parse {
+    // Repairing lone surrogates could merge distinct provider keys on rewrite.
+    let value = serde_json::from_str::<Value>(text).map_err(|source| AuthStoreError::Parse {
         path: path.to_path_buf(),
         source,
     })?;
@@ -282,6 +284,13 @@ impl AuthStore {
         Ok((document, lock))
     }
 
+    fn verify_lock(&self, lock: &FileLock) -> Result<(), AuthStoreError> {
+        lock.verify().map_err(|source| AuthStoreError::Lock {
+            path: self.path.clone(),
+            source,
+        })
+    }
+
     fn write_document(
         &self,
         document: &Map<String, Value>,
@@ -290,10 +299,7 @@ impl AuthStore {
         let text = serialize_document(document).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
-        lock.verify().map_err(|source| AuthStoreError::Lock {
-            path: self.path.clone(),
-            source,
-        })?;
+        self.verify_lock(lock)?;
         write_atomic(&self.path, &text, self.writes).map_err(|source| self.io(source))
     }
 
@@ -337,18 +343,89 @@ impl AuthStore {
         provider: &str,
         f: impl FnOnce(Option<Credential>) -> Result<Option<Credential>, AuthStoreError>,
     ) -> Result<Option<Credential>, AuthStoreError> {
+        self.transaction(provider, |current, _| f(current))
+    }
+
+    fn reserve_grant(
+        &self,
+        lock: &FileLock,
+        path: &Path,
+        grant: &OAuthCredential,
+    ) -> Result<GrantReservation, AuthStoreError> {
+        use std::io::Read as _;
+
+        self.verify_lock(lock)?;
+        let generation = Sha256::digest(grant.refresh.expose_secret());
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                let mut record = Vec::new();
+                // Read one byte past the hex digest so trailing data fails closed.
+                file.take(65)
+                    .read_to_end(&mut record)
+                    .map_err(|source| self.io(source))?;
+                let mut previous = [0; 32];
+                hex::decode_to_slice(record, &mut previous)
+                    .map_err(|_| self.io(std::io::ErrorKind::InvalidData.into()))?;
+                if previous == generation.as_slice() {
+                    return Ok(GrantReservation::Pending);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(self.io(error)),
+        }
+        write_atomic(path, &hex::encode(generation), Create::OwnerOnly)
+            .map_err(|source| self.io(source))?;
+        self.verify_lock(lock)?;
+        Ok(GrantReservation::Acquired)
+    }
+
+    /// Run a modification with a durable dispatch barrier.
+    ///
+    /// Reserve a single-use grant immediately before spending it. Until the
+    /// replacement commits, failure or interruption leaves `auth.json`
+    /// unchanged and the reserved grant blocked. A new login with a different
+    /// grant can proceed without replaying the previous attempt.
+    ///
+    /// # Errors
+    /// Returns a store error on refusal to read, reserve or commit, or callback rejection.
+    pub fn transaction(
+        &self,
+        provider: &str,
+        f: impl FnOnce(
+            Option<Credential>,
+            &mut dyn FnMut(&OAuthCredential) -> Result<GrantReservation, AuthStoreError>,
+        ) -> Result<Option<Credential>, AuthStoreError>,
+    ) -> Result<Option<Credential>, AuthStoreError> {
         let (mut document, lock) = self.load_locked()?;
-        let current = document
-            .get(provider)
-            .map(|value| credential(provider, value))
-            .transpose()?;
-        let Some(next) = f(current.clone())? else {
+        let current = read_credential(&document, provider)?;
+        // A runtime callback may spend the only refresh grant.
+        if self.writes == Create::OwnerOnly {
+            check_writable(&self.path).map_err(|source| self.io(source))?;
+        }
+        let mut pending = None;
+        let mut reserve = |grant: &OAuthCredential| {
+            // The canonical lock path also unifies symlink aliases. Keep one
+            // private fingerprint per provider, never the raw grant or ID.
+            let path = lock
+                .path()
+                .with_extension(format!("pending-{}", hex::encode(Sha256::digest(provider))));
+            let reservation = self.reserve_grant(&lock, &path, grant)?;
+            if reservation == GrantReservation::Acquired {
+                pending = Some(path);
+            }
+            Ok(reservation)
+        };
+        let Some(next) = f(current.clone(), &mut reserve)? else {
             return Ok(current);
         };
         insert_credential(&mut document, provider, &next).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
         self.write_document(&document, &lock)?;
+        if let Some(path) = pending {
+            self.verify_lock(&lock)?;
+            std::fs::remove_file(path).map_err(|source| self.io(source))?;
+        }
         Ok(Some(next))
     }
 
@@ -803,7 +880,7 @@ mod tests {
             },
             KeyResolution::Missing,
         ];
-        let parse = from_str::<Value>("{").unwrap_err();
+        let parse = serde_json::from_str::<Value>("{").unwrap_err();
         let errors = [
             AuthStoreError::NotAnObject { path: path.clone() },
             AuthStoreError::Parse {
@@ -869,10 +946,25 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("auth.json");
         let store = AuthStore::new(&path);
-        let invalid = b"{\"other\":{\"type\":\"api_key\",\"key\":\"\xff\"}}";
+        let marker = format!("private-{}", std::process::id());
+        let mut invalid = format!(r#"{{"other":{{"type":"api_key","key":"{marker}"#).into_bytes();
+        invalid.extend_from_slice(b"\xff\"}}");
+        let invalid = invalid.as_slice();
         std::fs::write(&path, invalid).unwrap();
         let before = std::fs::metadata(&path).unwrap().permissions();
-        assert!(store.set("p", Credential::OAuth(oauth(42.0))).is_err());
+        for error in [
+            store.read("other").unwrap_err(),
+            store.set("p", Credential::OAuth(oauth(42.0))).unwrap_err(),
+        ] {
+            let bytes = format!("{:?}", marker.as_bytes());
+            let mut cause: Option<&dyn std::error::Error> = Some(&error);
+            while let Some(source) = cause {
+                let diagnostic = format!("{source} {source:?}");
+                assert!(!diagnostic.contains(&marker));
+                assert!(!diagnostic.contains(&bytes[1..bytes.len() - 1]));
+                cause = source.source();
+            }
+        }
         assert_eq!(std::fs::read(&path).unwrap(), invalid);
         assert_eq!(std::fs::metadata(&path).unwrap().permissions(), before);
 

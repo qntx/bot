@@ -3170,6 +3170,7 @@ dependencies = [
  "proptest",
  "regex",
  "rustix",
+ "same-file",
  "secrecy",
  "serde_json",
  "sha2",

@@ -28,7 +28,7 @@ pub(crate) fn read_text_strict(path: &Path) -> io::Result<Option<String>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let text = String::from_utf8(bytes)
+    let text = std::str::from_utf8(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     Ok(Some(text.trim_prefix('\u{feff}').to_owned()))
 }
@@ -164,6 +164,11 @@ fn sync_dir(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn check_writable(path: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).open(path)?;
+    Ok(())
+}
+
 /// Replace a file atomically. Hard links to the old inode keep the old
 /// contents, unlike upstream's in-place write.
 pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Result<()> {
@@ -176,9 +181,8 @@ pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Resul
     };
     ensure_dir(parent, create.dir_mode())?;
 
-    let exists = fs::metadata(&target).is_ok();
-    if exists {
-        OpenOptions::new().write(true).open(&target)?;
+    if target.try_exists()? {
+        check_writable(&target)?;
     }
 
     let mut options = OpenOptions::new();
@@ -341,11 +345,12 @@ pub enum LockError {
 }
 
 enum Acquire {
-    Acquired(SystemTime),
+    Acquired(LockState),
     Held,
     RetryNow,
 }
 
+#[cfg(test)]
 fn lock_mtime(lock: &Path) -> io::Result<SystemTime> {
     fs::metadata(lock)?.modified()
 }
@@ -376,8 +381,8 @@ pub(crate) fn set_epoch_time(path: &Path) -> io::Result<()> {
 fn acquire_once(lock: &Path, stale: Duration) -> io::Result<Acquire> {
     match fs::create_dir(lock) {
         Ok(()) => {
-            return match lock_mtime(lock) {
-                Ok(mtime) => Ok(Acquire::Acquired(mtime)),
+            return match LockState::open(lock) {
+                Ok(state) => Ok(Acquire::Acquired(state)),
                 Err(error) => {
                     drop(fs::remove_dir(lock));
                     Err(error)
@@ -412,6 +417,7 @@ fn acquire_once(lock: &Path, stale: Duration) -> io::Result<Acquire> {
 /// mtime.
 #[derive(Debug)]
 struct LockState {
+    directory: same_file::Handle,
     /// The directory mtime this owner last wrote or observed.
     mtime: SystemTime,
     /// The refresh thread saw the directory removed or replaced, or
@@ -428,35 +434,33 @@ struct LockShared {
     wake: std::sync::Condvar,
 }
 
-/// `utimensat(now)` on unix; on Windows the portable surface cannot
-/// stamp a directory, so a create+remove inside it bumps its
-/// modification time the same way.
-#[cfg(unix)]
-fn touch_mtime(path: &Path) -> io::Result<()> {
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(io::Error::other)?;
-    let stamp = rustix::fs::Timespec {
-        tv_sec: i64::try_from(now.as_secs()).map_err(io::Error::other)?,
-        tv_nsec: i64::from(now.subsec_nanos()),
-    };
-    rustix::fs::utimensat(
-        rustix::fs::CWD,
-        path,
-        &rustix::fs::Timestamps {
-            last_access: stamp,
-            last_modification: stamp,
-        },
-        rustix::fs::AtFlags::empty(),
-    )
-    .map_err(io::Error::from)
-}
+impl LockState {
+    fn open(path: &Path) -> io::Result<Self> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
+            options.access_mode(0x180).custom_flags(0x0200_0000);
+        }
+        let directory = same_file::Handle::from_file(options.open(path)?)?;
+        let mtime = directory.as_file().metadata()?.modified()?;
+        Ok(Self {
+            directory,
+            mtime,
+            compromised: false,
+            stop: false,
+        })
+    }
 
-#[cfg(not(unix))]
-fn touch_mtime(path: &Path) -> io::Result<()> {
-    let marker = path.join(".ovo-lock-refresh");
-    drop(File::create(&marker)?);
-    fs::remove_file(&marker)
+    fn owned_mtime(&self, path: &Path) -> io::Result<Option<SystemTime>> {
+        let current = same_file::Handle::from_path(path)?;
+        if self.directory != current {
+            return Ok(None);
+        }
+        current.as_file().metadata()?.modified().map(Some)
+    }
 }
 
 /// One proper-lockfile `updateLock` round: confirm the directory is
@@ -464,30 +468,25 @@ fn touch_mtime(path: &Path) -> io::Result<()> {
 /// stale clock restarts. A takeover — removal or replacement — is a
 /// compromise; transient stat failures retry next round.
 fn refresh_once(lock: &Path, state: &mut LockState) {
-    match lock_mtime(lock) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            state.compromised = true;
-        }
-        Err(_) => {}
-        Ok(mtime) => {
-            if state.mtime != mtime {
-                state.compromised = true;
-                return;
-            }
-            match touch_mtime(lock) {
-                Ok(()) => match lock_mtime(lock) {
-                    Ok(bumped) => state.mtime = bumped,
-                    // The bump landed but the record of it is gone:
-                    // without a trustworthy baseline the next round
-                    // cannot tell this lock from a takeover, so the
-                    // transaction must not write.
-                    Err(_) => state.compromised = true,
-                },
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    state.compromised = true;
-                }
-                Err(_) => {}
-            }
+    match state.owned_mtime(lock) {
+        Ok(Some(mtime)) if state.mtime == mtime => bump(lock, state),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {}
+        _ => state.compromised = true,
+    }
+}
+
+fn bump(lock: &Path, state: &mut LockState) {
+    // A stale takeover between stat and set_modified must neither refresh
+    // the successor's directory nor adopt its timestamp as our own.
+    if state
+        .directory
+        .as_file()
+        .set_modified(SystemTime::now())
+        .is_ok()
+    {
+        match state.owned_mtime(lock) {
+            Ok(Some(bumped)) => state.mtime = bumped,
+            _ => state.compromised = true,
         }
     }
 }
@@ -582,13 +581,9 @@ impl FileLock {
                 source,
             })?;
             match outcome {
-                Acquire::Acquired(mtime) => {
+                Acquire::Acquired(state) => {
                     let shared = Arc::new(LockShared {
-                        state: std::sync::Mutex::new(LockState {
-                            mtime,
-                            compromised: false,
-                            stop: false,
-                        }),
+                        state: std::sync::Mutex::new(state),
                         wake: std::sync::Condvar::new(),
                     });
                     // proper-lockfile refreshes a held lock at half
@@ -644,10 +639,6 @@ impl FileLock {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by later trust and auth modules")
-    )]
     pub(crate) fn path(&self) -> &Path {
         &self.lock
     }
@@ -673,8 +664,8 @@ impl FileLock {
                 lock: self.lock.clone(),
             });
         }
-        match lock_mtime(&self.lock) {
-            Ok(mtime) if state.mtime == mtime => Ok(()),
+        match state.owned_mtime(&self.lock) {
+            Ok(Some(mtime)) if state.mtime == mtime => Ok(()),
             Ok(_) => Err(LockError::Lost {
                 lock: self.lock.clone(),
             }),
@@ -935,6 +926,28 @@ mod tests {
         set_epoch_time(&lock_path).unwrap();
         let lock = FileLock::acquire(&file, &settings_lock_options()).unwrap();
         drop(lock);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn heartbeat_cannot_adopt_a_takeover_between_stat_and_bump() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("auth.json");
+        fs::write(&file, "{}").unwrap();
+        let old = FileLock::acquire(&file, &auth_lock_options()).unwrap();
+        let dir = old.path();
+        let mut state = old.shared.state.lock().unwrap();
+        assert_eq!(lock_mtime(dir).unwrap(), state.mtime);
+        set_epoch_time(dir).unwrap();
+        let new = FileLock::acquire(&file, &auth_lock_options()).unwrap();
+        write_atomic(&file, "new login", Create::OwnerOnly).unwrap();
+        let before = lock_mtime(dir).unwrap();
+        bump(dir, &mut state);
+        drop(state);
+        assert!(matches!(old.verify(), Err(LockError::Lost { .. })));
+        drop(old);
+        new.verify().unwrap();
+        assert_eq!(lock_mtime(new.path()).unwrap(), before);
     }
 
     fn short_stale_options() -> LockOptions {
