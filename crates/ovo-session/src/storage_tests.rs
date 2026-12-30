@@ -227,11 +227,11 @@ fn short_write_requires_reopen() {
         fs::remove_file(&file).unwrap();
         let (store, mut manager) = make();
         FAIL_AFTER.set(Some(cut));
+        let failure = manager
+            .append(NewEntry::Message(user("cut 🐈")))
+            .unwrap_err();
         assert!(
-            matches!(
-                manager.append(NewEntry::Message(user("cut 🐈"))),
-                Err(AppendError::Write { .. })
-            ),
+            matches!(failure, AppendError::Write { source, .. } if source.kind() == std::io::ErrorKind::StorageFull && source.to_string().contains("reopen") == (cut > 0)),
             "cut {cut}"
         );
         let partial = &full[..prefix.len() + cut];
@@ -409,13 +409,12 @@ fn unsupported_unterminated_source_is_unchanged() {
             store.open(&file, OpenOptions::default()),
             Err(crate::storage::OpenError::UnsupportedVersion { .. })
         ));
-        let after_open = read_file(&file);
-        fs::write(&file, &text).unwrap();
+        assert_eq!(read_file(&file), text);
         assert!(matches!(
             store.fork_from(&file, "/other", ForkOptions::default()),
             Err(crate::storage::ForkError::UnsupportedVersion { .. })
         ));
-        assert_eq!((after_open, read_file(&file)), (text.clone(), text));
+        assert_eq!(read_file(&file), text);
     }
     let valid = r#"{"type":"session","id":"s","cwd":"/repo","version":3}"#;
     fs::write(&file, valid).unwrap();
@@ -669,10 +668,13 @@ fn continue_checks_loaded_header_before_repair() {
     fs::write(dir.join("s.jsonl"), header).unwrap();
     let other = root.join("s.jsonl");
     let foreign = header.replace("/a-b", "/a/b");
-    fs::write(&other, &foreign).unwrap();
-    let recent = store.continue_recent("/a-b", Some(&dir)).unwrap();
-    assert_eq!(read_file(&other), foreign);
-    assert_ne!(recent.session().session_id(), "s");
+    for bytes in [foreign.as_str(), ""] {
+        fs::write(&other, bytes).unwrap();
+        let recent = store.continue_recent("/a-b", Some(&dir)).unwrap();
+        assert_eq!(read_file(&other), bytes);
+        assert_ne!(recent.session().session_id(), "s");
+        assert_ne!(recent.session_file(), Some(other.as_path()));
+    }
 }
 
 mod discovery {

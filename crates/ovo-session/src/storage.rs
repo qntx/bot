@@ -267,9 +267,8 @@ pub enum ListError {
     RelativePath(String),
 }
 
-#[derive(Clone, Copy)]
 enum OpenTarget<'a> {
-    Explicit(Option<&'a str>),
+    Explicit(Option<String>),
     Recent(&'a Path),
 }
 
@@ -279,7 +278,11 @@ fn matches_project(cwd: Option<&Value>, project: &Path) -> bool {
         .is_some_and(|resolved| paths::paths_equal(&resolved, project))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
+#[error("incomplete append; reopen the session to check the last record")]
+struct PartialAppend(#[source] std::io::Error);
+
+#[derive(Debug, PartialEq, Eq)]
 enum FileStatus {
     Pending,
     Flushed,
@@ -308,18 +311,18 @@ impl FileState {
             self.status = first_flush(&self.file, session)?;
             return Ok(());
         }
-        self.ensure_writable()?;
         let entry = session
             .leaf_entry()
             .ok_or(std::io::ErrorKind::InvalidData)?;
         let mut line = ovo_ai::json::to_string(entry.as_map()).map_err(invalid_data)?;
         line.push('\n');
         append_bytes(&self.file, line.as_bytes()).map_err(|(written, error)| {
-            if written != 0 {
-                // Truncating to undo the prefix could discard another writer's bytes.
-                self.status = FileStatus::Poisoned;
+            if written == 0 {
+                return error;
             }
-            error
+            // Truncating to undo the prefix could discard another writer's bytes.
+            self.status = FileStatus::Poisoned;
+            std::io::Error::new(error.kind(), PartialAppend(error))
         })
     }
 }
@@ -435,10 +438,6 @@ impl SessionStore {
     /// # Errors
     /// Returns [`OpenError`] for relative paths, read/write failures,
     /// non-session files, missing cwds, and unsupported versions.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "options are owned by the call per the public API"
-    )]
     pub fn open(&self, path: &Path, options: OpenOptions) -> Result<SessionManager, OpenError> {
         if let Some(cwd) = &options.cwd
             && paths::resolve(cwd).is_err()
@@ -448,7 +447,7 @@ impl SessionStore {
         self.open_file(
             path,
             options.session_dir.as_deref(),
-            OpenTarget::Explicit(options.cwd.as_deref()),
+            OpenTarget::Explicit(options.cwd),
         )
     }
 
@@ -474,9 +473,8 @@ impl SessionStore {
             let header_cwd = header.get("cwd");
             let cwd = match target {
                 OpenTarget::Explicit(cwd) => cwd
-                    .or_else(|| header_cwd.and_then(Value::as_str))
-                    .ok_or_else(|| OpenError::MissingCwd { path: path.clone() })?
-                    .to_owned(),
+                    .or_else(|| header_cwd.and_then(Value::as_str).map(str::to_owned))
+                    .ok_or_else(|| OpenError::MissingCwd { path: path.clone() })?,
                 // The header scan and the full read may have seen different files.
                 OpenTarget::Recent(project) => {
                     if !matches_project(header_cwd, project) {
@@ -507,11 +505,15 @@ impl SessionStore {
             return Err(OpenError::NotASession { path });
         };
         let cwd = cwd.ok_or_else(|| OpenError::MissingCwd { path: path.clone() })?;
-        let session = Session::new(cwd, NewSessionOptions::default(), Arc::clone(&self.sources))
-            .map_err(|error| match error {
-                NewSessionError::RelativeCwd(cwd) => OpenError::RelativePath(cwd),
-                NewSessionError::InvalidSessionId => OpenError::MissingCwd { path: path.clone() },
-            })?;
+        let session = Session::new(
+            &cwd,
+            NewSessionOptions::default(),
+            Arc::clone(&self.sources),
+        )
+        .map_err(|error| match error {
+            NewSessionError::RelativeCwd(cwd) => OpenError::RelativePath(cwd),
+            NewSessionError::InvalidSessionId => OpenError::MissingCwd { path: path.clone() },
+        })?;
         let status = if bytes.is_some() {
             let jsonl = session.to_jsonl().map_err(|source| OpenError::Write {
                 path: path.clone(),
@@ -707,7 +709,7 @@ impl SessionStore {
         let header_line =
             ovo_ai::json::to_string(&new_header).map_err(|error| ForkError::Write {
                 path: file.clone(),
-                source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+                source: invalid_data(error),
             })?;
         buffer.extend_from_slice(header_line.as_bytes());
         buffer.push(b'\n');
@@ -718,7 +720,7 @@ impl SessionStore {
             if let Value::Object(_) = record {
                 let line = ovo_ai::json::to_string(record).map_err(|error| ForkError::Write {
                     path: file.clone(),
-                    source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+                    source: invalid_data(error),
                 })?;
                 buffer.extend_from_slice(line.as_bytes());
                 buffer.push(b'\n');
@@ -844,10 +846,12 @@ fn stage(directory: &Path, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempF
         tempfile::Builder::new().make_in(directory, clack_private_fs::create_new_file)?;
     #[cfg(not(windows))]
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    #[cfg(test)]
-    crate::storage_tests::fault_writer(temporary.as_file_mut()).write_all(bytes)?;
-    #[cfg(not(test))]
-    temporary.write_all(bytes)?;
+    {
+        let file = temporary.as_file_mut();
+        #[cfg(test)]
+        let mut file = crate::storage_tests::fault_writer(file);
+        file.write_all(bytes)?;
+    }
     temporary.as_file().sync_all()?;
     Ok(temporary)
 }
@@ -1186,18 +1190,23 @@ impl SessionManager {
     ///
     /// The file is created only once the session holds a user or assistant
     /// message (`_persist`). A missing flushed file is never recreated.
-    /// On a write failure the in-memory append —
-    /// including label map changes — is rolled back (issue #10166).
+    /// On a write failure the in-memory append, including label map changes,
+    /// is rolled back. A partial append requires reopening before further writes.
     ///
     /// # Errors
     /// Returns [`AppendError`] for validation and write failures.
     pub fn append(&mut self, entry: NewEntry) -> Result<String, AppendError> {
+        let Some(file) = &mut self.file else {
+            return self.session.append(entry);
+        };
+        file.ensure_writable()
+            .map_err(|source| AppendError::Write {
+                path: file.file.clone(),
+                source,
+            })?;
         let previous_leaf = self.session.leaf_id().map(str::to_owned);
         let labels = self.session.labels_snapshot();
         let id = self.session.append(entry)?;
-        let Some(file) = &mut self.file else {
-            return Ok(id);
-        };
         if let Err(source) = file.persist_append(&self.session) {
             self.session.rollback_append(&id, previous_leaf, labels);
             return Err(AppendError::Write {

@@ -436,10 +436,6 @@ impl Session {
     /// # Errors
     /// Returns [`NewSessionError`] when `cwd` is not absolute or the
     /// explicit id is invalid.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the options are owned by the constructor call per the public API"
-    )]
     pub fn new(
         cwd: &str,
         options: NewSessionOptions,
@@ -457,7 +453,7 @@ impl Session {
             cwd,
             sources,
         };
-        session.start_new_session(&options, options.parent_session.as_deref())?;
+        session.new_session(options)?;
         Ok(session)
     }
 
@@ -473,10 +469,6 @@ impl Session {
     /// Returns [`LoadError::UnsupportedVersion`] when the header version is
     /// not a JSON number ≥ 3, and the `NewSessionError` variants when no
     /// header exists and the options or cwd are invalid.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the options are owned by the constructor call per the public API"
-    )]
     pub fn from_records(
         cwd: &str,
         options: NewSessionOptions,
@@ -517,9 +509,7 @@ impl Session {
             session.header = SessionHeader::from_map_unchecked(header.clone());
             session.lines = objects.into_iter().map(Entry::from_map).collect();
         } else {
-            session
-                .start_new_session(&options, options.parent_session.as_deref())
-                .map_err(LoadError::from)?;
+            session.new_session(options)?;
             session
                 .lines
                 .extend(objects.into_iter().map(Entry::from_map));
@@ -528,20 +518,25 @@ impl Session {
         Ok(session)
     }
 
-    fn start_new_session(
-        &mut self,
-        options: &NewSessionOptions,
-        parent_session: Option<&str>,
-    ) -> Result<(), NewSessionError> {
+    /// Start a new session in place: new header, cleared lines and index.
+    ///
+    /// # Errors
+    /// Returns [`NewSessionError::InvalidSessionId`] for an invalid explicit id.
+    pub fn new_session(&mut self, options: NewSessionOptions) -> Result<(), NewSessionError> {
         if let Some(id) = &options.id {
             if !is_valid_session_id(id) {
                 return Err(NewSessionError::InvalidSessionId);
             }
         }
         // The id is generated before the timestamp, as upstream.
-        let id = options.id.clone().unwrap_or_else(|| self.sources.uuid_v7());
+        let id = options.id.unwrap_or_else(|| self.sources.uuid_v7());
         let timestamp = js::to_iso_string(self.sources.now_ms());
-        let header = session_header(&id, &timestamp, &self.cwd, parent_session);
+        let header = session_header(
+            &id,
+            &timestamp,
+            &self.cwd,
+            options.parent_session.as_deref(),
+        );
         self.header = SessionHeader::from_map_unchecked(header.clone());
         self.lines = vec![Entry::from_map(header)];
         self.last_info = None;
@@ -1154,18 +1149,6 @@ impl Session {
         self.leaf = None;
     }
 
-    /// Start a new session in place: new header, cleared lines and index.
-    ///
-    /// # Errors
-    /// Returns [`NewSessionError::InvalidSessionId`] for an invalid explicit id.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the options are owned by the call per the public API"
-    )]
-    pub fn new_session(&mut self, options: NewSessionOptions) -> Result<(), NewSessionError> {
-        self.start_new_session(&options, options.parent_session.as_deref())
-    }
-
     /// Replace this session with the root-to-leaf path of `leaf_id`
     /// (`createBranchedSession`, in-memory variant: no parent session path).
     ///
@@ -1246,9 +1229,8 @@ impl Session {
             if !kept_ids.contains(target) {
                 continue;
             }
-            let used_ref = &used;
             let id = generate_id(&self.sources, &|id| {
-                used_ref.iter().any(|used_id| used_id == id)
+                used.iter().any(|used_id| used_id == id)
             });
             used.push(id.clone());
             let mut map = Map::new();
