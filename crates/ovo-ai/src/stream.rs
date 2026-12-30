@@ -589,6 +589,43 @@ mod prop_tests {
     }
 
     #[cfg(feature = "http")]
+    #[tokio::test]
+    async fn provider_publication_is_replaced_for_both_terminal_paths() {
+        use crate::http::client::HttpClient;
+        let http = HttpClient::default();
+        let url = "http://127.0.0.1";
+        let key = format!("MiXeD{}é", uuid::Uuid::new_v4().simple());
+        let projected = key.bytes().map(char::from).collect::<String>();
+        let keyed = http
+            .prepare_post(url, &[("X-Api-Key", &key)])
+            .expect("keyed");
+        let empty = http.prepare_post(url, &[]).expect("empty");
+        for deferred in [false, true] {
+            let (mut first, mut protected) = AssistantStream::channel(base(), 2);
+            let (mut second, cleared) = AssistantStream::channel(base(), 2);
+            first.bind_provider(&keyed);
+            second.bind_provider(&keyed);
+            second.bind_provider(&empty);
+            let message = failure(&projected, 42);
+            for sender in [first, second] {
+                sender
+                    .finish_message(message.clone(), deferred.then(Default::default))
+                    .await
+                    .expect("terminal");
+            }
+            let event = protected.next().await.expect("event");
+            assert!(!format!("{event:?} {:?}", protected.partial()).contains(&projected));
+            let masked = protected.result().await;
+            assert!(!json!(masked).to_string().contains(&projected));
+            assert_eq!(masked.response_id.as_deref(), Some("<redacted>"));
+            assert_eq!(
+                cleared.result().await.response_id.as_ref(),
+                Some(&projected)
+            );
+        }
+    }
+
+    #[cfg(feature = "http")]
     async fn published(
         mut message: AssistantMessage,
         headers: Option<&crate::http::headers::ProviderHeaders>,
