@@ -135,17 +135,64 @@ enum Slot {
     Element(usize),
 }
 
+/// What an open container frame accumulates. Containers whose changes are
+/// reported stay shallow: only the array's element count is tracked (the
+/// consumer sees every member as its own change), so no `Value` tree of
+/// their contents is ever built. Containers too deep to report inside
+/// materialize their whole value for the one emission when they close.
+#[derive(Debug)]
+enum FrameContainer {
+    /// An object whose members are reported one change at a time.
+    ShallowObject,
+    /// An array whose elements are reported one change at a time; the
+    /// count stands in for `Value::Array`'s length.
+    ShallowArray(usize),
+    /// A container too deep to report inside: the whole value is built for
+    /// the single `Set` its close emits.
+    Deep(Value),
+}
+
+impl FrameContainer {
+    fn is_array(&self) -> bool {
+        match self {
+            Self::ShallowArray(_) => true,
+            Self::ShallowObject => false,
+            Self::Deep(value) => value.is_array(),
+        }
+    }
+
+    fn is_object(&self) -> bool {
+        match self {
+            Self::ShallowObject => true,
+            Self::ShallowArray(_) => false,
+            Self::Deep(value) => value.is_object(),
+        }
+    }
+
+    /// Changes of members inside are reported exactly for shallow
+    /// containers.
+    const fn reports_inside(&self) -> bool {
+        !matches!(self, Self::Deep(_))
+    }
+
+    /// The element count of an array frame, `None` for object frames.
+    fn array_len(&self) -> Option<usize> {
+        match self {
+            Self::ShallowArray(count) => Some(*count),
+            Self::Deep(Value::Array(items)) => Some(items.len()),
+            _ => None,
+        }
+    }
+}
+
 /// A frame of the open container stack.
 #[derive(Debug)]
 struct Frame {
-    container: Value,
+    container: FrameContainer,
     slot: Option<Slot>,
     /// Where the container sits when its changes are reported; `None` for an
     /// invalid position or inside a too-deep parent.
     path: Option<Vec<PathSegment>>,
-    /// Whether changes inside are reported; when not, the whole value is
-    /// reported as it closes.
-    reports_inside: bool,
     /// The key read last, where the member value goes.
     key: Option<String>,
     phase: Phase,
@@ -295,7 +342,10 @@ impl StreamingJsonParser {
     }
 
     /// Append text to the open string (upstream `#appendString`): accumulate
-    /// the units, place the current value, and emit the new units.
+    /// the units and emit the new units. The string is placed into its
+    /// container once, when it ends — the consumer already carries the
+    /// reported text, so intermediate placement would only copy the string
+    /// once per piece into a container copy nothing reads.
     fn push_text(&mut self, open: &mut OpenString, text: &str) {
         let units: Vec<u16> = text.encode_utf16().collect();
         self.push_units(open, units);
@@ -307,7 +357,6 @@ impl StreamingJsonParser {
         if open.target != StringTarget::Value {
             return;
         }
-        self.place_string(open);
         let mut safe_end = open.text.len();
         while safe_end > open.emitted
             && open
@@ -463,8 +512,7 @@ impl StreamingJsonParser {
         let Some(frame) = self.stack.last() else {
             return (!self.has_root).then_some(Slot::Root);
         };
-        if frame.container.is_array() {
-            let index = frame.container.as_array().map_or(0, Vec::len);
+        if let Some(index) = frame.container.array_len() {
             return Some(Slot::Element(index));
         }
         // A missing colon is tolerated: `{"a" 1}` reads as `{"a": 1}`.
@@ -524,7 +572,7 @@ impl StreamingJsonParser {
             return Some(Vec::new());
         }
         let frame = self.stack.last()?;
-        if !frame.reports_inside {
+        if !frame.container.reports_inside() {
             return None;
         }
         let mut path = frame.path.clone()?;
@@ -573,16 +621,26 @@ impl StreamingJsonParser {
     fn open_container(&mut self, is_object: bool) {
         let slot = self.value_slot();
         let path = self.reported_path(slot.as_ref());
-        let container = if is_object {
+        let reports_inside = path
+            .as_ref()
+            .is_some_and(|p| p.len() < MAX_REPORTED_DEPTH);
+        let empty = if is_object {
             Value::Object(Map::new())
         } else {
             Value::Array(Vec::new())
         };
-        self.place(slot.as_ref(), container.clone());
+        self.place(slot.as_ref(), empty.clone());
+        // An empty container is constant-size; the clone below only exists
+        // for the open `Set` of a deep frame, whose contents materialize
+        // into the frame's own value.
+        let container = match (reports_inside, is_object) {
+            (true, true) => FrameContainer::ShallowObject,
+            (true, false) => FrameContainer::ShallowArray(0),
+            (false, _) => FrameContainer::Deep(empty.clone()),
+        };
         self.stack.push(Frame {
-            container: container.clone(),
+            container,
             slot,
-            reports_inside: path.as_ref().is_some_and(|p| p.len() < MAX_REPORTED_DEPTH),
             path: path.clone(),
             key: None,
             phase: if is_object { Phase::Key } else { Phase::Value },
@@ -590,7 +648,7 @@ impl StreamingJsonParser {
         if let Some(path) = path {
             self.changes.push(JsonChange::Set {
                 path,
-                value: container,
+                value: empty,
             });
         }
     }
@@ -599,17 +657,18 @@ impl StreamingJsonParser {
         let Some(frame) = self.stack.pop() else {
             return;
         };
-        // Write the finished container into its parent slot (upstream shares
-        // the object; here the parent's copy updates at close).
-        self.place(frame.slot.as_ref(), frame.container.clone());
-        // Too deep to report inside: the whole value, final now.
-        if !frame.reports_inside
-            && let Some(path) = frame.path
-        {
-            self.changes.push(JsonChange::Set {
-                path,
-                value: frame.container,
-            });
+        if let FrameContainer::Deep(value) = frame.container {
+            if let Some(path) = frame.path {
+                // The parent reports inside (or this is the root array):
+                // the whole value is the one emission at close, and the
+                // parent itself never materializes it — placement happened
+                // when the container opened.
+                self.changes.push(JsonChange::Set { path, value });
+            } else {
+                // Inside another deep container: the parent materializes
+                // the subtree for its own emission.
+                self.place(frame.slot.as_ref(), value);
+            }
         }
         self.value_ended();
     }
@@ -637,22 +696,27 @@ impl StreamingJsonParser {
     }
 
     fn place_element(&mut self, index: usize, value: Value) {
-        let Some(elements) = self
-            .stack
-            .last_mut()
-            .and_then(|frame| frame.container.as_array_mut())
-        else {
+        let Some(frame) = self.stack.last_mut() else {
             return;
         };
-        set_index(elements, index, value);
+        match &mut frame.container {
+            // The count mirrors `set_index`'s length: it advances when the
+            // index is appended, never when an existing slot is rewritten.
+            FrameContainer::ShallowArray(count) => {
+                if index == *count {
+                    *count += 1;
+                }
+            }
+            FrameContainer::Deep(Value::Array(elements)) => set_index(elements, index, value),
+            _ => {}
+        }
     }
 
     fn place_member(&mut self, key: &str, value: Value) {
-        if let Some(members) = self
-            .stack
-            .last_mut()
-            .and_then(|frame| frame.container.as_object_mut())
-        {
+        let Some(frame) = self.stack.last_mut() else {
+            return;
+        };
+        if let FrameContainer::Deep(Value::Object(members)) = &mut frame.container {
             members.insert(key.to_owned(), value);
         }
     }
@@ -1039,6 +1103,109 @@ mod tests {
         };
         assert_ne!(changes, []);
         assert_eq!(stream.text(), "[1,2]");
+    }
+
+    /// A single large string streamed char at a time and in 10-byte
+    /// chunks: every byte of the string is reported exactly once, the
+    /// applied value is the full string, and containers nested deeper
+    /// than 32 report their whole value once when they close instead of
+    /// streaming appends. Together with the linear time this is the
+    /// observable contract of the streaming fold; the shadow containers
+    /// the parser keeps for reporting are never materialized at depth
+    /// `< 32`.
+    #[test]
+    fn single_large_string_char_at_a_time() {
+        let inner = "x".repeat(100 * 1024);
+        let text = format!("{{\"s\":\"{inner}\"}}");
+
+        let feed = |pieces: &[&str]| -> (Vec<JsonChange>, Value) {
+            let mut parser = StreamingJsonParser::new();
+            let mut changes = Vec::new();
+            for piece in pieces {
+                changes.extend(parser.append(piece));
+            }
+            let mut value = Value::Null;
+            for change in &changes {
+                change.apply(&mut value);
+            }
+            (changes, value)
+        };
+
+        let chars: Vec<String> = text.chars().map(String::from).collect();
+        let char_refs: Vec<&str> = chars.iter().map(String::as_str).collect();
+        let chunks: Vec<&str> = text
+            .as_bytes()
+            .chunks(10)
+            .map(|chunk| std::str::from_utf8(chunk).unwrap_or_default())
+            .collect();
+
+        let (char_changes, char_value) = feed(&char_refs);
+        let (chunk_changes, chunk_value) = feed(&chunks);
+        let (whole_changes, whole_value) = feed(&[&text]);
+        assert_eq!(char_value["s"].as_str(), Some(inner.as_str()));
+        assert_eq!(chunk_value, char_value);
+        assert_eq!(whole_value, char_value);
+
+        // Every byte of the string is reported exactly once in every
+        // chunking: append texts plus the final set value at the string's
+        // path add up to the string's length.
+        let reported = |changes: &[JsonChange]| -> usize {
+            changes
+                .iter()
+                .map(|change| match change {
+                    JsonChange::Append { text, .. } => text.len(),
+                    JsonChange::Set { value, .. } => value.as_str().map_or(0, str::len),
+                })
+                .sum()
+        };
+        assert_eq!(reported(&char_changes), inner.len());
+        assert_eq!(reported(&chunk_changes), inner.len());
+        assert_eq!(reported(&whole_changes), inner.len());
+        // The change count stays linear in the input for the finest
+        // chunking (a quadratic reporting path emits O(N) per piece).
+        assert!(char_changes.len() <= 2 * text.len() + 8);
+
+        fn contains_string(value: &Value, needle: &str) -> bool {
+            match value {
+                Value::String(string) => string == needle,
+                Value::Array(items) => items.iter().any(|item| contains_string(item, needle)),
+                Value::Object(map) => map.values().any(|item| contains_string(item, needle)),
+                _ => false,
+            }
+        }
+
+        // At depth 32 the parser reports no appends at all: the whole
+        // subtree is one set when its innermost reported container closes,
+        // and the applied value is still complete.
+        let depth = 40;
+        let mut deep_text = String::new();
+        for _ in 0..depth {
+            deep_text.push('[');
+        }
+        deep_text.push_str(&format!("\"{inner}\""));
+        for _ in 0..depth {
+            deep_text.push(']');
+        }
+        let deep_chars: Vec<String> = deep_text.chars().map(String::from).collect();
+        let deep_refs: Vec<&str> = deep_chars.iter().map(String::as_str).collect();
+        let (deep_changes, deep_value) = feed(&deep_refs);
+        let expected: Value = serde_json::from_str(&deep_text).unwrap_or_default();
+        assert_eq!(deep_value, expected);
+        assert!(
+            !deep_changes
+                .iter()
+                .any(|change| matches!(change, JsonChange::Append { .. })),
+            "a deep string must never stream appends"
+        );
+        assert!(
+            deep_changes.iter().any(|change| matches!(
+                change,
+                JsonChange::Set { path, value }
+                    if path.len() == 32 && contains_string(value, &inner)
+            )),
+            "expected the depth-32 whole-value emission carrying the string"
+        );
+        assert!(deep_changes.len() <= 2 * depth + 8);
     }
 
     #[test]
