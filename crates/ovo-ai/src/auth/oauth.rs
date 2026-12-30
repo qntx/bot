@@ -4,9 +4,8 @@
 //! `refreshAccessToken` posts the refresh grant and rebuilds the
 //! credential from the response: `expires` is `Date.now() +
 //! expires_in * 1000` at receipt and `accountId` comes out of the
-//! access token's JWT payload. Unknown OAuth fields of the stored
-//! credential do not survive a rotation, exactly like upstream's
-//! `credentialsFromToken`.
+//! access token's JWT payload. The exchange replaces the known fields
+//! without discarding extensions from the stored credential.
 
 use std::sync::Arc;
 
@@ -19,20 +18,20 @@ use crate::http::client::HttpClient;
 use crate::models_error::{ModelsError, ModelsErrorCode};
 
 /// The `OpenAI` Codex OAuth client id (`CLIENT_ID`).
-pub const OPENAI_CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+const OPENAI_CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 
 /// `https://auth.openai.com/oauth/token`.
-pub const OPENAI_CODEX_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
+pub(crate) const OPENAI_CODEX_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 
 /// Token responses above this size are rejected unread — the
 /// exchange's one-MiB response ceiling. Exactly one MiB accepts a
 /// valid response; one byte over does not.
-pub const MAX_TOKEN_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_TOKEN_RESPONSE_BYTES: usize = 1024 * 1024;
 
 const JWT_CLAIM_PATH: &str = "https://api.openai.com/auth";
 
-fn exchange_error(message: impl Into<String>) -> ModelsError {
-    ModelsError::new(ModelsErrorCode::Oauth, message.into())
+fn exchange_error(message: &'static str) -> ModelsError {
+    ModelsError::new(ModelsErrorCode::Oauth, message)
 }
 
 /// `decodeJwt` — exactly three segments, the payload decoded with
@@ -81,22 +80,12 @@ fn account_id(access_token: &str) -> Option<String> {
 /// # Errors
 /// `ModelsErrorCode::Oauth` for transport, size, shape, and account-id
 /// failures.
-pub async fn refresh_access_token(
-    http: &Arc<HttpClient>,
-    credential: &OAuthCredential,
-    signal: &CancellationToken,
-) -> Result<OAuthCredential, ModelsError> {
-    refresh_access_token_for_url(http, credential, signal, OPENAI_CODEX_TOKEN_URL).await
-}
-
-/// [`refresh_access_token`] against an explicit endpoint. Production
-/// uses [`OPENAI_CODEX_TOKEN_URL`]; tests pass a local server.
-#[doc(hidden)]
 pub async fn refresh_access_token_for_url(
     http: &Arc<HttpClient>,
     credential: &OAuthCredential,
     signal: &CancellationToken,
     token_url: &str,
+    clock: &crate::auth::resolve::AuthClock,
 ) -> Result<OAuthCredential, ModelsError> {
     use secrecy::ExposeSecret as _;
 
@@ -105,22 +94,24 @@ pub async fn refresh_access_token_for_url(
         ("refresh_token", credential.refresh.expose_secret()),
         ("client_id", OPENAI_CODEX_CLIENT_ID),
     ]);
-    let headers: Vec<(&str, &str)> = vec![("content-type", "application/x-www-form-urlencoded")];
+    // A redirect or retry could submit the single-use grant a second time.
     let response = http
-        .post_json(
+        .send_single(
             token_url,
-            &bytes::Bytes::from(form.into_bytes()),
-            &headers,
-            &crate::http::client::RequestPolicy::default(),
+            &bytes::Bytes::from(form),
+            &[("content-type", "application/x-www-form-urlencoded")],
+            &mut crate::auth::redact::CredentialRedactor::unconfigured(),
+            None,
             signal,
-            &crate::http::retry::jitter,
         )
         .await
-        .map_err(|error| exchange_error(format!("OpenAI Codex token refresh error: {error}")))?;
+        .map_err(|_| exchange_error("OpenAI Codex token request failed"))?;
+    if !response.status().is_success() {
+        return Err(exchange_error("OpenAI Codex token request rejected"));
+    }
     let body = read_bounded_body(response, signal).await?;
-    let text = String::from_utf8_lossy(&body);
-    let json: Value = crate::json::from_str(&text)
-        .map_err(|error| exchange_error(format!("OpenAI Codex token refresh response: {error}")))?;
+    let json: Value = serde_json::from_slice(&body)
+        .map_err(|_| exchange_error("Invalid OpenAI Codex token response"))?;
     let access = json.get("access_token").and_then(Value::as_str);
     let refresh = json.get("refresh_token").and_then(Value::as_str);
     let expires_in = json.get("expires_in").and_then(Value::as_f64);
@@ -129,25 +120,21 @@ pub async fn refresh_access_token_for_url(
             "OpenAI Codex token refresh response missing fields",
         ));
     };
+    let expires = expires_in.mul_add(1000.0, clock());
+    if refresh.is_empty() || expires_in <= 0.0 || !expires.is_finite() {
+        return Err(exchange_error("Invalid OpenAI Codex token response"));
+    }
     let Some(account) = account_id(access) else {
         return Err(exchange_error("Failed to extract accountId from token"));
     };
-    let mut extra = serde_json::Map::new();
+    let mut extra = credential.extra.clone();
     extra.insert(String::from("accountId"), Value::from(account));
     Ok(OAuthCredential {
         access: SecretString::from(access.to_owned()),
         refresh: SecretString::from(refresh.to_owned()),
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "millisecond epoch arithmetic stays below 2^53 for real expiry windows"
-        )]
-        expires: f64::mul_add(
-            expires_in,
-            1000.0,
-            crate::stream::accumulator::wall_ms() as f64,
-        ),
+        expires,
         extra,
-        key_order: Vec::new(),
+        key_order: credential.key_order.clone(),
     })
 }
 
@@ -170,9 +157,7 @@ async fn read_bounded_body(
     let mut body = bytes::BytesMut::new();
     let collect = async {
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|error| {
-                exchange_error(format!("OpenAI Codex token refresh read error: {error}"))
-            })?;
+            let chunk = chunk.map_err(|_| exchange_error("OpenAI Codex token read failed"))?;
             if body.len().saturating_add(chunk.len()) > MAX_TOKEN_RESPONSE_BYTES {
                 return Err(exchange_error(
                     "OpenAI Codex token refresh response too large",

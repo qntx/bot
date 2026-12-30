@@ -316,6 +316,12 @@ impl Models {
         &self.registry.env
     }
 
+    /// Built-in exchanges timestamp replies with the same clock used to check expiry.
+    #[cfg(feature = "http")]
+    pub(crate) fn auth_clock(&self) -> &crate::auth::resolve::AuthClock {
+        &self.registry.clock
+    }
+
     /// The registry's credential-file reader, for built-in providers whose
     /// adapters load host credentials after dispatch.
     #[cfg(feature = "http")]

@@ -1,0 +1,226 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-auth.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-ai@1.10.0"
+  },
+  "cases": [
+    {
+      "name": "resolve-absent",
+      "remaining": null,
+      "event": "resolve",
+      "expected": {
+        "first": null,
+        "post": null,
+        "repeat": null,
+        "exchanges": []
+      }
+    },
+    {
+      "name": "resolve-300001",
+      "remaining": 300001,
+      "event": "resolve",
+      "expected": {
+        "first": "stale-access",
+        "post": "stale-access",
+        "repeat": "stale-access",
+        "exchanges": []
+      }
+    },
+    {
+      "name": "resolve-0",
+      "remaining": 0,
+      "event": "resolve",
+      "expected": {
+        "first": "rotated-access",
+        "post": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "stop-0",
+      "remaining": 0,
+      "event": "stop",
+      "expected": {
+        "first": "aborted",
+        "post": "stale-access",
+        "repeat": "rotated-access",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "late-0",
+      "remaining": 0,
+      "event": "late",
+      "expected": {
+        "first": "aborted",
+        "post": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "switch-0",
+      "remaining": 0,
+      "event": "switch",
+      "expected": {
+        "first": "aborted",
+        "post": "replacement",
+        "repeat": "replacement",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "delete-0",
+      "remaining": 0,
+      "event": "delete",
+      "expected": {
+        "first": "aborted",
+        "post": null,
+        "repeat": null,
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "resolve-299999",
+      "remaining": 299999,
+      "event": "resolve",
+      "expected": {
+        "first": "rotated-access",
+        "post": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "stop-299999",
+      "remaining": 299999,
+      "event": "stop",
+      "expected": {
+        "first": "aborted",
+        "post": "stale-access",
+        "repeat": "rotated-access",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "late-299999",
+      "remaining": 299999,
+      "event": "late",
+      "expected": {
+        "first": "aborted",
+        "post": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "switch-299999",
+      "remaining": 299999,
+      "event": "switch",
+      "expected": {
+        "first": "aborted",
+        "post": "replacement",
+        "repeat": "replacement",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "delete-299999",
+      "remaining": 299999,
+      "event": "delete",
+      "expected": {
+        "first": "aborted",
+        "post": null,
+        "repeat": null,
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "resolve-300000",
+      "remaining": 300000,
+      "event": "resolve",
+      "expected": {
+        "first": "rotated-access",
+        "post": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "stop-300000",
+      "remaining": 300000,
+      "event": "stop",
+      "expected": {
+        "first": "aborted",
+        "post": "stale-access",
+        "repeat": "rotated-access",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "late-300000",
+      "remaining": 300000,
+      "event": "late",
+      "expected": {
+        "first": "aborted",
+        "post": "rotated-access",
+        "repeat": "rotated-access",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "switch-300000",
+      "remaining": 300000,
+      "event": "switch",
+      "expected": {
+        "first": "aborted",
+        "post": "replacement",
+        "repeat": "replacement",
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    },
+    {
+      "name": "delete-300000",
+      "remaining": 300000,
+      "event": "delete",
+      "expected": {
+        "first": "aborted",
+        "post": null,
+        "repeat": null,
+        "exchanges": [
+          "stale-access"
+        ]
+      }
+    }
+  ]
+}

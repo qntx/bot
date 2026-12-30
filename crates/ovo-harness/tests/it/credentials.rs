@@ -118,8 +118,7 @@ async fn failed_changes_preserve_the_file() {
     );
 }
 
-// ————— The cross-process rotation race —————
-
+const NOW: f64 = 1_800_000_000_000.0;
 const RACE_PROVIDER: &str = "rotating";
 const CHILD_ENV: &str = "OVO_RACE_CHILD";
 const CHILD_MODE_ENV: &str = "OVO_RACE_MODE";
@@ -142,20 +141,17 @@ fn race_jwt(account: &str) -> String {
     )
 }
 
-/// The seeded credential: one minute of remaining validity — inside
-/// the five-minute refresh window for the real clock the processes
-/// run on.
-fn race_seed_credential() -> Credential {
+fn frozen_clock() -> ovo_ai::auth::AuthClock {
+    Arc::new(|| NOW)
+}
+
+fn race_seed_credential(remaining: f64) -> Credential {
     use ovo_ai::auth::types::OAuthCredential;
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_millis() as f64;
     Credential::OAuth(OAuthCredential {
         access: SecretString::from("stale-access".to_owned()),
         refresh: SecretString::from("stale-refresh".to_owned()),
-        expires: now_ms + 60_000.0,
-        extra: serde_json::Map::new(),
+        expires: NOW + remaining,
+        extra: serde_json::Map::from_iter([("extension".into(), serde_json::json!([u64::MAX]))]),
         key_order: Vec::new(),
     })
 }
@@ -186,6 +182,7 @@ fn endpoint_refresh(token_url: &str) -> OauthRefresh {
                 &credential,
                 &signal,
                 &token_url,
+                &frozen_clock(),
             )
             .await
         })
@@ -199,6 +196,7 @@ fn race_models_with(
 ) -> Arc<ovo_ai::models::Models> {
     let mut options = CreateModelsOptions::default();
     options.credentials = Some(credentials);
+    options.clock = Some(frozen_clock());
     let models = create_models(options);
     let provider = faux_provider_with_auth(
         FauxOptions {
@@ -226,51 +224,15 @@ fn race_models(
     race_models_with(credentials, endpoint_refresh(token_url))
 }
 
-/// `RuntimeCredentials` takes the boxed trait object; adapt the
-/// shared store behind it.
-struct SharedStore(Arc<dyn CredentialStore>);
-
-impl CredentialStore for SharedStore {
-    fn read<'a>(
-        &'a self,
-        provider_id: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
-        self.0.read(provider_id)
-    }
-
-    fn list(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>> {
-        self.0.list()
-    }
-
-    fn modify<'a>(
-        &'a self,
-        provider_id: &'a str,
-        f: ovo_ai::auth::store::ModifyFn<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
-        self.0.modify(provider_id, f)
-    }
-
-    fn delete<'a>(
-        &'a self,
-        provider_id: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
-        self.0.delete(provider_id)
-    }
-}
-
-/// The store decorator the deletion child installs: on the first
-/// `modify` it signals readiness to the parent and waits for the
-/// deletion to land before delegating, so the removal provably lands
-/// between the optimistic expiry check and the locked recheck.
-struct DeleteInterposer {
-    inner: Arc<dyn CredentialStore>,
+/// Pause after the optimistic read so both processes see the same
+/// generation, or so the parent can delete before the locked recheck.
+struct BeforeRecheck {
+    inner: AuthStoreCredentials,
     dir: std::path::PathBuf,
-    fired: std::sync::atomic::AtomicBool,
+    ready: String,
 }
 
-impl CredentialStore for DeleteInterposer {
+impl CredentialStore for BeforeRecheck {
     fn read<'a>(
         &'a self,
         provider_id: &'a str,
@@ -290,17 +252,8 @@ impl CredentialStore for DeleteInterposer {
         f: ovo_ai::auth::store::ModifyFn<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async move {
-            if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                std::fs::write(self.dir.join("ready"), b"").expect("ready sentinel");
-                let go = self.dir.join("go");
-                for _ in 0..500 {
-                    if go.exists() {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-                assert!(go.exists(), "parent never completed the deletion");
-            }
+            std::fs::write(self.dir.join(&self.ready), b"").expect("ready sentinel");
+            wait_for_file(&self.dir.join("go")).await;
             self.inner.modify(provider_id, f).await
         })
     }
@@ -321,17 +274,16 @@ async fn race_child() {
     let token_url = std::env::var(CHILD_URL_ENV).expect("token url");
     let mode = std::env::var(CHILD_MODE_ENV).unwrap_or_else(|_| "race".to_owned());
     let (file_store_credentials, _store) = file_credentials(&dir);
-    let base: Arc<dyn CredentialStore> = Arc::new(file_store_credentials);
-    let base: Arc<dyn CredentialStore> = if mode == "delete" {
-        Arc::new(DeleteInterposer {
-            inner: base,
-            dir,
-            fired: std::sync::atomic::AtomicBool::new(false),
-        })
+    let base: Box<dyn CredentialStore> = if mode == "race" {
+        Box::new(file_store_credentials)
     } else {
-        base
+        Box::new(BeforeRecheck {
+            inner: file_store_credentials,
+            dir,
+            ready: mode,
+        })
     };
-    let overlay = Arc::new(RuntimeCredentials::new(Box::new(SharedStore(base))));
+    let overlay = Arc::new(RuntimeCredentials::new(base));
     let store_for_models: Arc<dyn CredentialStore> = Arc::<RuntimeCredentials>::clone(&overlay);
     let models = race_models(store_for_models, &token_url);
 
@@ -343,10 +295,16 @@ async fn race_child() {
         .await;
     overlay.settled().await.expect("settled");
     let outcome = match resolved {
-        Ok(Some(result)) => result.auth.api_key.as_ref().map_or_else(
-            || "no-key".to_owned(),
-            |key| secrecy::ExposeSecret::expose_secret(key).to_owned(),
-        ),
+        Ok(Some(result)) => match result
+            .auth
+            .api_key
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret)
+        {
+            Some("stale-access") => "original".to_owned(),
+            Some(value) if value == race_jwt("acct-race") => "rotated".to_owned(),
+            _ => panic!("unexpected token generation"),
+        },
         Ok(None) => "none".to_owned(),
         Err(error) => format!("error:{error}"),
     };
@@ -388,7 +346,8 @@ async fn wait_child(child: &mut std::process::Child) -> String {
     use std::io::Read as _;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
-        if let Ok(Some(_status)) = child.try_wait() {
+        if let Some(status) = child.try_wait().expect("wait for child") {
+            assert!(status.success(), "child exited with {status}");
             break;
         }
         assert!(
@@ -412,11 +371,16 @@ fn read_auth_file(dir: &std::path::Path) -> serde_json::Value {
         .expect("auth json")
 }
 
-fn wall_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_millis() as f64
+async fn wait_for_file(path: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !path.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing race sentinel: {}",
+            path.display()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 /// Two independent file-store processes race one stale generation.
@@ -424,13 +388,44 @@ async fn race_two_processes(exe: &std::path::Path, server: &MockServer, token_ur
     let temp = tempfile::tempdir().expect("tempdir");
     let store = ovo_config::AuthStore::new(&temp.path().join("auth.json"));
     store
-        .set(RACE_PROVIDER, race_seed_credential())
-        .expect("seed");
-    let mut first = ChildGuard(spawn_race_child(exe, temp.path(), token_url, "race"));
-    let mut second = ChildGuard(spawn_race_child(exe, temp.path(), token_url, "race"));
+        .set(RACE_PROVIDER, race_seed_credential(300_001.0))
+        .expect("seed fresh");
+    let mut fresh = ["race", "race"]
+        .map(|mode| ChildGuard(spawn_race_child(exe, temp.path(), token_url, mode)));
+    for child in &mut fresh {
+        assert!(
+            wait_child(&mut child.0).await.contains("outcome=original"),
+            "fresh token must be reused"
+        );
+    }
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("requests")
+            .is_empty(),
+        "no exchange at 300001 ms"
+    );
+    store
+        .set(RACE_PROVIDER, race_seed_credential(300_000.0))
+        .expect("seed stale");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            temp.path().join("auth.json"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .expect("seed shared permissions");
+    }
+    let mut first = ChildGuard(spawn_race_child(exe, temp.path(), token_url, "first"));
+    let mut second = ChildGuard(spawn_race_child(exe, temp.path(), token_url, "second"));
+    wait_for_file(&temp.path().join("first")).await;
+    wait_for_file(&temp.path().join("second")).await;
+    std::fs::write(temp.path().join("go"), b"").expect("go sentinel");
     let first_out = wait_child(&mut first.0).await;
     let second_out = wait_child(&mut second.0).await;
-    let rotated = race_jwt("acct-race");
+    let rotated = "rotated";
     for (name, out) in [("first", &first_out), ("second", &second_out)] {
         assert!(
             out.contains(&format!("outcome={rotated}")),
@@ -443,6 +438,18 @@ async fn race_two_processes(exe: &std::path::Path, server: &MockServer, token_ur
         1,
         "exactly one exchange across both processes"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = std::fs::metadata(temp.path().join("auth.json"))
+            .expect("rotated file")
+            .permissions();
+        assert_eq!(
+            permissions.mode() & 0o777,
+            0o600,
+            "rotation must replace with a private file"
+        );
+    }
     let auth = read_auth_file(temp.path());
     let rotating = &auth[RACE_PROVIDER];
     assert_eq!(
@@ -456,9 +463,11 @@ async fn race_two_processes(exe: &std::path::Path, server: &MockServer, token_ur
         "the rotated access token is persisted"
     );
     let expires = rotating["expires"].as_f64().expect("expires");
-    assert!(
-        expires > wall_ms() + 3_000_000.0,
-        "the rotated token is fresh: {expires}"
+    assert_eq!(expires, NOW + 3_600_000.0, "expiry uses the injected clock");
+    assert_eq!(
+        rotating["extension"],
+        serde_json::json!([u64::MAX]),
+        "unknown fields survive rotation"
     );
     // A restart rereads the disk state and resolves without a new
     // exchange.
@@ -482,18 +491,10 @@ async fn race_deletion(exe: &std::path::Path, token_url: &str) {
     let temp = tempfile::tempdir().expect("tempdir");
     let store = ovo_config::AuthStore::new(&temp.path().join("auth.json"));
     store
-        .set(RACE_PROVIDER, race_seed_credential())
+        .set(RACE_PROVIDER, race_seed_credential(300_000.0))
         .expect("seed");
     let mut child = ChildGuard(spawn_race_child(exe, temp.path(), token_url, "delete"));
-    let ready = temp.path().join("ready");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !ready.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "delete child never reached the mutation"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    wait_for_file(&temp.path().join("delete")).await;
     store.remove(RACE_PROVIDER).expect("delete");
     std::fs::write(temp.path().join("go"), b"").expect("go sentinel");
     let out = wait_child(&mut child.0).await;
@@ -514,7 +515,7 @@ async fn race_drain_after_cancellation(token_url: &str) {
     let temp = tempfile::tempdir().expect("tempdir");
     let store = ovo_config::AuthStore::new(&temp.path().join("auth.json"));
     store
-        .set(RACE_PROVIDER, race_seed_credential())
+        .set(RACE_PROVIDER, race_seed_credential(300_000.0))
         .expect("seed");
     let (file_store_credentials, _store) = file_credentials(temp.path());
     let overlay = Arc::new(RuntimeCredentials::new(Box::new(file_store_credentials)));
@@ -561,8 +562,14 @@ async fn race_drain_after_cancellation(token_url: &str) {
     // The caller is gone; releasing the exchange lets the detached
     // rotation finish, and the drain must wait for it to persist
     // before the process would exit.
+    let drain = overlay.settled();
+    tokio::pin!(drain);
+    assert!(
+        futures::poll!(&mut drain).is_pending(),
+        "drain returned before persistence"
+    );
     release.notify_one();
-    overlay.settled().await.expect("settled");
+    drain.await.expect("settled");
     let auth = read_auth_file(temp.path());
     assert_eq!(
         auth[RACE_PROVIDER]["refresh"].as_str(),
@@ -596,10 +603,6 @@ async fn oauth_process_race() {
         .and(path("/oauth/token"))
         .respond_with(
             ResponseTemplate::new(200)
-                // The delay makes a missing drain observable: without
-                // `settled` waiting out the exchange, the file check
-                // would race the write.
-                .set_delay(std::time::Duration::from_millis(150))
                 .set_body_string(ovo_ai::json::to_string(&body).expect("body")),
         )
         .mount(&server)

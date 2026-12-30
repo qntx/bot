@@ -19,7 +19,7 @@ use crate::api::openai_completions::OpenAiCompletionsApi;
 use crate::api::openai_responses::OpenAiResponsesApi;
 use crate::auth::env::{Env, env_get};
 use crate::auth::file_read::FileRead;
-use crate::auth::resolve::ApiKeyAuth;
+use crate::auth::resolve::{ApiKeyAuth, AuthClock};
 use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth};
 use crate::http::client::HttpClient;
 use crate::models::{CreateModelsOptions, Models, create_models};
@@ -43,6 +43,7 @@ pub fn builtin_providers(
     http: &Arc<HttpClient>,
     env: &Arc<dyn Env>,
     file_read: &Arc<dyn FileRead>,
+    clock: &AuthClock,
 ) -> Result<Vec<SpecProvider>, ModelsError> {
     Ok(vec![
         ant_ling(http)?,
@@ -68,7 +69,7 @@ pub fn builtin_providers(
         moonshotai_cn(http)?,
         nvidia(http)?,
         openai(http)?,
-        openai_codex(http)?,
+        openai_codex(http, clock)?,
         opencode(http)?,
         opencode_go(http)?,
         openrouter(http)?,
@@ -97,7 +98,12 @@ pub fn builtin_models(
     http: &Arc<HttpClient>,
 ) -> Result<Arc<Models>, ModelsError> {
     let models = create_models(options);
-    for provider in builtin_providers(http, models.auth_env(), models.file_read())? {
+    for provider in builtin_providers(
+        http,
+        models.auth_env(),
+        models.file_read(),
+        models.auth_clock(),
+    )? {
         models.set_provider(Arc::new(provider));
     }
     Ok(models)
@@ -337,7 +343,10 @@ pub fn openai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
 ///
 /// # Errors
 /// As [`builtin_providers`].
-pub fn openai_codex(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+pub fn openai_codex(
+    http: &Arc<HttpClient>,
+    clock: &AuthClock,
+) -> Result<SpecProvider, ModelsError> {
     create_provider(ProviderSpec {
         id: String::from("openai-codex"),
         name: Some(String::from("OpenAI Codex")),
@@ -345,7 +354,7 @@ pub fn openai_codex(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError>
         headers: None,
         auth: ProviderAuth {
             api_key: None,
-            oauth: Some(crate::auth::resolve::openai_codex_oauth(http)),
+            oauth: Some(crate::auth::resolve::openai_codex_oauth(http, clock)),
         },
         models: crate::catalog::models("openai-codex", ModelType::Chat)?,
         api: Some(ApiDispatch::Single(Arc::new(OpenAiCodexResponsesApi::new(

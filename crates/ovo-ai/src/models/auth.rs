@@ -109,7 +109,7 @@ impl Models {
     /// resolved auth headers for model inputs.
     ///
     /// # Errors
-    /// [`ModelsError`] for store/resolution failures, including stale OAuth credentials.
+    /// [`ModelsError`] for store, OAuth refresh or auth derivation failures.
     pub async fn get_auth(
         &self,
         provider_or_model: ProviderOrModel<'_>,
@@ -166,12 +166,6 @@ impl Models {
         overrides: &AuthResolutionOverrides,
         signal: &CancellationToken,
     ) -> Result<Option<AuthResult>, crate::auth::types::AuthError> {
-        if signal.is_cancelled() {
-            return Err(crate::auth::types::AuthError::models(
-                ModelsErrorCode::Auth,
-                "This operation was aborted",
-            ));
-        }
         let inner = self.resolve_provider_auth_inner(provider, overrides, signal);
         tokio::select! {
             biased;
@@ -294,16 +288,6 @@ impl Models {
         options: Option<&RequestOptions>,
     ) -> Result<(AnyModel, RequestParts), ModelsError> {
         let provider_id = provider.id();
-        let fresh = CancellationToken::new();
-        let signal = options.and_then(|o| o.signal.as_ref()).unwrap_or(&fresh);
-        // `signal.throwIfAborted()` — an aborted signal fails the setup before
-        // any provider call, with the signal's default reason (models.ts getAuth).
-        if signal.is_cancelled() {
-            return Err(ModelsError::new(
-                ModelsErrorCode::Auth,
-                "This operation was aborted",
-            ));
-        }
         let resolution = self
             .auth_for(
                 provider,
@@ -396,14 +380,12 @@ impl Models {
             e => ModelsError::new(ModelsErrorCode::Auth, e.to_string()),
         }
     }
-    /// `login` — store an OAuth credential (M5 flows; upstream
-    /// `login` dispatches `provider.auth.oauth.login`). Returns the
-    /// upstream error for providers without OAuth auth.
+    /// Store a credential for a provider with OAuth support. The caller
+    /// supplies the result of login; this does not start an interactive flow.
     ///
     /// # Errors
     /// [`ModelsErrorCode::Provider`] when the provider has no OAuth auth
-    /// or is unknown; `ModelsError::Oauth` for the stored-credential
-    /// path until M5.
+    /// or is unknown; [`ModelsErrorCode::Auth`] for storage failures.
     pub async fn login(
         &self,
         provider_id: &str,
@@ -425,7 +407,7 @@ impl Models {
             .credentials
             .modify(
                 provider_id,
-                Box::new(move |_existing| Box::pin(async move { Ok(Some(credential.clone())) })),
+                Box::new(move |_existing| Box::pin(async move { Ok(Some(credential)) })),
             )
             .await
             .map_err(Self::auth_wrap)?;
@@ -531,17 +513,14 @@ impl Models {
             _ => None,
         };
         let signal = CancellationToken::new();
+        let input = crate::auth::resolve::ApiKeyResolveInput {
+            credential: api_credential,
+            env: self.registry.env.as_ref(),
+            file_exists: self.registry.file_exists.as_ref(),
+            signal: &signal,
+        };
         if let Some(check) = api_key.check.as_ref() {
-            // models.ts checkProviderAuth: a composed `check` probes —
-            // its errors propagate as "API key auth check failed".
-            let source = (check)(crate::auth::resolve::ApiKeyResolveInput {
-                credential: api_credential,
-                env: self.registry.env.as_ref(),
-                file_exists: self.registry.file_exists.as_ref(),
-                signal: &signal,
-            })
-            .await
-            .map_err(|e| {
+            let source = (check)(input).await.map_err(|e| {
                 ModelsError::new(
                     ModelsErrorCode::Auth,
                     format!(
@@ -555,11 +534,11 @@ impl Models {
                 kind: AuthType::ApiKey,
             }));
         }
-        // Upstream's fallback resolves; resolution errors propagate.
-        let resolution = self
-            .resolve_provider_auth(provider, &AuthResolutionOverrides::default(), &signal)
+        // Resolve only this API-key snapshot. Re-reading the store here
+        // could rotate an intervening OAuth login during a status check.
+        let resolution = (api_key.resolve)(input)
             .await
-            .map_err(Self::auth_wrap)?;
+            .map_err(|message| ModelsError::new(ModelsErrorCode::Auth, message))?;
         Ok(resolution.map(|r| AuthCheck {
             source: r.source,
             kind: AuthType::ApiKey,
