@@ -1877,7 +1877,7 @@ pub(crate) mod stream {
         closed, header_pairs, post_json, publish_provider_event, publish_response,
     };
     use crate::cost::calculate_cost;
-    use crate::http::client::{HttpClient, PostRequest, StatusHeaders};
+    use crate::http::client::{HttpClient, PostRequest, ProtocolError, StatusHeaders};
     use crate::options::StreamOptions;
     use crate::stream::publication::{CredentialPublication, TerminalDiagnostic};
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
@@ -2015,7 +2015,7 @@ pub(crate) mod stream {
         let post = http
             .prepare_post(url, &header_pairs(headers))
             .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
-        sender.set_provider_headers(headers, post.proxy());
+        sender.bind_provider(&post);
         let sent = post_json(
             http,
             url,
@@ -2037,7 +2037,7 @@ pub(crate) mod stream {
                 return Err(String::from("Request aborted"));
             }
             Err(crate::http::client::SendError::Provider(error)) => {
-                let diagnostic = sdk_error_message(&error, sender.publication())?;
+                let diagnostic = sdk_error_message(error, sender.publication())?;
                 return Err(sender.terminal(diagnostic));
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
@@ -2208,21 +2208,20 @@ pub(crate) mod stream {
         }
         let data = trimmed[5..].trim();
         let parsed: Value = crate::json::from_str(data).map_err(|error| error.to_string())?;
-        if let Some(error_object) = parsed.get("error").and_then(Value::as_object) {
-            let code = error_object.get("code").and_then(Value::as_i64);
-            if let Some(code) = code
-                && (400..600).contains(&code)
-            {
-                let status = error_object
-                    .get("status")
+        if let Some(code) = parsed.pointer("/error/code").and_then(Value::as_i64)
+            && (400..600).contains(&code)
+        {
+            let diagnostic = sender.publication().json_diagnostic(parsed, |value| {
+                let status = value
+                    .pointer("/error/status")
                     .and_then(Value::as_str)
                     .unwrap_or("undefined");
-                let prefix = format!("got status: {status}. ");
-                let diagnostic = sender.publication().json_diagnostic(parsed, |value| {
-                    Ok(format!("{prefix}{}", crate::json::to_string(value)?))
-                })?;
-                return Err(sender.terminal(diagnostic));
-            }
+                Ok(format!(
+                    "got status: {status}. {}",
+                    crate::json::to_string(value)?
+                ))
+            })?;
+            return Err(sender.terminal(diagnostic));
         }
         let mut converted = convert_response(&parsed, variant);
         if let Some(object) = converted.as_object_mut() {
@@ -2240,26 +2239,17 @@ pub(crate) mod stream {
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
     fn sdk_error_message(
-        error: &crate::http::client::HttpError,
+        error: crate::http::client::HttpError,
         publication: &CredentialPublication,
     ) -> Result<TerminalDiagnostic, String> {
-        let body = error.protocol_body().unwrap_or_default();
-        if error.json_content {
-            return match crate::json::from_str::<Value>(body) {
-                Ok(parsed) => publication.json_diagnostic(parsed, crate::json::to_string),
-                Err(parse_error) => Err(parse_error.to_string()),
-            };
-        }
-        let mut synthetic = serde_json::Map::new();
-        let mut inner = serde_json::Map::new();
-        inner.insert("message".into(), Value::from(body));
-        inner.insert("code".into(), error.status.map_or(Value::Null, Value::from));
-        inner.insert(
-            "status".into(),
-            Value::from(secrecy::ExposeSecret::expose_secret(&error.status_text)),
-        );
-        synthetic.insert("error".into(), Value::Object(inner));
-        publication.json_diagnostic(Value::Object(synthetic), crate::json::to_string)
+        use secrecy::ExposeSecret as _;
+        let value = match *error.protocol {
+            ProtocolError::SdkJson(parsed) => parsed.map_err(|e| e.to_string())?,
+            ProtocolError::Text { body, status } => serde_json::json!({"error": {
+                "message": body.expose_secret(), "code": error.status, "status": status.expose_secret(),
+            }}),
+        };
+        publication.json_diagnostic(value, crate::json::to_string)
     }
 
     /// The fold state upstream keeps on `output` plus the open block.

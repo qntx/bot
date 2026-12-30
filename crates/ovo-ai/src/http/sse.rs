@@ -222,6 +222,7 @@ pub struct SseEvent {
 
 /// Keep the public event and Stream item shape independent of how the
 /// transport finished the record.
+#[cfg(feature = "http")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordEnd {
     Delimiter,
@@ -374,6 +375,7 @@ where
 {
     /// The queue drains before polling the source again. Only EOF can add
     /// a record after `done` becomes true.
+    #[cfg(feature = "http")]
     pub(crate) async fn next_record(
         &mut self,
     ) -> Option<Result<(SseEvent, RecordEnd), SseStreamError<E>>> {

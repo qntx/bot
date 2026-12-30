@@ -157,7 +157,7 @@ async fn run(
         let post = http
             .prepare_post(&request.url, &header_pairs(&request.headers))
             .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
-        sender.set_provider_headers(&request.headers, post.proxy());
+        sender.bind_provider(&post);
         publish_effort(sender, request.provider_thinking_level).await?;
         // `onPayload` runs per attempt; a replacement is spread and
         // `stream` forced on like `{ ...nextParams, stream: true }`.
@@ -266,7 +266,7 @@ fn sdk_error_message(
         Some(other) if !other.is_null() && other != &Value::Bool(false) => other.clone(),
         _ => parsed,
     };
-    let render = |value: &Value| Ok(with_status(error, &crate::json::to_string(value)?));
+    let render = |body_value: &Value| Ok(with_status(error, &crate::json::to_string(body_value)?));
     let strict = invalid_request
         && is_strict_tool_limit_error_message(
             &render(&value).map_err(|e: crate::json::JsonError| e.to_string())?,

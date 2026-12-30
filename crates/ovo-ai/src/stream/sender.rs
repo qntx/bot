@@ -118,8 +118,11 @@ pub(crate) enum Item {
 /// tokens, form encoding and JSON string escaping. For pi-messages and Codex
 /// it includes both the prepared value and the UTF-8 interpretation of the
 /// transmitted bytes. Codex treats all final request headers as confidential
-/// and omits replay signatures containing echoes. Generated content and raw
-/// hooks are unchanged.
+/// and omits replay signatures containing echoes. Anthropic, Gemini and Vertex
+/// also protect response callbacks and provider-event metadata, including
+/// Fetch byte strings, normalized header names and rounded decimal echoes.
+/// Generated content and the original values used for protocol decisions
+/// are unchanged.
 ///
 /// A field or key becomes `<redacted>` if different credentials overlap,
 /// decoding escapes reveals a remaining match, the string still changes
@@ -156,7 +159,7 @@ impl AssistantStreamSender {
         Self {
             sender,
             #[cfg(feature = "http")]
-            publication: CredentialPublication::offline(),
+            publication: CredentialPublication::new(CredentialRedactor::unconfigured()),
             started: false,
             terminated: false,
             next_index: 0,
@@ -170,17 +173,12 @@ impl AssistantStreamSender {
 
     #[cfg(feature = "http")]
     pub(crate) fn set_request_headers(&mut self, headers: &crate::http::headers::ProviderHeaders) {
-        self.publication = CredentialPublication::offline();
-        self.publication.matcher = headers.into();
+        self.publication = CredentialPublication::new(headers.into());
     }
 
     #[cfg(feature = "http")]
-    pub(crate) fn set_provider_headers(
-        &mut self,
-        headers: &crate::http::headers::ProviderHeaders,
-        proxy: Option<&url::Url>,
-    ) {
-        self.publication = CredentialPublication::provider(headers, proxy);
+    pub(crate) fn bind_provider(&mut self, post: &crate::http::client::PreparedPost) {
+        self.publication = CredentialPublication::provider(post.credentials());
     }
 
     #[cfg(feature = "http")]

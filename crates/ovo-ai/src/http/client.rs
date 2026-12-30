@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::redact::CredentialRedactor;
-use crate::http::error_body::{display_body, format_provider_error, normalize_provider_error};
+use crate::http::error_body::{format_provider_error, normalize_provider_error};
 use crate::http::headers::HeaderRecord;
 use crate::http::proxy::resolve_http_proxy_url_for_target;
 use crate::http::retry::{RetryDecision, provider_retry_decision};
@@ -113,8 +113,15 @@ pub(crate) struct PreparedPost {
 }
 
 impl PreparedPost {
-    pub(crate) fn proxy(&self) -> Option<&url::Url> {
-        self.route.proxy.as_ref()
+    /// Use the actual last-write-wins map and only the selected proxy.
+    pub(crate) fn credentials(&self) -> CredentialRedactor {
+        let mut matcher = CredentialRedactor::from_headers(
+            self.headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
+        );
+        matcher.add_proxy(self.route.proxy.as_ref());
+        matcher
     }
 }
 
@@ -153,20 +160,28 @@ pub struct HttpError {
     /// The credential-redacted response content type.
     pub content_type: Option<String>,
     /// Protocol selection must not depend on the redacted display text.
-    protocol_body: Option<secrecy::SecretString>,
-    pub(crate) json_content: bool,
-    pub(crate) status_text: secrecy::SecretString,
+    pub(crate) protocol: Box<ProtocolError>,
     /// Set when this response failed because its requested retry delay
     /// exceeded the cap; adapters render the plain upstream failover error.
     pub retry_delay_cap: Option<RetryDelayCap>,
 }
 
+/// Raw protocol inputs never participate in `HttpError`'s Debug rendering.
+pub(crate) enum ProtocolError {
+    Text {
+        body: secrecy::SecretString,
+        status: secrecy::SecretString,
+    },
+    SdkJson(Result<Value, crate::json::JsonError>),
+}
+
 impl HttpError {
     /// Bounded wire data for adapter classification only, never for display.
     pub(crate) fn protocol_body(&self) -> Option<&str> {
-        self.protocol_body
-            .as_ref()
-            .map(secrecy::ExposeSecret::expose_secret)
+        match self.protocol.as_ref() {
+            ProtocolError::Text { body, .. } => Some(secrecy::ExposeSecret::expose_secret(body)),
+            ProtocolError::SdkJson(_) => None,
+        }
     }
 }
 
@@ -416,19 +431,25 @@ impl HttpClient {
         rand: &(dyn Fn() -> f64 + Send + Sync),
         error_observer: Option<&ErrorResponseObserver>,
     ) -> Result<reqwest::Response, SendError> {
-        let (post, published) = match request {
+        let (post, published, cap) = match request {
             PostRequest::Standard(request) => {
                 let post = self.prepare_post(url, request.pairs)?;
-                if let Some(redactor) = request.redactor {
-                    redactor.add_proxy(post.proxy());
-                }
-                (post, None)
+                let cap = request.redactor.map_or(Cap::Probe, |redactor| {
+                    redactor.add_proxy(post.route.proxy.as_ref());
+                    self.adapter_cap()
+                });
+                (post, None, cap)
             }
             PostRequest::Published {
                 post,
                 publication,
                 status_headers,
-            } => (post, Some((publication, status_headers))),
+            } => (post, Some((publication, status_headers)), Cap::Probe),
+        };
+        let observation = Observation {
+            published,
+            hook: error_observer,
+            cap,
         };
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
@@ -452,21 +473,8 @@ impl HttpClient {
                 }
                 _ => return sent,
             };
-            if let (Ok(response), Some(observer)) = (&sent, error_observer) {
-                let status = response.status().as_u16();
-                match published {
-                    None => observer(status, response_headers.clone()).await,
-                    Some((publication, StatusHeaders::Fetch)) => {
-                        observer(
-                            status,
-                            HeaderRecord::from_record(&publication.response(response).headers),
-                        )
-                        .await;
-                    }
-                    // SDK status errors lose their headers. A conversion failure
-                    // instead observes the transport, known only after the read.
-                    Some((_, StatusHeaders::Sdk)) => (),
-                }
+            if let Ok(response) = &sent {
+                observation.transport(response, &response_headers).await;
             }
             let outcome = decide(
                 status.map(u32::from),
@@ -476,35 +484,19 @@ impl HttpClient {
                 policy,
                 rand,
             );
+            if matches!(outcome, Outcome::Wait(_))
+                && let Ok(response) = &sent
+            {
+                observation.sdk(response, true).await;
+            }
             match outcome {
                 Outcome::Error { retry_delay_cap } => {
-                    let mut response = sent?;
-                    let completion = ErrorBody::read(&mut response, token).await?;
-                    if let (Some((publication, StatusHeaders::Sdk)), Some(observer)) =
-                        (published, error_observer)
-                    {
-                        let headers = if completion.sdk_status(&response) {
-                            HeaderRecord::default()
-                        } else {
-                            HeaderRecord::from_record(&publication.response(&response).headers)
-                        };
-                        observer(response.status().as_u16(), headers).await;
-                    }
-                    let error = Self::finish_error(
-                        response,
-                        completion,
-                        &post,
-                        published.map(|(publication, _)| publication),
-                        retry_delay_cap,
-                    )?;
+                    let error = observation
+                        .finish_error(sent?, token, &post, retry_delay_cap)
+                        .await?;
                     return Err(SendError::Provider(error));
                 }
                 Outcome::Wait(delay_ms) => {
-                    if let (Some((_, StatusHeaders::Sdk)), Some(observer), Some(status)) =
-                        (published, error_observer, status)
-                    {
-                        observer(status, HeaderRecord::default()).await;
-                    }
                     drop(sent);
                     retries_remaining = retries_remaining.saturating_sub(1);
                     backoff(delay_ms, token).await?;
@@ -703,6 +695,12 @@ pub(crate) fn now_ms() -> f64 {
 /// at the limit yields `<truncated>` even when idle timeouts are disabled.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+#[derive(Clone, Copy)]
+enum Cap {
+    Probe,
+    TransportTimeout,
+}
+
 /// Only confirmed EOF carries provider bytes beyond the read boundary.
 enum ErrorBody {
     Complete(String),
@@ -715,6 +713,7 @@ impl ErrorBody {
     async fn read(
         response: &mut reqwest::Response,
         token: &CancellationToken,
+        cap: Cap,
     ) -> Result<Self, SendError> {
         let mut out = Vec::new();
         let mut probe = None;
@@ -734,22 +733,10 @@ impl ErrorBody {
                 return Ok(Self::Overflow);
             }
             out.extend_from_slice(&chunk);
-            if out.len() == MAX_ERROR_BODY_BYTES {
+            if out.len() == MAX_ERROR_BODY_BYTES && matches!(cap, Cap::Probe) {
                 probe.get_or_insert_with(|| Box::pin(tokio::time::sleep(Duration::from_secs(1))));
             }
         }
-    }
-
-    fn sdk_status(&self, response: &reqwest::Response) -> bool {
-        let Self::Complete(body) = self else {
-            return false;
-        };
-        !response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| s.contains("application/json"))
-            || crate::json::from_str::<Value>(body).is_ok()
     }
 
     fn into_text(self, response: &mut reqwest::Response) -> Result<String, SendError> {
@@ -765,57 +752,121 @@ impl ErrorBody {
 }
 
 impl HttpClient {
+    // Single-send and OpenAI adapters wait for delayed chunk terminators
+    // under their own idle timeout, unless that timeout is disabled.
+    const fn adapter_cap(&self) -> Cap {
+        if self.config.idle_timeout.is_some() {
+            Cap::TransportTimeout
+        } else {
+            Cap::Probe
+        }
+    }
+
     pub(crate) async fn read_error_body(
         &self,
         response: &mut reqwest::Response,
         token: &CancellationToken,
     ) -> Result<String, SendError> {
-        ErrorBody::read(response, token).await?.into_text(response)
+        ErrorBody::read(response, token, self.adapter_cap())
+            .await?
+            .into_text(response)
+    }
+}
+
+struct Observation<'a> {
+    published: Option<(&'a CredentialPublication, StatusHeaders)>,
+    hook: Option<&'a ErrorResponseObserver>,
+    cap: Cap,
+}
+
+impl Observation<'_> {
+    async fn transport(&self, response: &reqwest::Response, headers: &HeaderRecord) {
+        let Some(observer) = self.hook else { return };
+        let observed = match self.published {
+            None => headers.clone(),
+            Some((publication, StatusHeaders::Fetch)) => {
+                HeaderRecord::from_record(&publication.response(response).headers)
+            }
+            Some((_, StatusHeaders::Sdk)) => return,
+        };
+        observer(response.status().as_u16(), observed).await;
     }
 
-    /// Only an actual final HTTP response needs a credential snapshot for display.
-    fn finish_error(
+    /// SDK status errors lose their headers. Conversion and local limit
+    /// failures instead observe the underlying transport response.
+    async fn sdk(&self, response: &reqwest::Response, converted: bool) {
+        let (Some((publication, StatusHeaders::Sdk)), Some(observer)) = (self.published, self.hook)
+        else {
+            return;
+        };
+        let headers = if converted {
+            HeaderRecord::default()
+        } else {
+            HeaderRecord::from_record(&publication.response(response).headers)
+        };
+        observer(response.status().as_u16(), headers).await;
+    }
+
+    async fn finish_error(
+        &self,
         mut response: reqwest::Response,
-        completion: ErrorBody,
+        token: &CancellationToken,
         post: &PreparedPost,
-        publication: Option<&CredentialPublication>,
         retry_delay_cap: Option<RetryDelayCap>,
     ) -> Result<HttpError, SendError> {
         let status = response.status().as_u16();
-        let status_text = crate::http::headers::response_status_text(&response).into();
+        let completion = ErrorBody::read(&mut response, token, self.cap).await?;
+        let sdk = matches!(self.published, Some((_, StatusHeaders::Sdk)));
+        let json = match &completion {
+            ErrorBody::Complete(body)
+                if sdk
+                    && response
+                        .headers()
+                        .get(CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|s| s.contains("application/json")) =>
+            {
+                Some(crate::json::from_str(body))
+            }
+            _ => None,
+        };
+        let complete = matches!(completion, ErrorBody::Complete(_));
+        self.sdk(
+            &response,
+            complete && json.as_ref().is_none_or(Result::is_ok),
+        )
+        .await;
         let wire = completion.into_text(&mut response)?;
-        let mut content_type = response
+        let local;
+        let publication = if let Some((publication, _)) = self.published {
+            publication
+        } else {
+            local = CredentialPublication::new(post.credentials());
+            &local
+        };
+        let content_type = response
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let json_content = content_type
-            .as_ref()
-            .is_some_and(|mime| mime.contains("application/json"));
-        let body = if let Some(publication) = publication {
-            content_type = content_type.map(|text| publication.text(text));
-            publication.http_body(&wire)
-        } else {
-            let mut redactor =
-                CredentialRedactor::from_headers(post.headers.iter().map(|(name, value)| {
-                    (name.as_str(), String::from_utf8_lossy(value.as_bytes()))
-                }));
-            redactor.add_proxy(post.proxy());
-            if let Some(mime) = &mut content_type {
-                redactor.redact_field(mime);
-            }
-            display_body(&redactor, &Value::String(wire.clone()))
-                .unwrap_or_else(|error| error.to_string())
-        };
+            .map(|text| publication.text(text.to_owned()));
+        let body = publication.http_body(&wire);
         let fields = serde_json::json!({"status":status,"body":body});
         let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
         Ok(HttpError {
             message,
             status: Some(status),
             body: Some(body),
-            protocol_body: Some(wire.into()),
-            status_text,
-            json_content,
+            protocol: Box::new(json.map_or_else(
+                || ProtocolError::Text {
+                    body: wire.into(),
+                    status: if sdk && complete {
+                        crate::http::headers::response_status_text(&response).into()
+                    } else {
+                        String::new().into()
+                    },
+                },
+                ProtocolError::SdkJson,
+            )),
             content_type,
             retry_delay_cap,
         })

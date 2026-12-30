@@ -5,7 +5,6 @@ use serde_json::Value;
 use super::AssistantMessageEvent;
 use super::sender::{Item, Metadata};
 use crate::auth::redact::CredentialRedactor;
-use crate::http::headers::ProviderHeaders;
 use crate::http::sse::{RecordEnd, SseEvent};
 use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticCode};
 use crate::types::message::{AssistantMessage, ErrorClassification};
@@ -26,6 +25,7 @@ enum EventPart {
     Content,
     SdkResponse,
     Headers,
+    Field,
     Metadata,
 }
 
@@ -33,10 +33,25 @@ impl EventPart {
     fn child(self, name: &str) -> Option<Self> {
         match (self, name) {
             (Self::Envelope, "message") => Some(Self::Message),
-            (Self::Envelope, "delta" | "content_block") => Some(Self::Block),
+            (Self::Envelope, "delta" | "content_block")
+            | (Self::Content, "parts")
+            | (Self::Message, "content") => Some(Self::Block),
             (Self::Envelope, "candidates") => Some(Self::Candidate),
             (Self::Candidate, "content") => Some(Self::Content),
-            (Self::Content, "parts") | (Self::Message, "content") => Some(Self::Block),
+            (
+                Self::Envelope,
+                "type"
+                | "index"
+                | "responseId"
+                | "modelVersion"
+                | "promptFeedback"
+                | "usageMetadata"
+                | "usage"
+                | "input_transformations",
+            )
+            | (Self::Message, "id" | "model" | "usage" | "input_transformations")
+            | (Self::Block, "type" | "stop_reason" | "stop_details")
+            | (Self::Candidate, "finishReason") => Some(Self::Field),
             (
                 Self::Block,
                 "text" | "thinking" | "signature" | "data" | "input" | "partial_json"
@@ -64,15 +79,15 @@ pub(super) fn classify(text: &str) -> ErrorClassification {
 }
 
 impl TerminalDiagnostic {
-    pub(crate) fn plain(display: String) -> Self {
+    pub(crate) const fn plain(display: String) -> Self {
         Self {
             display,
             classification: None,
         }
     }
 
-    fn projected(original: String, display: String) -> Self {
-        let classification = (original != display).then(|| classify(&original));
+    fn projected(original: &str, display: String) -> Self {
+        let classification = (original != display).then(|| classify(original));
         Self {
             display,
             classification,
@@ -85,16 +100,14 @@ impl TerminalDiagnostic {
 }
 
 impl CredentialPublication {
-    pub(super) const fn offline() -> Self {
+    pub(crate) const fn new(matcher: CredentialRedactor) -> Self {
         Self {
-            matcher: CredentialRedactor::unconfigured(),
+            matcher,
             header_names: CredentialRedactor::unconfigured(),
         }
     }
 
-    pub(super) fn provider(headers: &ProviderHeaders, proxy: Option<&url::Url>) -> Self {
-        let mut matcher = CredentialRedactor::from(headers);
-        matcher.add_proxy(proxy);
+    pub(super) fn provider(mut matcher: CredentialRedactor) -> Self {
         let bytes = matcher
             .project(|text| (!text.is_ascii()).then(|| text.bytes().map(char::from).collect()));
         matcher.merge(bytes);
@@ -147,39 +160,23 @@ impl CredentialPublication {
             }
             Value::Object(fields) => {
                 for (mut key, mut entry) in std::mem::take(fields) {
-                    if let Some(child) = part.child(&key) {
-                        self.event_part(&mut entry, child);
-                        if matches!(part, EventPart::Headers) {
-                            self.header_names.redact_field(&mut key);
-                        }
-                        if matches!(child, EventPart::Metadata)
-                            && !matches!(
-                                (part, key.as_str()),
-                                (
-                                    EventPart::Envelope,
-                                    "type"
-                                        | "index"
-                                        | "responseId"
-                                        | "modelVersion"
-                                        | "promptFeedback"
-                                        | "usageMetadata"
-                                        | "usage"
-                                        | "input_transformations"
-                                ) | (
-                                    EventPart::Message,
-                                    "id" | "model" | "usage" | "input_transformations"
-                                ) | (EventPart::Block, "type" | "stop_reason" | "stop_details")
-                                    | (EventPart::Candidate, "finishReason")
-                            )
-                        {
-                            self.matcher.redact_field(&mut key);
-                        }
-                    }
+                    self.event_field(part, &mut key, &mut entry);
                     fields.insert(key, entry);
                 }
             }
             _ => self.matcher.redact_json(value),
         }
+    }
+
+    fn event_field(&self, part: EventPart, key: &mut String, value: &mut Value) {
+        let Some(child) = part.child(key) else { return };
+        if matches!(part, EventPart::Headers) {
+            self.header_names.redact_field(key);
+        }
+        if matches!(child, EventPart::Metadata) {
+            self.matcher.redact_field(key);
+        }
+        self.event_part(value, child);
     }
 
     pub(crate) fn http_body(&self, text: &str) -> String {
@@ -202,7 +199,7 @@ impl CredentialPublication {
         let original = render(&value).map_err(|e| e.to_string())?;
         self.matcher.redact_json(&mut value);
         let display = render(&value).map_err(|e| e.to_string())?;
-        Ok(TerminalDiagnostic::projected(original, display))
+        Ok(TerminalDiagnostic::projected(&original, display))
     }
 
     /// Inspect both excerpts before adding diagnostic punctuation. A cut in
@@ -214,20 +211,18 @@ impl CredentialPublication {
         render: impl Fn(&str, &[String]) -> String,
     ) -> TerminalDiagnostic {
         let original = render(&event.data, &event.raw);
-        if end == RecordEnd::EofFlushed {
-            let cut_data = self.matcher.has_partial_suffix(&event.data);
-            if cut_data
-                || event
-                    .raw
-                    .last()
-                    .is_some_and(|line| self.matcher.has_partial_suffix(line))
-            {
-                let data = if cut_data { "<redacted>" } else { &event.data };
-                return TerminalDiagnostic::projected(
-                    original,
-                    render(data, &["<redacted>".into()]),
-                );
-            }
+        if end == RecordEnd::Delimiter {
+            return TerminalDiagnostic::plain(original);
+        }
+        let cut_data = self.matcher.has_partial_suffix(&event.data);
+        if cut_data
+            || event
+                .raw
+                .last()
+                .is_some_and(|line| self.matcher.has_partial_suffix(line))
+        {
+            let data = if cut_data { "<redacted>" } else { &event.data };
+            return TerminalDiagnostic::projected(&original, render(data, &["<redacted>".into()]));
         }
         TerminalDiagnostic::plain(original)
     }

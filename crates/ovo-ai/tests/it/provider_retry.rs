@@ -34,7 +34,7 @@ pub(super) enum Api {
 pub(super) const GOOGLE: [Api; 2] = [Api::Gemini, Api::Vertex];
 
 impl Api {
-    fn key_header(self) -> &'static str {
+    const fn key_header(self) -> &'static str {
         match self {
             Self::Anthropic => "x-api-key",
             Self::Gemini | Self::Vertex => "x-goog-api-key",
@@ -56,8 +56,10 @@ impl Api {
             ),
         };
         let fixture = vector(&format!("vectors/ai/{name}-stream.json"));
-        let mut model: Model = serde_json::from_value(fixture["model"].clone()).expect("model");
-        let context: Context = serde_json::from_value(fixture["context"].clone()).expect("context");
+        let mut model: Model = serde_json::from_value(fixture["model"].clone())
+            .unwrap_or_else(|e| panic!("model: {e}"));
+        let context: Context = serde_json::from_value(fixture["context"].clone())
+            .unwrap_or_else(|e| panic!("context: {e}"));
         model.base_url = url;
         api.stream(&model, normalize_context(&context), options)
     }
@@ -84,7 +86,7 @@ pub(super) struct Reply<'a> {
 }
 
 impl<'a> Reply<'a> {
-    pub(super) fn sse(body: &'a str) -> Self {
+    pub(super) const fn sse(body: &'a str) -> Self {
         Self {
             end: End::Close,
             status: "200 OK",
@@ -93,7 +95,7 @@ impl<'a> Reply<'a> {
         }
     }
 
-    pub(super) fn json(body: &'a str) -> Self {
+    pub(super) const fn json(body: &'a str) -> Self {
         Self {
             end: End::Close,
             status: "429 Busy",
@@ -101,6 +103,11 @@ impl<'a> Reply<'a> {
             body,
         }
     }
+}
+
+fn private_json(value: &impl serde::Serialize, forbidden: &[&str]) {
+    let text = ovo_ai::json::to_string(value).unwrap_or_else(|e| panic!("serialization: {e}"));
+    private(&text, forbidden);
 }
 
 fn private(text: &str, forbidden: &[&str]) {
@@ -117,16 +124,13 @@ pub(super) async fn private_result(
     let check = |message: &AssistantMessage| {
         private(&format!("{message:?}"), forbidden);
         let transcript = Message::Assistant(Box::new(message.clone()));
-        private(
-            &ovo_ai::json::to_string(&transcript).expect("transcript"),
-            forbidden,
-        );
+        private_json(&transcript, forbidden);
     };
     let mut terminals = 0;
     check(stream.partial());
     while let Some(event) = stream.next().await {
         private(&format!("{event:?}"), forbidden);
-        private(&ovo_ai::json::to_string(&event).expect("event"), forbidden);
+        private_json(&event, forbidden);
         check(stream.partial());
         if matches!(
             event,
@@ -135,7 +139,7 @@ pub(super) async fn private_result(
             terminals += 1;
         }
     }
-    assert_eq!(terminals, 1);
+    assert_eq!(terminals, 1, "one terminal event");
     let result = stream.result().await;
     check(&result);
     result
@@ -147,8 +151,15 @@ pub(super) async fn exchange(
     reply: Reply<'_>,
     forbidden: &[&str],
 ) -> (AssistantMessage, Observations) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let url = format!("http://{}", listener.local_addr().expect("address"));
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind: {e}"));
+    let url = format!(
+        "http://{}",
+        listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("address: {e}"))
+    );
     let signal = CancellationToken::new();
     let mut options = StreamOptions::default();
     options.signal = Some(signal.clone());
@@ -166,85 +177,88 @@ pub(super) async fn exchange(
         .collect(),
     );
     let observations = Arc::new(Mutex::new(Observations::default()));
-    let callbacks = observations.clone();
+    let callbacks = Arc::clone(&observations);
     options.on_response = Some(Arc::new(move |metadata, _| {
         callbacks
             .lock()
-            .expect("callbacks")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .responses
             .push(metadata.clone());
         Box::pin(async {})
     }));
-    let hooks = observations.clone();
+    let hooks = Arc::clone(&observations);
     options.on_provider_stream_event = Some(Arc::new(move |event, _| {
-        hooks.lock().expect("hooks").events.push(event.clone());
+        hooks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .events
+            .push(event.clone());
         Box::pin(async {})
     }));
     let server = async {
-        let (mut socket, _) = listener.accept().await.expect("request");
+        let (mut socket, _) = listener.accept().await?;
         let mut request = Vec::new();
-        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-            assert!(socket.read_buf(&mut request).await.expect("headers") > 0);
-        }
-        let end = request
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .expect("headers")
-            + 4;
-        let headers = std::str::from_utf8(&request[..end]).expect("utf8");
+        let end = loop {
+            assert!(
+                socket.read_buf(&mut request).await? > 0,
+                "incomplete request"
+            );
+            if let Some(position) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                break position + 4;
+            }
+        };
+        let headers = std::str::from_utf8(&request[..end])
+            .unwrap_or_else(|e| panic!("request encoding: {e}"));
         assert!(
             headers
                 .lines()
-                .any(|line| line == format!("{}: {key}", api.key_header()))
+                .any(|line| line == format!("{}: {key}", api.key_header())),
+            "effective key absent on wire"
         );
         assert!(
             headers
                 .lines()
-                .any(|line| line == format!("authorization: Bearer {}", bearer(key)))
+                .any(|line| line == format!("authorization: Bearer {}", bearer(key))),
+            "effective bearer absent on wire"
         );
         let length: usize = headers
             .lines()
             .find_map(|line| line.strip_prefix("content-length: "))
-            .expect("length")
-            .parse()
-            .expect("size");
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| panic!("missing request length"));
         while request.len() < end + length {
-            assert!(socket.read_buf(&mut request).await.expect("request body") > 0);
+            assert!(socket.read_buf(&mut request).await? > 0, "incomplete body");
         }
         let response = format!(
             "HTTP/1.1 {}\r\nConnection: close\r\n{}\r\n{}",
             reply.status, reply.headers, reply.body
         );
-        socket
-            .write_all(response.as_bytes())
-            .await
-            .expect("response");
+        socket.write_all(response.as_bytes()).await?;
         match reply.end {
-            End::Close => socket.shutdown().await.expect("eof"),
+            End::Close => socket.shutdown().await?,
             End::Hold => (),
             End::Cancel => signal.cancel(),
         }
-        socket
+        Ok::<_, std::io::Error>(socket)
     };
     let stream = api.start(url, options);
-    let (_socket, result) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (socket, result) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(server, private_result(stream, forbidden))
     })
     .await
-    .expect("one request and terminal");
-    let observed = std::mem::take(&mut *observations.lock().expect("observations"));
+    .unwrap_or_else(|_| panic!("expected one request and terminal"));
+    drop(socket.unwrap_or_else(|e| panic!("loopback: {e}")));
+    let observed = std::mem::take(
+        &mut *observations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
     for response in &observed.responses {
         private(&format!("{response:?}"), forbidden);
-        private(
-            &ovo_ai::json::to_string(&response.headers).expect("headers"),
-            forbidden,
-        );
+        private_json(&response.headers, forbidden);
     }
     private(&format!("{:?}", observed.events), forbidden);
-    private(
-        &ovo_ai::json::to_string(&observed.events).expect("hooks"),
-        forbidden,
-    );
+    private_json(&observed.events, forbidden);
     (result, observed)
 }
 
@@ -268,22 +282,28 @@ pub(super) async fn http_error(api: Api) {
         &[&key, &token],
     )
     .await;
-    assert!(is_retryable_assistant_error(&result));
+    assert!(
+        is_retryable_assistant_error(&result),
+        "overload classification"
+    );
     assert!(
         result
             .error_message
-            .expect("SDK error")
-            .contains("overloaded <redacted> <redacted>")
+            .is_some_and(|e| e.contains("overloaded <redacted> <redacted>")),
+        "SDK message"
     );
-    assert_eq!(observed.responses.len(), 1);
+    assert_eq!(observed.responses.len(), 1, "one HTTP error");
     if api == Api::Anthropic {
         assert_eq!(
-            observed.responses[0].headers["content-type"],
-            "application/json; echo=<redacted>"
+            observed.responses[0].headers["content-type"], "application/json; echo=<redacted>",
+            "MIME parameter"
         );
     } else {
-        assert!(observed.responses[0].headers.is_empty());
-        let (_, observed) = exchange(
+        assert!(
+            observed.responses[0].headers.is_empty(),
+            "SDK status headers"
+        );
+        let (_, malformed) = exchange(
             api,
             &key,
             Reply {
@@ -293,7 +313,10 @@ pub(super) async fn http_error(api: Api) {
             &[&key, &token],
         )
         .await;
-        assert_eq!(observed.responses[0].headers["x-trace"], "<redacted>");
+        assert_eq!(
+            malformed.responses[0].headers["x-trace"], "<redacted>",
+            "conversion failure"
+        );
     }
 }
 
@@ -310,13 +333,16 @@ pub(super) async fn stream_error(api: Api) {
         };
         let (result, _) = exchange(api, &key, Reply::sse(&body), &[&key, &token]).await;
         if key == "overloaded" {
-            assert!(is_retryable_assistant_error(&result));
+            assert!(
+                is_retryable_assistant_error(&result),
+                "original SSE classification"
+            );
         }
         assert!(
             result
                 .error_message
-                .expect("SSE error")
-                .contains("<redacted>")
+                .is_some_and(|e| e.contains("<redacted>")),
+            "SSE display"
         );
     }
 }
@@ -336,25 +362,35 @@ pub(super) async fn stream_metadata(api: Api) {
     };
     let lower = key.to_ascii_lowercase();
     let (result, observed) = exchange(api, &key, Reply::sse(&body), &[&key, &token, &lower]).await;
-    assert_eq!(result.response_id.as_deref(), Some("<redacted>"));
+    assert_eq!(
+        result.response_id.as_deref(),
+        Some("<redacted>"),
+        "response id"
+    );
     assert_eq!(
         result.raw_stop_reason.as_deref(),
-        Some("unknown-<redacted>")
+        Some("unknown-<redacted>"),
+        "raw stop"
     );
     assert_eq!(
         result.error_message.as_deref(),
-        Some("Unhandled stop reason: unknown-<redacted>")
+        Some("Unhandled stop reason: unknown-<redacted>"),
+        "stop mapping"
     );
-    assert_eq!(observed.events.len(), 2);
+    assert_eq!(observed.events.len(), 2, "both provider hooks");
     let first = &observed.events[0];
     if api == Api::Anthropic {
-        assert_eq!(result.response_model.as_deref(), Some("<redacted>"));
-        assert_eq!(first["message"]["extra"]["clean"], 42);
+        assert_eq!(
+            result.response_model.as_deref(),
+            Some("<redacted>"),
+            "model id"
+        );
+        assert_eq!(first["message"]["extra"]["clean"], 42, "clean sibling");
     } else {
-        assert_eq!(first["modelVersion"], "<redacted>");
-        assert_eq!(first["promptFeedback"]["clean"], 42);
+        assert_eq!(first["modelVersion"], "<redacted>", "model version");
+        assert_eq!(first["promptFeedback"]["clean"], 42, "clean sibling");
     }
-    let body = if api == Api::Anthropic {
+    let generated = if api == Api::Anthropic {
         let block = json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":key}});
         format!(
             "event: content_block_start\ndata: {block}\n\nevent: content_block_stop\ndata: {{\"type\":\"content_block_stop\"}}\n\nevent: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}}}}\n\n"
@@ -365,9 +401,16 @@ pub(super) async fn stream_metadata(api: Api) {
             json!({"candidates":[{"content":{"parts":[{"text":key}]},"finishReason":"STOP"}]})
         )
     };
-    let (result, observed) = exchange(api, &key, Reply::sse(&body), &[]).await;
-    assert_eq!(json!(result)["content"][0]["text"], key);
-    assert!(observed.events[0].to_string().contains(&key));
+    let (answer, hooks) = exchange(api, &key, Reply::sse(&generated), &[]).await;
+    assert_eq!(
+        json!(answer)["content"][0]["text"],
+        key,
+        "generated content"
+    );
+    assert!(
+        hooks.events[0].to_string().contains(&key),
+        "generated hook content"
+    );
 }
 
 pub(super) fn marker() -> String {
@@ -387,12 +430,15 @@ pub(super) async fn boundary(api: Api) {
         &[&key],
     )
     .await;
-    let text = message.error_message.expect("complete error");
+    let text = message
+        .error_message
+        .unwrap_or_else(|| panic!("missing complete error"));
     if api == Api::Anthropic {
-        assert_eq!(text, format!("429 {clean}"));
+        assert!(text == format!("429 {clean}"), "clean error body");
     } else {
-        let parsed: Value = ovo_ai::json::from_str(&text).expect("synthetic status");
-        assert_eq!(parsed["error"]["message"], clean);
+        let parsed: Value =
+            ovo_ai::json::from_str(&text).unwrap_or_else(|e| panic!("synthetic status: {e}"));
+        assert!(parsed["error"]["message"] == clean, "clean error body");
     }
     let overflow = format!("{clean}x");
     let chunked = format!("{CAP:x}\r\n{clean}\r\n1\r\nx\r\n0\r\n\r\n");
@@ -411,12 +457,13 @@ pub(super) async fn boundary(api: Api) {
         assert!(
             result
                 .error_message
-                .expect("overflow")
-                .contains("response body exceeded 65536 bytes")
+                .is_some_and(|e| e.contains("response body exceeded 65536 bytes")),
+            "overflow notice"
         );
         assert_eq!(
             observed.responses[0].headers.get("x-transport"),
-            Some(&json!("<redacted>"))
+            Some(&json!("<redacted>")),
+            "transport observation"
         );
     }
 }
@@ -425,7 +472,7 @@ pub(super) async fn cuts(api: Api, disconnected: bool) {
     let prefix = marker();
     let key = format!("{prefix}% +\"\\z");
     let form = url::form_urlencoded::byte_serialize(key.as_bytes()).collect::<String>();
-    let escaped = ovo_ai::json::to_string(&key).expect("json");
+    let escaped = json!(key).to_string();
     let escaped = &escaped[1..escaped.len() - 1];
     let headers = if disconnected {
         "Content-Length: 65537\r\n"
@@ -456,20 +503,28 @@ pub(super) async fn cuts(api: Api, disconnected: bool) {
             let prefix = &prefix;
             async move {
                 let reply = Reply {
-                    headers,
                     end,
+                    headers,
                     ..Reply::json(&body)
                 };
                 let (result, _) = exchange(api, key, reply, &[prefix, "pppppp"]).await;
-                let error = result.error_message.expect("error");
+                let error = result
+                    .error_message
+                    .unwrap_or_else(|| panic!("missing cut error"));
                 match end {
                     End::Cancel => assert_eq!(
                         result.stop_reason,
-                        ovo_ai::types::content::StopReason::Aborted
+                        ovo_ai::types::content::StopReason::Aborted,
+                        "cancelled read"
                     ),
-                    End::Hold => assert!(error.contains("<truncated>")),
-                    End::Close if disconnected => assert!(error.contains("HTTP request failed")),
-                    End::Close => assert!(error.contains("response body exceeded 65536 bytes")),
+                    End::Hold => assert!(error.contains("<truncated>"), "unconfirmed EOF"),
+                    End::Close if disconnected => {
+                        assert!(error.contains("HTTP request failed"), "disconnect");
+                    }
+                    End::Close => assert!(
+                        error.contains("response body exceeded 65536 bytes"),
+                        "overflow"
+                    ),
                 }
             }
         })
@@ -481,7 +536,10 @@ pub(super) async fn header_names(api: Api) {
     let lower = key.to_ascii_lowercase();
     let echo = format!("X-{key}: unrelated\r\nX-Control: {lower}\r\n");
     let observed = header_projection(api, &key, &echo, &[&key]).await;
-    assert!(observed.keys().all(|name| !name.contains(&lower)));
+    assert!(
+        observed.keys().all(|name| !name.contains(&lower)),
+        "normalized header name"
+    );
     assert_eq!(observed["x-control"], lower, "values are case sensitive");
 }
 
@@ -490,8 +548,8 @@ pub(super) async fn fetch_bytes(api: Api) {
     let projected = format!("{}Ã©", key.trim_end_matches('é'));
     let echo = format!("X-Echo: before {key}\r\nX-Control: café\r\n");
     let observed = header_projection(api, &key, &echo, &[&key, &projected]).await;
-    assert_eq!(observed["x-echo"], "before <redacted>");
-    assert_eq!(observed["x-control"], "cafÃ©");
+    assert_eq!(observed["x-echo"], "before <redacted>", "byte-string echo");
+    assert_eq!(observed["x-control"], "cafÃ©", "byte-string control");
 }
 
 async fn header_projection(
@@ -509,12 +567,12 @@ async fn header_projection(
         headers: &headers,
         body: "overloaded",
     };
-    let (_, mut observed) = exchange(api, key, error, forbidden).await;
-    assert_eq!(observed.responses.len(), 1);
-    let response = observed.responses.pop().expect("error response");
-    assert_eq!(response.status, 429);
+    let (_, rejected) = exchange(api, key, error, forbidden).await;
+    assert_eq!(rejected.responses.len(), 1, "rejection observed");
+    let response = &rejected.responses[0];
+    assert_eq!(response.status, 429, "rejection status");
     if api != Api::Anthropic {
-        assert!(response.headers.is_empty());
+        assert!(response.headers.is_empty(), "SDK status headers");
     }
     let body = if api == Api::Anthropic {
         "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n"
@@ -526,22 +584,23 @@ async fn header_projection(
         ..Reply::sse(body)
     };
     let (_, observed) = exchange(api, key, success, forbidden).await;
-    assert_eq!(observed.responses.len(), 1);
-    let headers = &observed.responses[0].headers;
-    assert_eq!(headers["x-repeat"], "first, second");
-    assert_eq!(headers["set-cookie"], "b=2");
+    assert_eq!(observed.responses.len(), 1, "success observed");
+    let projected = &observed.responses[0].headers;
+    assert_eq!(projected["x-repeat"], "first, second", "coalesced header");
+    assert_eq!(projected["set-cookie"], "b=2", "last cookie");
     if api == Api::Anthropic {
-        assert_eq!(response.headers, *headers);
+        assert_eq!(response.headers, *projected, "identical header projection");
     } else {
-        assert_eq!(observed.events.len(), 2);
+        assert_eq!(observed.events.len(), 2, "SDK chunks");
         for event in observed.events {
             assert_eq!(
                 event["sdkHttpResponse"]["headers"].as_object(),
-                Some(headers)
+                Some(projected),
+                "hook headers"
             );
         }
     }
-    headers.clone()
+    projected.clone()
 }
 
 #[tokio::test]

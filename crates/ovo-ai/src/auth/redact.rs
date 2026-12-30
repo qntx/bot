@@ -396,44 +396,47 @@ impl CredentialRedactor {
 #[cfg(feature = "http")]
 fn partial_suffix(text: &str, form: &str) -> bool {
     let pattern = form.as_bytes();
-    let advance = |links: &[usize], mut matched: usize, byte: u8| {
-        while matched > 0 && pattern.get(matched) != Some(&byte) {
-            matched = links[matched - 1];
-        }
-        matched + usize::from(pattern.get(matched) == Some(&byte))
+    let advance = |links: &[usize], matched: usize, byte: u8| {
+        prefixes(links, matched)
+            .find(|&n| pattern.get(n) == Some(&byte))
+            .map_or(0, |n| n + 1)
     };
     let mut links = vec![0];
+    let mut border = 0;
     for &byte in pattern.iter().skip(1) {
-        let matched = advance(&links, links[links.len() - 1], byte);
-        links.push(matched);
+        border = advance(&links, border, byte);
+        links.push(border);
     }
     let mut matched = 0;
     let start = text.len().saturating_sub(pattern.len() + 11);
-    for (offset, &byte) in text.as_bytes()[start..].iter().enumerate() {
-        if byte == b'\\' && text.len() - start - offset < 12 {
-            let tail = &text[start + offset..];
-            let mut prefix = matched;
-            loop {
-                if let Some(next) = form.get(prefix..).and_then(|rest| rest.chars().next()) {
-                    let mut units = [0; 2];
-                    let escape = next
-                        .encode_utf16(&mut units)
-                        .iter()
-                        .map(|unit| format!("\\u{unit:04x}"))
-                        .collect::<String>();
-                    if tail.len() < escape.len() && escape.starts_with(&tail.to_ascii_lowercase()) {
-                        return true;
-                    }
-                }
-                if prefix == 0 {
-                    break;
-                }
-                prefix = links[prefix - 1];
-            }
+    for (offset, &byte) in text.as_bytes().iter().enumerate().skip(start) {
+        if byte == b'\\'
+            && text.len() - offset < 12
+            && let Some(tail) = text.get(offset..)
+            && prefixes(&links, matched)
+                .filter_map(|n| form.get(n..)?.chars().next())
+                .any(|c| cuts_escape(tail, c))
+        {
+            return true;
         }
         matched = advance(&links, matched, byte);
     }
     matched > 0 && matched < pattern.len()
+}
+
+#[cfg(feature = "http")]
+fn prefixes(links: &[usize], matched: usize) -> impl Iterator<Item = usize> {
+    std::iter::successors(Some(matched), |n| links.get(n.checked_sub(1)?).copied())
+}
+
+#[cfg(feature = "http")]
+fn cuts_escape(tail: &str, next: char) -> bool {
+    let mut units = [0; 2];
+    let escape = match next.encode_utf16(&mut units) {
+        [high, low] => format!("\\u{high:04x}\\u{low:04x}"),
+        _ => format!("\\u{:04x}", u32::from(next)),
+    };
+    tail.len() < escape.len() && escape.starts_with(&tail.to_ascii_lowercase())
 }
 
 #[cfg(feature = "http")]

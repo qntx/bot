@@ -159,12 +159,14 @@ fn strict_fixture() -> (Model, Context) {
     let vectors = vector("vectors/ai/anthropic-request.json");
     let case = vectors["cases"]
         .as_array()
-        .expect("cases")
-        .iter()
+        .into_iter()
+        .flatten()
         .find(|case| case["name"] == "strict-tools-prefer")
-        .expect("strict tools");
-    let context: Context = serde_json::from_value(case["context"].clone()).expect("context");
-    let model: Model = serde_json::from_value(case["model"].clone()).expect("model");
+        .unwrap_or_else(|| panic!("strict tools"));
+    let context: Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let model: Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
     (model, context)
 }
 
@@ -207,8 +209,8 @@ async fn anthropic_retry_error_redacts_effective_key_in_strict_fallback() {
         .collect(),
     );
     let forbidden = key.clone();
-    options.on_provider_stream_event = Some(Arc::new(move |event, _| {
-        assert!(!event.to_string().contains(&forbidden));
+    options.on_provider_stream_event = Some(Arc::new(move |published, _| {
+        assert!(!published.to_string().contains(&forbidden));
         Box::pin(async {})
     }));
     let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
