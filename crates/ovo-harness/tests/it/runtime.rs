@@ -18,7 +18,7 @@ use ovo_config::SettingsManager;
 use ovo_harness::diagnostics::Diagnostic;
 use ovo_harness::{
     AgentSession, AgentSessionOptions, AgentSessionRuntime, CreatedSession, FactoryError,
-    ForkPosition, SessionFactory, SessionRequest,
+    ForkPosition, RuntimeError, SessionFactory, SessionRequest,
 };
 use ovo_session::{
     CreateOptions, NewSessionOptions, OpenOptions, SessionManager, SessionStore, SystemSources,
@@ -402,6 +402,96 @@ async fn replacement_settles_active_response() {
     runtime.dispose().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn switch_current_file_includes_aborted_tail() {
+    for (import, alias) in [(false, false), (true, false), (false, true), (true, true)] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cwd = temp.path();
+        let custom = cwd.join("sessions");
+        let next = cwd.join("next");
+        std::fs::create_dir(&next).expect("next cwd");
+        let faux = provider();
+        faux.set_responses(vec![sleep_tool_call(30)]);
+        let store = SessionStore::new(cwd.join("agent"), sources());
+        let mut options = CreateOptions::default();
+        options.session_dir = Some(custom.clone());
+        let manager = store
+            .create(&cwd.to_string_lossy(), options)
+            .expect("session");
+        let factory = TestFactory::plain(&faux, cwd);
+        let mut runtime = start_runtime(store.clone(), factory, manager, cwd).await;
+        let outgoing = Arc::clone(runtime.session());
+        let file = outgoing.session_file().expect("file");
+        let mut run =
+            super::support::prompt_run(&outgoing, "run tool".to_owned(), Vec::new()).await;
+        while !matches!(
+            run.next().await.expect("tool started"),
+            ovo_harness::SessionEvent::ToolExecutionStart { .. }
+        ) {}
+
+        let path = if alias {
+            let link = custom.join("../sessions/alias.jsonl");
+            std::fs::hard_link(&file, &link).expect("second name for current file");
+            link
+        } else {
+            file.clone()
+        };
+        for target in [cwd.join("missing"), next.clone()] {
+            let result = if import {
+                runtime.import_from_jsonl(&path, Some(&target)).await
+            } else {
+                runtime.switch_session(&path, Some(&target)).await
+            };
+            if target == next {
+                result.expect("replace during tool");
+            } else {
+                assert!(matches!(result, Err(RuntimeError::MissingSessionCwd(_))));
+                assert!(outgoing.is_streaming(), "failed preflight must not abort");
+            }
+        }
+        assert_eq!(runtime.cwd(), next);
+        let tail = runtime
+            .session()
+            .read_session(move |manager| {
+                assert_eq!(manager.custom_session_dir(), Some(custom.as_path()));
+                assert_eq!(
+                    message_roles(manager),
+                    ["system", "user", "assistant", "toolResult", "assistant"]
+                );
+                let session = manager.session();
+                let leaf = session.leaf_id().expect("settled leaf");
+                let assistant = session.entry(leaf).expect("assistant");
+                assert_eq!(assistant.as_map()["message"]["stopReason"], "aborted");
+                let tool = session
+                    .entry(assistant.parent_id().expect("parent"))
+                    .expect("result");
+                assert_eq!(tool.as_map()["message"]["isError"], true);
+                leaf.to_owned()
+            })
+            .await
+            .expect("installed manager");
+
+        faux.set_responses(vec![text_message("done")]);
+        prompt_to_end(runtime.session(), "continue").await;
+        runtime.dispose().await;
+        let saved = store.open(&file, OpenOptions::default()).expect("saved");
+        let mut entries = saved.session().entries();
+        entries
+            .find(|entry| entry.id() == Some(&tail))
+            .expect("persisted abort");
+        let next_entry = entries.next().expect("append after abort");
+        assert_eq!(next_entry.parent_id(), Some(tail.as_str()));
+        assert!(
+            saved
+                .session()
+                .branch_path(None)
+                .iter()
+                .any(|entry| entry.id() == Some(&tail)),
+            "continued branch includes the aborted turn"
+        );
+    }
+}
+
 /// Upstream #9124 (`9124-runtime-dispose-tool-settlement.test.ts`
 /// "persists the aborted tool turn before disconnecting the session"):
 /// disposal itself settles persistence; awaiting the prompt is unnecessary.
@@ -526,6 +616,146 @@ async fn in_memory_fork_during_tool_excludes_aborted_turn() {
         })
         .await
         .expect("read replacement");
+    runtime.dispose().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn copy_error_does_not_consume_import_name() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path();
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let header = manager.session().to_jsonl().expect("valid header");
+    let source = cwd.join("incoming.jsonl");
+    // Limit writes only in a child, after creating an input larger than
+    // the limit. Ignore SIGXFSZ so the copy gets a real short write and EFBIG.
+    let Some(large) = std::env::var_os("OVO_OVERSIZED_IMPORT") else {
+        std::fs::write(&source, header + &"\n".repeat(32_768)).expect("large input");
+        let status = std::process::Command::new("sh")
+            .args(["-ec", "trap '' XFSZ; ulimit -f 8; exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().expect("test executable"))
+            .arg("--exact")
+            .arg("runtime::copy_error_does_not_consume_import_name")
+            .env("OVO_OVERSIZED_IMPORT", &source)
+            .status()
+            .expect("run limited child");
+        assert!(status.success());
+        return;
+    };
+    let dir = manager
+        .session_dir()
+        .expect("session directory")
+        .to_path_buf();
+    let destination = dir.join("incoming.jsonl");
+    let faux = provider();
+    let mut runtime = start_runtime(store, TestFactory::plain(&faux, cwd), manager, cwd).await;
+    let outgoing = runtime.session().session_id();
+    let error = runtime
+        .import_from_jsonl(Path::new(&large), None)
+        .await
+        .expect_err("copy limit");
+    assert!(
+        matches!(error, RuntimeError::Io(error) if error.kind() == std::io::ErrorKind::FileTooLarge)
+    );
+    assert!(!destination.exists(), "no partial import");
+    assert_eq!(
+        std::fs::read_dir(&dir).expect("session dir").count(),
+        0,
+        "no leftover staging file"
+    );
+    assert_eq!(runtime.session().session_id(), outgoing);
+    runtime
+        .session()
+        .read_session(|_| ())
+        .await
+        .expect("writer still usable");
+    std::fs::write(&source, &header).expect("short input");
+    let missing = cwd.join("gone");
+    assert!(
+        matches!(runtime.import_from_jsonl(&source, Some(&missing)).await,
+        Err(RuntimeError::MissingSessionCwd(error)) if error.session_file == destination)
+    );
+    assert!(!destination.exists(), "validate before publication");
+    runtime
+        .import_from_jsonl(&source, None)
+        .await
+        .expect("retry");
+    assert_eq!(runtime.session().session_file(), Some(destination.clone()));
+    assert!(
+        std::fs::read_to_string(destination)
+            .expect("published")
+            .starts_with(&header)
+    );
+    assert_eq!(std::fs::read_to_string(source).expect("source"), header);
+    runtime.dispose().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn import_does_not_replace_a_racing_publisher() {
+    // Opening an empty session with a cwd requests a new header ID. Publish
+    // the competitor after name selection, during that validation step.
+    struct PublishOnOpen(PathBuf);
+    impl ovo_session::Sources for PublishOnOpen {
+        fn now_ms(&self) -> i64 {
+            SystemSources.now_ms()
+        }
+        fn random_uuid(&self) -> String {
+            SystemSources.random_uuid()
+        }
+        fn uuid_v7(&self) -> String {
+            use std::io::Write as _;
+            std::fs::File::create_new(&self.0)
+                .expect("unclaimed during validation")
+                .write_all(b"winner")
+                .expect("competing file");
+            SystemSources.uuid_v7()
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path();
+    let source = cwd.join("incoming.jsonl");
+    std::fs::write(&source, []).expect("empty input");
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let destination = manager
+        .session_dir()
+        .expect("session dir")
+        .join("incoming.jsonl");
+    let store = SessionStore::new(
+        store.agent_dir(),
+        Arc::new(PublishOnOpen(destination.clone())),
+    );
+    let faux = provider();
+    let mut runtime = start_runtime(store, TestFactory::plain(&faux, cwd), manager, cwd).await;
+    let error = runtime
+        .import_from_jsonl(&source, Some(cwd))
+        .await
+        .expect_err("lost publication race");
+    assert!(
+        matches!(error, RuntimeError::Io(error) if error.kind() == std::io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(std::fs::metadata(&source).expect("source").len(), 0);
+    let header = runtime
+        .session()
+        .read_session(|manager| manager.session().to_jsonl().expect("header"))
+        .await
+        .expect("writer still usable");
+    std::fs::write(&source, header).expect("valid input");
+    runtime
+        .import_from_jsonl(&source, None)
+        .await
+        .expect("retry with existing winner");
+    assert_eq!(
+        runtime.session().session_file(),
+        Some(destination.with_file_name("incoming-1.jsonl"))
+    );
+    assert_eq!(std::fs::read(&destination).expect("winner"), b"winner");
     runtime.dispose().await;
 }
 
@@ -750,6 +980,76 @@ async fn rebind_runs_once_after_a_successful_apply() {
     assert_ne!(current, first);
     assert_eq!(seen.lock().expect("seen").as_slice(), [current]);
     runtime.dispose().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_rebind_keeps_next_registration() {
+    struct FirstRebind {
+        probe: RebindProbe,
+        successor: Option<RebindProbe>,
+        entered: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    impl ovo_harness::RebindSession for FirstRebind {
+        fn rebind<'a>(&'a mut self, runtime: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.probe.rebind(runtime).await;
+                if let Some(next) = self.successor.take() {
+                    runtime.set_rebind_session(next);
+                }
+                if let Some(entered) = self.entered.take() {
+                    entered.send(()).expect("waiting for rebind");
+                    std::future::pending::<()>().await;
+                }
+            })
+        }
+    }
+
+    for (cancel, replace) in [(true, false), (true, true), (false, true)] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cwd = temp.path();
+        let faux = provider();
+        let store = SessionStore::new(cwd.join("agent"), sources());
+        let manager = store
+            .create(&cwd.to_string_lossy(), CreateOptions::default())
+            .expect("session");
+        let mut runtime = start_runtime(store, TestFactory::plain(&faux, cwd), manager, cwd).await;
+        let initial = Arc::clone(runtime.session());
+        let original = Arc::new(Mutex::new(Vec::new()));
+        let successor = Arc::new(Mutex::new(Vec::new()));
+        let (entered, pending) = tokio::sync::oneshot::channel();
+        runtime.set_rebind_session(FirstRebind {
+            probe: RebindProbe {
+                seen: Arc::clone(&original),
+            },
+            successor: replace.then(|| RebindProbe {
+                seen: Arc::clone(&successor),
+            }),
+            entered: cancel.then_some(entered),
+        });
+        if cancel {
+            tokio::select! {
+                result = runtime.new_session(None) => panic!("rebind should be pending: {result:?}"),
+                result = pending => result.expect("entered rebind"),
+            }
+        } else {
+            runtime.new_session(None).await.expect("completed rebind");
+        }
+        assert!(!Arc::ptr_eq(&initial, runtime.session()));
+        let applied = Arc::as_ptr(runtime.session()) as usize;
+        assert_eq!(original.lock().expect("seen").as_slice(), [applied]);
+
+        runtime.new_session(None).await.expect("next replacement");
+        let later = Arc::as_ptr(runtime.session()) as usize;
+        assert_ne!(later, applied);
+        if replace {
+            assert_eq!(original.lock().expect("seen").as_slice(), [applied]);
+            assert_eq!(successor.lock().expect("seen").as_slice(), [later]);
+        } else {
+            assert_eq!(original.lock().expect("seen").as_slice(), [applied, later]);
+        }
+        runtime.dispose().await;
+    }
 }
 
 /// parity: RUNTIME-STATS
