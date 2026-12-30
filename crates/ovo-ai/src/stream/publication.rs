@@ -1,5 +1,8 @@
 //! Request-local display copies. Protocol decisions never consume these values.
 
+mod event;
+
+pub(crate) use event::ProviderEvent;
 use serde_json::Value;
 
 use super::AssistantMessageEvent;
@@ -8,77 +11,92 @@ use crate::auth::redact::CredentialRedactor;
 use crate::http::sse::{RecordEnd, SseEvent};
 use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticCode};
 use crate::types::message::{AssistantMessage, ErrorClassification};
+use crate::types::usage::Usage;
 
 #[derive(Debug)]
 pub(crate) struct CredentialPublication {
     pub(super) matcher: CredentialRedactor,
     header_names: CredentialRedactor,
+    usage: Option<Box<PublishedUsage>>,
 }
 
-/// Only protocol locations that carry generated content bypass matching.
+/// A replacement must retain the last accepted accounting snapshot, not
+/// reset individual fields or invent a total after rejecting a new one.
+#[derive(Debug, Default)]
+struct PublishedUsage {
+    last: Usage,
+    reported: bool,
+}
+
+impl PublishedUsage {
+    fn accept(&mut self, matcher: &CredentialRedactor, usage: Usage) -> bool {
+        let counts = [
+            Some(usage.input),
+            Some(usage.output),
+            Some(usage.total_tokens),
+            Some(usage.cache_read),
+            Some(usage.cache_write),
+            usage.cache_write1h,
+            usage.reasoning,
+            usage.image_output,
+        ];
+        let cost = usage.cost;
+        let costs = [
+            cost.input,
+            cost.output,
+            cost.cache_read,
+            cost.cache_write,
+            cost.total,
+        ];
+        if counts
+            .into_iter()
+            .flatten()
+            .any(|n| matcher.matches_number(n as f64, &n.to_string()))
+            || costs
+                .into_iter()
+                .any(|n| matcher.matches_number(n, &format!("{n:?}")))
+        {
+            return false;
+        }
+        self.last = usage;
+        true
+    }
+
+    // A stream can repeat the same contaminated snapshot on every chunk.
+    fn report_once(&mut self) -> Option<Item> {
+        if self.reported {
+            return None;
+        }
+        self.reported = true;
+        Some(Item::Meta(Metadata::Diagnostic(Self::diagnostic())))
+    }
+
+    fn diagnostic() -> AssistantMessageDiagnostic {
+        AssistantMessageDiagnostic {
+            kind: "provider_usage_withheld".into(),
+            timestamp: super::accumulator::wall_ms(),
+            error: None,
+            details: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-enum EventPart {
-    Envelope,
-    Message,
-    Block,
-    Candidate,
-    Content,
-    Part,
-    FunctionCall,
-    SdkResponse,
-    Headers,
-    Field,
-    Metadata,
+enum RecordCut {
+    Intact,
+    Data,
+    Raw,
 }
 
-impl EventPart {
-    fn generated(self, kind: Option<&str>) -> &'static [&'static str] {
-        match (self, kind) {
-            (Self::Block, Some("text" | "text_delta")) => &["text"],
-            (Self::Block, Some("thinking")) => &["thinking", "signature"],
-            (Self::Block, Some("thinking_delta")) => &["thinking"],
-            (Self::Block, Some("signature_delta")) => &["signature"],
-            (Self::Block, Some("redacted_thinking")) => &["data"],
-            (Self::Block, Some("tool_use")) => &["input"],
-            (Self::Block, Some("input_json_delta")) => &["partial_json"],
-            (Self::Part, _) => &["text", "thoughtSignature"],
-            (Self::FunctionCall, _) => &["args"],
-            _ => &[],
-        }
-    }
-
-    fn child(self, name: &str) -> Self {
-        match (self, name) {
-            (Self::Envelope, "message") => Self::Message,
-            (Self::Envelope, "delta" | "content_block") | (Self::Message, "content") => Self::Block,
-            (Self::Envelope, "candidates") => Self::Candidate,
-            (Self::Candidate, "content") => Self::Content,
-            (Self::Content, "parts") => Self::Part,
-            (Self::Part, "functionCall") => Self::FunctionCall,
-            (
-                Self::Envelope,
-                "type"
-                | "index"
-                | "responseId"
-                | "modelVersion"
-                | "promptFeedback"
-                | "usageMetadata"
-                | "usage"
-                | "input_transformations",
-            )
-            | (Self::Message, "id" | "model" | "usage" | "input_transformations")
-            | (Self::Block, "type" | "stop_reason" | "stop_details")
-            | (Self::Candidate, "finishReason") => Self::Field,
-            (_, "sdkHttpResponse") => Self::SdkResponse,
-            (Self::SdkResponse, "headers") => Self::Headers,
-            _ => Self::Metadata,
-        }
-    }
+/// A projected diagnostic has already crossed the credential boundary.
+/// Its fixed syntax must not be matched as if it were provider input.
+pub(crate) enum TerminalDiagnostic {
+    Plain(String),
+    Projected(ProjectedError),
 }
 
-/// Classification follows the SDK rendering, even when the display must
-/// replace a number with a string or withhold an entire field.
-pub(crate) struct TerminalDiagnostic {
+/// Adapters cannot label arbitrary strings as already projected.
+pub(crate) struct ProjectedError {
     pub(super) display: String,
     pub(super) classification: Option<ErrorClassification>,
 }
@@ -90,24 +108,25 @@ pub(super) fn classify(text: &str) -> ErrorClassification {
     }
 }
 
-impl TerminalDiagnostic {
-    pub(crate) const fn plain(display: String) -> Self {
-        Self {
-            display,
-            classification: None,
-        }
+impl From<String> for TerminalDiagnostic {
+    fn from(text: String) -> Self {
+        Self::Plain(text)
     }
+}
 
+impl TerminalDiagnostic {
     fn projected(original: &str, display: String) -> Self {
         let classification = (original != display).then(|| classify(original));
-        Self {
+        Self::Projected(ProjectedError {
             display,
             classification,
-        }
+        })
     }
 
     pub(crate) fn into_display(self) -> String {
-        self.display
+        match self {
+            Self::Plain(text) | Self::Projected(ProjectedError { display: text, .. }) => text,
+        }
     }
 }
 
@@ -116,6 +135,7 @@ impl CredentialPublication {
         Self {
             matcher,
             header_names: CredentialRedactor::unconfigured(),
+            usage: None,
         }
     }
 
@@ -134,9 +154,11 @@ impl CredentialPublication {
         });
         matcher.merge(numbers);
         let header_names = matcher.project(|text| Some(text.to_ascii_lowercase()));
+        let usage = matcher.has_numeric_form().then(Box::default);
         Self {
             matcher,
             header_names,
+            usage,
         }
     }
 
@@ -157,58 +179,6 @@ impl CredentialPublication {
         metadata
     }
 
-    pub(crate) fn provider_event(&self, event: &Value) -> Value {
-        let mut copy = event.clone();
-        self.event_part(&mut copy, EventPart::Envelope);
-        copy
-    }
-
-    fn event_part(&self, value: &mut Value, part: EventPart) {
-        match value {
-            Value::Array(items) => {
-                for item in items {
-                    self.event_part(item, part);
-                }
-            }
-            Value::Object(fields) => {
-                let generated = part.generated(fields.get("type").and_then(Value::as_str));
-                for (mut key, mut entry) in std::mem::take(fields) {
-                    self.event_field(part, generated, &mut key, &mut entry);
-                    fields.insert(key, entry);
-                }
-            }
-            _ => self.matcher.redact_json(value),
-        }
-    }
-
-    fn event_field(
-        &self,
-        part: EventPart,
-        generated: &[&str],
-        key: &mut String,
-        value: &mut Value,
-    ) {
-        if generated.contains(&key.as_str()) {
-            // Only values consumed as generated content by the fold are exempt.
-            let content = match key.as_str() {
-                "input" | "args" => value.is_object(),
-                _ => value.is_string(),
-            };
-            if !content {
-                self.event_part(value, EventPart::Field);
-            }
-            return;
-        }
-        let child = part.child(key);
-        if matches!(part, EventPart::Headers) {
-            self.header_names.redact_field(key);
-        }
-        if matches!(child, EventPart::Metadata) {
-            self.matcher.redact_field(key);
-        }
-        self.event_part(value, child);
-    }
-
     pub(crate) fn http_body(&self, text: &str) -> String {
         crate::http::error_body::display_body(&self.matcher, &Value::from(text))
             .unwrap_or_else(|error| error.to_string())
@@ -217,6 +187,25 @@ impl CredentialPublication {
     pub(crate) fn text(&self, mut text: String) -> String {
         self.matcher.redact_field(&mut text);
         text
+    }
+
+    /// The original Google synthetic SDK error classified an empty status.
+    /// The Fetch reason phrase belongs only to its display copy.
+    pub(crate) fn google_status(
+        &self,
+        body: &str,
+        code: Option<u16>,
+        status: &str,
+    ) -> Result<TerminalDiagnostic, String> {
+        let render = |message: &str, reason: &str| {
+            crate::json::to_string(&serde_json::json!({"error": {
+                "message": message, "code": code, "status": reason,
+            }}))
+            .map_err(|e| e.to_string())
+        };
+        let original = render(body, "")?;
+        let display = render(&self.text(body.to_owned()), &self.text(status.to_owned()))?;
+        Ok(TerminalDiagnostic::projected(&original, display))
     }
 
     /// Render the SDK value for classification and scrub a separate JSON
@@ -232,17 +221,11 @@ impl CredentialPublication {
         Ok(TerminalDiagnostic::projected(&original, display))
     }
 
-    /// Inspect both excerpts before adding diagnostic punctuation. A cut in
-    /// the data is also visible in raw, even if followed by an SSE comment.
-    pub(crate) fn sse_diagnostic(
-        &self,
-        event: &SseEvent,
-        end: RecordEnd,
-        render: impl Fn(&str, &[String]) -> String,
-    ) -> TerminalDiagnostic {
-        let original = render(&event.data, &event.raw);
+    /// Inspect the wire suffix before rendering parsed scalars or appending
+    /// diagnostic punctuation. A trailing comment can hide the end of data.
+    fn record_cut(&self, event: &SseEvent, end: &RecordEnd) -> RecordCut {
         let RecordEnd::EofFlushed(tail) = end else {
-            return TerminalDiagnostic::plain(original);
+            return RecordCut::Intact;
         };
         let last = event.raw.last();
         let data_tail = if last.is_some_and(|line| line.starts_with("data:")) {
@@ -250,22 +233,46 @@ impl CredentialPublication {
         } else {
             &[]
         };
-        let cut_data = self.matcher.has_partial_suffix(&event.data, data_tail);
-        if cut_data || last.is_some_and(|line| self.matcher.has_partial_suffix(line, &tail)) {
-            let data = if cut_data { "<redacted>" } else { &event.data };
-            return TerminalDiagnostic::projected(&original, render(data, &["<redacted>".into()]));
+        if self.matcher.has_partial_suffix(&event.data, data_tail) {
+            RecordCut::Data
+        } else if last.is_some_and(|line| self.matcher.has_partial_suffix(line, tail)) {
+            RecordCut::Raw
+        } else {
+            RecordCut::Intact
         }
-        TerminalDiagnostic::plain(original)
+    }
+
+    pub(crate) fn sse_diagnostic(
+        &self,
+        event: &SseEvent,
+        end: &RecordEnd,
+        render: impl Fn(&str, &[String]) -> String,
+    ) -> TerminalDiagnostic {
+        let original = render(&event.data, &event.raw);
+        let data = match self.record_cut(event, end) {
+            RecordCut::Intact => return TerminalDiagnostic::Plain(original),
+            RecordCut::Data => "<redacted>",
+            RecordCut::Raw => &event.data,
+        };
+        let display = self.text(render(data, &["<redacted>".into()]));
+        TerminalDiagnostic::projected(&original, display)
     }
 
     /// Metadata is visible on partials before the terminal arrives.
-    pub(super) fn item(&self, mut item: Item) -> Item {
+    pub(super) fn item(&mut self, mut item: Item) -> Option<Item> {
         if !self.matcher.is_configured() {
-            return item;
+            return Some(item);
         }
         match &mut item {
             Item::Event(AssistantMessageEvent::Error { error_message, .. }, classification) => {
                 self.error(error_message, classification);
+            }
+            Item::Meta(Metadata::Usage(usage)) => {
+                if let Some(state) = &mut self.usage
+                    && !state.accept(&self.matcher, *usage)
+                {
+                    return state.report_once();
+                }
             }
             Item::Meta(
                 Metadata::RawStopReason(text)
@@ -283,7 +290,7 @@ impl CredentialPublication {
             }
             _ => {}
         }
-        item
+        Some(item)
     }
 
     fn error(&self, text: &mut String, class: &mut Option<ErrorClassification>) {
@@ -294,7 +301,7 @@ impl CredentialPublication {
         }
     }
 
-    fn message(&self, message: &mut AssistantMessage) {
+    fn message(&mut self, message: &mut AssistantMessage) {
         if let Some(error) = &mut message.error_message {
             self.error(error, &mut message.error_classification);
         }
@@ -311,6 +318,16 @@ impl CredentialPublication {
         }
         for diagnostic in message.diagnostics.iter_mut().flatten() {
             self.diagnostic(diagnostic);
+        }
+        if let Some(state) = &mut self.usage {
+            state.reported = !state.accept(&self.matcher, message.usage);
+            if state.reported {
+                message.usage = state.last;
+                message
+                    .diagnostics
+                    .get_or_insert_default()
+                    .push(PublishedUsage::diagnostic());
+            }
         }
     }
 

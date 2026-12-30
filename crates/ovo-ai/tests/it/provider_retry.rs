@@ -606,6 +606,187 @@ async fn header_projection(
 }
 
 #[tokio::test]
+async fn publication_eof_adjacent_unicode_escapes() {
+    let prefix = marker();
+    let key = format!("{prefix}é🦀tail");
+    for escapes in [r"\u00e9\ud83e\udd80", r"\\u00E9\\uD83E\\uDD80"] {
+        for cut in 0..=escapes.len() {
+            for start in [
+                "event: error\ndata: overloaded ",
+                "event: message_start\ndata: {\"id\":\"",
+            ] {
+                let body = format!("{start}{prefix}{}", &escapes[..cut]);
+                let (message, _) =
+                    exchange(Api::Anthropic, &key, Reply::sse(&body), &[&prefix]).await;
+                let error = message.error_message.expect("EOF diagnostic");
+                assert!(error.contains("<redacted>"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn publication_eof_parsed_scalar() {
+    for digits in [
+        ((1u128 << 53) + 1).to_string(),
+        ((1u128 << 100) + 1).to_string(),
+    ] {
+        let prefix = &digits[..digits.len() - 1];
+        let number: Value = ovo_ai::json::from_str(prefix).expect("number");
+        let rounded = ovo_ai::json::to_string(&number).expect("JS number");
+        let body = format!("event: message_start\ndata: {prefix}");
+        let (_, hooks) = exchange(
+            Api::Anthropic,
+            &digits,
+            Reply::sse(&body),
+            &[prefix, &rounded],
+        )
+        .await;
+        assert_eq!(hooks.events, [json!("<redacted>")]);
+        for (key, ending) in [(marker(), ""), (digits.clone(), "\n\n")] {
+            let complete = format!("{body}{ending}");
+            let (_, observed) = exchange(Api::Anthropic, &key, Reply::sse(&complete), &[]).await;
+            assert_eq!(observed.events.as_slice(), std::slice::from_ref(&number));
+        }
+    }
+}
+
+#[tokio::test]
+async fn publication_anthropic_misplaced_content() {
+    let key = marker();
+    for event in [
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn","type":"text_delta","text":key}}),
+        json!({"type":"message_start","message":{"content":[{"type":"text","text":key}]}}),
+        json!({"type":"content_block_start","content_block":[{"type":"text","text":key}]}),
+        json!({"type":"content_block_delta","delta":{"type":"text","text":key}}),
+        json!({"type":"message_delta","candidates":[{"content":{"parts":[{"text":key}]}}]}),
+    ] {
+        let body = format!(
+            "event: {}\ndata: {event}\n\n",
+            event["type"].as_str().expect("kind")
+        );
+        let (_, observed) = exchange(Api::Anthropic, &key, Reply::sse(&body), &[&key]).await;
+        assert_eq!(observed.events.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn publication_google_malformed_containers() {
+    let key = marker();
+    for api in GOOGLE {
+        for candidates in [
+            json!({"content":{"parts":{"text":key}}}),
+            json!([{"content":{"parts":{"text":key}}}]),
+            json!([{"content":[{"parts":[{"thoughtSignature":key}]}]}]),
+            json!([{"content":{"parts":[[{"text":key}]]}}]),
+            json!([{"content":{"parts":[{"functionCall":[{"args":{"x":key}}]}]}}]),
+        ] {
+            let body = format!("data: {}\n\n", json!({"candidates":candidates}));
+            let (_, observed) = exchange(api, &key, Reply::sse(&body), &[&key]).await;
+            assert_eq!(observed.events.len(), 1);
+        }
+        let part = json!({"text":key,"thoughtSignature":key,"functionCall":{"args":{"x":key}}});
+        let body = format!(
+            "data: {}\n\n",
+            json!({"candidates":[{"content":{"parts":[part]}}]})
+        );
+        let (_, observed) = exchange(api, &key, Reply::sse(&body), &[]).await;
+        assert_eq!(
+            observed.events[0]["candidates"][0]["content"]["parts"][0],
+            part
+        );
+    }
+}
+
+#[tokio::test]
+async fn publication_usage_rejects_numeric_echoes() {
+    let exact = (1u64 << 53) + 1;
+    let key = exact.to_string();
+    let rounded = (exact - 1).to_string();
+    for api in std::iter::once(Api::Anthropic).chain(GOOGLE) {
+        for number in [exact, exact - 1] {
+            let body = if api == Api::Anthropic {
+                let start = json!({"type":"message_start","message":{"usage":{"input_tokens":42}}});
+                let delta = json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":number}});
+                format!(
+                    "event: message_start\ndata: {start}\n\nevent: message_delta\ndata: {delta}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+                )
+            } else {
+                let start = json!({"usageMetadata":{"totalTokenCount":42}});
+                let last = json!({"usageMetadata":{"totalTokenCount":number},"candidates":[{"finishReason":"STOP"}]});
+                format!("data: {start}\n\ndata: {last}\n\n")
+            };
+            let (result, _) = exchange(api, &key, Reply::sse(&body), &[&key, &rounded]).await;
+            assert_eq!(result.usage.total_tokens, 42);
+            assert_eq!(
+                result.diagnostics.expect("usage withheld")[0].kind,
+                "provider_usage_withheld"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn publication_usage_checks_derived_totals() {
+    let key = ((1u64 << 53) + 1).to_string();
+    let rounded = (1u64 << 53).to_string();
+    let half = 1u64 << 52;
+    for api in std::iter::once(Api::Anthropic).chain(GOOGLE) {
+        let body = if api == Api::Anthropic {
+            let delta = json!({"type":"message_delta","usage":{"input_tokens":half,"output_tokens":half+1}});
+            format!("event: message_delta\ndata: {delta}\n\n")
+        } else {
+            let chunk =
+                json!({"usageMetadata":{"candidatesTokenCount":half,"thoughtsTokenCount":half+1}});
+            format!("data: {chunk}\n\n")
+        };
+        let (result, _) = exchange(api, &key, Reply::sse(&body), &[&key, &rounded]).await;
+        assert_eq!(
+            result.diagnostics.expect("usage withheld")[0].kind,
+            "provider_usage_withheld"
+        );
+    }
+}
+
+#[tokio::test]
+async fn publication_google_classifies_without_reason_phrase() {
+    let key = marker();
+    for api in GOOGLE {
+        for (status, retryable) in [("400 overloaded", false), ("429 billing", true)] {
+            let reply = Reply {
+                status,
+                headers: "Content-Type: text/plain\r\n",
+                ..Reply::json("denied")
+            };
+            let (result, _) = exchange(api, &key, reply, &[&key]).await;
+            assert_eq!(is_retryable_assistant_error(&result), retryable);
+            assert!(result.error_message.expect("error").contains(&status[4..]));
+        }
+    }
+}
+
+#[tokio::test]
+async fn publication_google_keeps_synthetic_keys() {
+    for api in GOOGLE {
+        for key in ["code", "message", "status", "error"] {
+            let body = format!("denied {key}");
+            let reply = Reply {
+                status: "400 Bad Request",
+                headers: "Content-Type: text/plain\r\n",
+                ..Reply::json(&body)
+            };
+            let (result, _) = exchange(api, key, reply, &[&body]).await;
+            let error: Value =
+                ovo_ai::json::from_str(&result.error_message.expect("error")).expect("SDK JSON");
+            assert_eq!(
+                error,
+                json!({"error":{"message":"denied <redacted>","code":400,"status":"Bad Request"}})
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn numeric_echoes_crossing_u64_stay_private() {
     let mut cases = vec![
         (

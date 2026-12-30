@@ -76,8 +76,8 @@ async fn anthropic_retry_error_redacts_effective_key_at_utf8_eof() {
             assert!(ovo_ai::retry::is_retryable_assistant_error(&message));
         }
         let clean = format!("overloaded {prefix}�");
-        let body = format!("event: error\ndata: {clean}");
-        let (message, _) = exchange(Anthropic, &key, Reply::sse(&body), &[&key]).await;
+        let control = format!("event: error\ndata: {clean}");
+        let (message, _) = exchange(Anthropic, &key, Reply::sse(&control), &[&key]).await;
         assert_eq!(message.error_message.as_deref(), Some(clean.as_str()));
     }
 }

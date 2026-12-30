@@ -591,6 +591,57 @@ mod prop_tests {
 
     #[cfg(feature = "http")]
     #[tokio::test]
+    async fn publication_usage_in_replaced_and_deferred_messages() {
+        let exact = (1u64 << 53) + 1;
+        let key = exact.to_string();
+        let post = crate::http::client::HttpClient::default()
+            .prepare_post("http://127.0.0.1", &[("X-Api-Key", &key)])
+            .expect("request");
+        for deferred in [false, true] {
+            for cost in [false, true] {
+                let (mut sender, mut stream) = AssistantStream::channel(base(), 4);
+                sender.bind_provider(&post);
+                let mut message = base();
+                message.stop_reason = StopReason::Stop;
+                message.usage.total_tokens = 42;
+                sender
+                    .metadata(Metadata::Usage(message.usage))
+                    .await
+                    .expect("usage");
+                if cost {
+                    message.usage.cost.total = exact as f64;
+                } else {
+                    message.usage.reasoning = Some(exact);
+                }
+                sender
+                    .finish_message(message, deferred.then(Default::default))
+                    .await
+                    .expect("terminal");
+                let _event = stream.next().await.expect("event");
+                assert!(!format!("{:?}", stream.partial()).contains(&key));
+                let result = stream.result().await;
+                assert_eq!(result.usage.total_tokens, 42);
+                assert_eq!(result.usage.reasoning, None);
+                assert_eq!(
+                    result
+                        .diagnostics
+                        .expect("rejected usage")
+                        .first()
+                        .expect("diagnostic")
+                        .kind,
+                    "provider_usage_withheld"
+                );
+                assert!(
+                    !crate::json::to_string(&result.usage)
+                        .expect("usage")
+                        .contains(&(exact - 1).to_string())
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "http")]
+    #[tokio::test]
     async fn provider_publication_is_replaced_for_both_terminal_paths() {
         use crate::http::client::HttpClient;
         let http = HttpClient::default();

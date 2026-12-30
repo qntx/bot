@@ -19,8 +19,8 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, post_json,
-    publish_effort, publish_response, send,
+    PayloadMerge, STREAM_CAPACITY, closed, finish_provider, header_pairs, initial_message,
+    post_json, publish_effort, publish_response, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, HttpError, PostRequest, SendError, StatusHeaders};
@@ -29,7 +29,7 @@ use crate::json::repair::parse_json_with_repair;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::accumulator::wall_ms;
-use crate::stream::publication::{CredentialPublication, TerminalDiagnostic};
+use crate::stream::publication::{CredentialPublication, ProviderEvent, TerminalDiagnostic};
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::transcript::{TranscriptContext, get_current_tools};
 use crate::types::content::{StopReason, TextContent, ThinkingContent, ToolCall};
@@ -95,7 +95,7 @@ impl AnthropicMessagesApi {
         AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
             let signal = options.base.signal.clone().unwrap_or_default();
             let outcome = run(&http, &model, &context, &options, &signal, &mut sender).await;
-            finish(sender, outcome, signal.is_cancelled()).await;
+            finish_provider(sender, outcome, signal.is_cancelled()).await;
         })
         .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
     }
@@ -137,10 +137,10 @@ async fn run(
     options: &AnthropicOptions,
     signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
-) -> Result<DoneReason, String> {
+) -> Result<DoneReason, TerminalDiagnostic> {
     let base = &options.base;
     if !has_request_auth(base) {
-        return Err(format!("No API key for provider: {}", model.provider));
+        return Err(format!("No API key for provider: {}", model.provider).into());
     }
     let oauth = is_claude_oauth_token(
         model,
@@ -152,7 +152,7 @@ async fn run(
     let response = loop {
         // `signal.throwIfAborted()` throws the signal's default reason.
         if signal.is_cancelled() {
-            return Err(String::from("This operation was aborted"));
+            return Err(String::from("This operation was aborted").into());
         }
         let request = build_request(model, context, options, disable_preferred_strict_tools)?;
         let post = http
@@ -188,14 +188,14 @@ async fn run(
         match sent {
             Ok(response) => break response,
             // `retryProviderRequest` replaces any failure of an aborted request.
-            Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
+            Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted").into()),
             Err(SendError::Provider(error)) => {
                 let (diagnostic, strict_limit) = sdk_error_message(&error, sender.publication())?;
                 if disable_preferred_strict_tools
                     || !request.has_preferred_strict_tools
                     || !strict_limit
                 {
-                    return Err(sender.terminal(diagnostic));
+                    return Err(diagnostic);
                 }
                 // Only a rejected request is downgraded, never a started stream.
                 disable_preferred_strict_tools = true;
@@ -205,8 +205,8 @@ async fn run(
                 )
                 .await?;
             }
-            Err(SendError::Aborted) => return Err(String::from("Request aborted")),
-            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
+            Err(SendError::Aborted) => return Err(String::from("Request aborted").into()),
+            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error).into()),
         }
     };
     publish_response(sender, base, &response, model).await;
@@ -220,22 +220,24 @@ async fn run(
     loop {
         let next = tokio::select! {
             biased;
-            () = signal.cancelled() => return Err(String::from("Request was aborted")),
+            () = signal.cancelled() => return Err(String::from("Request was aborted").into()),
             next = events.next_record() => next,
         };
         let Some(next) = next else { break };
         let (sse, end) = next.map_err(|error| error.to_string())?;
-        if let Some(event) = gate
-            .admit(&sse, end, sender.publication())
-            .map_err(|error| sender.terminal(error))?
-        {
-            crate::api::stream_support::publish_provider_event(sender, base, &event, model).await;
+        if let Some(event) = gate.admit(&sse, &end, sender.publication())? {
+            let hook = ProviderEvent::Anthropic {
+                event: &event,
+                sse: &sse,
+                end: &end,
+            };
+            crate::api::stream_support::publish_provider_event(sender, base, hook, model).await;
             state.apply(&event, sender).await?;
         }
     }
     gate.finish()?;
     if signal.is_cancelled() {
-        return Err(String::from("Request was aborted"));
+        return Err(String::from("Request was aborted").into());
     }
     let reason = state.outcome()?;
     if let Some(diagnostic) = state.input_transformations_diagnostic() {
@@ -251,10 +253,10 @@ fn sdk_error_message(
     publication: &CredentialPublication,
 ) -> Result<(TerminalDiagnostic, bool), String> {
     let Some(body) = error.protocol_body() else {
-        return Ok((TerminalDiagnostic::plain(error.message.clone()), false));
+        return Ok((TerminalDiagnostic::Plain(error.message.clone()), false));
     };
     let Ok(parsed) = crate::json::from_str::<Value>(body) else {
-        return Ok((TerminalDiagnostic::plain(with_status(error, body)), false));
+        return Ok((TerminalDiagnostic::Plain(with_status(error, body)), false));
     };
     let invalid_request = error.status == Some(400)
         && parsed.pointer("/error/type").and_then(Value::as_str) == Some("invalid_request_error");
@@ -262,7 +264,7 @@ fn sdk_error_message(
         Some(Value::String(text)) if !text.is_empty() => {
             let message = with_status(error, text);
             let strict = invalid_request && is_strict_tool_limit_error_message(&message);
-            return Ok((TerminalDiagnostic::plain(message), strict));
+            return Ok((TerminalDiagnostic::Plain(message), strict));
         }
         Some(other) if !other.is_null() && other != &Value::Bool(false) => other.clone(),
         _ => parsed,
@@ -334,7 +336,7 @@ impl Gate {
     fn admit(
         &mut self,
         sse: &SseEvent,
-        end: RecordEnd,
+        end: &RecordEnd,
         publication: &CredentialPublication,
     ) -> Result<Option<Value>, TerminalDiagnostic> {
         let name = sse.event.as_deref().unwrap_or_default();

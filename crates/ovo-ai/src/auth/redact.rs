@@ -267,6 +267,22 @@ impl CredentialRedactor {
             .any(|(form, _)| text.contains(form.expose_secret()))
     }
 
+    pub(crate) fn has_numeric_form(&self) -> bool {
+        self.forms()
+            .iter()
+            .any(|(form, _)| form.expose_secret().parse::<f64>().is_ok())
+    }
+
+    /// Counts and costs are compared as whole numbers in both observable
+    /// representations, never as substrings of unrelated totals.
+    pub(crate) fn matches_number(&self, number: f64, debug: &str) -> bool {
+        let rendered = crate::text::js_number_to_string(number);
+        self.forms().iter().any(|(form, _)| {
+            let text = form.expose_secret();
+            text == debug || text == rendered
+        })
+    }
+
     /// A transport EOF can split a literal, a form escape or one of the
     /// JSON escape levels that `checked_text` would otherwise decode.
     pub(crate) fn has_partial_suffix(&self, text: &str, utf8_tail: &[u8]) -> bool {
@@ -287,7 +303,7 @@ impl CredentialRedactor {
             if !level.contains('\\') {
                 break;
             }
-            let decoded = unescape_json_level(&level);
+            let decoded = unescape_json_level(&level, JsonEnd::Eof);
             if decoded == level {
                 break;
             }
@@ -340,17 +356,17 @@ impl CredentialRedactor {
         let mut original = std::borrow::Cow::Borrowed(text);
         let mut probe = std::borrow::Cow::Borrowed(masked.as_str());
         for _ in 0..8 {
-            let next = unescape_json_level(&original);
+            let next = unescape_json_level(&original, JsonEnd::Complete);
             if next == original {
                 return Some(masked);
             }
             original = next.into();
-            probe = unescape_json_level(&probe).into();
+            probe = unescape_json_level(&probe, JsonEnd::Complete).into();
             if !self.agrees(&original, &probe) {
                 return None;
             }
         }
-        (unescape_json_level(&original) == original).then_some(masked)
+        (unescape_json_level(&original, JsonEnd::Complete) == original).then_some(masked)
     }
 
     pub(crate) fn redact_json(&self, value: &mut Value) {
@@ -453,13 +469,20 @@ fn quoted_payload(quoted: &str) -> Option<&str> {
     quoted.strip_prefix('"')?.strip_suffix('"')
 }
 
+#[cfg(feature = "http")]
+#[derive(Clone, Copy)]
+enum JsonEnd {
+    Complete,
+    Eof,
+}
+
 /// Undo one level of JSON string escapes over the whole text, wherever they
 /// stand: `\uXXXX` (surrogate pairs combined, lone surrogates as U+FFFD),
 /// the simple escapes, and `\/`; any other backslash is left as it is.
 /// One pass, left to right: decoded output is never re-examined in the same
 /// pass, so nested encodings peel one level at a time.
 #[cfg(feature = "http")]
-fn unescape_json_level(text: &str) -> String {
+fn unescape_json_level(text: &str, end: JsonEnd) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut index = 0;
@@ -468,6 +491,16 @@ fn unescape_json_level(text: &str) -> String {
             out.push(current);
             index += 1;
             continue;
+        }
+        // At EOF the next suffix pass needs both the decoded prefix and
+        // the pending high surrogate, not its lossy U+FFFD replacement.
+        if matches!(end, JsonEnd::Eof)
+            && chars.len() - index < 12
+            && chars.get(index + 1) == Some(&'u')
+            && hex4(&chars, index + 2).is_some_and(|n| (0xD800..0xDC00).contains(&n))
+        {
+            out.extend(chars.iter().skip(index));
+            break;
         }
         if let Some((decoded, consumed)) = decode_json_escape(&chars, index) {
             out.push(decoded);
@@ -565,7 +598,7 @@ mod tests {
         let mut out = Vec::new();
         let mut current = text.to_owned();
         for _ in 0..levels {
-            current = unescape_json_level(&current);
+            current = unescape_json_level(&current, JsonEnd::Complete);
             out.push(current.clone());
         }
         out
@@ -619,17 +652,18 @@ mod tests {
     #[cfg(feature = "http")]
     #[test]
     fn lone_surrogates_and_pairs_unescape() {
-        assert_eq!(unescape_json_level("\\u0041"), "A");
-        assert_eq!(unescape_json_level("\\uD83D\\uDE00"), "\u{1F600}");
-        assert_eq!(unescape_json_level("\\uD83D x"), "\u{FFFD} x");
-        assert_eq!(unescape_json_level("\\uDE00"), "\u{FFFD}");
-        assert_eq!(unescape_json_level("\\u12"), "\\u12");
-        assert_eq!(unescape_json_level("\\q"), "\\q");
+        let decode = |text| unescape_json_level(text, JsonEnd::Complete);
+        assert_eq!(decode("\\u0041"), "A");
+        assert_eq!(decode("\\uD83D\\uDE00"), "\u{1F600}");
+        assert_eq!(decode("\\uD83D x"), "\u{FFFD} x");
+        assert_eq!(decode("\\uDE00"), "\u{FFFD}");
+        assert_eq!(decode("\\u12"), "\\u12");
+        assert_eq!(decode("\\q"), "\\q");
         assert_eq!(
-            unescape_json_level("\\n\\t\\r\\b\\f\\/\\\"\\\\"),
+            decode("\\n\\t\\r\\b\\f\\/\\\"\\\\"),
             "\n\t\r\u{0008}\u{000C}/\"\\"
         );
-        assert_eq!(unescape_json_level("\\"), "\\");
+        assert_eq!(decode("\\"), "\\");
     }
 
     #[cfg(feature = "http")]

@@ -121,8 +121,9 @@ pub(crate) enum Item {
 /// and omits replay signatures containing echoes. Anthropic, Gemini and Vertex
 /// also protect response callbacks and provider-event metadata, including
 /// Fetch byte strings, normalized header names and rounded decimal echoes.
-/// Generated content and the original values used for protocol decisions
-/// are unchanged.
+/// A credential echo in a token count or cost rejects the entire usage
+/// update, leaving the last accepted usage and a `provider_usage_withheld`
+/// diagnostic. Generated content and private protocol decisions are unchanged.
 ///
 /// A field or key becomes `<redacted>` if different credentials overlap,
 /// decoding escapes reveals a remaining match, the string still changes
@@ -187,9 +188,24 @@ impl AssistantStreamSender {
     }
 
     #[cfg(feature = "http")]
-    pub(crate) fn terminal(&mut self, error: TerminalDiagnostic) -> String {
-        self.terminal_class = error.classification;
-        error.display
+    pub(crate) async fn terminal(
+        mut self,
+        reason: ErrorReason,
+        error: TerminalDiagnostic,
+    ) -> Result<(), StreamClosed> {
+        match error {
+            TerminalDiagnostic::Plain(message) => self.error(reason, message).await,
+            TerminalDiagnostic::Projected(error) => {
+                self.send_published(Item::Event(
+                    AssistantMessageEvent::Error {
+                        reason,
+                        error_message: error.display,
+                    },
+                    error.classification,
+                ))
+                .await
+            }
+        }
     }
 
     #[cfg(feature = "http")]
@@ -211,10 +227,17 @@ impl AssistantStreamSender {
         self.sender.try_send(item).ok();
     }
 
-    /// The one channel send path: terminated errs, a pending violation is
-    /// flushed as the terminal `error` event (the item is dropped), else
-    /// the item is sent.
     async fn send(&mut self, item: Item) -> Result<(), StreamClosed> {
+        #[cfg(feature = "http")]
+        let Some(item) = self.publication.item(item) else {
+            return Ok(());
+        };
+        self.send_published(item).await
+    }
+
+    /// Both ordinary items and pre-projected SDK diagnostics obey the
+    /// same terminal, ordering and backpressure rules.
+    async fn send_published(&mut self, item: Item) -> Result<(), StreamClosed> {
         if self.terminated {
             return Err(StreamClosed);
         }
@@ -232,8 +255,6 @@ impl AssistantStreamSender {
             self.terminated = true;
             return Ok(());
         }
-        #[cfg(feature = "http")]
-        let item = self.publication.item(item);
         self.sender.send(item).await.map_err(|_| StreamClosed)
     }
 

@@ -15,6 +15,7 @@ use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
+use crate::stream::publication::{ProviderEvent, TerminalDiagnostic};
 use crate::stream::{AssistantStreamSender, DoneReason, ErrorReason, Metadata};
 use crate::types::message::AssistantMessage;
 use crate::types::model::Model;
@@ -209,6 +210,14 @@ pub(super) async fn finish(
     outcome: Result<DoneReason, String>,
     aborted: bool,
 ) {
+    finish_provider(sender, outcome.map_err(TerminalDiagnostic::Plain), aborted).await;
+}
+
+pub(super) async fn finish_provider(
+    sender: AssistantStreamSender,
+    outcome: Result<DoneReason, TerminalDiagnostic>,
+    aborted: bool,
+) {
     let sent = match outcome {
         Ok(reason) => sender.done(reason).await,
         Err(message) => {
@@ -217,7 +226,7 @@ pub(super) async fn finish(
             } else {
                 ErrorReason::Error
             };
-            sender.error(reason, message).await
+            sender.terminal(reason, message).await
         }
     };
     // A closed stream means the consumer dropped it; nothing is left to notify.
@@ -301,7 +310,7 @@ pub(super) async fn on_payload_body(
 pub(super) async fn publish_provider_event(
     sender: &AssistantStreamSender,
     base: &StreamOptions,
-    event: &Value,
+    event: ProviderEvent<'_>,
     model: &Model,
 ) {
     if let Some(hook) = &base.on_provider_stream_event {

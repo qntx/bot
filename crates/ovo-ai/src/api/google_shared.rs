@@ -1882,7 +1882,7 @@ pub(crate) mod stream {
     use crate::cost::calculate_cost;
     use crate::http::client::{HttpClient, PostRequest, ProtocolError, StatusHeaders};
     use crate::options::StreamOptions;
-    use crate::stream::publication::{CredentialPublication, TerminalDiagnostic};
+    use crate::stream::publication::{CredentialPublication, ProviderEvent, TerminalDiagnostic};
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
     use crate::types::content::{
         AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
@@ -2006,7 +2006,7 @@ pub(crate) mod stream {
         input: FoldInput<'_>,
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
-    ) -> Result<DoneReason, String> {
+    ) -> Result<DoneReason, TerminalDiagnostic> {
         let PreparedRequest { url, headers, body } = request;
         let FoldInput {
             model,
@@ -2035,15 +2035,14 @@ pub(crate) mod stream {
         .await;
         let response = match sent {
             Ok(response) => response,
-            Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
+            Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted").into()),
             Err(crate::http::client::SendError::Aborted) => {
-                return Err(String::from("Request aborted"));
+                return Err(String::from("Request aborted").into());
             }
             Err(crate::http::client::SendError::Provider(error)) => {
-                let diagnostic = sdk_error_message(error, sender.publication())?;
-                return Err(sender.terminal(diagnostic));
+                return Err(sdk_error_message(error, sender.publication())?);
             }
-            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
+            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error).into()),
         };
         let header_map = publish_response(sender, base, &response, model).await;
         sender.start().await.map_err(|_| closed())?;
@@ -2063,7 +2062,7 @@ pub(crate) mod stream {
         loop {
             let next = tokio::select! {
                 biased;
-                () = signal.cancelled() => return Err(String::from("Request was aborted")),
+                () = signal.cancelled() => return Err(String::from("Request was aborted").into()),
                 next = bytes_stream.next() => next,
             };
             let Some(next) = next else { break };
@@ -2083,12 +2082,12 @@ pub(crate) mod stream {
             }
         }
         if records.has_non_whitespace() {
-            return Err(String::from("Incomplete JSON segment at the end"));
+            return Err(String::from("Incomplete JSON segment at the end").into());
         }
         if signal.is_cancelled() {
-            return Err(String::from("Request was aborted"));
+            return Err(String::from("Request was aborted").into());
         }
-        state.finish(sender).await
+        state.finish(sender).await.map_err(Into::into)
     }
 
     /// Incremental segmentation of Google's SSE records. `scan_offset`
@@ -2203,7 +2202,7 @@ pub(crate) mod stream {
         model: &Model,
         state: &mut StreamState<'_>,
         sender: &mut AssistantStreamSender,
-    ) -> Result<(), String> {
+    ) -> Result<(), TerminalDiagnostic> {
         let text = String::from_utf8_lossy(segment);
         let trimmed = text.trim();
         if !trimmed.starts_with("data:") {
@@ -2224,14 +2223,17 @@ pub(crate) mod stream {
                     crate::json::to_string(value)?
                 ))
             })?;
-            return Err(sender.terminal(diagnostic));
+            return Err(diagnostic);
         }
         let mut converted = convert_response(&parsed, variant);
         if let Some(object) = converted.as_object_mut() {
             object.insert("sdkHttpResponse".into(), sdk_http_response.clone());
         }
-        publish_provider_event(sender, base, &converted, model).await;
-        state.apply(&converted, model, sender).await
+        publish_provider_event(sender, base, ProviderEvent::Google(&converted), model).await;
+        state
+            .apply(&converted, model, sender)
+            .await
+            .map_err(Into::into)
     }
 
     /// `throwErrorIfNotOK` + `formatProviderError(normalizeProviderError(...))`.
@@ -2246,13 +2248,15 @@ pub(crate) mod stream {
         publication: &CredentialPublication,
     ) -> Result<TerminalDiagnostic, String> {
         use secrecy::ExposeSecret as _;
-        let value = match *error.protocol {
-            ProtocolError::SdkJson(parsed) => parsed.map_err(|e| e.to_string())?,
-            ProtocolError::Text { body, status } => serde_json::json!({"error": {
-                "message": body.expose_secret(), "code": error.status, "status": status.expose_secret(),
-            }}),
-        };
-        publication.json_diagnostic(value, crate::json::to_string)
+        match *error.protocol {
+            ProtocolError::SdkJson(parsed) => publication
+                .json_diagnostic(parsed.map_err(|e| e.to_string())?, crate::json::to_string),
+            ProtocolError::Text { body, status } => publication.google_status(
+                body.expose_secret(),
+                error.status,
+                status.expose_secret(),
+            ),
+        }
     }
 
     /// The fold state upstream keeps on `output` plus the open block.
