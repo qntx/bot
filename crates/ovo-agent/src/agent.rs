@@ -1059,8 +1059,11 @@ impl Agent {
             }
         };
         let task = Abortable::new(Box::pin(driver), prepared.registration);
+        // Constructed outside the task so dropping the task future itself —
+        // before or after its first poll — still releases the run.
+        let finish = FinishDriver { inner, completion };
         self.spawner.spawn(Box::pin(async move {
-            let _finish = FinishDriver { inner, completion };
+            let _finish = finish;
             match task.await {
                 Ok(()) | Err(_) => {}
             }
