@@ -28,52 +28,6 @@ fn wall_ms() -> i64 {
         .map_or(0, |duration| duration.as_millis() as i64)
 }
 
-pub(crate) fn first_diff(left: &Value, right: &Value, path: &str) -> Option<String> {
-    match (left, right) {
-        (Value::Object(a), Value::Object(b)) => {
-            if a.len() != b.len() {
-                return Some(format!(
-                    "{path}: object keys actual {:?} expected {:?}",
-                    a.keys().collect::<Vec<_>>(),
-                    b.keys().collect::<Vec<_>>()
-                ));
-            }
-            for (key, value) in a {
-                if let Some(other) = b.get(key) {
-                    if let Some(diff) = first_diff(value, other, &format!("{path}.{key}")) {
-                        return Some(diff);
-                    }
-                }
-            }
-            None
-        }
-        (Value::Array(a), Value::Array(b)) => {
-            if a.len() != b.len() {
-                return Some(format!(
-                    "{path}: array length actual {} expected {}\nactual {}\nexpected {}",
-                    a.len(),
-                    b.len(),
-                    short(a),
-                    short(b)
-                ));
-            }
-            for (index, (value, other)) in a.iter().zip(b).enumerate() {
-                if let Some(diff) = first_diff(value, other, &format!("{path}[{index}]")) {
-                    return Some(diff);
-                }
-            }
-            None
-        }
-        (Value::Number(a), Value::Number(b)) if a.as_f64() == b.as_f64() => None,
-        _ if left == right => None,
-        _ => Some(format!(
-            "{path}: actual {} expected {}",
-            short(left),
-            short(right)
-        )),
-    }
-}
-
 fn short(value: &impl serde::Serialize) -> String {
     let text = ovo_ai::json::to_string(value).unwrap_or_default();
     if text.len() > 2000 {
@@ -153,20 +107,22 @@ pub(crate) fn snapshot_event(event: &ovo_agent::AgentEvent) -> Value {
     if matches!(event, ovo_agent::AgentEvent::MessageUpdate { .. })
         && let Some(object) = value.as_object_mut()
     {
-        let message = object.get("message").cloned();
+        let partial = object
+            .get("assistantMessageEvent")
+            .and_then(|stream_event| stream_event.get("partial"));
+        let message = object.get("message");
+        assert!(
+            partial == message,
+            "message_update partial must equal message"
+        );
         if let Some(stream_event) = object
             .get_mut("assistantMessageEvent")
             .and_then(Value::as_object_mut)
         {
-            let partial = stream_event.get("partial").cloned();
-            assert!(
-                partial.as_ref() == message.as_ref(),
-                "message_update partial must equal message"
-            );
             stream_event.shift_remove("partial");
         }
     }
-    mask(value)
+    value
 }
 
 pub(crate) fn parse_messages(value: &Value) -> Vec<AgentMessage> {
@@ -588,7 +544,7 @@ pub(crate) fn make_stream_fn(
           -> Result<AssistantStream, ovo_agent::RunFailure> {
         record(json!({"request":{
             "model":model.id,
-            "messages":mask(serde_json::to_value(context.messages()).expect("messages")),
+            "messages":serde_json::to_value(context.messages()).expect("messages"),
             "reasoning":options.reasoning.map(|r|serde_json::to_value(r).expect("reasoning")).unwrap_or(Value::Null),
             "apiKey":options.base.api_key.as_ref().map(|k|Value::String(k.expose_secret().to_owned())).unwrap_or(Value::Null),
             "sessionId":options.base.session_id.clone().map(Value::String).unwrap_or(Value::Null),
@@ -886,7 +842,7 @@ impl AgentHooks for VectorHooks {
                 return None;
             }
             (self.record)(
-                json!({"hook":"beforeToolCall","toolCallId":ctx.tool_call.id,"args":mask(ctx.args.clone()),"contextRoles":roles(&ctx.context.messages)}),
+                json!({"hook":"beforeToolCall","toolCallId":ctx.tool_call.id,"args":ctx.args.clone(),"contextRoles":roles(&ctx.context.messages)}),
             );
             let spec = self
                 .spec
@@ -939,7 +895,7 @@ impl AgentHooks for VectorHooks {
                 return None;
             }
             (self.record)(
-                json!({"hook":"afterToolCall","toolCallId":ctx.tool_call.id,"isError":ctx.is_error,"result":mask(serde_json::to_value(ctx.result).expect("result"))}),
+                json!({"hook":"afterToolCall","toolCallId":ctx.tool_call.id,"isError":ctx.is_error,"result":serde_json::to_value(ctx.result).expect("result")}),
             );
             let spec = self
                 .spec

@@ -161,7 +161,7 @@ async fn run_tool_call_case(case: &Value) -> Value {
         let id = tool_call.id.clone();
         let update = move |partial: &ovo_agent::AgentToolResult| {
             update_record(
-                json!({"update":{"toolCallId":id,"partialResult":mask(serde_json::to_value(partial).expect("partial"))}}),
+                json!({"update":{"toolCallId":id,"partialResult":serde_json::to_value(partial).expect("partial")}}),
             );
         };
         let context = AgentContext::new(Vec::new(), Vec::new());
@@ -172,7 +172,7 @@ async fn run_tool_call_case(case: &Value) -> Value {
         outcomes
             .lock()
             .expect("outcomes")
-            .push(mask(serde_json::to_value(outcome).expect("outcome")));
+            .push(serde_json::to_value(outcome).expect("outcome"));
     }
     json!({"outcomes":outcomes.lock().expect("outcomes").clone(),"trace":trace_values.lock().expect("trace").clone(),"executed":driver.executed.lock().expect("executed").clone()})
 }
