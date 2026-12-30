@@ -366,6 +366,7 @@ fn import_pi_invalid_settings_fails_but_imports_the_rest() {
     assert!(root.ovo().join("models.json").exists(), "rest imported");
 }
 
+#[cfg(feature = "test-faux")]
 fn faux_script(text: &str) -> String {
     let message = serde_json::json!({
         "role": "assistant",
@@ -409,7 +410,26 @@ fn imported_session_is_listed_and_continues() {
     assert!(stdout.contains("a1a1a1a1"), "stdout: {stdout}");
     assert!(stdout.contains("imported question"), "stdout: {stdout}");
 
-    // `ovo -p --continue` under test-faux continues it.
+    let continued = root
+        .ovo()
+        .join("sessions")
+        .join(encoded(&work))
+        .join("2026-01-02T03-04-05-678Z_a1a1a1a1.jsonl");
+    let store =
+        ovo_session::SessionStore::new(root.ovo(), std::sync::Arc::new(ovo_session::SystemSources));
+    let selected = store
+        .continue_recent(&work.to_string_lossy(), None)
+        .expect("continue imported session");
+    assert_eq!(selected.session_file(), Some(continued.as_path()));
+    assert_eq!(selected.session().session_id(), "a1a1a1a1");
+
+    // Only the test-faux binary can execute the recorded provider turn.
+    #[cfg(feature = "test-faux")]
+    continue_with_faux(&root, &continued);
+}
+
+#[cfg(feature = "test-faux")]
+fn continue_with_faux(root: &Root, continued: &Path) {
     let script = root.root.join("script.json");
     std::fs::write(&script, faux_script("continued answer")).expect("script");
     let log = root.root.join("requests.jsonl");
@@ -424,12 +444,6 @@ fn imported_session_is_listed_and_continues() {
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert!(stdout.contains("continued answer"), "stdout: {stdout}");
-    // The continued session file gained the new turn.
-    let continued = root
-        .ovo()
-        .join("sessions")
-        .join(encoded(&work))
-        .join("2026-01-02T03-04-05-678Z_a1a1a1a1.jsonl");
-    let text = std::fs::read_to_string(&continued).expect("continued file");
+    let text = std::fs::read_to_string(continued).expect("continued file");
     assert!(text.contains("follow up"), "new user message appended");
 }
