@@ -1242,29 +1242,23 @@ mod tests {
 
     #[test]
     fn resolve_model_scope_globs_match_case_insensitively_without_crossing_slashes() {
-        // The nocase compile: an uppercase glob still matches the
-        // lowercase catalog ids.
-        let patterns: Vec<String> = vec![String::from("CLAUDE-SONNET*")];
-        let result = resolve_model_scope(&patterns, &scope_catalog());
-        let ids: Vec<&str> = result
-            .scoped_models
-            .iter()
-            .map(|scoped| scoped.model.id.as_str())
-            .collect();
-        assert_eq!(ids, ["claude-sonnet-4-5"]);
-        assert_eq!(result.diagnostics, Vec::new());
-
-        // `*` never crosses `/` (literal_separator): the openrouter ids
-        // carry a slash and stay out, the slash-free ids all match.
-        let patterns: Vec<String> = vec![String::from("*")];
-        let result = resolve_model_scope(&patterns, &scope_catalog());
-        let ids: Vec<&str> = result
-            .scoped_models
-            .iter()
-            .map(|scoped| scoped.model.id.as_str())
-            .collect();
-        assert_eq!(ids, ["claude-sonnet-4-5", "gpt-4o"]);
-        assert_eq!(result.diagnostics, Vec::new());
+        // The nocase compile matches an uppercase glob against the
+        // lowercase catalog ids; `*` never crosses `/` (literal_separator),
+        // so the slash-carrying openrouter ids stay out of the star match.
+        for (pattern, expected) in [
+            ("CLAUDE-SONNET*", vec!["claude-sonnet-4-5"]),
+            ("*", vec!["claude-sonnet-4-5", "gpt-4o"]),
+        ] {
+            let patterns: Vec<String> = vec![pattern.to_owned()];
+            let result = resolve_model_scope(&patterns, &scope_catalog());
+            let ids: Vec<&str> = result
+                .scoped_models
+                .iter()
+                .map(|scoped| scoped.model.id.as_str())
+                .collect();
+            assert_eq!(ids, expected, "pattern {pattern}");
+            assert_eq!(result.diagnostics, Vec::new(), "pattern {pattern}");
+        }
     }
 
     #[test]
