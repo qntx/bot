@@ -1874,11 +1874,10 @@ pub(crate) mod stream {
         format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
     };
     use crate::api::stream_support::{
-        closed, header_pairs, notify_response, on_provider_stream_event, request_policy,
+        ResponsePolicy, closed, header_pairs, notify_sdk_event, post_json, stream_headers,
     };
     use crate::cost::calculate_cost;
-    use crate::http::client::HttpClient;
-    use crate::http::retry::jitter;
+    use crate::http::client::{HttpClient, ProtocolBody, SdkErrors};
     use crate::options::StreamOptions;
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
     use crate::types::content::{
@@ -2013,20 +2012,19 @@ pub(crate) mod stream {
             tool_counter,
         } = input;
         sender.set_request_headers(headers);
-        let sent = http
-            .post_json_inner(
-                url,
-                &Bytes::from(body),
-                crate::http::client::PostHeaders {
-                    pairs: &header_pairs(headers),
-                    redactor: Some(sender.redactor_mut()),
-                },
-                &request_policy(base),
-                signal,
-                &jitter,
-                None,
-            )
-            .await;
+        let sent = post_json(
+            http,
+            url,
+            &Bytes::from(body),
+            crate::http::client::PostHeaders {
+                pairs: &header_pairs(headers),
+                redactor: Some(sender.redactor_mut()),
+            },
+            base,
+            signal,
+            ResponsePolicy::All(model, SdkErrors::StatusOnly),
+        )
+        .await;
         let response = match sent {
             Ok(response) => response,
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
@@ -2038,29 +2036,12 @@ pub(crate) mod stream {
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         };
-        notify_response(base, &response, model).await;
         sender.start().await.map_err(|_| closed())?;
 
-        // The SDK attaches the response headers to every chunk it yields
-        // (`sdkHttpResponse` in `generateContentStreamInternal`): a plain
-        // object of the lowercase names in server order, multiples
-        // combined comma-space like fetch's `Headers`.
-        let mut header_map = serde_json::Map::new();
-        for (name, value) in response.headers() {
-            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            match header_map.get_mut(name.as_str()) {
-                Some(Value::String(existing)) => {
-                    existing.push_str(", ");
-                    existing.push_str(&text);
-                }
-                _ => {
-                    header_map.insert(name.as_str().to_owned(), Value::from(text));
-                }
-            }
-        }
-        let mut sdk_http_response = serde_json::Map::new();
-        sdk_http_response.insert("headers".into(), Value::Object(header_map));
-        let sdk_http_response = Value::Object(sdk_http_response);
+        // The SDK attaches the Fetch headers to every yielded chunk.
+        let sdk_http_response = serde_json::json!({
+            "headers": stream_headers(response.headers(), sender.redactor())
+        });
 
         let mut state = StreamState::new(label, tool_counter);
         // The SDK's own segmentation (`processStreamResponse`): records end
@@ -2238,7 +2219,7 @@ pub(crate) mod stream {
         if let Some(object) = converted.as_object_mut() {
             object.insert("sdkHttpResponse".into(), sdk_http_response.clone());
         }
-        on_provider_stream_event(base, &converted, model).await;
+        notify_sdk_event(base, &converted, model, sender).await;
         state.apply(&converted, model, sender).await
     }
 
@@ -2250,20 +2231,20 @@ pub(crate) mod stream {
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
     fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
-        let body = error.protocol_body().unwrap_or_default();
-        if error.json_content {
-            return match crate::json::from_str::<Value>(body) {
-                Ok(parsed) => crate::json::to_string(&parsed).unwrap_or_default(),
-                Err(parse_error) => parse_error.to_string(),
-            };
-        }
+        use secrecy::ExposeSecret as _;
+
+        let (body, status_text) = match error.protocol_body.as_ref() {
+            ProtocolBody::Json(Ok(message)) => return message.expose_secret().to_owned(),
+            ProtocolBody::Json(Err(error)) => return error.to_string(),
+            ProtocolBody::Text { text, status_text } => {
+                (text.expose_secret(), status_text.expose_secret())
+            }
+        };
         let mut synthetic = serde_json::Map::new();
         let mut inner = serde_json::Map::new();
         inner.insert("message".into(), Value::from(body));
         inner.insert("code".into(), error.status.map_or(Value::Null, Value::from));
-        // `response.statusText` — reqwest drops the reason phrase; empty
-        // (HTTP/2 has none either, the common case upstream).
-        inner.insert("status".into(), Value::from(""));
+        inner.insert("status".into(), Value::from(status_text));
         synthetic.insert("error".into(), Value::Object(inner));
         crate::json::to_string(&Value::Object(synthetic)).unwrap_or_default()
     }

@@ -246,6 +246,45 @@ impl CredentialRedactor {
             && (!self.contains_form(original) || self.literals(original).as_deref() == Some(masked))
     }
 
+    /// A peer can echo the bytes of an outgoing credential as a Fetch string
+    /// in any response field, including JSON and later provider events.
+    pub(crate) fn include_fetch_values(&mut self) {
+        let projected: Vec<_> = self
+            .forms()
+            .iter()
+            .filter_map(|(form, id)| {
+                let bytes = form.expose_secret().as_bytes();
+                (!bytes.is_ascii()).then(|| (*id, crate::http::headers::byte_string(bytes)))
+            })
+            .collect();
+        self.extend(projected);
+    }
+
+    /// HTTP lowercases names before we see them. Fold only the name matcher;
+    /// values and the original credentials used for diagnostics stay case-sensitive.
+    pub(crate) fn redact_response_headers(
+        &self,
+        headers: crate::http::headers::ProviderHeaders,
+    ) -> crate::http::headers::ProviderHeaders {
+        let forms = self
+            .forms()
+            .iter()
+            .map(|(form, id)| {
+                let folded = form.expose_secret().to_ascii_lowercase();
+                (SecretString::from(folded), *id)
+            })
+            .collect();
+        let names = Self { forms: Some(forms) };
+        headers
+            .into_iter()
+            .map(|(mut name, mut value)| {
+                names.redact_field(&mut name);
+                self.redact_json(&mut value);
+                (name, value)
+            })
+            .collect()
+    }
+
     /// Commit only after checking the intact field and its proposed display.
     pub(crate) fn redact_field(&self, text: &mut String) {
         *text = self

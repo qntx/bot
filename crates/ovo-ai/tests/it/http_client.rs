@@ -583,6 +583,125 @@ async fn error_body_never_waits_for_a_byte_beyond_the_cap() {
 }
 
 #[tokio::test]
+async fn http_client_error_body_completion() {
+    use std::time::Duration;
+
+    use ovo_ai::http::client::MAX_ERROR_BODY_BYTES as CAP;
+
+    use super::provider_retry::{End, chunked};
+
+    let full = "s".repeat(CAP);
+    // A streaming consumer can take just the prefix without confirming EOF.
+    let prefix_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let prefix_url = format!("http://{}", prefix_listener.local_addr().unwrap());
+    let prefix = async {
+        let mut response = post_keyed(&client(), &prefix_url).await.unwrap();
+        let mut count = 0;
+        while count < CAP {
+            count += response.chunk().await.unwrap().unwrap().len();
+        }
+        assert_eq!(count, CAP);
+    };
+    let (prefix_socket, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(chunked(prefix_listener, &full, End::Held, 200), prefix)
+    })
+    .await
+    .expect("streaming prefix waited for EOF");
+    drop(prefix_socket.unwrap());
+    for (end, idle, cancel) in [
+        (End::Held, None, false),
+        (End::Held, Some(Duration::from_millis(100)), false),
+        (End::Held, None, true),
+        (End::Eof, None, false),
+        (End::Excess, None, false),
+    ] {
+        let mut config = HttpClientConfig::default();
+        config.idle_timeout = idle;
+        let http = HttpClient::new(config);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let token = CancellationToken::new();
+        let body = json_body();
+        let policy = policy(0, None);
+        // Do not advance the clock while reqwest is still waiting for
+        // headers. Hold the observer until the server has sent the body.
+        let received = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release = std::sync::Arc::new(tokio::sync::Notify::new());
+        let headers = std::sync::Arc::clone(&received);
+        let gate = std::sync::Arc::clone(&release);
+        let observer: ovo_ai::http::client::ErrorResponseObserver =
+            std::sync::Arc::new(move |status, _| {
+                assert_eq!(status, 400);
+                headers.notify_one();
+                Box::pin(std::sync::Arc::clone(&gate).notified_owned())
+            });
+        let mut read = std::pin::pin!(http.post_json_with_error_observer(
+            &url,
+            &body,
+            &[],
+            &policy,
+            &token,
+            &|| 0.5,
+            &observer
+        ));
+        let _socket = tokio::select! {
+            socket = async {
+                let socket = chunked(listener, &full, end, 400).await.unwrap();
+                received.notified().await;
+                socket
+            } => socket,
+            result = &mut read => panic!("request ended before body read: {result:?}"),
+        };
+        release.notify_one();
+        if matches!(end, End::Held) {
+            tokio::time::pause();
+            let start = tokio::time::Instant::now();
+            if cancel {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(500), &mut read)
+                        .await
+                        .is_err()
+                );
+                token.cancel();
+            }
+            let result = tokio::time::timeout(Duration::from_millis(1100), &mut read)
+                .await
+                .expect("unbounded EOF probe");
+            let elapsed = start.elapsed();
+            tokio::time::resume();
+            match result {
+                Err(SendError::Aborted) if cancel => (),
+                Err(SendError::Request(error)) if error.is_timeout() => {
+                    assert!(idle.is_some() && elapsed < Duration::from_secs(1));
+                }
+                Err(SendError::Provider(error)) => {
+                    assert!(!cancel && idle.is_none());
+                    assert!(elapsed >= Duration::from_secs(1));
+                    assert_eq!(error.body.as_deref(), Some("<truncated>"));
+                }
+                other => panic!("wrong cap completion (idle={idle:?}, cancel={cancel}): {other:?}"),
+            }
+        } else {
+            let Err(SendError::Provider(error)) =
+                tokio::time::timeout(Duration::from_secs(2), read)
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected rejection")
+            };
+            assert_eq!(
+                error.body.as_deref(),
+                Some(if matches!(end, End::Eof) {
+                    &full
+                } else {
+                    "response body exceeded 65536 bytes"
+                })
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn error_body_is_capped() {
     let server = MockServer::start().await;
     let big = "x".repeat(10 * 1024 * 1024);
@@ -644,16 +763,14 @@ async fn small_json_error_body_is_unchanged() {
 // D9: connect failure surfaces as a typed connect error, not "request failed".
 #[tokio::test]
 async fn connect_failure_is_a_connect_error() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    let port = listener
-        .local_addr()
-        .unwrap_or_else(|e| panic!("{e}"))
-        .port();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = format!("http://{address}/v1");
     drop(listener);
     let client = client();
     let err = client
         .post_json(
-            &format!("http://127.0.0.1:{port}/v1"),
+            &url,
             &json_body(),
             &[],
             &policy(0, None),
@@ -675,6 +792,44 @@ async fn connect_failure_is_a_connect_error() {
         matches!(err, SendError::Connect(_)),
         "typed connect error: {err:?}"
     );
+
+    // Keep the request pinned in backoff until the server is listening.
+    let retry = tokio::sync::Notify::new();
+    let jitter = || {
+        retry.notify_one();
+        0.5
+    };
+    let observer: ovo_ai::http::client::ErrorResponseObserver =
+        std::sync::Arc::new(|_, _| panic!("statusless failure invoked the observer"));
+    let body = json_body();
+    let policy = policy(1, None);
+    let token = CancellationToken::new();
+    let mut request = std::pin::pin!(client.post_json_with_error_observer(
+        &url,
+        &body,
+        &[],
+        &policy,
+        &token,
+        &jitter,
+        &observer,
+    ));
+    tokio::select! {
+        result = &mut request => panic!("no connection retry: {result:?}"),
+        () = retry.notified() => {}
+    }
+    let retry_listener = tokio::net::TcpListener::bind(address)
+        .await
+        .unwrap()
+        .into_std()
+        .unwrap();
+    let server = MockServer::builder().listener(retry_listener).start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(request.await.unwrap().status(), 200);
 }
 
 // D9: a headers timeout surfaces as a typed timeout.

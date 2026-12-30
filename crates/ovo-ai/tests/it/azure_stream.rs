@@ -525,6 +525,8 @@ async fn azure_diagnostics_redact_sensitive_url_components() {
         let debug = format!("{options:?}");
         assert!(!debug.contains(secret), "options debug: {debug}");
         assert!(!debug.contains("password"), "options debug: {debug}");
+        assert!(!debug.contains("user@"), "options debug: {debug}");
+        assert!(!debug.contains("#fragment"), "options debug: {debug}");
     }
 
     let request = ovo_ai::api::azure_openai_responses::AzureRequest {
@@ -558,6 +560,33 @@ async fn azure_diagnostics_redact_sensitive_url_components() {
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
     .unwrap_or_else(|e| panic!("context: {e}"));
+    let marker = format!("synthetic-azure-{}", std::process::id());
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .append_header("x-detail", marker.as_str())
+                .append_header("x-detail", "clean"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut options = ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesOptions::default();
+    options.azure_base_url = Some(format!("{}/openai/v1", server.uri()));
+    options.base.api_key = Some(marker.into());
+    let calls = super::provider_retry::capture_callbacks(&mut options.base);
+    api.stream_with(model, normalize_context(&context), options)
+        .result()
+        .await;
+    {
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["status"], 429);
+        assert!(
+            calls[0]["headers"]["x-detail"] == "clean",
+            "expected only the last value"
+        );
+    }
     for input in &inputs[..2] {
         let mut invalid_options =
             ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesOptions::default();

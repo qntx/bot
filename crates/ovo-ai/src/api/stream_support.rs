@@ -7,8 +7,9 @@ use std::sync::Arc;
 use futures::{Stream, StreamExt, TryStreamExt};
 use serde_json::{Map, Value};
 
+use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{
-    ErrorResponseObserver, HttpClient, PostHeaders, RequestPolicy, SendError,
+    ErrorResponseObserver, HttpClient, PostHeaders, RequestPolicy, Responses, SdkErrors, SendError,
 };
 use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
@@ -60,16 +61,6 @@ pub(super) fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Ve
             (name, bytes)
         })
         .collect()
-}
-
-/// Fetch's HTTP/1 status text preserves one Unicode character per byte.
-pub(super) fn response_status_text(response: &reqwest::Response) -> String {
-    response
-        .extensions()
-        .get::<hyper::ext::ReasonPhrase>()
-        .map(|phrase| phrase.as_bytes().iter().copied().map(char::from).collect())
-        .or_else(|| response.status().canonical_reason().map(str::to_owned))
-        .unwrap_or_default()
 }
 
 #[derive(Debug)]
@@ -129,7 +120,7 @@ pub(super) async fn notify_response(
 
 /// The retry-loop error-response observer that forwards upstream's
 /// `onErrorResponse` notifications to `options.onResponse`.
-pub(super) fn error_response_observer(
+fn error_response_observer(
     options: &StreamOptions,
     model: &Model,
 ) -> Option<ErrorResponseObserver> {
@@ -151,29 +142,105 @@ pub(super) fn error_response_observer(
     }))
 }
 
-/// POST one JSON body through the shared retrying client, notifying
-/// `onResponse` for error responses inside the retry loop as well as for
-/// the successful response the caller reports after this returns.
-pub(super) async fn post_json(
+/// Most adapters publish success themselves. SDKs with a scoped error
+/// projection instead report both statuses at the same response boundary.
+pub(super) enum ResponsePolicy<'a> {
+    Default(&'a Model),
+    All(&'a Model, SdkErrors),
+}
+
+impl<'a> From<&'a Model> for ResponsePolicy<'a> {
+    fn from(model: &'a Model) -> Self {
+        Self::Default(model)
+    }
+}
+
+pub(super) async fn post_json<'a>(
     http: &HttpClient,
     url: &str,
     body: &bytes::Bytes,
-    headers: PostHeaders<'_>,
+    request: PostHeaders<'_>,
     options: &StreamOptions,
     signal: &tokio_util::sync::CancellationToken,
-    model: &Model,
+    policy: impl Into<ResponsePolicy<'a>>,
 ) -> Result<reqwest::Response, SendError> {
-    let observer = error_response_observer(options, model);
+    let observer;
+    let notify;
+    let responses = match policy.into() {
+        ResponsePolicy::Default(model) => {
+            observer = error_response_observer(options, model);
+            Responses::Errors(observer.as_ref())
+        }
+        ResponsePolicy::All(model, errors) => {
+            notify = move |response: &reqwest::Response, redactor: &CredentialRedactor| {
+                let hook = options.on_response.as_ref()?;
+                Some(hook(&sdk_metadata(response, errors, redactor), model))
+            };
+            Responses::All {
+                errors,
+                notify: &notify,
+            }
+        }
+    };
     http.post_json_inner(
         url,
         body,
-        headers,
+        request,
         &request_policy(options),
         signal,
         &jitter,
-        observer.as_ref(),
+        responses,
     )
     .await
+}
+
+fn sdk_metadata(
+    response: &reqwest::Response,
+    errors: SdkErrors,
+    redactor: &CredentialRedactor,
+) -> ResponseMetadata {
+    let headers = if response.status().is_success() || matches!(errors, SdkErrors::Fetch) {
+        stream_headers(response.headers(), redactor)
+    } else {
+        Map::new()
+    };
+    ResponseMetadata {
+        status: response.status().as_u16(),
+        headers,
+    }
+}
+
+pub(super) fn fetch_headers(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
+    headers
+        .keys()
+        .filter_map(|name| {
+            let value = crate::http::headers::fetch_value(headers, name.as_str())?;
+            Some((name.as_str().to_owned(), Value::String(value)))
+        })
+        .collect()
+}
+
+/// Use the same projection for response callbacks and nested SDK event metadata.
+pub(super) fn stream_headers(
+    headers: &reqwest::header::HeaderMap,
+    redactor: &CredentialRedactor,
+) -> Map<String, Value> {
+    redactor.redact_response_headers(fetch_headers(headers))
+}
+
+/// Only the callback sees the scrubbed copy. Classification and the fold
+/// use the original SDK event; the sender guards every published diagnostic.
+pub(super) async fn notify_sdk_event(
+    base: &StreamOptions,
+    event: &Value,
+    model: &Model,
+    sender: &AssistantStreamSender,
+) {
+    if let Some(hook) = &base.on_provider_stream_event {
+        let mut scrubbed = event.clone();
+        sender.redactor().redact_json(&mut scrubbed);
+        hook(&scrubbed, model).await;
+    }
 }
 
 /// `headersToRecord`: response headers with lowercase names.

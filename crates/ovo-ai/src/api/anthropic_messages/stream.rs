@@ -19,12 +19,11 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    publish_effort, request_policy, send,
+    PayloadMerge, ResponsePolicy, STREAM_CAPACITY, closed, finish, header_pairs, initial_message,
+    notify_sdk_event, post_json, publish_effort, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
-use crate::http::client::{HttpClient, HttpError, SendError};
-use crate::http::retry::jitter;
+use crate::http::client::{HttpClient, HttpError, SdkErrors, SendError};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -168,44 +167,42 @@ async fn run(
             request.thread.as_ref().map(|thread| ("thread", thread)),
         )
         .await?;
-        let sent = http
-            .post_json_inner(
-                &request.url,
-                &Bytes::from(body),
-                crate::http::client::PostHeaders {
-                    pairs: &header_pairs(&request.headers),
-                    redactor: Some(sender.redactor_mut()),
-                },
-                &request_policy(base),
-                signal,
-                &jitter,
-                None,
-            )
-            .await;
+        let sent = post_json(
+            http,
+            &request.url,
+            &Bytes::from(body),
+            crate::http::client::PostHeaders {
+                pairs: &header_pairs(&request.headers),
+                redactor: Some(sender.redactor_mut()),
+            },
+            base,
+            signal,
+            ResponsePolicy::All(model, SdkErrors::Fetch),
+        )
+        .await;
         match sent {
             Ok(response) => break response,
             // `retryProviderRequest` replaces any failure of an aborted request.
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
-            Err(SendError::Provider(error))
-                if !disable_preferred_strict_tools
-                    && request.has_preferred_strict_tools
-                    && is_strict_tool_limit_rejection(&error) =>
-            {
-                // Only a rejected request is downgraded, never a started stream.
-                disable_preferred_strict_tools = true;
-                let message = sdk_error_message(&error);
-                send(
-                    sender,
-                    Metadata::Diagnostic(strict_fallback_diagnostic(message)),
-                )
-                .await?;
-            }
-            Err(SendError::Provider(error)) => return Err(sdk_error_message(&error)),
+            Err(SendError::Provider(error)) => match rejection(&error) {
+                Rejection::StrictLimit(message)
+                    if request.has_preferred_strict_tools && !disable_preferred_strict_tools =>
+                {
+                    disable_preferred_strict_tools = true;
+                    send(
+                        sender,
+                        Metadata::Diagnostic(strict_fallback_diagnostic(message)),
+                    )
+                    .await?;
+                }
+                Rejection::StrictLimit(message) | Rejection::Terminal(message) => {
+                    return Err(message);
+                }
+            },
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }
     };
-    notify_response(base, &response, model).await;
     sender.start().await.map_err(|_| closed())?;
 
     let tools = get_current_tools(context.messages());
@@ -222,9 +219,7 @@ async fn run(
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
         if let Some(event) = gate.admit(&sse)? {
-            if let Some(hook) = &base.on_provider_stream_event {
-                hook(&event, model).await;
-            }
+            notify_sdk_event(base, &event, model, sender).await;
             state.apply(&event, sender).await?;
         }
     }
@@ -239,26 +234,47 @@ async fn run(
     Ok(reason)
 }
 
-/// The Anthropic SDK's `APIError` message (`makeMessage`): status plus the
-/// body's `message`, else the re-serialized JSON body, else the raw text.
-fn sdk_error_message(error: &HttpError) -> String {
+enum Rejection {
+    StrictLimit(String),
+    Terminal(String),
+}
+
+/// pi replaces a capped SDK error with a plain error before strict-tool fallback.
+fn rejection(error: &HttpError) -> Rejection {
     let Some(body) = error.protocol_body() else {
-        return error.message.clone();
+        return Rejection::Terminal(error.message.clone());
     };
-    let message = crate::json::from_str::<Value>(body).map_or_else(
-        |_| body.to_owned(),
-        |parsed| match parsed.get("message") {
-            Some(Value::String(text)) if !text.is_empty() => text.clone(),
-            Some(other) if !other.is_null() && other != &Value::Bool(false) => {
-                crate::json::to_string(other).unwrap_or_default()
+    let parsed = crate::json::from_str::<Value>(body).ok();
+    // SDK `makeMessage` uses the truthy message, then the truthy JSON body,
+    // and preserves the original text for falsy or non-JSON responses.
+    let detail = match &parsed {
+        Some(value) if crate::json::is_truthy(value) => {
+            match value.get("message").filter(|v| crate::json::is_truthy(v)) {
+                Some(Value::String(text)) => text.clone(),
+                other => crate::json::to_string(other.unwrap_or(value)).unwrap_or_default(),
             }
-            _ => crate::json::to_string(&parsed).unwrap_or_default(),
-        },
-    );
-    match (error.status, message.is_empty()) {
-        (Some(status), false) => format!("{status} {message}"),
+        }
+        _ => body.to_owned(),
+    };
+    let message = match (error.status, detail.is_empty()) {
+        (Some(status), false) => format!("{status} {detail}"),
         (Some(status), true) => format!("{status} status code (no body)"),
-        (None, _) => message,
+        (None, _) => detail,
+    };
+    if let Some(capped) = crate::http::client::retry_delay_cap_error_message(error, &message) {
+        return Rejection::Terminal(capped);
+    }
+    if error.status == Some(400)
+        && parsed
+            .as_ref()
+            .and_then(|v| v.pointer("/error/type"))
+            .and_then(Value::as_str)
+            == Some("invalid_request_error")
+        && is_strict_tool_limit_error_message(&message)
+    {
+        Rejection::StrictLimit(message)
+    } else {
+        Rejection::Terminal(message)
     }
 }
 
@@ -279,22 +295,6 @@ fn has_request_auth(options: &StreamOptions) -> bool {
                 .as_str()
                 .is_some_and(|value| !crate::text::js_trim(value).is_empty())
     })
-}
-
-/// A 400 `invalid_request_error` saying the strict tools exceed Claude's limits.
-fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
-    let Some(body) = error.protocol_body() else {
-        return false;
-    };
-    let kind = crate::json::from_str::<Value>(body).ok().and_then(|body| {
-        body.get("error")
-            .and_then(|e| e.get("type"))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    });
-    error.status == Some(400)
-        && kind.as_deref() == Some("invalid_request_error")
-        && is_strict_tool_limit_error_message(&sdk_error_message(error))
 }
 
 /// The diagnostic recorded when strict mode is dropped after a rejection.

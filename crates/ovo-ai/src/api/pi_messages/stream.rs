@@ -10,9 +10,9 @@ use tokio_util::sync::CancellationToken;
 use super::{PiMessagesApi, PiMessagesOptions, PiMessagesRequest};
 use crate::api::stream_support::{
     STREAM_CAPACITY, bounded_sse, byte_string_headers, closed, initial_message, notify_response,
-    on_provider_stream_event, response_status_text, send,
+    on_provider_stream_event, send,
 };
-use crate::http::client::SendError;
+use crate::http::client::{SendError, response_status_text};
 use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;

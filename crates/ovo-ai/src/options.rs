@@ -24,7 +24,9 @@ pub type OnResponseFuture = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 ///
 /// It receives `{status, headers}` and the request model. The HTTP adapters
 /// call it on every response; faux calls it on stream, fetch and cancel like
-/// upstream.
+/// upstream. Anthropic error headers combine repeated fields except for the
+/// last Set-Cookie; Google and Vertex report errors with empty headers. These
+/// adapters mask echoed request credentials and drop pending hooks on abort.
 pub type OnResponse = Arc<dyn Fn(&ResponseMetadata, &Model) -> OnResponseFuture + Send + Sync>;
 
 /// The future `onPayload` returns — `undefined` keeps the params.
@@ -34,8 +36,8 @@ pub type OnPayloadFuture = std::pin::Pin<Box<dyn Future<Output = Option<Value>> 
 /// params (`undefined` keeps them).
 pub type OnPayload = Arc<dyn Fn(&Value, &Model) -> OnPayloadFuture + Send + Sync>;
 
-/// `onProviderStreamEvent` — raw provider events before the adapter
-/// folds them.
+/// `onProviderStreamEvent` — provider events before the adapter folds them.
+/// Anthropic, Google and Vertex mask request credentials in the callback copy.
 pub type OnProviderStreamEvent = Arc<dyn Fn(&Value, &Model) -> OnResponseFuture + Send + Sync>;
 
 /// `{status, headers}` — the response metadata `onResponse` sees.
@@ -105,7 +107,7 @@ pub struct StreamOptions {
     pub on_response: Option<OnResponse>,
     /// `onPayload` — may replace the request params per attempt.
     pub on_payload: Option<OnPayload>,
-    /// `onProviderStreamEvent` — raw provider events, pre-fold.
+    /// `onProviderStreamEvent` — pre-fold events; see [`OnProviderStreamEvent`].
     pub on_provider_stream_event: Option<OnProviderStreamEvent>,
 }
 
