@@ -164,7 +164,7 @@ impl AssistantStream {
                 None
             }
             Item::Patch { index, block } => {
-                self.acc.ensure_block(index, block);
+                self.acc.patch_block(index, block);
                 None
             }
             Item::ToolcallStart { index, call } => {
@@ -181,13 +181,9 @@ impl AssistantStream {
                 self.acc.toolcall_fields(index, call);
                 None
             }
-            Item::ToolcallEnd { index } => {
-                let event = toolcall_end_event(&mut self.acc, index);
-                if let Some(event) = &event {
-                    self.acc.apply(event);
-                }
-                event
-            }
+            // `toolcall_finish` already sets the block's final fields —
+            // re-applying the event here would reopen the fold it closed.
+            Item::ToolcallEnd { index } => toolcall_end_event(&mut self.acc, index),
             Item::ToolcallReplace { index, text } => self
                 .acc
                 .toolcall_replace(index, &text)
@@ -485,6 +481,66 @@ mod tests {
             assert_eq!(block.arguments["path"], json!("b"));
             assert!(block.arguments_error.is_none());
         });
+    }
+
+    /// `toolcall_end` closes the fold: the channel item leaves no open
+    /// fold state behind, and a wire fold ignores a delta arriving after
+    /// the end instead of reparsing it into the finished arguments.
+    #[test]
+    fn toolcall_end_closes_fold_state() {
+        futures::executor::block_on(async {
+            let (mut tx, mut stream) = AssistantStream::channel(base(), 16);
+            tx.start().await.ok();
+            let call = ToolCall {
+                id: String::from("c1"),
+                name: String::from("read"),
+                arguments: serde_json::Map::new(),
+                thought_signature: None,
+                namespace: None,
+                arguments_error: None,
+            };
+            let index = tx.toolcall_start(call).await.unwrap_or(0);
+            tx.toolcall_delta(index, r#"{"a":1}"#).await.ok();
+            tx.toolcall_end(index).await.ok();
+            tx.done(DoneReason::ToolUse).await.ok();
+            while stream.next().await.is_some() {}
+            assert_eq!(
+                stream.acc.open_tool_calls(),
+                0,
+                "the end left fold state behind"
+            );
+        });
+
+        let mut acc = AssistantMessageAccumulator::new(base());
+        acc.apply(&AssistantMessageEvent::Start);
+        acc.apply(&AssistantMessageEvent::ToolcallStart { content_index: 0 });
+        acc.apply(&AssistantMessageEvent::ToolcallDelta {
+            content_index: 0,
+            delta: String::from(r#"{"a":1}"#),
+        });
+        acc.apply(&AssistantMessageEvent::ToolcallEnd {
+            content_index: 0,
+            tool_call: ToolCall {
+                id: String::from("c1"),
+                name: String::from("read"),
+                arguments: serde_json::Map::from_iter([(String::from("a"), json!(1))]),
+                thought_signature: None,
+                namespace: None,
+                arguments_error: None,
+            },
+        });
+        acc.apply(&AssistantMessageEvent::ToolcallDelta {
+            content_index: 0,
+            delta: String::from(r#"{"b":2}"#),
+        });
+        let Some(AssistantContentBlock::ToolCall(block)) = acc.message().content.first() else {
+            panic!("no tool call: {:?}", acc.message().content);
+        };
+        assert_eq!(
+            serde_json::Value::Object(block.arguments.clone()),
+            json!({"a": 1}),
+            "a delta after toolcall_end must not reach the finished call"
+        );
     }
 
     /// Upstream "error before start yields the base message as error".
