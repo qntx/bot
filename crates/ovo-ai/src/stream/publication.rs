@@ -17,6 +17,7 @@ use crate::types::usage::Usage;
 pub(crate) struct CredentialPublication {
     pub(super) matcher: CredentialRedactor,
     header_names: CredentialRedactor,
+    verify_containers: bool,
     usage: Option<Box<PublishedUsage>>,
 }
 
@@ -48,13 +49,15 @@ impl PublishedUsage {
             cost.cache_write,
             cost.total,
         ];
+        // Missing counts and costs are structural zeros. Withholding them
+        // would publish the same zeros while discarding real accounting.
+        let echo =
+            |number: f64, debug: &str| number != 0.0 && matcher.matches_number(number, debug);
         if counts
             .into_iter()
             .flatten()
-            .any(|n| matcher.matches_number(n as f64, &n.to_string()))
-            || costs
-                .into_iter()
-                .any(|n| matcher.matches_number(n, &format!("{n:?}")))
+            .any(|n| echo(n as f64, &n.to_string()))
+            || costs.into_iter().any(|n| echo(n, &format!("{n:?}")))
         {
             return false;
         }
@@ -135,6 +138,7 @@ impl CredentialPublication {
         Self {
             matcher,
             header_names: CredentialRedactor::unconfigured(),
+            verify_containers: false,
             usage: None,
         }
     }
@@ -156,6 +160,7 @@ impl CredentialPublication {
         let header_names = matcher.project(|text| Some(text.to_ascii_lowercase()));
         let usage = matcher.has_numeric_form().then(Box::default);
         Self {
+            verify_containers: matcher.has_json_boundary(),
             matcher,
             header_names,
             usage,
@@ -216,8 +221,13 @@ impl CredentialPublication {
         render: impl Fn(&Value) -> Result<String, crate::json::JsonError>,
     ) -> Result<TerminalDiagnostic, String> {
         let original = render(&value).map_err(|e| e.to_string())?;
-        self.matcher.redact_json(&mut value);
-        let display = render(&value).map_err(|e| e.to_string())?;
+        self.redact_metadata(&mut value);
+        let mut display = render(&value).map_err(|e| e.to_string())?;
+        // Even clean leaves can join into a credential in the SDK display,
+        // its serialized string payload or Debug. Never splice JSON syntax.
+        if !self.matcher.safe_to_replay(&display) {
+            display = "<redacted>".into();
+        }
         Ok(TerminalDiagnostic::projected(&original, display))
     }
 
@@ -362,9 +372,9 @@ impl CredentialPublication {
                     .iter_mut()
                     .filter_map(Value::as_object_mut)
                     .flat_map(serde_json::Map::values_mut)
-                    .for_each(|field| self.matcher.redact_json(field));
+                    .for_each(|field| self.redact_metadata(field));
             } else {
-                self.matcher.redact_json(value);
+                self.redact_metadata(value);
             }
         }
     }

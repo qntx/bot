@@ -97,31 +97,72 @@ impl CredentialPublication {
         self.event_part(event, root)
     }
 
+    pub(super) fn redact_metadata(&self, value: &mut Value) {
+        if self.verify_containers {
+            *value = self.event_part(value, Part::Metadata);
+        } else {
+            self.matcher.redact_json(value);
+        }
+    }
+
     fn event_part(&self, value: &Value, part: Part) -> Value {
-        match (value, part) {
+        let copy = match (value, part) {
             (Value::String(_), Part::GeneratedText) | (Value::Object(_), Part::Arguments) => {
                 value.clone()
             }
-            (Value::Array(items), _) => {
-                let element = match part {
-                    Part::Candidates => Part::Candidate,
-                    Part::Parts => Part::Segment,
-                    _ => Part::Metadata,
-                };
-                Value::Array(
-                    items
-                        .iter()
-                        .map(|item| self.event_part(item, element))
-                        .collect(),
-                )
+            (Value::Array(items), Part::Candidates) => {
+                return self.content_list(items, Part::Candidate);
             }
+            (Value::Array(items), Part::Parts) => return self.content_list(items, Part::Segment),
+            (Value::Array(items), _) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| self.event_part(item, Part::Metadata))
+                    .collect(),
+            ),
             (Value::Object(fields), _) => self.event_object(fields, part),
             _ => {
                 let mut copy = value.clone();
                 self.matcher.redact_json(&mut copy);
-                copy
+                return copy;
+            }
+        };
+        // Check bottom-up so an unsafe container loses only its own field.
+        // Never render an envelope that can contain generated model output.
+        if self.verify_containers
+            && (copy.is_array() || matches!(part, Part::Field | Part::Metadata))
+            && !self.safe_container(&copy)
+        {
+            return Value::from("<redacted>");
+        }
+        copy
+    }
+
+    fn content_list(&self, items: &[Value], element: Part) -> Value {
+        let mut copy: Vec<_> = items
+            .iter()
+            .map(|item| self.event_part(item, element))
+            .collect();
+        // Only objects can hold generated parts. Check adjacent malformed
+        // entries together without inspecting the content on either side.
+        if !self.verify_containers {
+            return Value::Array(copy);
+        }
+        for run in copy
+            .split_mut(Value::is_object)
+            .filter(|run| !run.is_empty())
+        {
+            if !self.safe_container(&Value::Array(run.to_vec())) {
+                run.fill(Value::from("<redacted>"));
             }
         }
+        Value::Array(copy)
+    }
+
+    fn safe_container(&self, value: &Value) -> bool {
+        crate::json::to_string(value).is_ok_and(|text| !self.matcher.contains_form(&text))
+            && !self.matcher.contains_form(&value.to_string())
+            && !self.matcher.contains_form(&format!("{value:?}"))
     }
 
     fn event_object(&self, fields: &Map<String, Value>, part: Part) -> Value {

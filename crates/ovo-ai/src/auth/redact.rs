@@ -267,6 +267,15 @@ impl CredentialRedactor {
             .any(|(form, _)| text.contains(form.expose_secret()))
     }
 
+    /// Only forms containing JSON syntax can be assembled across otherwise
+    /// clean tokens. Ordinary keys need no extra container rendering.
+    pub(crate) fn has_json_boundary(&self) -> bool {
+        self.forms().iter().any(|(form, _)| {
+            form.expose_secret()
+                .contains([',', ':', '[', ']', '{', '}', '"'])
+        })
+    }
+
     pub(crate) fn has_numeric_form(&self) -> bool {
         self.forms()
             .iter()
@@ -326,7 +335,7 @@ impl CredentialRedactor {
             .unwrap_or_else(|| "<redacted>".into());
     }
 
-    /// A replay signature must stay byte-for-byte intact or be withheld.
+    /// A rendered field or replay signature must stay intact or be withheld.
     pub(crate) fn safe_to_replay(&self, text: &str) -> bool {
         self.checked_field(text).as_deref() == Some(text)
     }

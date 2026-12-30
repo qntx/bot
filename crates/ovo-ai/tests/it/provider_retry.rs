@@ -698,6 +698,138 @@ async fn publication_google_malformed_containers() {
     }
 }
 
+fn adjacent_numbers() -> (u128, u128) {
+    let seed = uuid::Uuid::new_v4().as_u128();
+    (
+        100_000_000 + seed % 400_000_000,
+        500_000_000 + (seed >> 64) % 400_000_000,
+    )
+}
+
+#[tokio::test]
+async fn publication_rendered_json_token_boundaries() {
+    let (a, b) = adjacent_numbers();
+    for (key, echo) in [
+        (format!("{a},{b}"), json!([a, b])),
+        (
+            format!(r#"{a}\",\"{b}"#),
+            json!([a.to_string(), b.to_string()]),
+        ),
+    ] {
+        let body = format!(
+            " {}",
+            json!({"error":{"code":400,"status":"overloaded","echo":echo,"detail":42}})
+        );
+        let sse = format!("data: {body}\n\n");
+        for api in std::iter::once(Api::Anthropic).chain(GOOGLE) {
+            let mut replies = vec![Reply {
+                status: "400 Bad Request",
+                ..Reply::json(&body)
+            }];
+            if api != Api::Anthropic {
+                replies.push(Reply::sse(&sse));
+            }
+            for reply in replies {
+                let (result, _) = exchange(api, &key, reply, &[&key]).await;
+                assert!(
+                    is_retryable_assistant_error(&result),
+                    "classify the original JSON"
+                );
+                let error = result.error_message.expect("SDK diagnostic");
+                private(&error, &[&key]);
+                assert!(error.contains("<redacted>"));
+                assert!(!echo[0].is_number() || error.contains(r#""detail":42"#));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn publication_rendered_metadata_token_boundaries() {
+    let (a, b) = adjacent_numbers();
+    for key in [format!("{a},{b}"), format!("{a}), Number({b}")] {
+        for api in std::iter::once(Api::Anthropic).chain(GOOGLE) {
+            let body = if api == Api::Anthropic {
+                let event = json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"input_transformations":[{"type":"clean","path":[a,b]}]});
+                format!("event: message_delta\ndata: {event}\n\n")
+            } else {
+                let event = json!({"promptFeedback":{"echo":[a,b],"detail":42},"candidates":[{"finishReason":"STOP"}]});
+                format!("data: {event}\n\n")
+            };
+            let (result, observed) = exchange(api, &key, Reply::sse(&body), &[&key]).await;
+            assert_eq!(observed.events.len(), 1);
+            if api == Api::Anthropic {
+                let transformation = &observed.events[0]["input_transformations"][0];
+                assert_eq!(transformation["type"], "clean");
+                assert_eq!(transformation["path"], "<redacted>");
+                assert_eq!(
+                    json!(result)["diagnostics"][0]["details"]["transformations"][0],
+                    *transformation
+                );
+            } else {
+                assert_eq!(observed.events[0]["promptFeedback"]["detail"], 42);
+                assert_eq!(observed.events[0]["promptFeedback"]["echo"], "<redacted>");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn publication_rendered_hook_arrays_respect_generated_content() {
+    let (a, b) = adjacent_numbers();
+    let key = format!("{a},{b}");
+    for api in GOOGLE {
+        for malformed in [
+            json!([a, b]),
+            json!({"candidates":[a,b]}),
+            json!({"candidates":[{"content":{"parts":[a,b]}}]}),
+        ] {
+            let body = format!("data: {malformed}\n\n");
+            let (_, observed) = exchange(api, &key, Reply::sse(&body), &[&key]).await;
+            assert_eq!(observed.events.len(), 1);
+        }
+        let part = json!({"text":key,"functionCall":{"name":"draw","args":{"values":[a,b]}}});
+        let event = json!({"candidates":[{"content":{"parts":[part]},"finishReason":"STOP"}]});
+        let body = format!("data: {event}\n\n");
+        let (_, observed) = exchange(api, &key, Reply::sse(&body), &[]).await;
+        let unchanged = observed.events[0]["candidates"][0]["content"]["parts"][0] == part;
+        assert!(unchanged, "generated text and tool arguments must survive");
+    }
+}
+
+#[tokio::test]
+async fn publication_zero_cookie_preserves_usage() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let key = marker();
+    for api in GOOGLE.into_iter().chain([Api::Anthropic]) {
+        let body = if api == Api::Anthropic {
+            let delta = json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":42,"output_tokens":7}});
+            format!("event: message_delta\ndata: {delta}\n\n")
+        } else {
+            let chunk = json!({"usageMetadata":{"promptTokenCount":42,"candidatesTokenCount":7,"totalTokenCount":49},"candidates":[{"finishReason":"STOP"}]});
+            format!("data: {chunk}\n\n")
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let mut options = StreamOptions::default();
+        options.api_key = Some(key.clone().into());
+        let control = private_result(api.start(server.uri(), options.clone()), &[&key]).await;
+        assert_eq!(control.usage.total_tokens, 49);
+        options.headers = json!({"Cookie":"preference=0"}).as_object().cloned();
+        let actual = private_result(api.start(server.uri(), options), &[&key]).await;
+        let requests = server.received_requests().await.expect("requests");
+        assert_eq!(requests[1].headers["cookie"], "preference=0");
+        assert_eq!(actual.usage, control.usage);
+        assert_eq!(actual.diagnostics, control.diagnostics);
+    }
+}
+
 #[tokio::test]
 async fn publication_usage_rejects_numeric_echoes() {
     let exact = (1u64 << 53) + 1;
