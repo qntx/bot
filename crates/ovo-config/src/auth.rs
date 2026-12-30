@@ -7,13 +7,13 @@ use ovo_ai::auth::{
     get_missing_config_value_env_var_names, is_command_config_value, parse_config_value_template,
     resolve_template,
 };
-use ovo_ai::json::{from_str, to_string_pretty};
+use ovo_ai::json::{from_str, to_string_pretty_exact};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value};
 
 use crate::storage::{
     Create, DirMode, FileLock, LockError, LockOptions, auth_lock_options, create_file_if_missing,
-    ensure_dir, read_text, write_atomic,
+    ensure_dir, read_text_strict, write_atomic,
 };
 
 /// OAuth usability for a point in time.
@@ -216,7 +216,7 @@ pub(crate) fn insert_credential(
 pub(crate) fn serialize_document(
     document: &Map<String, Value>,
 ) -> Result<String, ovo_ai::json::JsonError> {
-    to_string_pretty(&Value::Object(document.clone()))
+    to_string_pretty_exact(document)
 }
 
 impl AuthStore {
@@ -266,7 +266,7 @@ impl AuthStore {
                 source,
             }
         })?;
-        let text = read_text(&self.path)
+        let text = read_text_strict(&self.path)
             .map_err(|source| self.io(source))?
             .unwrap_or_default();
         let document = parse_document(&self.path, &text)?;
@@ -285,7 +285,7 @@ impl AuthStore {
             path: self.path.clone(),
             source,
         })?;
-        write_atomic(&self.path, &text, Create::Private).map_err(|source| self.io(source))
+        write_atomic(&self.path, &text, Create::OwnerOnly).map_err(|source| self.io(source))
     }
 
     /// Reads one unresolved credential.
@@ -855,6 +855,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn oauth_write_preserves_unrelated_data_and_rejects_invalid_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let store = AuthStore::new(&path);
+        let invalid = b"{\"other\":{\"type\":\"api_key\",\"key\":\"\xff\"}}";
+        std::fs::write(&path, invalid).unwrap();
+        let before = std::fs::metadata(&path).unwrap().permissions();
+        assert!(store.set("p", Credential::OAuth(oauth(42.0))).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), invalid);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions(), before);
+
+        let other = serde_json::json!({
+            "type": "oauth", "access": "a", "refresh": "r", "expires": 42,
+            "fields": [i64::MIN, 9_007_199_254_740_993_u64, u64::MAX],
+        });
+        std::fs::write(&path, format!(r#"{{"other":{other}}}"#)).unwrap();
+        store.set("p", Credential::OAuth(oauth(42.0))).unwrap();
+        let updated: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(updated.get("other"), Some(&other));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oauth_replacement_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        AuthStore::new(&path)
+            .set("p", Credential::OAuth(oauth(42.0)))
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn read_only_file_is_refused_and_unchanged() {
@@ -905,7 +944,7 @@ mod tests {
                 env: None,
             })
         };
-        let expected = to_string_pretty(&serde_json::json!({
+        let expected = ovo_ai::json::to_string_pretty(&serde_json::json!({
             "second": {"type": "api_key", "key": "$SECOND"}
         }))
         .unwrap();
