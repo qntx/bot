@@ -47,15 +47,15 @@ same-file              = "=1.0.6"
 clack-private-fs       = "=1.0.0"
 unicode-normalization  = "=0.1.25"
 indexmap               = "2"
-icu_collator           = { version = "=2.1.2", features = ["compiled_data"] }
+icu_collator           = { version = "=2.4.1", features = ["compiled_data"] }
 base64                 = "0.22.1"
 hex                    = "0.4.3"
 aws-config             = { version = "=1.15.0", default-features = false, features = ["rt-tokio", "sso"] }
 aws-credential-types   = "=1.4.0"
 aws-sigv4              = "=1.7.1"
-aws-smithy-eventstream = "=0.61.6"
+aws-smithy-eventstream = "=0.61.7"
 aws-smithy-types       = "=1.10.1"
-zstd                   = { version = "=0.14.5", default-features = false }
+zstd                   = { version = "=0.14.6", default-features = false }
 sha2                   = "0.11.1"
 tracing                = { version = "0.1", default-features = false, features = ["std"] }
 globset                = "0.4.18"
