@@ -616,6 +616,146 @@ async fn in_memory_fork_during_tool_excludes_aborted_turn() {
     runtime.dispose().await;
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn copy_error_does_not_consume_import_name() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path();
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let header = manager.session().to_jsonl().expect("valid header");
+    let source = cwd.join("incoming.jsonl");
+    // Limit writes only in a child, after creating an input larger than
+    // the limit. Ignore SIGXFSZ so the copy gets a real short write and EFBIG.
+    let Some(large) = std::env::var_os("OVO_OVERSIZED_IMPORT") else {
+        std::fs::write(&source, header + &"\n".repeat(32_768)).expect("large input");
+        let status = std::process::Command::new("sh")
+            .args(["-ec", "trap '' XFSZ; ulimit -f 8; exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().expect("test executable"))
+            .arg("--exact")
+            .arg("runtime::copy_error_does_not_consume_import_name")
+            .env("OVO_OVERSIZED_IMPORT", &source)
+            .status()
+            .expect("run limited child");
+        assert!(status.success());
+        return;
+    };
+    let dir = manager
+        .session_dir()
+        .expect("session directory")
+        .to_path_buf();
+    let destination = dir.join("incoming.jsonl");
+    let faux = provider();
+    let mut runtime = start_runtime(store, TestFactory::plain(&faux, cwd), manager, cwd).await;
+    let outgoing = runtime.session().session_id();
+    let error = runtime
+        .import_from_jsonl(Path::new(&large), None)
+        .await
+        .expect_err("copy limit");
+    assert!(
+        matches!(error, RuntimeError::Io(error) if error.kind() == std::io::ErrorKind::FileTooLarge)
+    );
+    assert!(!destination.exists(), "no partial import");
+    assert_eq!(
+        std::fs::read_dir(&dir).expect("session dir").count(),
+        0,
+        "no leftover staging file"
+    );
+    assert_eq!(runtime.session().session_id(), outgoing);
+    runtime
+        .session()
+        .read_session(|_| ())
+        .await
+        .expect("writer still usable");
+    std::fs::write(&source, &header).expect("short input");
+    let missing = cwd.join("gone");
+    assert!(
+        matches!(runtime.import_from_jsonl(&source, Some(&missing)).await,
+        Err(RuntimeError::MissingSessionCwd(error)) if error.session_file == destination)
+    );
+    assert!(!destination.exists(), "validate before publication");
+    runtime
+        .import_from_jsonl(&source, None)
+        .await
+        .expect("retry");
+    assert_eq!(runtime.session().session_file(), Some(destination.clone()));
+    assert!(
+        std::fs::read_to_string(destination)
+            .expect("published")
+            .starts_with(&header)
+    );
+    assert_eq!(std::fs::read_to_string(source).expect("source"), header);
+    runtime.dispose().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn import_does_not_replace_a_racing_publisher() {
+    // Opening an empty session with a cwd requests a new header ID. Publish
+    // the competitor after name selection, during that validation step.
+    struct PublishOnOpen(PathBuf);
+    impl ovo_session::Sources for PublishOnOpen {
+        fn now_ms(&self) -> i64 {
+            SystemSources.now_ms()
+        }
+        fn random_uuid(&self) -> String {
+            SystemSources.random_uuid()
+        }
+        fn uuid_v7(&self) -> String {
+            use std::io::Write as _;
+            std::fs::File::create_new(&self.0)
+                .expect("unclaimed during validation")
+                .write_all(b"winner")
+                .expect("competing file");
+            SystemSources.uuid_v7()
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path();
+    let source = cwd.join("incoming.jsonl");
+    std::fs::write(&source, []).expect("empty input");
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let destination = manager
+        .session_dir()
+        .expect("session dir")
+        .join("incoming.jsonl");
+    let store = SessionStore::new(
+        store.agent_dir(),
+        Arc::new(PublishOnOpen(destination.clone())),
+    );
+    let faux = provider();
+    let mut runtime = start_runtime(store, TestFactory::plain(&faux, cwd), manager, cwd).await;
+    let error = runtime
+        .import_from_jsonl(&source, Some(cwd))
+        .await
+        .expect_err("lost publication race");
+    assert!(
+        matches!(error, RuntimeError::Io(error) if error.kind() == std::io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(std::fs::metadata(&source).expect("source").len(), 0);
+    let header = runtime
+        .session()
+        .read_session(|manager| manager.session().to_jsonl().expect("header"))
+        .await
+        .expect("writer still usable");
+    std::fs::write(&source, header).expect("valid input");
+    runtime
+        .import_from_jsonl(&source, None)
+        .await
+        .expect("retry with existing winner");
+    assert_eq!(
+        runtime.session().session_file(),
+        Some(destination.with_file_name("incoming-1.jsonl"))
+    );
+    assert_eq!(std::fs::read(&destination).expect("winner"), b"winner");
+    runtime.dispose().await;
+}
+
 /// Upstream `importFromJsonl` on an in-memory session: `getSessionDir()`
 /// is `""`, `mkdirSync('')` throws `ENOENT: no such file or directory,
 /// mkdir ''` (Node v26.13.0, verified).
