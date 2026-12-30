@@ -646,17 +646,14 @@ fn substitute_event_message(event: &mut SessionEvent, replacement: &AgentMessage
 
 impl Listener {
     fn complete_retry(&self, assistant: &AssistantMessage) -> Option<u32> {
-        let mut state = self.shared.lock();
-        let retry_success = if assistant.stop_reason != StopReason::Error && state.retry_attempt > 0
-        {
-            let attempt = state.retry_attempt;
-            state.retry_attempt = 0;
-            Some(attempt)
-        } else {
-            None
-        };
-        drop(state);
-        retry_success
+        if matches!(
+            assistant.stop_reason,
+            StopReason::Error | StopReason::Aborted
+        ) {
+            return None;
+        }
+        let attempt = std::mem::take(&mut self.shared.lock().retry_attempt);
+        (attempt > 0).then_some(attempt)
     }
 
     fn replace_in_agent_transcript(&self, original: &AgentMessage, normalized: &AgentMessage) {
