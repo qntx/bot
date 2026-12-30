@@ -979,6 +979,76 @@ async fn rebind_runs_once_after_a_successful_apply() {
     runtime.dispose().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_rebind_keeps_next_registration() {
+    struct FirstRebind {
+        probe: RebindProbe,
+        successor: Option<RebindProbe>,
+        entered: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    impl ovo_harness::RebindSession for FirstRebind {
+        fn rebind<'a>(&'a mut self, runtime: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.probe.rebind(runtime).await;
+                if let Some(next) = self.successor.take() {
+                    runtime.set_rebind_session(next);
+                }
+                if let Some(entered) = self.entered.take() {
+                    entered.send(()).expect("waiting for rebind");
+                    std::future::pending().await
+                }
+            })
+        }
+    }
+
+    for (cancel, replace) in [(true, false), (true, true), (false, true)] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cwd = temp.path();
+        let faux = provider();
+        let store = SessionStore::new(cwd.join("agent"), sources());
+        let manager = store
+            .create(&cwd.to_string_lossy(), CreateOptions::default())
+            .expect("session");
+        let mut runtime = start_runtime(store, TestFactory::plain(&faux, cwd), manager, cwd).await;
+        let initial = Arc::clone(runtime.session());
+        let original = Arc::new(Mutex::new(Vec::new()));
+        let successor = Arc::new(Mutex::new(Vec::new()));
+        let (entered, pending) = tokio::sync::oneshot::channel();
+        runtime.set_rebind_session(FirstRebind {
+            probe: RebindProbe {
+                seen: Arc::clone(&original),
+            },
+            successor: replace.then(|| RebindProbe {
+                seen: Arc::clone(&successor),
+            }),
+            entered: cancel.then_some(entered),
+        });
+        if cancel {
+            tokio::select! {
+                result = runtime.new_session(None) => panic!("rebind should be pending: {result:?}"),
+                result = pending => result.expect("entered rebind"),
+            }
+        } else {
+            runtime.new_session(None).await.expect("completed rebind");
+        }
+        assert!(!Arc::ptr_eq(&initial, runtime.session()));
+        let applied = Arc::as_ptr(runtime.session()) as usize;
+        assert_eq!(original.lock().expect("seen").as_slice(), [applied]);
+
+        runtime.new_session(None).await.expect("next replacement");
+        let later = Arc::as_ptr(runtime.session()) as usize;
+        assert_ne!(later, applied);
+        if replace {
+            assert_eq!(original.lock().expect("seen").as_slice(), [applied]);
+            assert_eq!(successor.lock().expect("seen").as_slice(), [later]);
+        } else {
+            assert_eq!(original.lock().expect("seen").as_slice(), [applied, later]);
+        }
+        runtime.dispose().await;
+    }
+}
+
 /// parity: RUNTIME-STATS
 /// `getSessionStats` without a model has no `contextUsage` (upstream
 /// `agent-session-stats.test.ts`).

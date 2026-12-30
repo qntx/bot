@@ -27,9 +27,10 @@ use crate::{AgentSession, WriteError};
 
 /// Rebinds front-end state to the current session after a successful replacement.
 ///
-/// The runtime awaits the rebind before the replacement method returns.
-/// Implementations must not start another session replacement from inside the
-/// callback.
+/// The runtime awaits the rebind after installing the session. Cancellation
+/// during rebind leaves the session installed and does not replay the callback.
+/// The next replacement uses the same callback unless it registered a new one.
+/// Implementations must not start another replacement inside the callback.
 pub trait RebindSession: Send + Sync {
     /// Rebind to `runtime`'s newly applied session.
     fn rebind<'a>(&'a mut self, runtime: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()>;
@@ -247,6 +248,19 @@ pub struct AgentSessionRuntime {
     rebind_session: Option<Box<dyn RebindSession>>,
 }
 
+struct RebindGuard<'a> {
+    runtime: &'a mut AgentSessionRuntime,
+    callback: Option<Box<dyn RebindSession>>,
+}
+
+impl Drop for RebindGuard<'_> {
+    fn drop(&mut self) {
+        if self.runtime.rebind_session.is_none() {
+            self.runtime.rebind_session = self.callback.take();
+        }
+    }
+}
+
 impl std::fmt::Debug for AgentSessionRuntime {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -375,9 +389,12 @@ impl AgentSessionRuntime {
         self.session = Arc::new(created.session);
         self.diagnostics = created.diagnostics;
         self.cwd = request_cwd;
-        if let Some(mut rebind) = self.rebind_session.take() {
-            rebind.rebind(self).await;
-            self.rebind_session = Some(rebind);
+        let mut guard = RebindGuard {
+            callback: self.rebind_session.take(),
+            runtime: self,
+        };
+        if let Some(rebind) = &mut guard.callback {
+            rebind.rebind(guard.runtime).await;
         }
         Ok(())
     }
