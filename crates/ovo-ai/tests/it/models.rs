@@ -1597,6 +1597,92 @@ async fn resolves_auth_stored_credential_owns_the_provider() {
     assert_eq!(stored_resolution.source.as_deref(), Some("stored"));
 }
 
+#[derive(Default)]
+struct CountingStore {
+    inner: Arc<InMemoryCredentialStore>,
+    reads: Mutex<Vec<String>>,
+}
+
+impl CountingStore {
+    fn take_reads(&self) -> Vec<String> {
+        let mut reads = std::mem::take(&mut *self.reads.lock().unwrap());
+        reads.sort();
+        reads
+    }
+}
+
+impl CredentialStore for CountingStore {
+    fn read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+        self.reads.lock().unwrap().push(id.to_owned());
+        self.inner.read(id)
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<CredentialInfo>, AuthError>> {
+        self.inner.list()
+    }
+
+    fn modify<'a>(
+        &'a self,
+        id: &'a str,
+        f: ovo_ai::auth::store::ModifyFn<'a>,
+    ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+        self.inner.modify(id, f)
+    }
+
+    fn delete<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), AuthError>> {
+        self.inner.delete(id)
+    }
+}
+
+#[tokio::test]
+async fn check_auth_and_get_available_read_credential_store_once_per_provider() {
+    let store = Arc::new(CountingStore::default());
+    let mut options = CreateModelsOptions::default();
+    options.credentials = Some(store.clone());
+    let models = create_models(options);
+    let ids = ["ambient", "missing", "oauth", "stored"];
+    for id in ids {
+        let mut provider = TestProvider::new(id);
+        provider.auth.api_key = Some(env_key_auth((id == "ambient").then_some("test")));
+        provider.auth.oauth = Some(ovo_ai::auth::resolve::openai_codex_oauth());
+        provider.set(&models);
+    }
+    store_api_key_account(&store.inner, "stored", "first", "test").await;
+    models
+        .login(
+            "oauth",
+            Credential::OAuth(OAuthCredential {
+                access: "test".into(),
+                refresh: "test".into(),
+                expires: 0.0,
+                extra: Map::new(),
+                key_order: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+
+    for (id, expected) in ids
+        .into_iter()
+        .zip([Some("env"), None, Some("OAuth"), Some("stored")])
+    {
+        let check = models.check_auth(id).await.unwrap();
+        assert_eq!(check.and_then(|c| c.source).as_deref(), expected);
+    }
+    let checks = store.take_reads();
+    let available = models.get_available(None).await.unwrap();
+    assert_eq!(
+        available
+            .iter()
+            .map(|m| m.provider.as_str())
+            .collect::<Vec<_>>(),
+        ["ambient", "oauth", "stored"]
+    );
+    let chat = store.take_reads();
+    assert_eq!(models.get_all_available(None).await.unwrap().len(), 3);
+    assert_eq!([checks, chat, store.take_reads()], [ids; 3]);
+}
+
 #[tokio::test]
 async fn checks_provider_auth_without_oauth_and_filters_available_models() {
     let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
