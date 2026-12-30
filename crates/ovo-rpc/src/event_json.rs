@@ -317,6 +317,11 @@ fn serialize_tool_call<S: serde::Serializer>(
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::indexing_slicing,
+        reason = "wire assertions require these JSON fields"
+    )]
+
     use ovo_ai::types::message::ToolResultMessage;
     use serde_json::json;
 
@@ -435,6 +440,18 @@ mod tests {
         );
     }
 
+    fn key_set(value: &serde_json::Value) -> std::collections::BTreeSet<&str> {
+        value
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    // pi writes `done`/`error` through the union's own shape plus the terminal
+    // snapshot. The exact key sets reject both a trailing stream `partial`
+    // field and pi's pre-refactor `errorMessage` sibling on the event object.
     #[test]
     fn terminal_events_embed_the_snapshot_without_an_error_sibling() {
         let message = agent_message(assistant(
@@ -450,11 +467,23 @@ mod tests {
         })
         .expect("projection");
         let text = json(&projected);
-        assert!(
-            text.contains(r#""done","reason":"stop","message":{"role":"assistant""#),
+        let record: serde_json::Value = serde_json::from_str(&text).expect("wire JSON");
+        assert_eq!(
+            key_set(&record),
+            ["type", "usage", "assistantMessageEvent"]
+                .into_iter()
+                .collect()
+        );
+        let done = &record["assistantMessageEvent"];
+        assert_eq!(done["type"], json!("done"));
+        assert_eq!(done["reason"], json!("stop"));
+        assert_eq!(
+            key_set(done),
+            ["type", "reason", "message"].into_iter().collect(),
             "{text}"
         );
-        assert!(!text.contains(r#""assistantMessageEvent":{"type":"done","reason":"stop","message":{"role":"assistant"},"partial"#), "{text}");
+        assert_eq!(done["message"]["role"], json!("assistant"), "{text}");
+        assert_eq!(done["message"]["stopReason"], json!("stop"), "{text}");
 
         let error_message = agent_message(assistant(
             vec![json!({"type":"text","text":"bad"})],
@@ -470,19 +499,91 @@ mod tests {
         })
         .expect("projection");
         let error_text = json(&error_projection);
-        assert!(
-            error_text.contains(r#""error","reason":"error","error":{"role":"assistant""#),
+        let error_record: serde_json::Value = serde_json::from_str(&error_text).expect("wire JSON");
+        let error = &error_record["assistantMessageEvent"];
+        assert_eq!(error["type"], json!("error"));
+        assert_eq!(error["reason"], json!("error"));
+        assert_eq!(
+            key_set(error),
+            ["type", "reason", "error"].into_iter().collect(),
             "{error_text}"
         );
-        assert!(
-            error_text.contains(r#""errorMessage":"provider failed""#),
+        assert_eq!(error["error"]["role"], json!("assistant"), "{error_text}");
+        assert_eq!(
+            error["error"]["errorMessage"],
+            json!("provider failed"),
             "{error_text}"
         );
+    }
+
+    // Serialization must be a pure function of the projection: no state is
+    // consumed or drained by one encoding pass, and two projections of the
+    // same stream input encode byte-identically.
+    #[test]
+    fn repeated_terminal_encoding_is_byte_identical() {
+        let build = || {
+            let content = vec![
+                json!({"type":"text","text":"done"}),
+                json!({"type":"toolCall","id":"call-1","name":"bash","arguments":{"command":"true"}}),
+            ];
+            (
+                agent_message(assistant(content, "stop", None)),
+                agent_message(assistant(
+                    vec![json!({"type":"text","text":"bad"})],
+                    "error",
+                    Some("provider failed"),
+                )),
+            )
+        };
+        let tool_call: ToolCall = serde_json::from_value(json!({
+            "id": "call-1",
+            "name": "bash",
+            "arguments": {"command": "true"}
+        }))
+        .expect("tool call");
+        let events =
+            move |(message, error_message): (ovo_agent::AgentMessage, ovo_agent::AgentMessage)| {
+                [
+                    SessionEvent::MessageUpdate {
+                        message: message.clone(),
+                        assistant_message_event: AssistantMessageEvent::Done {
+                            reason: DoneReason::Stop,
+                        },
+                    },
+                    SessionEvent::MessageUpdate {
+                        message,
+                        assistant_message_event: AssistantMessageEvent::ToolcallEnd {
+                            content_index: 1,
+                            tool_call: tool_call.clone(),
+                        },
+                    },
+                    SessionEvent::MessageUpdate {
+                        message: error_message,
+                        assistant_message_event: AssistantMessageEvent::Error {
+                            reason: ErrorReason::Error,
+                            error_message: "provider failed".to_owned(),
+                        },
+                    },
+                ]
+            };
+        let first: Vec<String> = events(build())
+            .iter()
+            .map(|event| json(&to_json_event(event).expect("projection")))
+            .collect();
+        let second: Vec<String> = events(build())
+            .iter()
+            .map(|event| {
+                let projected = to_json_event(event).expect("projection");
+                let repeated = json(&projected);
+                assert_eq!(json(&projected), repeated);
+                repeated
+            })
+            .collect();
+        assert_eq!(first, second);
         assert!(
-            !error_text.contains(
-                r#""assistantMessageEvent":{"type":"error","reason":"error","errorMessage""#
-            ),
-            "{error_text}"
+            first[1].contains(r#""toolcall_end","contentIndex":1,"toolCall":{"type":"toolCall","id":"call-1","name":"bash","arguments":{"command":"true"}}"#),
+            "{}",
+            first[1]
         );
     }
 
