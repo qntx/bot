@@ -271,7 +271,6 @@ pub(crate) struct MutableState {
     retry_attempt: u32,
     retry_cancel: Option<Arc<tokio::sync::Notify>>,
     settled: Option<Settled>,
-    persist_error: Option<crate::writer::WriteError>,
     prompt_recording_failure: Option<crate::writer::WriteError>,
     overflow_recovery_attempted: bool,
     run_last_assistant: Option<AssistantMessage>,
@@ -350,7 +349,7 @@ impl PromptStartup<'_> {
             if let Some(reply) =
                 shared.dispatch(&token, || shared.append(AppendSource::Prompt, change))
             {
-                // Shared::append records any failure for the next preflight.
+                // The writer publishes failures before we reach dispatch.
                 drop(reply.await);
             }
         })
@@ -429,15 +428,19 @@ pub(crate) struct Shared {
 }
 
 impl MutableState {
-    fn check_prompt(&self, token: &CancellationToken) -> Result<(), PromptError> {
+    fn check_prompt(
+        &self,
+        token: &CancellationToken,
+        writer: &SessionWriter,
+    ) -> Result<(), PromptError> {
         if self.closing {
             return Err(PromptError::Persist(crate::writer::WriteError::Closed));
         }
         if token.is_cancelled() {
             return Err(PromptError::Cancelled);
         }
-        if let Some(error) = &self.persist_error {
-            return Err(PromptError::Persist(error.clone()));
+        if let Some(error) = writer.persist_error() {
+            return Err(PromptError::Persist(error));
         }
         if !self.active && self.settled.is_some() {
             return Err(PromptError::Compacting);
@@ -578,14 +581,13 @@ impl Shared {
         reply
     }
 
-    fn append(
+    fn append<E: crate::writer::AppendEntry>(
         &self,
         source: AppendSource,
-        entry: impl Into<crate::writer::PendingEntry>,
-    ) -> impl Future<Output = Result<Vec<Map<String, Value>>, crate::writer::WriteError>> {
+        entry: E,
+    ) -> impl Future<Output = Result<E::Receipt, crate::writer::WriteError>> {
         self.writer.append(entry).inspect_err(move |error| {
             let mut state = self.lock();
-            state.persist_error = Some(error.clone());
             // A poisoned writer can lose both a turn and every deferred shell.
             // Attribute each failed append before settlement drains the batch.
             match source {
@@ -647,7 +649,9 @@ fn substitute_event_message(event: &mut SessionEvent, replacement: &AgentMessage
 impl Listener {
     fn complete_retry(&self, assistant: &AssistantMessage) -> Option<u32> {
         let mut state = self.shared.lock();
-        let retry_success = if assistant.stop_reason != StopReason::Error && state.retry_attempt > 0
+        let retry_success = if assistant.stop_reason != StopReason::Error
+            && state.retry_attempt > 0
+            && self.shared.writer.persist_error().is_none()
         {
             let attempt = state.retry_attempt;
             state.retry_attempt = 0;
@@ -782,7 +786,7 @@ impl Listener {
                 let mut state = self.shared.lock();
                 (
                     state.retry_attempt,
-                    state.run_token.is_cancelled() || state.persist_error.is_some(),
+                    state.run_token.is_cancelled() || self.shared.writer.persist_error().is_some(),
                     std::mem::take(&mut state.normalized_messages),
                 )
             };
@@ -1520,14 +1524,14 @@ fn stream_retry_values(
     ))
 }
 
-/// The stream closure of the session. It captures the settings handle and
-/// the models only — never `Shared`, which itself stores the closure, so a
-/// strong capture would keep both alive forever.
+/// Capture the live settings, writer status and models, never `Shared`:
+/// `Shared` stores the closure itself.
 fn build_stream_fn(
     shared: &Arc<Shared>,
     models: &Arc<ovo_ai::models::Models>,
 ) -> Arc<dyn ovo_agent::StreamFn> {
     let settings = Arc::clone(&shared.settings);
+    let poison = shared.writer.poison.clone();
     let models = Arc::clone(models);
     Arc::new(
         move |model: &Model,
@@ -1553,6 +1557,10 @@ fn build_stream_fn(
             }
             let mut messages = context.into_messages();
             crate::system_prompt::bind_request_model(&mut messages, model);
+            // Recheck each turn, summary stage and provider retry at dispatch.
+            if let Some(error) = poison.borrow().as_ref() {
+                return Err(ovo_agent::RunFailure(error.to_string()));
+            }
             Ok(models.stream_simple(
                 model,
                 &ovo_ai::types::context::Context {
@@ -1993,7 +2001,7 @@ impl AgentSession {
         let activity = self.activity_lock.read().await;
         let preflight = {
             let mut state = self.shared.lock();
-            state.check_prompt(&state.preflight_token)?;
+            state.check_prompt(&state.preflight_token, &self.shared.writer)?;
             state.prompt_preflight += 1;
             PromptPreflight {
                 shared: &self.shared,
@@ -2016,7 +2024,7 @@ impl AgentSession {
 
         {
             let mut state = self.shared.lock();
-            state.check_prompt(&preflight.token)?;
+            state.check_prompt(&preflight.token, &self.shared.writer)?;
             if state.active {
                 return self.queue_prompt(&mut state, text, options, expansion_error);
             }
@@ -2037,7 +2045,7 @@ impl AgentSession {
         let (settled_sender, settled) = Settled::new();
         let startup_thinking = {
             let mut state = self.shared.lock();
-            state.check_prompt(&preflight.token)?;
+            state.check_prompt(&preflight.token, &self.shared.writer)?;
             if auth
                 .map_err(|error| PromptError::AuthProbe(error.to_string()))?
                 .is_none()
@@ -2094,7 +2102,7 @@ impl AgentSession {
         let starting = self.starting_messages(text, options.images);
         let admission = {
             let state = self.shared.lock();
-            if state.run_token.is_cancelled() {
+            if state.run_token.is_cancelled() || self.shared.writer.persist_error().is_some() {
                 Ok(self.agent.wait_for_idle())
             } else {
                 self.agent.prompt(starting)

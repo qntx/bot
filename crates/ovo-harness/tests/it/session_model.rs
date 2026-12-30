@@ -1625,7 +1625,7 @@ async fn verify_recovery(
     journal.reopen(session).await;
 }
 
-async fn block_append(path: &std::path::Path) {
+pub(super) async fn block_append(path: &std::path::Path) {
     tokio::fs::rename(path, path.with_extension("original"))
         .await
         .expect("retain seeded file");
@@ -1834,6 +1834,123 @@ async fn thinking_startup(cut: ThinkingCut) {
     session.close().await;
     if cut != ThinkingCut::Failure {
         journal.reopen(&session).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_persist_failure_blocks_dispatch() {
+    for shell in [false, true] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workers = Arc::new(Workers::default());
+        let faux = provider();
+        faux.set_responses(vec![text_message("unreachable")]);
+        let session = if shell {
+            let gate = Arc::new(Gate::default());
+            gate.release.cancel();
+            scripted(
+                temp.path(),
+                super::models_with(&faux),
+                gate,
+                workers.clone(),
+                Arc::new(TestSources::default()),
+            )
+            .await
+        } else {
+            resume_with_high_thinking(temp.path(), &faux, workers.clone(), Arc::default())
+                .await
+                .0
+        };
+        let path = session.session_file().expect("file");
+        block_append(&path).await;
+        let release = hold_writer(&session).await;
+        let mut prompt = Box::pin(support::prompt_run(&session, "start".into(), vec![]));
+        assert!(prompt.as_mut().now_or_never().is_none() && session.is_streaming());
+        if shell {
+            session
+                .execute_bash("shell".into(), ovo_harness::BashExecutionOptions::default())
+                .await
+                .expect("deferred shell");
+            assert!(session.has_pending_bash_messages());
+        }
+        release.send(()).expect("release lookup");
+        let mut run = prompt.await;
+        let events = super::collect(&mut run).await;
+        assert!(matches!(
+            run.outcome().await,
+            Err(ovo_harness::PromptError::Persist(_))
+        ));
+        assert_eq!(faux.state.lock().expect("provider").call_count, 0);
+        assert_settled(&events, false);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, SessionEvent::MessageStart { .. }))
+        );
+        let (missing_turn, missing_shells) = session.take_history_failures();
+        assert_eq!(missing_turn.is_some(), !shell);
+        assert_eq!(missing_shells, u64::from(shell));
+        workers.join().await;
+        session.close().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn checkpoint_reply_wins_after_enqueue() {
+    for fail in [false, true] {
+        let scenario = Scenario::new().await;
+        let session = &scenario.session;
+        scenario.faux.set_responses(vec![
+            FauxResponseStep::Message(Box::new(super::error_message("prompt is too long"))),
+            text_message("summary"),
+            text_message("prefix"),
+        ]);
+        let (mut run, post_run) = scenario.held().await;
+        let (edit, resume) = scenario.sources.append.arm();
+        post_run.release();
+        await_dispatch(edit).await;
+        let (checkpoint, release) = scenario.sources.append.arm();
+        resume.send(()).expect("finish edit");
+        await_dispatch(checkpoint).await;
+        let abort = session.abort();
+        tokio::pin!(abort);
+        assert!(abort.as_mut().now_or_never().is_none());
+        if fail {
+            block_append(&session.session_file().expect("file")).await;
+        }
+        release.send(()).expect("finish checkpoint");
+        bounded(session, abort).await;
+        let events = super::collect(&mut run).await;
+        let ends: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::CompactionEnd {
+                    result,
+                    aborted,
+                    will_retry,
+                    error_message,
+                    ..
+                } => Some((
+                    result.is_some(),
+                    *aborted,
+                    *will_retry,
+                    error_message.is_some(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [(!fail, false, false, fail)]);
+        if fail {
+            assert!(matches!(
+                run.outcome().await,
+                Err(ovo_harness::PromptError::Persist(_))
+            ));
+        } else {
+            run.outcome().await.expect("checkpoint");
+            check_projection(session).await;
+        }
+        assert_settled(&events, true);
+        scenario.workers.join().await;
+        session.close().await;
     }
 }
 
@@ -2840,7 +2957,7 @@ impl Sources for TestSources {
     }
 }
 
-async fn hold_writer(session: &AgentSession) -> mpsc::Sender<()> {
+pub(super) async fn hold_writer(session: &AgentSession) -> mpsc::Sender<()> {
     let pause = Pause::default();
     let (entered, release) = pause.arm();
     let read = session.read_session(move |_| pause.hit());
@@ -3250,18 +3367,18 @@ enum Cut {
     SettledRead,
 }
 
-struct Scenario {
-    session: Arc<AgentSession>,
+pub(super) struct Scenario {
+    pub(super) session: Arc<AgentSession>,
     gate: Arc<Gate>,
     workers: Arc<Workers>,
     sources: Arc<TestSources>,
-    faux: ovo_testkit::faux::FauxProvider,
+    pub(super) faux: ovo_testkit::faux::FauxProvider,
     requests: Arc<Mutex<Vec<Value>>>,
     _temp: tempfile::TempDir,
 }
 
 impl Scenario {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
         let faux = provider();
         let requests = recorded_answers(&faux);
@@ -3288,7 +3405,7 @@ impl Scenario {
         }
     }
 
-    async fn held(&self) -> (PromptRun, support::HeldTask) {
+    pub(super) async fn held(&self) -> (PromptRun, support::HeldTask) {
         let post_run = self.workers.hold_after(1);
         let run = support::prompt_run(&self.session, "start".to_owned(), vec![]).await;
         self.workers.join_driver().await;
@@ -3333,7 +3450,7 @@ impl Scenario {
             .collect()
     }
 
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.faux.state.lock().expect("faux").call_count
     }
 }

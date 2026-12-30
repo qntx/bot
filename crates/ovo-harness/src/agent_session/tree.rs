@@ -364,6 +364,9 @@ async fn summarize_navigation(
     options.replace_instructions = context.options.replace_instructions;
     options.reserve_tokens = Some(context.shared.branch_summary_reserve_tokens());
     let result = generate_with_retry_events(&context.entries, options, &context.shared).await;
+    if let Some(error) = context.shared.writer.persist_error() {
+        return Err(NavigateTreeError::Persist(error));
+    }
     if result.aborted {
         return Ok(NavigationSummary::Aborted);
     }
@@ -398,32 +401,25 @@ async fn mutate_navigation(
             else {
                 return Ok(TreeNavigation::cancelled());
             };
-            // The writer skips distinct IDs over retained entries. Only the last
-            // map is guaranteed to be the single summary we just appended.
-            Some(reply.await?.pop().ok_or(WriteError::Closed)?)
+            Some(reply.await?)
         }
         NavigationSummary::None => {
             let leaf = context.new_leaf.clone();
             let select = move |session: &mut SessionManager| {
-                if let Some(id) = leaf {
+                Ok(if let Some(id) = leaf {
                     session.branch(&id)
                 } else {
                     session.reset_leaf();
                     Ok(())
-                }
+                })
             };
             let Some(reply) = context.admit(|| context.shared.writer.mutate(select)) else {
                 return Ok(TreeNavigation::cancelled());
             };
-            reply
-                .await
-                .ok_or(WriteError::Closed)?
-                .map_err(|error| match error {
-                    ovo_session::BranchError::EntryNotFound(id) => {
-                        NavigateTreeError::EntryNotFound(id)
-                    }
-                    other => NavigateTreeError::Summary(other.to_string()),
-                })?;
+            reply.await?.map_err(|error| match error {
+                ovo_session::BranchError::EntryNotFound(id) => NavigateTreeError::EntryNotFound(id),
+                other => NavigateTreeError::Summary(other.to_string()),
+            })?;
             None
         }
     };
