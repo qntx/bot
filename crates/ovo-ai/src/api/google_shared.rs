@@ -2023,7 +2023,7 @@ pub(crate) mod stream {
             PostRequest::Published {
                 post,
                 publication: sender.publication(),
-                status_headers: StatusHeaders::Empty,
+                status_headers: StatusHeaders::Sdk,
             },
             base,
             signal,

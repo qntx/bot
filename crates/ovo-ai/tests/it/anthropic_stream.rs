@@ -22,6 +22,21 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::provider_retry::{self, Api::Anthropic, Reply, exchange, marker};
 
 #[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_after_disconnect() {
+    provider_retry::cuts(Anthropic, true).await;
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_complete_boundary() {
+    provider_retry::boundary(Anthropic).await;
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_at_cut() {
+    provider_retry::cuts(Anthropic, false).await;
+}
+
+#[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key_at_sse_eof() {
     let prefix = marker();
     let key = format!("{prefix}Z+\"tail");

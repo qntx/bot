@@ -9,7 +9,7 @@ use ovo_ai::api::google_generative_ai::GoogleGenerativeAiApi;
 use ovo_ai::api::google_vertex::GoogleVertexApi;
 use ovo_ai::auth::env::MapEnv;
 use ovo_ai::auth::file_read::NoFileRead;
-use ovo_ai::http::client::HttpClient;
+use ovo_ai::http::client::{HttpClient, MAX_ERROR_BODY_BYTES as CAP};
 use ovo_ai::options::{ResponseMetadata, StreamOptions};
 use ovo_ai::provider::ChatApi;
 use ovo_ai::retry::is_retryable_assistant_error;
@@ -69,7 +69,15 @@ pub(super) struct Observations {
     pub events: Vec<Value>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum End {
+    Close,
+    Hold,
+    Cancel,
+}
+
 pub(super) struct Reply<'a> {
+    pub end: End,
     pub status: &'a str,
     pub headers: &'a str,
     pub body: &'a str,
@@ -78,6 +86,7 @@ pub(super) struct Reply<'a> {
 impl<'a> Reply<'a> {
     pub(super) fn sse(body: &'a str) -> Self {
         Self {
+            end: End::Close,
             status: "200 OK",
             headers: "Content-Type: text/event-stream\r\n",
             body,
@@ -86,6 +95,7 @@ impl<'a> Reply<'a> {
 
     pub(super) fn json(body: &'a str) -> Self {
         Self {
+            end: End::Close,
             status: "429 Busy",
             headers: "Content-Type: application/json\r\n",
             body,
@@ -198,10 +208,15 @@ pub(super) async fn exchange(
             .write_all(response.as_bytes())
             .await
             .expect("response");
-        socket.shutdown().await.expect("eof");
+        match reply.end {
+            End::Close => socket.shutdown().await.expect("eof"),
+            End::Hold => (),
+            End::Cancel => signal.cancel(),
+        }
+        socket
     };
     let stream = api.start(url, options);
-    let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (_socket, result) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(server, private_result(stream, forbidden))
     })
     .await
@@ -224,6 +239,108 @@ pub(super) async fn exchange(
 
 pub(super) fn marker() -> String {
     format!("MiXeD{}", uuid::Uuid::new_v4().simple())
+}
+
+pub(super) async fn boundary(api: Api) {
+    let key = marker();
+    let clean = format!("{}end", "c".repeat(CAP - 3));
+    let (message, _) = exchange(
+        api,
+        &key,
+        Reply {
+            headers: "",
+            ..Reply::json(&clean)
+        },
+        &[&key],
+    )
+    .await;
+    let text = message.error_message.expect("complete error");
+    if api == Api::Anthropic {
+        assert_eq!(text, format!("429 {clean}"));
+    } else {
+        let parsed: Value = ovo_ai::json::from_str(&text).expect("synthetic status");
+        assert_eq!(parsed["error"]["message"], clean);
+    }
+    let overflow = format!("{clean}x");
+    let chunked = format!("{CAP:x}\r\n{clean}\r\n1\r\nx\r\n0\r\n\r\n");
+    for (body, encoding) in [(overflow, ""), (chunked, "Transfer-Encoding: chunked\r\n")] {
+        let headers = format!("{encoding}X-Transport: {key}\r\nContent-Type: application/json\r\n");
+        let (result, observed) = exchange(
+            api,
+            &key,
+            Reply {
+                headers: &headers,
+                ..Reply::json(&body)
+            },
+            &[&key, "cccccc"],
+        )
+        .await;
+        assert!(
+            result
+                .error_message
+                .expect("overflow")
+                .contains("response body exceeded 65536 bytes")
+        );
+        assert_eq!(
+            observed.responses[0].headers.get("x-transport"),
+            Some(&json!("<redacted>"))
+        );
+    }
+}
+
+pub(super) async fn cuts(api: Api, disconnected: bool) {
+    let prefix = marker();
+    let key = format!("{prefix}% +\"\\z");
+    let form = url::form_urlencoded::byte_serialize(key.as_bytes()).collect::<String>();
+    let escaped = ovo_ai::json::to_string(&key).expect("json");
+    let escaped = &escaped[1..escaped.len() - 1];
+    let headers = if disconnected {
+        "Content-Length: 65537\r\n"
+    } else {
+        ""
+    };
+    let mut probes = Vec::new();
+    for spelling in [&key, &form, escaped] {
+        for cut in prefix.len()..spelling.len() {
+            let incomplete = format!("{}{}", "p".repeat(CAP - cut), &spelling[..cut]);
+            if disconnected {
+                probes.push((incomplete, End::Close));
+            } else {
+                probes.push((format!("{incomplete}{}", &spelling[cut..]), End::Close));
+                probes.push((incomplete, End::Hold));
+            }
+        }
+    }
+    if !disconnected {
+        probes.push((
+            format!("{}{prefix}", "p".repeat(CAP - prefix.len())),
+            End::Cancel,
+        ));
+    }
+    futures::stream::iter(probes)
+        .for_each_concurrent(12, |(body, end)| {
+            let key = &key;
+            let prefix = &prefix;
+            async move {
+                let reply = Reply {
+                    headers,
+                    end,
+                    ..Reply::json(&body)
+                };
+                let (result, _) = exchange(api, key, reply, &[prefix, "pppppp"]).await;
+                let error = result.error_message.expect("error");
+                match end {
+                    End::Cancel => assert_eq!(
+                        result.stop_reason,
+                        ovo_ai::types::content::StopReason::Aborted
+                    ),
+                    End::Hold => assert!(error.contains("<truncated>")),
+                    End::Close if disconnected => assert!(error.contains("HTTP request failed")),
+                    End::Close => assert!(error.contains("response body exceeded 65536 bytes")),
+                }
+            }
+        })
+        .await;
 }
 
 pub(super) async fn header_names(api: Api) {
@@ -254,6 +371,7 @@ async fn header_projection(
         "{echo}X-Repeat: first\r\nX-Repeat: second\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n"
     );
     let error = Reply {
+        end: End::Close,
         status: "429 Busy",
         headers: &headers,
         body: "overloaded",

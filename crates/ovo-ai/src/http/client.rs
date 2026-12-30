@@ -121,7 +121,7 @@ impl PreparedPost {
 #[derive(Clone, Copy)]
 pub(crate) enum StatusHeaders {
     Fetch,
-    Empty,
+    Sdk,
 }
 
 pub(crate) enum PostRequest<'a> {
@@ -452,14 +452,20 @@ impl HttpClient {
                 _ => return sent,
             };
             if let (Ok(response), Some(observer)) = (&sent, error_observer) {
-                let observed = match published {
-                    None => response_headers.clone(),
+                let status = response.status().as_u16();
+                match published {
+                    None => observer(status, response_headers.clone()).await,
                     Some((publication, StatusHeaders::Fetch)) => {
-                        HeaderRecord::from_record(&publication.response(response).headers)
+                        observer(
+                            status,
+                            HeaderRecord::from_record(&publication.response(response).headers),
+                        )
+                        .await;
                     }
-                    Some((_, StatusHeaders::Empty)) => HeaderRecord::default(),
-                };
-                observer(response.status().as_u16(), observed).await;
+                    // SDK status errors lose their headers. A conversion failure
+                    // instead observes the transport, known only after the read.
+                    Some((_, StatusHeaders::Sdk)) => (),
+                }
             }
             let outcome = decide(
                 status.map(u32::from),
@@ -471,18 +477,33 @@ impl HttpClient {
             );
             match outcome {
                 Outcome::Error { retry_delay_cap } => {
-                    let error = self
-                        .finish_error(
-                            sent?,
-                            &post,
-                            published.map(|(publication, _)| publication),
-                            token,
-                            retry_delay_cap,
-                        )
-                        .await?;
+                    let mut response = sent?;
+                    let completion = ErrorBody::read(&mut response, token).await?;
+                    if let (Some((publication, StatusHeaders::Sdk)), Some(observer)) =
+                        (published, error_observer)
+                    {
+                        let headers = if completion.sdk_status(&response) {
+                            HeaderRecord::default()
+                        } else {
+                            HeaderRecord::from_record(&publication.response(&response).headers)
+                        };
+                        observer(response.status().as_u16(), headers).await;
+                    }
+                    let error = Self::finish_error(
+                        response,
+                        completion,
+                        &post,
+                        published.map(|(publication, _)| publication),
+                        retry_delay_cap,
+                    )?;
                     return Err(SendError::Provider(error));
                 }
                 Outcome::Wait(delay_ms) => {
+                    if let (Some((_, StatusHeaders::Sdk)), Some(observer), Some(status)) =
+                        (published, error_observer, status)
+                    {
+                        observer(status, HeaderRecord::default()).await;
+                    }
                     drop(sent);
                     retries_remaining = retries_remaining.saturating_sub(1);
                     backoff(delay_ms, token).await?;
@@ -677,54 +698,90 @@ pub(crate) fn now_ms() -> f64 {
 /// An HTTP error body must reach EOF within 65,536 bytes.
 ///
 /// A read failure is a transport error. At byte 65,537 the entire body is
-/// replaced with `response body exceeded 65536 bytes`. Only when idle timeouts
-/// are disabled does a one-second stall at the limit yield `<truncated>`.
+/// replaced with `response body exceeded 65536 bytes`. A one-second stall
+/// at the limit yields `<truncated>` even when idle timeouts are disabled.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// Only confirmed EOF carries provider bytes beyond the read boundary.
+enum ErrorBody {
+    Complete(String),
+    Unconfirmed,
+    Disconnected(reqwest::Error),
+    Overflow,
+}
+
+impl ErrorBody {
+    async fn read(
+        response: &mut reqwest::Response,
+        token: &CancellationToken,
+    ) -> Result<Self, SendError> {
+        let mut out = Vec::new();
+        let mut probe = None;
+        loop {
+            let next = tokio::select! {
+                biased;
+                () = token.cancelled() => return Err(SendError::Aborted),
+                () = async { if let Some(timer) = &mut probe { timer.await; } }, if probe.is_some() => return Ok(Self::Unconfirmed),
+                next = response.chunk() => next,
+            };
+            let chunk = match next {
+                Err(error) => return Ok(Self::Disconnected(error)),
+                Ok(None) => return Ok(Self::Complete(String::from_utf8_lossy(&out).into_owned())),
+                Ok(Some(chunk)) => chunk,
+            };
+            if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
+                return Ok(Self::Overflow);
+            }
+            out.extend_from_slice(&chunk);
+            if out.len() == MAX_ERROR_BODY_BYTES {
+                probe.get_or_insert_with(|| Box::pin(tokio::time::sleep(Duration::from_secs(1))));
+            }
+        }
+    }
+
+    fn sdk_status(&self, response: &reqwest::Response) -> bool {
+        let Self::Complete(body) = self else {
+            return false;
+        };
+        !response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.contains("application/json"))
+            || crate::json::from_str::<Value>(body).is_ok()
+    }
+
+    fn into_text(self, response: &mut reqwest::Response) -> Result<String, SendError> {
+        let notice = match self {
+            Self::Complete(text) => return Ok(text),
+            Self::Disconnected(error) => return Err(SendError::Request(error)),
+            Self::Unconfirmed => "<truncated>",
+            Self::Overflow => "response body exceeded 65536 bytes",
+        };
+        response.headers_mut().remove(CONTENT_TYPE);
+        Ok(notice.into())
+    }
+}
+
 impl HttpClient {
-    /// Wait for EOF even at the limit. An incomplete prefix can expose part
-    /// of a credential that the redactor cannot recognize.
     pub(crate) async fn read_error_body(
         &self,
         response: &mut reqwest::Response,
         token: &CancellationToken,
     ) -> Result<String, SendError> {
-        let mut out = Vec::new();
-        loop {
-            let next = tokio::select! {
-                biased;
-                () = token.cancelled() => return Err(SendError::Aborted),
-                next = response.chunk() => next.map_err(SendError::Request)?,
-                // Otherwise reqwest's read timeout already bounds the EOF check.
-                () = tokio::time::sleep(Duration::from_secs(1)),
-                    if self.config.idle_timeout.is_none() && out.len() == MAX_ERROR_BODY_BYTES => {
-                    response.headers_mut().remove(CONTENT_TYPE);
-                    return Ok(String::from("<truncated>"));
-                }
-            };
-            let Some(chunk) = next else {
-                return Ok(String::from_utf8_lossy(&out).into_owned());
-            };
-            if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
-                // The local notice is plain text even when the withheld body was JSON.
-                response.headers_mut().remove(CONTENT_TYPE);
-                return Ok(String::from("response body exceeded 65536 bytes"));
-            }
-            out.extend_from_slice(&chunk);
-        }
+        ErrorBody::read(response, token).await?.into_text(response)
     }
 
     /// Only an actual final HTTP response needs a credential snapshot for display.
-    async fn finish_error(
-        &self,
+    fn finish_error(
         mut response: reqwest::Response,
+        completion: ErrorBody,
         post: &PreparedPost,
         publication: Option<&CredentialPublication>,
-        token: &CancellationToken,
         retry_delay_cap: Option<RetryDelayCap>,
     ) -> Result<HttpError, SendError> {
         let status = response.status().as_u16();
-        let wire = self.read_error_body(&mut response, token).await?;
+        let wire = completion.into_text(&mut response)?;
         let mut content_type = response
             .headers()
             .get(CONTENT_TYPE)

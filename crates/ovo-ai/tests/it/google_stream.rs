@@ -23,6 +23,27 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::provider_retry::{self, GOOGLE};
 
 #[tokio::test]
+async fn google_retry_error_redacts_effective_key_after_disconnect() {
+    for api in GOOGLE {
+        provider_retry::cuts(api, true).await;
+    }
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_complete_boundary() {
+    for api in GOOGLE {
+        provider_retry::boundary(api).await;
+    }
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_at_cut() {
+    for api in GOOGLE {
+        provider_retry::cuts(api, false).await;
+    }
+}
+
+#[tokio::test]
 async fn google_retry_error_redacts_effective_key_in_header_names() {
     for api in GOOGLE {
         provider_retry::header_names(api).await;
