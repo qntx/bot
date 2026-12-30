@@ -90,6 +90,61 @@ fn export_crash_before_rename_keeps_previous_output() {
     assert_eq!(read_file(&sibling), expected.session().to_jsonl().unwrap());
 }
 
+#[test]
+fn failed_branch_keeps_original_manager() {
+    for occupied in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (original, _) = store(temp.path());
+        let mut created = original
+            .create(
+                "/repo",
+                CreateOptions {
+                    id: Some("original".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let root = created.append(NewEntry::Message(user("root"))).unwrap();
+        let leaf = created.append(NewEntry::Message(user("leaf"))).unwrap();
+        let file = created.session_file().unwrap();
+        let before = read_file(file);
+        let dir = temp.path().join("branch");
+        let options = OpenOptions {
+            session_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+        // Independent deterministic sources select the same branch destination.
+        let blocker = if occupied {
+            let mut other = store(temp.path()).0.open(file, options.clone()).unwrap();
+            other.create_branched_session(&leaf).unwrap().unwrap()
+        } else {
+            fs::write(&dir, "not a directory").unwrap();
+            dir
+        };
+        let blocked_bytes = read_file(&blocker);
+        let mut manager = store(temp.path()).0.open(file, options).unwrap();
+        assert!(matches!(
+            manager.create_branched_session(&root),
+            Err(crate::storage::CreateBranchedSessionError::Write { .. })
+        ));
+        assert_eq!(read_file(&blocker), blocked_bytes);
+        assert_eq!(
+            manager.session().session_id(),
+            created.session().session_id()
+        );
+        assert_eq!(manager.session().leaf_id(), Some(leaf.as_str()));
+        assert_eq!(manager.session_file(), Some(file));
+        assert_eq!(manager.session().to_jsonl().unwrap(), before);
+        assert_eq!(read_file(file), before);
+        append_user(&mut manager, "after");
+        let reopened = original.open(file, OpenOptions::default()).unwrap();
+        assert_eq!(
+            reopened.session().leaf_entry().unwrap().parent_id(),
+            Some(leaf.as_str())
+        );
+    }
+}
+
 mod flush {
     use super::*;
 

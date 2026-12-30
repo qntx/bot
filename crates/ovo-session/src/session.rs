@@ -1176,14 +1176,15 @@ impl Session {
     /// # Errors
     /// Returns [`BranchError::EntryNotFound`] when the path is empty.
     pub fn create_branched_session(&mut self, leaf_id: &str) -> Result<(), BranchError> {
-        self.create_branched_session_with_parent(leaf_id, None)
+        *self = self.branched_session(leaf_id, None)?;
+        Ok(())
     }
 
-    pub(crate) fn create_branched_session_with_parent(
-        &mut self,
+    pub(crate) fn branched_session(
+        &self,
         leaf_id: &str,
-        parent_session: Option<&str>,
-    ) -> Result<(), BranchError> {
+        parent_session: Option<String>,
+    ) -> Result<Self, BranchError> {
         let path = self.branch_path(Some(leaf_id));
         if path.is_empty() {
             return Err(BranchError::EntryNotFound(leaf_id.to_owned()));
@@ -1229,24 +1230,22 @@ impl Session {
             .iter()
             .filter_map(|map| map.get("id").and_then(Value::as_str).map(str::to_owned))
             .collect();
-        // Collect the label rows before `start_new_session` clears the map.
-        let label_rows: Vec<(String, String, Option<String>)> = self
-            .labels
-            .entries
-            .iter()
-            .filter(|(target, _)| kept_ids.iter().any(|id| id == target))
-            .map(|(target, (label, timestamp))| (target.clone(), label.clone(), timestamp.clone()))
-            .collect();
-
-        let default_options = NewSessionOptions::default();
-        self.start_new_session(&default_options, parent_session)
-            .map_err(|_| BranchError::EntryNotFound(leaf_id.to_owned()))?;
-
-        let mut used: Vec<String> = kept_ids.clone();
-        let last_kept = kept_ids.last().cloned();
-        let mut label_lines: Vec<Map<String, Value>> = Vec::new();
-        let mut parent_id = last_kept;
-        for (target, label, timestamp) in label_rows {
+        let mut branch = Self::new(
+            &self.cwd,
+            NewSessionOptions {
+                id: None,
+                parent_session,
+            },
+            Arc::clone(&self.sources),
+        )
+        .map_err(|_| BranchError::EntryNotFound(leaf_id.to_owned()))?;
+        branch.lines.extend(kept.into_iter().map(Entry::from_map));
+        let mut used = kept_ids.clone();
+        let mut parent_id = kept_ids.last().cloned();
+        for (target, (label, timestamp)) in &self.labels.entries {
+            if !kept_ids.contains(target) {
+                continue;
+            }
             let used_ref = &used;
             let id = generate_id(&self.sources, &|id| {
                 used_ref.iter().any(|used_id| used_id == id)
@@ -1254,7 +1253,7 @@ impl Session {
             used.push(id.clone());
             let mut map = Map::new();
             map.insert("type".to_owned(), Value::String("label".to_owned()));
-            map.insert("id".to_owned(), Value::String(id));
+            map.insert("id".to_owned(), Value::String(id.clone()));
             match &parent_id {
                 Some(parent) => {
                     map.insert("parentId".to_owned(), Value::String(parent.clone()));
@@ -1263,24 +1262,17 @@ impl Session {
                     map.insert("parentId".to_owned(), Value::Null);
                 }
             }
-            let timestamp_value = match timestamp {
-                Some(timestamp) => Value::String(timestamp),
-                None => Value::Null,
-            };
-            map.insert("timestamp".to_owned(), timestamp_value);
-            map.insert("targetId".to_owned(), Value::String(target));
-            map.insert("label".to_owned(), Value::String(label));
-            parent_id = map.get("id").and_then(Value::as_str).map(str::to_owned);
-            label_lines.push(map);
+            map.insert(
+                "timestamp".to_owned(),
+                timestamp.clone().map_or(Value::Null, Value::String),
+            );
+            map.insert("targetId".to_owned(), Value::String(target.clone()));
+            map.insert("label".to_owned(), Value::String(label.clone()));
+            parent_id = Some(id);
+            branch.lines.push(Entry::from_map(map));
         }
-
-        self.lines = kept.into_iter().map(Entry::from_map).collect();
-        let header_line = Entry::from_map(self.header.as_map().clone());
-        self.lines.insert(0, header_line);
-        self.lines
-            .extend(label_lines.into_iter().map(Entry::from_map));
-        self.rebuild_index();
-        Ok(())
+        branch.rebuild_index();
+        Ok(branch)
     }
 
     /// Serialize the active branch as version 3 JSONL without changing the session.

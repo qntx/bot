@@ -827,6 +827,9 @@ fn write_truncated(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
 }
 
 fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1200,17 +1203,7 @@ impl SessionManager {
                 .to_jsonl()
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error));
             match jsonl {
-                Ok(jsonl) => {
-                    if let Some(parent) = file.file.parent() {
-                        if let Err(error) = fs::create_dir_all(parent) {
-                            Err(error)
-                        } else {
-                            write_new_file(&file.file, jsonl.as_bytes())
-                        }
-                    } else {
-                        write_new_file(&file.file, jsonl.as_bytes())
-                    }
-                }
+                Ok(jsonl) => write_new_file(&file.file, jsonl.as_bytes()),
                 Err(error) => Err(error),
             }
         } else {
@@ -1266,6 +1259,7 @@ impl SessionManager {
 
     /// Create a new session file containing only the path from the root to
     /// `leaf_id`. Blocking; returns the new file path when persisted.
+    /// A failed write leaves the original session active.
     ///
     /// # Errors
     /// Returns [`CreateBranchedSessionError`] when the leaf is unknown or
@@ -1274,38 +1268,34 @@ impl SessionManager {
         &mut self,
         leaf_id: &str,
     ) -> Result<Option<PathBuf>, CreateBranchedSessionError> {
-        let Some(file) = &self.file else {
-            self.session
-                .create_branched_session(leaf_id)
-                .map_err(CreateBranchedSessionError::from)?;
+        let Some(file) = &mut self.file else {
+            self.session.create_branched_session(leaf_id)?;
             return Ok(None);
         };
         let parent = file.file.to_string_lossy().into_owned();
-        self.session
-            .create_branched_session_with_parent(leaf_id, Some(&parent))
-            .map_err(CreateBranchedSessionError::from)?;
-        let timestamp = self.session.header().timestamp().unwrap_or_default();
-        let session_dir = file.session_dir.clone();
-        let path = session_dir.join(paths::file_name(timestamp, self.session.session_id()));
-        if self.session.has_conversation() {
-            let jsonl =
-                self.session
-                    .to_jsonl()
-                    .map_err(|error| CreateBranchedSessionError::Write {
-                        path: path.clone(),
-                        source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
-                    })?;
-            write_truncated(&path, jsonl.as_bytes()).map_err(|source| {
+        let branch = self.session.branched_session(leaf_id, Some(parent))?;
+        let timestamp = branch.header().timestamp().unwrap_or_default();
+        let path = file
+            .session_dir
+            .join(paths::file_name(timestamp, branch.session_id()));
+        let flushed = branch.has_conversation();
+        if flushed {
+            let jsonl = branch
+                .to_jsonl()
+                .map_err(|error| CreateBranchedSessionError::Write {
+                    path: path.clone(),
+                    source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+                })?;
+            write_new_file(&path, jsonl.as_bytes()).map_err(|source| {
                 CreateBranchedSessionError::Write {
                     path: path.clone(),
                     source,
                 }
             })?;
         }
-        if let Some(file) = &mut self.file {
-            file.file = path.clone();
-            file.flushed = self.session.has_conversation();
-        }
+        self.session = branch;
+        file.file = path.clone();
+        file.flushed = flushed;
         Ok(Some(path))
     }
 }
