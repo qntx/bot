@@ -9,16 +9,18 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use futures::Stream;
 use futures::future::BoxFuture;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::process::Command;
+use futures::{Stream, StreamExt as _, stream};
+use tokio::io::AsyncWriteExt as _;
+use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
+use tokio_util::io::ReaderStream;
+use tokio_util::sync::CancellationToken;
 
 use crate::exec::shell::resolve_powershell_config;
 use crate::exec::{
     CommandTransport, EnvBase, ExecError, ExecEvent, ExecExit, ExecRequest, ExecRun, Executor,
-    KillPolicy, Shell, ShellExit, resolve_shell_config,
+    KillPolicy, Shell, ShellExit, StdioRun, resolve_shell_config,
 };
 
 #[expect(
@@ -254,21 +256,75 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     1
 }
 
-fn copy_read_bytes(buffer: &[u8], count: usize) -> Bytes {
-    Bytes::copy_from_slice(buffer.get(..count).unwrap_or_default())
+fn pipes(
+    child: &mut Child,
+    eof: Option<CancellationToken>,
+) -> Result<impl Stream<Item = PipeBytes> + Unpin + use<>, ExecError> {
+    let mut stdout = ReaderStream::with_capacity(
+        child.stdout.take().ok_or_else(missing_pipe)?,
+        PIPE_READ_BYTES,
+    );
+    let stderr = ReaderStream::with_capacity(
+        child.stderr.take().ok_or_else(missing_pipe)?,
+        PIPE_READ_BYTES,
+    );
+    Ok(stream::select(
+        stream::poll_fn(move |cx| match stdout.poll_next_unpin(cx) {
+            Poll::Ready(Some(Ok(bytes))) => Poll::Ready(Some(PipeBytes::Stdout(bytes))),
+            Poll::Ready(_) => {
+                if let Some(stop) = &eof {
+                    stop.cancel();
+                }
+                Poll::Ready(None)
+            }
+            Poll::Pending => Poll::Pending,
+        }),
+        stderr.filter_map(|event| std::future::ready(event.ok().map(PipeBytes::Stderr))),
+    ))
 }
 
 /// Node child-process pipes deliver at most their 64 KiB stream buffer per
 /// `data` callback; user shell chunk events expose that granularity.
 const PIPE_READ_BYTES: usize = 64 * 1024;
 
-const fn resolved_timeout(seconds: Duration) -> Duration {
-    seconds
-}
-
 impl Executor for LocalExecutor {
     fn accepts_sandbox_policy(&self) -> bool {
         true
+    }
+
+    fn open_stdio(&self, request: ExecRequest) -> BoxFuture<'static, Result<StdioRun, ExecError>> {
+        let tracked = Arc::clone(&self.pids);
+        Box::pin(async move {
+            if !matches!(request.command, crate::ExecCommand::Program { .. }) {
+                return Err(ExecError::Backend("Expected a direct program".into()));
+            }
+            let (guard, mut child, _) = launch(&request, tracked, true).await?;
+            let (stdin, input) = mpsc::channel(32);
+            let stop = CancellationToken::new();
+            let owner = stop.clone().drop_guard();
+            let streams = pipes(&mut child, Some(stop.clone()))?;
+            let driver = tokio::spawn(supervise(
+                child,
+                guard,
+                input,
+                stop,
+                request.signal,
+                request.policy.timeout,
+            ));
+            let output = streams
+                .map(|bytes| bytes.into_event(true))
+                .chain(stream::once(async move {
+                    let result = driver
+                        .await
+                        .unwrap_or_else(|error| Err(ExecError::Backend(error.to_string())));
+                    drop(owner);
+                    ExecEvent::Exit(result)
+                }));
+            Ok(StdioRun {
+                stdin,
+                output: Box::pin(output),
+            })
+        })
     }
 
     fn exec(&self, request: ExecRequest) -> ExecRun {
@@ -287,16 +343,77 @@ impl Executor for LocalExecutor {
     }
 }
 
-#[expect(
-    clippy::cognitive_complexity,
-    clippy::too_many_lines,
-    reason = "this function mirrors one upstream child-process state machine whose wait, pipe, timeout, cancellation, and idle-grace branches share local process state"
-)]
-async fn run_local(
-    request: ExecRequest,
-    sender: mpsc::UnboundedSender<PipeBytes>,
-    tracked: Arc<StdMutex<HashSet<u32>>>,
+fn missing_pipe() -> ExecError {
+    ExecError::Backend("Missing process pipe".into())
+}
+
+async fn supervise(
+    mut child: Child,
+    mut guard: Option<KillGuard>,
+    mut input: mpsc::Receiver<Bytes>,
+    stop: CancellationToken,
+    signal: CancellationToken,
+    timeout: Option<Duration>,
 ) -> Result<ExecExit, ExecError> {
+    let mut pipe = child.stdin.take().ok_or_else(missing_pipe)?;
+    let reason = tokio::select! {
+        biased;
+        () = signal.cancelled() => Some(ExecError::Aborted),
+        status = child.wait() => return finish(status, &mut guard),
+        () = stop.cancelled() => None,
+        error = async {
+            while let Some(bytes) = input.recv().await {
+                if let Err(error) = pipe.write_all(&bytes).await {
+                    return Some(ExecError::Backend(error.to_string()));
+                }
+            }
+            None
+        } => error,
+        duration = async {
+            let Some(duration) = timeout else { return std::future::pending().await };
+            tokio::time::sleep(duration).await;
+            duration
+        } => Some(ExecError::TimedOut { timeout: duration, shell_exit: None }),
+    };
+    drop(pipe);
+    drop(input);
+    let grace = Duration::from_secs(1);
+    let status = if let Ok(status) = tokio::time::timeout(grace, child.wait()).await {
+        status
+    } else {
+        #[cfg(unix)]
+        if let Some(pid) = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _sent = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
+        }
+        if let Ok(status) = tokio::time::timeout(grace, child.wait()).await {
+            status
+        } else {
+            if let Some(active) = &guard {
+                active.kill();
+            }
+            child.wait().await
+        }
+    };
+    let exit = finish(status, &mut guard)?;
+    reason.map_or(Ok(exit), Err)
+}
+
+fn finish(
+    status: std::io::Result<std::process::ExitStatus>,
+    guard: &mut Option<KillGuard>,
+) -> Result<ExecExit, ExecError> {
+    let status = status.map_err(|error| ExecError::Backend(error.to_string()))?;
+    if let Some(active) = guard {
+        active.reaped = true;
+    }
+    Ok(ExecExit::new(Some(exit_code(status))))
+}
+
+async fn prepare(request: &ExecRequest) -> Result<(super::ShellConfig, String, String), ExecError> {
     if request.signal.is_cancelled() {
         return Err(ExecError::Aborted);
     }
@@ -316,8 +433,7 @@ async fn run_local(
     if request.policy.sandbox.is_some() {
         return Err(ExecError::SandboxUnavailable);
     }
-    let direct_program = matches!(request.command, crate::ExecCommand::Program { .. });
-    let (config, command, shell_name) = match request.command.clone() {
+    Ok(match request.command.clone() {
         crate::exec::ExecCommand::Shell { shell, command } => {
             // Shell lookup uses synchronous `which`/`git` subprocesses upstream.
             // Running it in spawn_blocking keeps those short blocking calls off the
@@ -359,7 +475,15 @@ async fn run_local(
                 name,
             )
         }
-    };
+    })
+}
+
+async fn launch(
+    request: &ExecRequest,
+    tracked: Arc<StdMutex<HashSet<u32>>>,
+    interactive: bool,
+) -> Result<(Option<KillGuard>, Child, String), ExecError> {
+    let (config, command, shell_name) = prepare(request).await?;
     #[cfg(target_os = "macos")]
     let mut process = match &request.policy.sandbox {
         Some(policy) => super::macos::command(policy, &config.shell).await?,
@@ -374,23 +498,19 @@ async fn run_local(
             shell_name,
         });
     }
-    match config.transport {
-        CommandTransport::Argv => {
-            process.args(&config.args);
-            if !direct_program {
-                process.arg(&command);
-            }
-            process.stdin(std::process::Stdio::null());
-        }
-        CommandTransport::Stdin => {
-            process.args(&config.args);
-            process.stdin(std::process::Stdio::piped());
-        }
-        CommandTransport::Env => {
-            process.args(&config.args);
-            process.stdin(std::process::Stdio::null());
-        }
+    process.args(&config.args);
+    if config.transport == CommandTransport::Argv
+        && matches!(request.command, crate::ExecCommand::Shell { .. })
+    {
+        process.arg(&command);
     }
+    process.stdin(
+        if interactive || config.transport == CommandTransport::Stdin {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        },
+    );
     process
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -408,7 +528,12 @@ async fn run_local(
     process.process_group(0);
     #[cfg(target_os = "macos")]
     let wrapped = request.policy.sandbox.is_some();
+    let kill = request.policy.kill;
+    let signal = request.signal.clone();
     let spawn = move || -> Result<_, ExecError> {
+        if signal.is_cancelled() {
+            return Err(ExecError::Aborted);
+        }
         let child = process.spawn().map_err(|source| {
             #[cfg(target_os = "macos")]
             if wrapped {
@@ -419,9 +544,7 @@ async fn run_local(
                 source,
             }
         })?;
-        let guard = child
-            .id()
-            .map(|pid| KillGuard::new(pid, request.policy.kill, tracked));
+        let guard = child.id().map(|pid| KillGuard::new(pid, kill, tracked));
         Ok((guard, child))
     };
     #[cfg(all(
@@ -434,7 +557,7 @@ async fn run_local(
             target_arch = "riscv64"
         )
     ))]
-    let (mut guard, mut child) = match request.policy.sandbox {
+    let (guard, child) = match request.policy.sandbox.clone() {
         Some(policy) => super::linux::spawn(policy, request.signal.clone(), spawn).await?,
         None => spawn()?,
     };
@@ -448,24 +571,26 @@ async fn run_local(
             target_arch = "riscv64"
         )
     )))]
-    let (mut guard, mut child) = spawn()?;
+    let (guard, child) = spawn()?;
+    Ok((guard, child, command))
+}
 
+async fn run_local(
+    request: ExecRequest,
+    sender: mpsc::UnboundedSender<PipeBytes>,
+    tracked: Arc<StdMutex<HashSet<u32>>>,
+) -> Result<ExecExit, ExecError> {
+    let (mut guard, mut child, command) = launch(&request, tracked, false).await?;
     let stdin_pipe = child.stdin.take();
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-
-    let write_command = command.clone();
+    let mut streams = pipes(&mut child, None)?;
+    let mut ended = false;
     let mut stdin_write = Box::pin(async move {
         if let Some(mut pipe) = stdin_pipe {
-            drop(pipe.write_all(write_command.as_bytes()).await);
+            drop(pipe.write_all(command.as_bytes()).await);
         }
     });
     let mut stdin_done = false;
     let mut wait = Box::pin(child.wait());
-    let mut stdout_buffer = vec![0u8; PIPE_READ_BYTES];
-    let mut stderr_buffer = vec![0u8; PIPE_READ_BYTES];
-    let mut stdout_ended = stdout.is_none();
-    let mut stderr_ended = stderr.is_none();
 
     let started = tokio::time::Instant::now();
     let mut status = None;
@@ -473,7 +598,7 @@ async fn run_local(
     let mut cancelled = false;
     let mut timed_out = false;
     let mut idle: Option<Pin<Box<tokio::time::Sleep>>> = None;
-    let timeout_duration = request.policy.timeout.map(resolved_timeout);
+    let timeout_duration = request.policy.timeout;
     let exit_stdio_grace = request.policy.exit_stdio_grace;
     let mut timeout = timeout_duration.map(|duration| Box::pin(tokio::time::sleep(duration)));
     let cancel = request.signal.cancelled();
@@ -488,49 +613,20 @@ async fn run_local(
                 if let Some(active) = &mut guard {
                     active.reaped = true;
                 }
-                if stdout_ended && stderr_ended {
+                if ended {
                     break;
                 }
                 idle = Some(Box::pin(tokio::time::sleep(exit_stdio_grace)));
             }
-            result = async {
-                if let Some(pipe) = stdout.as_mut() {
-                    pipe.read(&mut stdout_buffer).await
-                } else {
-                    std::future::pending::<std::io::Result<usize>>().await
-                }
-            }, if !stdout_ended => {
-                match result {
-                    Ok(0) | Err(_) => stdout_ended = true,
-                    Ok(count) => {
-                        drop(sender.send(PipeBytes::Stdout(copy_read_bytes(&stdout_buffer, count))));
-                        if status.is_some() {
-                            idle = Some(Box::pin(tokio::time::sleep(exit_stdio_grace)));
-                        }
+            event = streams.next(), if !ended => {
+                if let Some(bytes) = event {
+                    drop(sender.send(bytes));
+                    if status.is_some() {
+                        idle = Some(Box::pin(tokio::time::sleep(exit_stdio_grace)));
                     }
-                }
-                if status.is_some() && stdout_ended && stderr_ended {
-                    break;
-                }
-            }
-            result = async {
-                if let Some(pipe) = stderr.as_mut() {
-                    pipe.read(&mut stderr_buffer).await
                 } else {
-                    std::future::pending::<std::io::Result<usize>>().await
-                }
-            }, if !stderr_ended => {
-                match result {
-                    Ok(0) | Err(_) => stderr_ended = true,
-                    Ok(count) => {
-                        drop(sender.send(PipeBytes::Stderr(copy_read_bytes(&stderr_buffer, count))));
-                        if status.is_some() {
-                            idle = Some(Box::pin(tokio::time::sleep(exit_stdio_grace)));
-                        }
-                    }
-                }
-                if status.is_some() && stdout_ended && stderr_ended {
-                    break;
+                    ended = true;
+                    if status.is_some() { break; }
                 }
             }
             () = &mut stdin_write, if !stdin_done => {
