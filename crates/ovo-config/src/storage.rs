@@ -22,14 +22,15 @@ pub(crate) fn read_text(path: &Path) -> io::Result<Option<String>> {
 /// Read a text file that will be rewritten: invalid UTF-8 is an error
 /// because lossy decoding would silently replace the bytes on write.
 pub(crate) fn read_text_strict(path: &Path) -> io::Result<Option<String>> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let mut text = match fs::read_to_string(path) {
+        Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let text = String::from_utf8(bytes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(Some(text.trim_prefix('\u{feff}').to_owned()))
+    if text.starts_with('\u{feff}') {
+        text.remove(0);
+    }
+    Ok(Some(text))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

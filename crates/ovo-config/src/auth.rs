@@ -13,8 +13,8 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value};
 
 use crate::storage::{
-    Create, FileLock, LockError, LockOptions, auth_lock_options, create_file_if_missing, read_text,
-    write_atomic,
+    Create, FileLock, LockError, LockOptions, auth_lock_options, create_file_if_missing,
+    read_text_strict, write_atomic,
 };
 
 /// OAuth usability for a point in time.
@@ -95,6 +95,7 @@ pub enum AuthStoreError {
 
 /// Blocking `auth.json` store. Values are returned unresolved.
 /// First access creates a private file without replacing an existing entry.
+/// Invalid UTF-8 is rejected before any credential is read or rewritten.
 pub struct AuthStore {
     path: PathBuf,
     lock_options: LockOptions,
@@ -218,7 +219,7 @@ pub(crate) fn insert_credential(
 pub(crate) fn serialize_document(
     document: &Map<String, Value>,
 ) -> Result<String, ovo_ai::json::JsonError> {
-    to_string_pretty(&Value::Object(document.clone()))
+    to_string_pretty(document)
 }
 
 impl AuthStore {
@@ -255,7 +256,7 @@ impl AuthStore {
                 source,
             }
         })?;
-        let text = read_text(&self.path)
+        let text = read_text_strict(&self.path)
             .map_err(|source| self.io(source))?
             .unwrap_or_default();
         let document = parse_document(&self.path, &text)?;
@@ -915,6 +916,46 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn undecodable_auth_is_refused_and_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let store = AuthStore::new(&path);
+        store.list().unwrap();
+        let bytes = b"{\"other\":{\"type\":\"api_key\",\"key\":\"\xff\"}}";
+        std::fs::write(&path, bytes).unwrap();
+        let permissions = std::fs::metadata(&path).unwrap().permissions();
+        assert!(matches!(
+            store.remove("p"),
+            Err(AuthStoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions(), permissions);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_replacement_preserves_unrelated_js_integer_bounds() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let store = AuthStore::new(&path);
+        store.list().unwrap();
+        let bounds = [-9_007_199_254_740_991_i64, 9_007_199_254_740_991];
+        let other = serde_json::json!({"type": "api_key", "bounds": bounds});
+        let input = serde_json::json!({"other": other, "p": {"type": "api_key"}});
+        std::fs::write(&path, format!("\u{feff}{input}")).unwrap();
+        store.remove("p").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let saved = from_str::<Value>(&text).unwrap();
+        assert_eq!(saved, serde_json::json!({"other": other}));
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
