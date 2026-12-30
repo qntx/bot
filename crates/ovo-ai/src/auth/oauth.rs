@@ -42,31 +42,47 @@ fn exchange_error(message: &'static str) -> ModelsError {
 /// base64url needs the url-safe alphabet loses the account id the
 /// same way.
 fn decode_jwt_payload(token: &str) -> Option<Value> {
-    use base64::Engine as _;
-    let mut parts = token.split('.');
-    let (Some(_header), Some(payload), Some(_signature)) =
-        (parts.next(), parts.next(), parts.next())
-    else {
-        return None;
+    use base64::{
+        Engine as _, alphabet,
+        engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
     };
+    const ATOB: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let mut parts = token.split('.');
+    let payload = parts.nth(1)?;
+    parts.next()?;
     if parts.next().is_some() {
         return None;
     }
-    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
-        .decode(payload.trim_end_matches('='))
-        .ok()?;
-    let latin1: String = bytes.iter().map(|byte| char::from(*byte)).collect();
-    crate::json::from_str(&latin1).ok()
+    // atob allows omitted padding but rejects partial padding.
+    let payload: String = payload
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if payload.ends_with('=') && !payload.len().is_multiple_of(4) {
+        return None;
+    }
+    let latin1: String = ATOB
+        .decode(payload)
+        .ok()?
+        .into_iter()
+        .map(char::from)
+        .collect();
+    serde_json::from_str(&latin1).ok()
 }
 
 /// `getAccountId` — `chatgpt_account_id` below the auth claim path,
-/// non-empty strings only.
-fn account_id(access_token: &str) -> Option<String> {
+/// used for routing, not authentication or signature verification.
+pub(crate) fn account_id(access_token: &str) -> Option<String> {
     decode_jwt_payload(access_token)?
         .get(JWT_CLAIM_PATH)
         .and_then(|claim| claim.get("chatgpt_account_id"))
         .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
+        .filter(|id| !id.trim().is_empty())
         .map(str::to_owned)
 }
 

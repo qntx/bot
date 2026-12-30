@@ -410,7 +410,7 @@ impl Models {
                 Box::new(move |_existing| Box::pin(async move { Ok(Some(credential)) })),
             )
             .await
-            .map_err(Self::auth_wrap)?;
+            .map_err(|_| ModelsError::credential_write_failed(provider_id))?;
         Ok(())
     }
     /// `logout` — remove the provider's credential.
@@ -422,7 +422,7 @@ impl Models {
             .credentials
             .delete(provider_id)
             .await
-            .map_err(Self::auth_wrap)
+            .map_err(|_| ModelsError::credential_write_failed(provider_id))
     }
     /// `checkAuth` — provider configured without refreshing OAuth.
     ///

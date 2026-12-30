@@ -14,7 +14,10 @@ use std::sync::{Mutex, MutexGuard};
 use rustix::process::Pid;
 
 use crate::auth::env::{Env, env_get};
-use crate::auth::types::{ApiKeyCredential, AuthError, AuthResult, ModelAuth, OAuthCredential};
+use crate::auth::types::{
+    ApiKeyCredential, AuthError, AuthResult, Credential, GrantReservation, ModelAuth,
+    OAuthCredential,
+};
 use crate::models_error::{ModelsError, ModelsErrorCode};
 
 /// `ProcessCommandRunner` for `!command` values: `sh -c` on unix,
@@ -490,43 +493,65 @@ fn aborted_error() -> AuthError {
     AuthError::models(ModelsErrorCode::Auth, "This operation was aborted")
 }
 
-/// The locked half of [`refresh_stored_oauth_credential`]: inspect the
-/// stored credential, run the exchange when rotation is still needed,
-/// and return the write decision.
-async fn rotate_locked(
-    oauth: &OAuthAuth,
-    caller: &tokio_util::sync::CancellationToken,
-    needs_refresh: &(dyn Fn(&OAuthCredential) -> bool + Send + Sync),
-    provider_id: &str,
-    current: Option<crate::auth::types::Credential>,
-) -> Result<Option<crate::auth::types::Credential>, AuthError> {
-    if caller.is_cancelled() {
-        return Err(aborted_error());
+/// A single locked recheck and exchange, owned by the resolver. The
+/// store supplies the dispatch barrier; it never classifies provider errors.
+pub(super) struct OAuthRotation {
+    refresh: OauthRefresh,
+    caller: tokio_util::sync::CancellationToken,
+    needs_refresh: Arc<dyn Fn(&OAuthCredential) -> bool + Send + Sync>,
+    rejected: tokio::sync::oneshot::Sender<RotationFailure>,
+}
+
+enum RotationFailure {
+    Exchange,
+    Pending,
+}
+
+impl OAuthRotation {
+    /// Recheck under the writer lock. Only a stale grant reaches `reserve`.
+    /// Return `Pending` for an unresolved prior attempt. Once reserved, a
+    /// failure or crash must leave that generation unavailable for replay.
+    ///
+    /// # Errors
+    /// Returns a rejection without a write on abort, reservation or exchange failure.
+    pub(super) async fn run(
+        self,
+        current: Option<Credential>,
+        reserve: impl FnOnce(&OAuthCredential) -> Result<GrantReservation, AuthError>,
+    ) -> Result<Option<Credential>, AuthError> {
+        if self.caller.is_cancelled() {
+            return Err(aborted_error());
+        }
+        let Some(Credential::OAuth(current)) = current else {
+            return Ok(None);
+        };
+        if !(self.needs_refresh)(&current) {
+            return Ok(None);
+        }
+        if reserve(&current)? == GrantReservation::Pending {
+            return Err(self.reject(RotationFailure::Pending));
+        }
+        // Bound the exchange even for handlers that ignore their signal.
+        // Once it succeeds, persistence must not race the exchange deadline.
+        let timeout = tokio_util::sync::CancellationToken::new();
+        let mut extra = current.extra.clone();
+        let exchange = (self.refresh)(current, timeout.clone());
+        let limit = std::time::Duration::from_millis(OAUTH_REFRESH_TIMEOUT_MS);
+        let Ok(Ok(mut refreshed)) = tokio::time::timeout(limit, exchange).await else {
+            timeout.cancel();
+            return Err(self.reject(RotationFailure::Exchange));
+        };
+        extra.extend(refreshed.extra);
+        refreshed.extra = extra;
+        Ok(Some(Credential::OAuth(refreshed)))
     }
-    // A delete or new login under us is authoritative: the interrupted
-    // caller must not overwrite it.
-    let Some(crate::auth::types::Credential::OAuth(current)) = current else {
-        return Ok(None);
-    };
-    if !needs_refresh(&current) {
-        return Ok(None);
+
+    fn reject(self, failure: RotationFailure) -> AuthError {
+        // Only this callback can report an exchange failure. Never trust a
+        // store's error code, message or source as evidence of its origin.
+        drop(self.rejected.send(failure));
+        AuthError::models(ModelsErrorCode::Oauth, "OAuth refresh failed")
     }
-    // Bound the exchange even for handlers that ignore their signal.
-    // Once it succeeds, persistence must not race the exchange deadline.
-    let timeout = tokio_util::sync::CancellationToken::new();
-    let mut extra = current.extra.clone();
-    let exchange = (oauth.refresh)(current, timeout.clone());
-    let limit = std::time::Duration::from_millis(OAUTH_REFRESH_TIMEOUT_MS);
-    let Ok(Ok(mut refreshed)) = tokio::time::timeout(limit, exchange).await else {
-        timeout.cancel();
-        return Err(AuthError::models(
-            ModelsErrorCode::Oauth,
-            format!("OAuth refresh failed for {provider_id}"),
-        ));
-    };
-    extra.extend(refreshed.extra);
-    refreshed.extra = extra;
-    Ok(Some(crate::auth::types::Credential::OAuth(refreshed)))
 }
 
 /// `refreshStoredOAuthCredential` — refresh a stored OAuth credential
@@ -550,44 +575,29 @@ pub(crate) async fn refresh_stored_oauth_credential(
     signal: &tokio_util::sync::CancellationToken,
 ) -> Result<Option<OAuthCredential>, AuthError> {
     let provider_owned = provider_id.to_owned();
-    let provider_inner = provider_owned.clone();
-    let oauth_owned = oauth.clone();
+    let (rejected, mut failure) = tokio::sync::oneshot::channel();
     // Dropping the resolution while it is queued is cancellation too.
     // After callback entry this token no longer controls the exchange.
     let caller = signal.child_token();
     let _cancel_wait = caller.clone().drop_guard();
-    let task = tokio::spawn(async move {
-        credentials
-            .modify(
-                &provider_owned,
-                Box::new(move |current| {
-                    Box::pin(async move {
-                        rotate_locked(
-                            &oauth_owned,
-                            &caller,
-                            &*needs_refresh,
-                            &provider_inner,
-                            current,
-                        )
-                        .await
-                    })
-                }),
-            )
-            .await
-    });
+    let rotation = OAuthRotation {
+        refresh: Arc::clone(&oauth.refresh),
+        caller,
+        needs_refresh,
+        rejected,
+    };
+    let mutation = crate::auth::store::CredentialMutation::rotation(rotation);
+    let task = tokio::spawn(async move { credentials.mutate(&provider_owned, mutation).await });
     let post = tokio::select! {
         biased;
         () = signal.cancelled() => return Err(aborted_error()),
         joined = task => match joined {
-            Ok(result) => result.map_err(|error| match error {
-                // Only the exchange's sanitized OAuth failure may pass
-                // through. File adapters also return Models(Auth), whose
-                // cause can contain private storage details.
-                AuthError::Models(ref cause) if cause.code == ModelsErrorCode::Oauth => error,
-                _ => AuthError::models(
-                    ModelsErrorCode::Auth,
-                    format!("Credential store modify failed for {provider_id}"),
-                ),
+            Ok(result) => result.map_err(|_| match failure.try_recv() {
+                Ok(RotationFailure::Exchange) => AuthError::models(
+                    ModelsErrorCode::Oauth, format!("OAuth refresh failed for {provider_id}")),
+                Ok(RotationFailure::Pending) => AuthError::models(
+                    ModelsErrorCode::Oauth, format!("OAuth refresh outcome unknown for {provider_id}; log in again")),
+                Err(_) => ModelsError::credential_write_failed(provider_id).into(),
             })?,
             Err(_) => return Err(AuthError::models(
                 ModelsErrorCode::Auth,
@@ -596,7 +606,7 @@ pub(crate) async fn refresh_stored_oauth_credential(
         },
     };
     Ok(match post {
-        Some(crate::auth::types::Credential::OAuth(credential)) => Some(credential),
+        Some(Credential::OAuth(credential)) => Some(credential),
         _ => None,
     })
 }

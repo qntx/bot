@@ -4,11 +4,15 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio_util::task::TaskTracker;
 
-use crate::auth::types::{AuthError, Credential, CredentialInfo};
+use crate::auth::resolve::OAuthRotation;
+use crate::auth::types::{
+    AuthError, Credential, CredentialInfo, GrantReservation, OAuthCredential,
+};
 use crate::provider::BoxFuture;
 
 /// `ModifyFn`: the `modify` callback.
@@ -23,11 +27,61 @@ pub type ModifyFn<'a> = Box<
         + 'a,
 >;
 
-/// `CredentialStore` (`auth/types.ts`): app-owned credential storage.
+type Decision = BoxFuture<'static, Result<Option<Credential>, AuthError>>;
+
+/// Owned work handed to a store for the full duration of its transaction.
 ///
-/// Keyed by `Provider.id`, one credential per provider. `modify` is
-/// the only write path — a serialized read-modify-write per provider
-/// so OAuth refresh cannot double-rotate a token.
+/// Forward this value intact through overlays so a rotation cannot lose its
+/// dispatch barrier or the worker outlive its drain registration.
+pub struct CredentialMutation(Change);
+
+enum Change {
+    Modify(
+        oneshot::Sender<Option<Credential>>,
+        oneshot::Receiver<Decision>,
+    ),
+    Rotate(OAuthRotation),
+}
+
+impl std::fmt::Debug for CredentialMutation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialMutation").finish_non_exhaustive()
+    }
+}
+
+impl CredentialMutation {
+    pub(super) const fn rotation(rotation: OAuthRotation) -> Self {
+        Self(Change::Rotate(rotation))
+    }
+
+    /// Run under the writer lock. `reserve` must mark the current grant
+    /// pending before dispatch and refuse a pending grant. Keep that record
+    /// until a replacement commits, including across crashes for disk stores.
+    ///
+    /// # Errors
+    /// Propagate a rejection without replacing the stored credential.
+    pub async fn run(
+        self,
+        current: Option<Credential>,
+        reserve: impl FnOnce(&OAuthCredential) -> Result<GrantReservation, AuthError>,
+    ) -> Result<Option<Credential>, AuthError> {
+        match self.0 {
+            Change::Modify(send, work) => {
+                if send.send(current).is_err() {
+                    return Ok(None);
+                }
+                match work.await {
+                    Ok(change) => change.await,
+                    Err(_) => Ok(None),
+                }
+            }
+            Change::Rotate(rotation) => rotation.run(current, reserve).await,
+        }
+    }
+}
+
+/// `CredentialStore` (`auth/types.ts`): app-owned credential storage.
+/// Keyed by `Provider.id`, one credential per provider.
 pub trait CredentialStore: Send + Sync {
     /// `read`: the stored credential (possibly expired), `None` for
     /// missing entries; errors only on storage failure.
@@ -50,7 +104,30 @@ pub trait CredentialStore: Send + Sync {
         &'a self,
         provider_id: &'a str,
         f: ModifyFn<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>;
+    ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+        Box::pin(async move {
+            // Only the callback borrows the caller. The worker owns its
+            // returned future, or skips it if the caller has already left.
+            let (send, receive) = oneshot::channel();
+            let (submit, work) = oneshot::channel();
+            let mutation = CredentialMutation(Change::Modify(send, work));
+            let (result, ()) = tokio::join!(self.mutate(provider_id, mutation), async move {
+                if let Ok(current) = receive.await {
+                    drop(submit.send(f(current)));
+                }
+            });
+            result
+        })
+    }
+
+    /// Serialize a modification or rotation with all other writes to this
+    /// provider. Run [`CredentialMutation::run`] on the locked snapshot and
+    /// return the credential after commit or the unchanged value on a no-op.
+    fn mutate<'a>(
+        &'a self,
+        provider_id: &'a str,
+        mutation: CredentialMutation,
+    ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>>;
 
     /// `delete`: remove a credential; serialized against `modify`.
     fn delete<'a>(
@@ -63,8 +140,23 @@ pub trait CredentialStore: Send + Sync {
 /// Reads see the last committed value even during a refresh.
 #[derive(Default)]
 pub struct InMemoryCredentialStore {
-    credentials: Mutex<HashMap<String, Credential>>,
+    credentials: Mutex<HashMap<String, Arc<MemoryEntry>>>,
     writers: Mutex<HashMap<String, Arc<Semaphore>>>,
+}
+
+struct MemoryEntry {
+    credential: Credential,
+    pending: AtomicBool,
+}
+
+impl MemoryEntry {
+    fn reserve(entry: Option<&Self>) -> GrantReservation {
+        if entry.is_some_and(|value| value.pending.swap(true, Ordering::Relaxed)) {
+            GrantReservation::Pending
+        } else {
+            GrantReservation::Acquired
+        }
+    }
 }
 
 impl std::fmt::Debug for InMemoryCredentialStore {
@@ -101,7 +193,14 @@ impl CredentialStore for InMemoryCredentialStore {
         &'a self,
         provider_id: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
-        Box::pin(async move { Ok(self.credentials.lock().await.get(provider_id).cloned()) })
+        Box::pin(async move {
+            Ok(self
+                .credentials
+                .lock()
+                .await
+                .get(provider_id)
+                .map(|entry| entry.credential.clone()))
+        })
     }
 
     fn list(
@@ -113,32 +212,38 @@ impl CredentialStore for InMemoryCredentialStore {
                 .lock()
                 .await
                 .iter()
-                .map(|(provider_id, credential)| CredentialInfo {
+                .map(|(provider_id, entry)| CredentialInfo {
                     provider_id: provider_id.clone(),
-                    type_: credential.type_tag(),
+                    type_: entry.credential.type_tag(),
                 })
                 .collect())
         })
     }
 
-    fn modify<'a>(
+    fn mutate<'a>(
         &'a self,
         provider_id: &'a str,
-        f: ModifyFn<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        mutation: CredentialMutation,
+    ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
         Box::pin(async move {
             let _turn = self.write_turn(provider_id).await?;
-            let current = self.credentials.lock().await.get(provider_id).cloned();
-            let next = f(current.clone()).await?;
+            let entry = self.credentials.lock().await.get(provider_id).cloned();
+            let current = entry.as_ref().map(|entry| entry.credential.clone());
+            let next = mutation
+                .run(current, |_| Ok(MemoryEntry::reserve(entry.as_deref())))
+                .await?;
             match next {
                 Some(credential) => {
-                    self.credentials
-                        .lock()
-                        .await
-                        .insert(provider_id.to_owned(), credential.clone());
+                    self.credentials.lock().await.insert(
+                        provider_id.to_owned(),
+                        Arc::new(MemoryEntry {
+                            credential: credential.clone(),
+                            pending: AtomicBool::new(false),
+                        }),
+                    );
                     Ok(Some(credential))
                 }
-                None => Ok(current),
+                None => Ok(entry.map(|entry| entry.credential.clone())),
             }
         })
     }
@@ -158,8 +263,8 @@ impl CredentialStore for InMemoryCredentialStore {
 /// `RuntimeCredentials` (`runtime-credentials.ts`): non-persistent
 /// per-run api-key overlay over any store.
 pub struct RuntimeCredentials {
-    store: Box<dyn CredentialStore>,
-    overrides: Mutex<HashMap<String, String>>,
+    store: Arc<dyn CredentialStore>,
+    overrides: Arc<Mutex<HashMap<String, String>>>,
     pending: TaskTracker,
 }
 
@@ -174,8 +279,8 @@ impl RuntimeCredentials {
     #[must_use]
     pub fn new(store: Box<dyn CredentialStore>) -> Self {
         Self {
-            store,
-            overrides: Mutex::new(HashMap::new()),
+            store: Arc::from(store),
+            overrides: Arc::default(),
             pending: TaskTracker::new(),
         }
     }
@@ -204,10 +309,8 @@ impl RuntimeCredentials {
     /// leave only the spent token in auth.json (upstream `settled`,
     /// #11692).
     ///
-    /// The modification must be driven to completion for this to
-    /// observe it: the OAuth rotation dispatch owns its `modify`
-    /// future inside a spawned task, exactly so a cancelled requester
-    /// cannot end the write early.
+    /// The tracker owns each mutation through commit, independently
+    /// of the future waiting for its result.
     ///
     /// # Errors
     /// Never fails; the `Result` reserves the failure channel for
@@ -263,14 +366,18 @@ impl CredentialStore for RuntimeCredentials {
         })
     }
 
-    fn modify<'a>(
+    fn mutate<'a>(
         &'a self,
         provider_id: &'a str,
-        f: ModifyFn<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        mutation: CredentialMutation,
+    ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
         Box::pin(async move {
-            let _pending = self.pending.token();
-            self.store.modify(provider_id, f).await
+            let store = Arc::clone(&self.store);
+            let provider = provider_id.to_owned();
+            self.pending
+                .spawn(async move { store.mutate(&provider, mutation).await })
+                .await
+                .map_err(mutation_failed)?
         })
     }
 
@@ -279,10 +386,21 @@ impl CredentialStore for RuntimeCredentials {
         provider_id: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
         Box::pin(async move {
-            let _pending = self.pending.token();
-            self.store.delete(provider_id).await?;
-            self.overrides.lock().await.remove(provider_id);
-            Ok(())
+            let store = Arc::clone(&self.store);
+            let overrides = Arc::clone(&self.overrides);
+            let provider = provider_id.to_owned();
+            self.pending
+                .spawn(async move {
+                    store.delete(&provider).await?;
+                    overrides.lock().await.remove(&provider);
+                    Ok(())
+                })
+                .await
+                .map_err(mutation_failed)?
         })
     }
+}
+
+fn mutation_failed(_: tokio::task::JoinError) -> AuthError {
+    AuthError::Io(std::io::Error::other("credential mutation task failed"))
 }

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use ovo_ai::auth::config_value::{CommandCache, CommandRunner, resolve_config_value};
 use ovo_ai::auth::env::{Env, OverlayEnv};
-use ovo_ai::auth::store::{CredentialStore, ModifyFn};
+use ovo_ai::auth::store::{CredentialMutation, CredentialStore};
 use ovo_ai::auth::types::{AuthError, Credential, CredentialInfo};
 use ovo_ai::models_error::ModelsErrorCode;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -103,23 +103,18 @@ impl AuthStoreCredentials {
     }
 }
 
-type Decision = ovo_ai::provider::BoxFuture<'static, Result<Option<Credential>, AuthError>>;
-
 fn modify_locked(
     store: &ovo_config::AuthStore,
     provider: &str,
-    current_tx: tokio::sync::oneshot::Sender<Option<Credential>>,
-    work_rx: tokio::sync::oneshot::Receiver<Decision>,
+    change: CredentialMutation,
 ) -> Result<Option<Credential>, AuthError> {
     let mut rejection = None;
-    let result = store.modify(provider, |current| {
-        if current_tx.send(current).is_err() {
-            return Ok(None);
-        }
-        let Ok(work) = work_rx.blocking_recv() else {
-            return Ok(None);
-        };
-        match tokio::runtime::Handle::current().block_on(work) {
+    let result = store.transaction(provider, |current, reserve| {
+        let runtime = tokio::runtime::Handle::current();
+        let decision = runtime.block_on(change.run(current, |grant| {
+            reserve(grant).map_err(|error| AuthStoreCredentials::auth_error(provider, &error))
+        }));
+        match decision {
             Ok(next) => Ok(next),
             Err(error) => {
                 rejection = Some(error);
@@ -159,27 +154,17 @@ impl CredentialStore for AuthStoreCredentials {
         })
     }
 
-    fn modify<'a>(
+    fn mutate<'a>(
         &'a self,
         provider_id: &'a str,
-        f: ModifyFn<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        mutation: CredentialMutation,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+        let store = Arc::clone(&self.store);
+        let provider = provider_id.to_owned();
         Box::pin(async move {
-            // The callback can borrow the caller, but the future it returns
-            // is owned. Hand that future back to the worker so it owns the
-            // whole exchange and commit under one synchronous file lock.
-            let store = Arc::clone(&self.store);
-            let provider = provider_id.to_owned();
-            let (current_tx, current_rx) = tokio::sync::oneshot::channel();
-            let (work_tx, work_rx) = tokio::sync::oneshot::channel();
-            let task = tokio::task::spawn_blocking(move || {
-                modify_locked(&store, &provider, current_tx, work_rx)
-            });
-            if let Ok(current) = current_rx.await {
-                // If the worker exited, joining it below surfaces the failure.
-                drop(work_tx.send(f(current)));
-            }
-            task.await.map_err(|error| Self::join_error(&error))?
+            tokio::task::spawn_blocking(move || modify_locked(&store, &provider, mutation))
+                .await
+                .map_err(|error| Self::join_error(&error))?
         })
     }
 

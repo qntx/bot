@@ -301,10 +301,10 @@ impl CredentialStore for DenyStore {
             ))
         })
     }
-    fn modify<'a>(
+    fn mutate<'a>(
         &'a self,
         _id: &'a str,
-        _f: ovo_ai::auth::store::ModifyFn<'a>,
+        _f: ovo_ai::auth::store::CredentialMutation,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async {
             Err(AuthError::models(

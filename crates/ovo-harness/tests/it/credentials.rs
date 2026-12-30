@@ -246,15 +246,15 @@ impl CredentialStore for BeforeRecheck {
         self.inner.list()
     }
 
-    fn modify<'a>(
+    fn mutate<'a>(
         &'a self,
         provider_id: &'a str,
-        f: ovo_ai::auth::store::ModifyFn<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        mutation: ovo_ai::auth::CredentialMutation,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<Option<Credential>, AuthError>> {
         Box::pin(async move {
             std::fs::write(self.dir.join(&self.ready), b"").expect("ready sentinel");
             wait_for_file(&self.dir.join("go")).await;
-            self.inner.modify(provider_id, f).await
+            self.inner.mutate(provider_id, mutation).await
         })
     }
 
@@ -383,6 +383,232 @@ async fn wait_for_file(path: &std::path::Path) {
     }
 }
 
+async fn resolve_file(
+    dir: &std::path::Path,
+    url: &str,
+) -> Result<(), ovo_ai::models_error::ModelsError> {
+    let (credentials, _) = file_credentials(dir);
+    race_models(Arc::new(credentials), url)
+        .get_auth(
+            ProviderOrModel::Id(RACE_PROVIDER),
+            &ovo_ai::auth::AuthResolutionOverrides::default(),
+        )
+        .await
+        .map(|_| ())
+}
+
+async fn rotation_endpoint(access: String) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": access, "refresh_token": "rotated-refresh", "expires_in": 3600,
+        })))
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn refused_document(prepare: impl FnOnce(&std::path::Path)) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let file = temp.path().join("auth.json");
+    let store = ovo_config::AuthStore::new(&file);
+    store
+        .set(RACE_PROVIDER, race_seed_credential(300_000.0))
+        .expect("seed");
+    prepare(&file);
+    let before = std::fs::read(&file).expect("seed bytes");
+    let permissions = std::fs::metadata(&file).expect("seed mode").permissions();
+    let server = rotation_endpoint(race_jwt("acct-race")).await;
+    let result = resolve_file(temp.path(), &format!("{}/oauth/token", server.uri())).await;
+    assert_eq!(
+        server.received_requests().await.expect("requests").len(),
+        0,
+        "refusal precedes dispatch"
+    );
+    assert_eq!(
+        result.expect_err("refusal").code,
+        ModelsErrorCode::Auth,
+        "store failure"
+    );
+    assert!(
+        std::fs::read(&file).expect("read") == before,
+        "original bytes"
+    );
+    assert_eq!(
+        std::fs::metadata(&file).expect("metadata").permissions(),
+        permissions,
+        "original permissions"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn oauth_readonly_file_never_spends_the_grant() {
+    use std::os::unix::fs::PermissionsExt as _;
+    refused_document(|file| {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o400)).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn oauth_unpaired_surrogate_never_collapses_sibling_keys() {
+    refused_document(|file| {
+        let original = std::fs::read_to_string(file).unwrap();
+        let siblings = r#"{"\ud800":{"type":"api_key","key":"first"},"\ufffd":{"type":"api_key","key":"second"},"#;
+        std::fs::write(file, original.replacen('{', siblings, 1)).unwrap();
+    }).await;
+}
+
+#[tokio::test]
+async fn oauth_bad_claim_padding_never_replaces_the_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("auth.json");
+    let store = ovo_config::AuthStore::new(&file);
+    store.set(RACE_PROVIDER, race_seed_credential(0.0)).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let mut token = race_jwt("acct-x");
+    token.insert_str(token.rfind('.').unwrap(), "===");
+    let server = rotation_endpoint(token).await;
+    let error = resolve_file(temp.path(), &format!("{}/oauth/token", server.uri()))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ModelsErrorCode::Oauth);
+    assert_eq!(error.to_string(), "OAuth refresh failed for rotating");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+async fn queued_pair(exe: &std::path::Path, dir: &std::path::Path, url: &str) -> [ChildGuard; 2] {
+    let children = ["first", "second"].map(|id| ChildGuard(spawn_race_child(exe, dir, url, id)));
+    for ready in ["first", "second"] {
+        wait_for_file(&dir.join(ready)).await;
+    }
+    std::fs::write(dir.join("go"), b"").expect("release both children");
+    children
+}
+
+async fn consume_grant(stream: &mut tokio::net::TcpStream) {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+    let mut reader = BufReader::new(stream);
+    let mut len = None;
+    loop {
+        let mut line = String::new();
+        assert_ne!(
+            reader.read_line(&mut line).await.expect("header"),
+            0,
+            "incomplete POST"
+        );
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            len = Some(n.trim().parse::<usize>().expect("length"));
+        }
+    }
+    let mut body = vec![0; len.expect("content length")];
+    reader.read_exact(&mut body).await.expect("complete body");
+    assert!(
+        String::from_utf8(body)
+            .expect("form")
+            .contains("refresh_token=stale-refresh"),
+        "only the seeded generation can be exchanged"
+    );
+}
+
+#[tokio::test]
+async fn oauth_lost_reply_blocks_queued_and_restarted_processes() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("auth.json");
+    let store = ovo_config::AuthStore::new(&file);
+    store
+        .set(RACE_PROVIDER, race_seed_credential(300_000.0))
+        .unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let [mut first, mut second] = queued_pair(&exe, temp.path(), &url).await;
+    let marker = || {
+        std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("auth.json.pending-")
+            })
+    };
+    let mut posts = 0;
+    let consume = async {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            consume_grant(&mut stream).await;
+            let pending = marker().expect("reservation precedes the POST");
+            let record = std::fs::read_to_string(&pending).unwrap();
+            assert!(!record.contains("stale-refresh"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                assert_eq!(
+                    std::fs::metadata(pending).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+            posts += 1;
+        }
+    };
+    let run = async {
+        let first = wait_child(&mut first.0).await;
+        let second = wait_child(&mut second.0).await;
+        let mut child = ChildGuard(spawn_race_child(&exe, temp.path(), &url, "race"));
+        let restart = wait_child(&mut child.0).await;
+        [first, second, restart]
+    };
+    let results = tokio::select! { results = run => results, () = consume => unreachable!() };
+    assert_eq!(posts, 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|out| out.contains("outcome=error:OAuth refresh failed for rotating"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|out| out
+                .contains("outcome=error:OAuth refresh outcome unknown for rotating; log in again"))
+            .count(),
+        2
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let pending = marker().unwrap();
+    let record = std::fs::read(&pending).unwrap();
+    let server = rotation_endpoint(race_jwt("acct-race")).await;
+    let next_url = format!("{}/oauth/token", server.uri());
+    for corrupt in [vec![], vec![b'0'; 65], vec![b'x'; 64]] {
+        std::fs::write(&pending, &corrupt).unwrap();
+        let error = resolve_file(temp.path(), &next_url).await.unwrap_err();
+        assert_eq!(error.code, ModelsErrorCode::Auth);
+        assert_eq!(std::fs::read(&pending).unwrap(), corrupt);
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+    std::fs::write(pending, record).unwrap();
+    let Credential::OAuth(mut replacement) = race_seed_credential(0.0) else {
+        unreachable!()
+    };
+    replacement.refresh = SecretString::from("new-generation".to_owned());
+    store
+        .set(RACE_PROVIDER, Credential::OAuth(replacement))
+        .unwrap();
+    resolve_file(temp.path(), &next_url).await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert!(marker().is_none(), "commit resolves the reservation");
+}
+
 /// Two independent file-store processes race one stale generation.
 async fn race_two_processes(exe: &std::path::Path, server: &MockServer, token_url: &str) {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -418,11 +644,7 @@ async fn race_two_processes(exe: &std::path::Path, server: &MockServer, token_ur
         )
         .expect("seed shared permissions");
     }
-    let mut first = ChildGuard(spawn_race_child(exe, temp.path(), token_url, "first"));
-    let mut second = ChildGuard(spawn_race_child(exe, temp.path(), token_url, "second"));
-    wait_for_file(&temp.path().join("first")).await;
-    wait_for_file(&temp.path().join("second")).await;
-    std::fs::write(temp.path().join("go"), b"").expect("go sentinel");
+    let [mut first, mut second] = queued_pair(exe, temp.path(), token_url).await;
     let first_out = wait_child(&mut first.0).await;
     let second_out = wait_child(&mut second.0).await;
     let rotated = "rotated";
@@ -593,26 +815,68 @@ async fn oauth_process_race() {
 
     failed_changes_preserve_the_file().await;
 
-    let server = MockServer::start().await;
-    let body = serde_json::json!({
-        "access_token": race_jwt("acct-race"),
-        "refresh_token": "rotated-refresh",
-        "expires_in": 3600,
-    });
-    Mock::given(method("POST"))
-        .and(path("/oauth/token"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_string(ovo_ai::json::to_string(&body).expect("body")),
-        )
-        .mount(&server)
-        .await;
+    let server = rotation_endpoint(race_jwt("acct-race")).await;
     let token_url = format!("{}/oauth/token", server.uri());
     let exe = std::env::current_exe().expect("test binary");
 
     race_two_processes(&exe, &server, &token_url).await;
     race_deletion(&exe, &token_url).await;
     race_drain_after_cancellation(&token_url).await;
+}
+
+async fn dropped_waiter(delete: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (credentials, store) = file_credentials(temp.path());
+    store
+        .set("old", api_key_credential("before"))
+        .expect("seed");
+    let runtime = RuntimeCredentials::new(Box::new(credentials));
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let (other, _) = file_credentials(temp.path());
+    let writer: &dyn CredentialStore = if delete { &other } else { &runtime };
+    let mut change = writer.modify(
+        "new",
+        Box::new(move |_| {
+            Box::pin(async move {
+                entered.send(()).expect("callback entry");
+                gate.await.expect("release");
+                Ok(Some(api_key_credential("after")))
+            })
+        }),
+    );
+    tokio::select! { signal = ready => signal.expect("entered"), result = &mut change => panic!("early result: {result:?}") }
+    if delete {
+        let mut deletion = runtime.delete("old");
+        assert!(
+            futures::poll!(&mut deletion).is_pending(),
+            "blocked on the first writer"
+        );
+        drop(deletion);
+    }
+    drop(change);
+    let drain = runtime.settled();
+    tokio::pin!(drain);
+    let waiting = futures::poll!(&mut drain).is_pending();
+    release.send(()).expect("release writer");
+    assert!(waiting, "a detached mutation is still pending");
+    drain.await.expect("settled");
+    assert!(store.has("new").expect("read new"), "writer committed");
+    assert_eq!(
+        store.has("old").expect("read old"),
+        !delete,
+        "delete committed when requested"
+    );
+}
+
+#[tokio::test]
+async fn oauth_drain_tracks_dropped_modify() {
+    dropped_waiter(false).await;
+}
+
+#[tokio::test]
+async fn oauth_drain_tracks_dropped_delete() {
+    dropped_waiter(true).await;
 }
 
 /// `RuntimeCredentials::settled` resolves immediately when no
