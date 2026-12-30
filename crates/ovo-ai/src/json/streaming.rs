@@ -176,7 +176,7 @@ impl FrameContainer {
     }
 
     /// The element count of an array frame, `None` for object frames.
-    fn array_len(&self) -> Option<usize> {
+    const fn array_len(&self) -> Option<usize> {
         match self {
             Self::ShallowArray(count) => Some(*count),
             Self::Deep(Value::Array(items)) => Some(items.len()),
@@ -926,6 +926,15 @@ mod tests {
 
     use super::*;
 
+    fn contains_string(value: &Value, needle: &str) -> bool {
+        match value {
+            Value::String(string) => string == needle,
+            Value::Array(items) => items.iter().any(|item| contains_string(item, needle)),
+            Value::Object(map) => map.values().any(|item| contains_string(item, needle)),
+            _ => false,
+        }
+    }
+
     fn collect(pieces: &[&str]) -> (Vec<JsonChange>, Value) {
         let mut parser = StreamingJsonParser::new();
         let mut changes = Vec::new();
@@ -1151,7 +1160,7 @@ mod tests {
             changes
                 .iter()
                 .map(|change| match change {
-                    JsonChange::Append { text, .. } => text.len(),
+                    JsonChange::Append { text: appended, .. } => appended.len(),
                     JsonChange::Set { value, .. } => value.as_str().map_or(0, str::len),
                 })
                 .sum()
@@ -1162,15 +1171,6 @@ mod tests {
         // The change count stays linear in the input for the finest
         // chunking (a quadratic reporting path emits O(N) per piece).
         assert!(char_changes.len() <= 2 * text.len() + 8);
-
-        fn contains_string(value: &Value, needle: &str) -> bool {
-            match value {
-                Value::String(string) => string == needle,
-                Value::Array(items) => items.iter().any(|item| contains_string(item, needle)),
-                Value::Object(map) => map.values().any(|item| contains_string(item, needle)),
-                _ => false,
-            }
-        }
 
         // At depth 32 the parser reports no appends at all: the whole
         // subtree is one set when its innermost reported container closes,

@@ -218,12 +218,15 @@ mod tests {
     /// arithmetic.
     #[test]
     fn calculate_context_tokens_saturates_on_overflow() {
-        let usage = test_usage(u64::MAX, 1, 0, 0);
-        assert_eq!(calculate_context_tokens(&usage), u64::MAX);
-        let usage = test_usage(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
-        assert_eq!(calculate_context_tokens(&usage), u64::MAX);
-        let usage = test_usage(3, 4, 5, 6);
-        assert_eq!(calculate_context_tokens(&usage), 18);
+        assert_eq!(
+            calculate_context_tokens(&test_usage(u64::MAX, 1, 0, 0)),
+            u64::MAX
+        );
+        assert_eq!(
+            calculate_context_tokens(&test_usage(u64::MAX, u64::MAX, u64::MAX, u64::MAX)),
+            u64::MAX
+        );
+        assert_eq!(calculate_context_tokens(&test_usage(3, 4, 5, 6)), 18);
         let mut usage = test_usage(u64::MAX, 1, 0, 0);
         usage.total_tokens = 7;
         assert_eq!(calculate_context_tokens(&usage), 7);

@@ -768,21 +768,21 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::Relaxed), 3);
 
-        let calls: Calls = Arc::new(AtomicU32::new(0));
-        let policy = RetryPolicy {
+        let negative_cap = RetryPolicy {
             enabled: true,
             max_retries: 2,
             base_delay_ms: 100.0,
             max_agent_delay_ms: Some(-1.0),
         };
+        let cap_calls: Calls = Arc::new(AtomicU32::new(0));
         retry_assistant_call(
-            counting_produce(&calls, err_until_five),
-            Some(&policy),
+            counting_produce(&cap_calls, err_until_five),
+            Some(&negative_cap),
             &CancellationToken::new(),
             &mut RetryCallbacks::default(),
         )
         .await;
-        assert_eq!(calls.load(Ordering::Relaxed), 3);
+        assert_eq!(cap_calls.load(Ordering::Relaxed), 3);
     }
 
     /// Upstream "stops retrying once a call succeeds".
