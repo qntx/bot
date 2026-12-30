@@ -158,7 +158,8 @@ pub struct ExecPolicy {
     /// detached descendant still holds the pipes open. Re-armed on every
     /// chunk, so an actively writing descendant keeps the run alive while a
     /// quiet inherited handle still releases it (upstream
-    /// `EXIT_STDIO_GRACE_MS` in `utils/child-process.ts`).
+    /// `EXIT_STDIO_GRACE_MS` in `utils/child-process.ts`). Duplex runs use
+    /// one fixed drain window after reap so inherited pipes cannot stall shutdown.
     pub exit_stdio_grace: Duration,
     /// Consumer-side output retention policy.
     pub output: OutputPolicy,

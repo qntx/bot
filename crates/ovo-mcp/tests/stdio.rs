@@ -59,6 +59,10 @@ for line in sys.stdin:
         if name == 'reject':
             send(id=msg['id'],error={'code':-32602,'message':sys.argv[3]})
             continue
+        if name == 'hold':
+            import subprocess
+            helper = subprocess.Popen(['sleep','30'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
+            Path('helper').write_text(str(helper.pid))
         assert msg['params']['arguments'] == {'test':42}
         send(id=msg['id'],result={'content':[{'type':'text','text':'ok'}]})
     elif method == 'tools/list':
@@ -222,6 +226,27 @@ async fn process_lifecycle() {
     uncertain_effect().await;
     boundaries().await;
     controlled::interleavings().await;
+}
+
+#[tokio::test]
+async fn process_lifecycle_inherited_stderr() {
+    let fixture = Fixture::new("normal");
+    let client = fixture.connection();
+    let args = Map::from_iter([("test".into(), json!(42))]);
+    let result = client
+        .call_tool("hold", args, token())
+        .await
+        .expect("reply");
+    assert_eq!(result.content.len(), 1);
+    let pid = fs::read_to_string(fixture.host.cwd.join("work/helper")).expect("helper");
+    let helper = rustix::process::Pid::from_raw(pid.parse().expect("pid")).expect("positive");
+    let close = tokio::time::timeout(std::time::Duration::from_secs(3), client.close()).await;
+    rustix::process::kill_process(helper, rustix::process::Signal::KILL)
+        .expect("helper still held stderr");
+    close
+        .expect("inherited stderr must not delay shutdown")
+        .expect("cleanup");
+    fixture.assert_reaped();
 }
 
 async fn real_timeout() {

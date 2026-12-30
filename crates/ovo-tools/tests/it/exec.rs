@@ -138,6 +138,47 @@ async fn mcp_stdio_policy() {
     assert!(!temp.path().join("unexpected").exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_stdio_after_eof() {
+    let mut results = Vec::new();
+    let timeout = Duration::from_millis(500);
+    for cancel in [false, true] {
+        let temp = tempfile::tempdir().expect("cwd");
+        let signal = CancellationToken::new();
+        let mut policy = ExecPolicy::new(temp.path().to_owned());
+        policy.timeout = Some(timeout);
+        let command = ExecCommand::Program {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "read x || echo eof; while [ ! -f release ]; do sleep 0.01; done".into(),
+            ],
+        };
+        let mut run = LocalExecutor::new()
+            .open_stdio(ExecRequest::new(command, policy, signal.clone()))
+            .await
+            .expect("launch");
+        drop(run.stdin);
+        assert!(
+            matches!(run.output.next().await, Some(ExecEvent::Output(bytes)) if bytes == "eof\n")
+        );
+        if cancel {
+            signal.cancel();
+        } else {
+            tokio::time::pause();
+            tokio::time::advance(timeout + Duration::from_millis(1)).await;
+            tokio::time::resume();
+        }
+        std::fs::write(temp.path().join("release"), "").expect("release");
+        results.push(drain(run.output).await);
+    }
+    assert!(
+        matches!(results.as_slice(), [Err(ExecError::TimedOut { timeout: duration, .. }), Err(ExecError::Aborted)] if *duration == timeout),
+        "{results:?}"
+    );
+}
+
 #[tokio::test]
 async fn sandbox_unavailable() {
     let temp = tempfile::tempdir().expect("tempdir");

@@ -303,15 +303,27 @@ impl Executor for LocalExecutor {
             let stop = CancellationToken::new();
             let owner = stop.clone().drop_guard();
             let streams = pipes(&mut child, Some(stop.clone()))?;
-            let driver = tokio::spawn(supervise(
-                child,
-                guard,
-                input,
-                stop,
-                request.signal,
-                request.policy.timeout,
-            ));
+            let reaped = CancellationToken::new();
+            let completion = reaped.clone().drop_guard();
+            let driver = tokio::spawn(async move {
+                let _completion = completion;
+                supervise(
+                    child,
+                    guard,
+                    input,
+                    stop,
+                    request.signal,
+                    request.policy.timeout,
+                )
+                .await
+            });
+            // A detached descendant can inherit either pipe. Give buffered
+            // output one finite drain window, even if that holder keeps writing.
             let output = streams
+                .take_until(async move {
+                    reaped.cancelled().await;
+                    tokio::time::sleep(request.policy.exit_stdio_grace).await;
+                })
                 .map(|bytes| bytes.into_event(true))
                 .chain(stream::once(async move {
                     let result = driver
@@ -356,9 +368,21 @@ async fn supervise(
     timeout: Option<Duration>,
 ) -> Result<ExecExit, ExecError> {
     let mut pipe = child.stdin.take().ok_or_else(missing_pipe)?;
-    let reason = tokio::select! {
+    let interrupted = async {
+        let Some(duration) = timeout else {
+            signal.cancelled().await;
+            return ExecError::Aborted;
+        };
+        tokio::select! {
+            biased;
+            () = signal.cancelled() => ExecError::Aborted,
+            () = tokio::time::sleep(duration) => ExecError::TimedOut { timeout: duration, shell_exit: None },
+        }
+    };
+    tokio::pin!(interrupted);
+    let mut reason = tokio::select! {
         biased;
-        () = signal.cancelled() => Some(ExecError::Aborted),
+        error = &mut interrupted => Some(error),
         status = child.wait() => return finish(status, &mut guard),
         () = stop.cancelled() => None,
         error = async {
@@ -369,16 +393,32 @@ async fn supervise(
             }
             None
         } => error,
-        duration = async {
-            let Some(duration) = timeout else { return std::future::pending().await };
-            tokio::time::sleep(duration).await;
-            duration
-        } => Some(ExecError::TimedOut { timeout: duration, shell_exit: None }),
     };
     drop(pipe);
     drop(input);
+    // EOF starts escalation but ends neither the request nor its deadline.
+    let status = {
+        let shutdown = reap(&mut child, guard.as_ref());
+        tokio::pin!(shutdown);
+        tokio::select! {
+            biased;
+            error = &mut interrupted, if reason.is_none() => {
+                reason = Some(error);
+                shutdown.await
+            }
+            status = &mut shutdown => status,
+        }
+    };
+    let exit = finish(status, &mut guard)?;
+    reason.map_or(Ok(exit), Err)
+}
+
+async fn reap(
+    child: &mut Child,
+    guard: Option<&KillGuard>,
+) -> std::io::Result<std::process::ExitStatus> {
     let grace = Duration::from_secs(1);
-    let status = if let Ok(status) = tokio::time::timeout(grace, child.wait()).await {
+    if let Ok(status) = tokio::time::timeout(grace, child.wait()).await {
         status
     } else {
         #[cfg(unix)]
@@ -392,14 +432,12 @@ async fn supervise(
         if let Ok(status) = tokio::time::timeout(grace, child.wait()).await {
             status
         } else {
-            if let Some(active) = &guard {
+            if let Some(active) = guard {
                 active.kill();
             }
             child.wait().await
         }
-    };
-    let exit = finish(status, &mut guard)?;
-    reason.map_or(Ok(exit), Err)
+    }
 }
 
 fn finish(
