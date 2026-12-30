@@ -186,90 +186,63 @@ impl Resolver {
         )
     }
 
-    /// `ensureIndexed`: indexes the root schema — `$id` bases, anchors
-    /// and node pointers.
+    /// `ensureIndexed`: indexes the root schema in one pass — every
+    /// sub-schema's document pointer and base, `$id` resources and
+    /// `$anchor`/`$dynamicAnchor` targets. Pointers are recorded before
+    /// anchors so an anchor maps to its node's actual pointer.
     pub(crate) fn index(&mut self, root: &Value, root_base: &str) {
         self.root = root.clone();
-        self.index_node(root, root_base);
-        self.index_ptrs(root, "");
         self.resources.insert(root_base.to_owned(), String::new());
+        self.index_node(root, root_base, "");
     }
 
-    fn index_node(&mut self, node: &Value, base: &str) {
-        if !is_schema_object(node) || self.base_of.contains_key(&node_key(node)) {
+    fn index_node(&mut self, node: &Value, base: &str, pointer: &str) {
+        self.ptr_of.insert(node_key(node), pointer.to_owned());
+        if !is_schema_object(node) {
             return;
         }
         let mut b = base.to_owned();
         if let Some(id) = node.get("$id").and_then(Value::as_str) {
             let uri = resolve_uri(id, &b);
             b = document_of(&uri).into();
+            self.resources.insert(b.clone(), pointer.to_owned());
             if uri.len() > b.len() + 1 {
-                self.anchors.insert(uri, String::new());
+                self.anchors.insert(uri, pointer.to_owned());
             }
         }
         self.base_of.insert(node_key(node), b.clone());
         if let Some(anchor) = node.get("$anchor").and_then(Value::as_str) {
-            self.anchors.insert(
-                format!("{b}#{anchor}"),
-                self.ptr_of
-                    .get(&node_key(node))
-                    .cloned()
-                    .unwrap_or_default(),
-            );
+            self.anchors
+                .insert(format!("{b}#{anchor}"), pointer.to_owned());
         }
         if let Some(anchor) = node.get("$dynamicAnchor").and_then(Value::as_str) {
-            self.anchors.insert(
-                format!("{b}#{anchor}"),
-                self.ptr_of
-                    .get(&node_key(node))
-                    .cloned()
-                    .unwrap_or_default(),
-            );
+            self.anchors
+                .insert(format!("{b}#{anchor}"), pointer.to_owned());
         }
         for key in SCHEMA_KEYWORDS {
             if let Some(child) = node.get(*key) {
-                self.index_node(child, &b);
+                self.index_node(child, &b, &format!("{pointer}/{}", escape_segment(key)));
             }
         }
         for key in MAP_KEYWORDS {
             if let Some(map) = node.get(*key).and_then(Value::as_object) {
-                for child in map.values() {
-                    self.index_node(child, &b);
-                }
-            }
-        }
-        for key in ARRAY_KEYWORDS {
-            if let Some(list) = node.get(*key).and_then(Value::as_array) {
-                for child in list {
-                    self.index_node(child, &b);
-                }
-            }
-        }
-    }
-
-    /// Records the JSON-pointer position of every sub-schema node.
-    fn index_ptrs(&mut self, node: &Value, pointer: &str) {
-        self.ptr_of.insert(node_key(node), pointer.to_owned());
-        let Some(map) = node.as_object() else { return };
-        for key in SCHEMA_KEYWORDS {
-            if let Some(child) = map.get(*key) {
-                self.index_ptrs(child, &format!("{pointer}/{}", escape_segment(key)));
-            }
-        }
-        for key in MAP_KEYWORDS {
-            if let Some(sub) = map.get(*key).and_then(Value::as_object) {
-                for (k, child) in sub {
-                    self.index_ptrs(
+                for (k, child) in map {
+                    self.index_node(
                         child,
+                        &b,
                         &format!("{pointer}/{}/{}", escape_segment(key), escape_segment(k)),
                     );
                 }
             }
         }
         for key in ARRAY_KEYWORDS {
-            if let Some(list) = map.get(*key).and_then(Value::as_array) {
+            if let Some(list) = node.get(*key).and_then(Value::as_array) {
                 for (i, child) in list.iter().enumerate() {
-                    self.index_ptrs(child, &format!("{pointer}/{}/{}", escape_segment(key), i));
+                    self.index_node(
+                        child,
+                        &b,
+                        &format!("{pointer}/{}/{}", escape_segment(key), i),
+                    );
                 }
             }
         }
@@ -426,9 +399,6 @@ impl ToolSchemaValidator {
         );
         let mut resolver = Resolver::default();
         resolver.index(&original, &root_base);
-        // Index `$id`-registered resources so a `$ref` to a resource doc
-        // resolves (tool schemas use intra-document refs).
-        index_resources(&original, &mut resolver);
         let mut preprocessed = original.clone();
         mark_unresolved(&mut resolver, &original, &mut preprocessed, &root_base);
         let check = compile_root(&preprocessed)?;
@@ -586,22 +556,6 @@ fn compile_root(schema: &Value) -> Result<jsonschema::Validator, SchemaError> {
         .map_err(|error| SchemaError {
             message: error.to_string(),
         })
-}
-
-/// Registers each `$id`-declared resource's document so a `$ref` to it
-/// resolves to a node pointer (tool schemas stay in one document).
-fn index_resources(node: &Value, resolver: &mut Resolver) {
-    let Some(map) = node.as_object() else { return };
-    if let Some(id) = map.get("$id").and_then(Value::as_str) {
-        if let Some(ptr) = resolver.ptr_of.get(&node_key(node)) {
-            resolver
-                .resources
-                .insert(document_of(id).to_owned(), ptr.clone());
-        }
-    }
-    for child in map.values() {
-        index_resources(child, resolver);
-    }
 }
 
 /// Replaces each schema node whose `$ref` resolves to nothing with
@@ -827,5 +781,39 @@ pub fn validate_tool_arguments_with(
             );
             Err(ToolArgumentsError::ValidationFailed { message, errors })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::ToolSchemaValidator;
+
+    /// SCHEMA-02: an `$anchor`/`$dynamicAnchor` on a nested sub-schema
+    /// resolves to that sub-schema, so a `$ref` through it coerces with
+    /// the anchor's target, not with the document root.
+    #[test]
+    fn anchor_resolves_to_subschema_pointer() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "count": {"$ref": "#num"},
+                "size": {"$ref": "#dim"}
+            },
+            "$defs": {
+                "count": {"$anchor": "num", "type": "integer"},
+                "size": {"$dynamicAnchor": "dim", "type": "integer"}
+            }
+        });
+        let validator =
+            ToolSchemaValidator::compile(&schema).unwrap_or_else(|e| panic!("compile: {e}"));
+        let Ok(got) = validator.parse(&json!({"count": "42", "size": "7"})) else {
+            panic!("coerced arguments must validate");
+        };
+        assert!(
+            ovo_testkit::support::js_value_eq(&got, &json!({"count": 42, "size": 7})),
+            "anchors resolve to their sub-schemas: {got:?}"
+        );
     }
 }
