@@ -1241,6 +1241,33 @@ mod tests {
     }
 
     #[test]
+    fn resolve_model_scope_globs_match_case_insensitively_without_crossing_slashes() {
+        // The nocase compile: an uppercase glob still matches the
+        // lowercase catalog ids.
+        let patterns: Vec<String> = vec![String::from("CLAUDE-SONNET*")];
+        let result = resolve_model_scope(&patterns, &scope_catalog());
+        let ids: Vec<&str> = result
+            .scoped_models
+            .iter()
+            .map(|scoped| scoped.model.id.as_str())
+            .collect();
+        assert_eq!(ids, ["claude-sonnet-4-5"]);
+        assert_eq!(result.diagnostics, Vec::new());
+
+        // `*` never crosses `/` (literal_separator): the openrouter ids
+        // carry a slash and stay out, the slash-free ids all match.
+        let patterns: Vec<String> = vec![String::from("*")];
+        let result = resolve_model_scope(&patterns, &scope_catalog());
+        let ids: Vec<&str> = result
+            .scoped_models
+            .iter()
+            .map(|scoped| scoped.model.id.as_str())
+            .collect();
+        assert_eq!(ids, ["claude-sonnet-4-5", "gpt-4o"]);
+        assert_eq!(result.diagnostics, Vec::new());
+    }
+
+    #[test]
     fn fuzzy_resolution_prefers_the_lowest_rank() {
         // Upstream model-resolver.test.ts: "fuzzy matches prefer the lowest rank".
         let mut catalog = Vec::new();
