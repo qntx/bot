@@ -744,6 +744,8 @@ fn local_model_base_url(server: &MockServer, base_url: &str, provider: &str) -> 
 fn captured_api_options(provider: &str, value: &Value) -> StreamOptions {
     let mut options = StreamOptions::default();
     let api_key = if provider == "openai-codex" {
+        // generate-providers.ts forces SSE when capturing this HTTP route.
+        options.transport = Some(ovo_ai::options::Transport::Sse);
         assert!(
             value.get("apiKey").is_none(),
             "openai-codex recorded its bearer credential"
