@@ -699,6 +699,174 @@ mod build_context {
             Some(&json!("what happened"))
         );
     }
+
+    fn entry_of(value: &Value) -> crate::entry::Entry {
+        crate::entry::Entry::from_map(value.as_object().cloned().unwrap())
+    }
+
+    fn user_record(id: &str, parent_id: Option<&str>, text: &str) -> crate::entry::Entry {
+        entry_of(&json!({
+            "type": "message",
+            "id": id,
+            "parentId": parent_id,
+            "timestamp": "2025-01-01T00:00:00.000Z",
+            "message": {"role": "user", "content": text, "timestamp": 1}
+        }))
+    }
+
+    fn assistant_record(id: &str, parent_id: Option<&str>, text: &str) -> crate::entry::Entry {
+        entry_of(&json!({
+            "type": "message",
+            "id": id,
+            "parentId": parent_id,
+            "timestamp": "2025-01-01T00:00:00.000Z",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": text}],
+                "api": "anthropic-messages",
+                "provider": "anthropic",
+                "model": "claude-sonnet-4-5",
+                "usage": {
+                    "input": 100, "output": 50, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 150,
+                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}
+                },
+                "stopReason": "stop",
+                "timestamp": 1
+            }
+        }))
+    }
+
+    fn compaction_record(
+        id: &str,
+        parent_id: Option<&str>,
+        summary: &str,
+        first_kept: &str,
+    ) -> crate::entry::Entry {
+        entry_of(&json!({
+            "type": "compaction",
+            "id": id,
+            "parentId": parent_id,
+            "timestamp": "2025-01-01T00:00:00.000Z",
+            "summary": summary,
+            "firstKeptEntryId": first_kept,
+            "tokensBefore": 1000
+        }))
+    }
+
+    #[test]
+    fn build_session_context_without_compaction_loads_all_messages() {
+        // Ports compaction.test.ts L431-L444.
+        let entries = [
+            user_record("u1", None, "1"),
+            assistant_record("a1", Some("u1"), "a"),
+            user_record("u2", Some("a1"), "2"),
+            assistant_record("a2", Some("u2"), "b"),
+        ];
+        let refs: Vec<&crate::entry::Entry> = entries.iter().collect();
+        let loaded = crate::projection::build_session_projection(&refs, LeafSelector::Last);
+        assert_eq!(loaded.messages.len(), 4);
+        assert_eq!(loaded.thinking_level, "off");
+        let model = loaded.model.unwrap();
+        assert_eq!(model.provider, "anthropic");
+        assert_eq!(model.model_id, "claude-sonnet-4-5");
+    }
+
+    #[test]
+    fn build_session_context_single_multiple_and_keep_all_compactions() {
+        // Ports compaction.test.ts L446-L500.
+        let single = [
+            user_record("u1", None, "1"),
+            assistant_record("a1", Some("u1"), "a"),
+            user_record("u2", Some("a1"), "2"),
+            assistant_record("a2", Some("u2"), "b"),
+            compaction_record("c", Some("a2"), "Summary of 1,a,2,b", "u2"),
+            user_record("u3", Some("c"), "3"),
+            assistant_record("a3", Some("u3"), "c"),
+        ];
+        let single_refs: Vec<&crate::entry::Entry> = single.iter().collect();
+        let single_loaded =
+            crate::projection::build_session_projection(&single_refs, LeafSelector::Last);
+        assert_eq!(single_loaded.messages.len(), 5);
+        assert_eq!(single_loaded.messages[0].role(), Some("compactionSummary"));
+        assert!(
+            single_loaded.messages[0]
+                .as_map()
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap()
+                .contains("Summary of 1,a,2,b")
+        );
+
+        let multiple = [
+            user_record("u1", None, "1"),
+            assistant_record("a1", Some("u1"), "a"),
+            compaction_record("c1", Some("a1"), "First summary", "u1"),
+            user_record("u2", Some("c1"), "2"),
+            assistant_record("b", Some("u2"), "b"),
+            user_record("u3", Some("b"), "3"),
+            assistant_record("c", Some("u3"), "c"),
+            compaction_record("c2", Some("c"), "Second summary", "u3"),
+            user_record("u4", Some("c2"), "4"),
+            assistant_record("d", Some("u4"), "d"),
+        ];
+        let multiple_refs: Vec<&crate::entry::Entry> = multiple.iter().collect();
+        let multiple_loaded =
+            crate::projection::build_session_projection(&multiple_refs, LeafSelector::Last);
+        assert_eq!(multiple_loaded.messages.len(), 5);
+        assert!(
+            multiple_loaded.messages[0]
+                .as_map()
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap()
+                .contains("Second summary")
+        );
+
+        let keep_all = [
+            user_record("u1", None, "1"),
+            assistant_record("a1", Some("u1"), "a"),
+            compaction_record("c1", Some("a1"), "First summary", "u1"),
+            user_record("u2", Some("c1"), "2"),
+            assistant_record("b", Some("u2"), "b"),
+        ];
+        let keep_all_refs: Vec<&crate::entry::Entry> = keep_all.iter().collect();
+        assert_eq!(
+            crate::projection::build_session_projection(&keep_all_refs, LeafSelector::Last)
+                .messages
+                .len(),
+            5
+        );
+    }
+
+    #[test]
+    fn build_session_context_tracks_model_and_thinking_level_changes() {
+        // Ports compaction.test.ts L502-L514.
+        let entries = [
+            user_record("u1", None, "1"),
+            entry_of(&json!({
+                "type": "model_change",
+                "id": "mc",
+                "parentId": "u1",
+                "timestamp": "2025-01-01T00:00:00.000Z",
+                "provider": "openai",
+                "modelId": "gpt-4"
+            })),
+            assistant_record("a1", Some("mc"), "a"),
+            entry_of(&json!({
+                "type": "thinking_level_change",
+                "id": "tl",
+                "parentId": "a1",
+                "timestamp": "2025-01-01T00:00:00.000Z",
+                "thinkingLevel": "high"
+            })),
+        ];
+        let refs: Vec<&crate::entry::Entry> = entries.iter().collect();
+        let loaded = crate::projection::build_session_projection(&refs, LeafSelector::Last);
+        let model = loaded.model.unwrap();
+        assert_eq!(model.provider, "anthropic");
+        assert_eq!(model.model_id, "claude-sonnet-4-5");
+        assert_eq!(loaded.thinking_level, "high");
+    }
 }
 
 mod regression_8989 {

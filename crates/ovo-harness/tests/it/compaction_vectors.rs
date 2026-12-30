@@ -22,37 +22,14 @@ use ovo_harness::compaction::{
 };
 use ovo_harness::convert::convert_to_llm;
 use ovo_session::{
-    ContextMessage, Entry, LeafSelector, NewSessionOptions, Session, Sources, SystemSources,
+    ContextMessage, Entry, LeafSelector, NewSessionOptions, Session, SystemSources,
     build_session_projection,
 };
 use ovo_testkit::support::vector_cases;
 use secrecy::ExposeSecret as _;
 use serde_json::{Map, Value, json};
 
-use super::support::assert_json_equal;
-
-struct VectorSources {
-    now: i64,
-    ids: Mutex<VecDeque<String>>,
-}
-
-impl Sources for VectorSources {
-    fn now_ms(&self) -> i64 {
-        self.now
-    }
-
-    fn random_uuid(&self) -> String {
-        self.uuid_v7()
-    }
-
-    fn uuid_v7(&self) -> String {
-        self.ids
-            .lock()
-            .expect("ids")
-            .pop_front()
-            .expect("recorded fresh routing id")
-    }
-}
+use super::support::{VectorSources, assert_json_equal};
 
 fn array(input: &Value, key: &str) -> Vec<Value> {
     input
@@ -299,10 +276,10 @@ fn fresh_id_sources(input: &Value, expected: &Value) -> Arc<VectorSources> {
         .filter(|id| Some(*id) != caller_session)
         .map(str::to_owned)
         .collect();
-    Arc::new(VectorSources {
-        now: input.get("t0").and_then(Value::as_i64).unwrap_or(0),
-        ids: Mutex::new(ids),
-    })
+    Arc::new(VectorSources::new(
+        input.get("t0").and_then(Value::as_i64).unwrap_or(0),
+        ids,
+    ))
 }
 
 fn summarization_request(

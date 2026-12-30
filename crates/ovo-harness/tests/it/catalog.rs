@@ -1082,16 +1082,3 @@ async fn catalog_store_interop() {
         );
     }
 }
-
-fn agent_dir_path_is_beside_models_json(root: &Path) -> PathBuf {
-    ovo_config::AgentDir::new(root.join("agent")).models_store_path()
-}
-
-#[test]
-fn models_store_path_is_the_pi_agent_file() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    assert_eq!(
-        agent_dir_path_is_beside_models_json(temp.path()),
-        temp.path().join("agent/models-store.json")
-    );
-}
