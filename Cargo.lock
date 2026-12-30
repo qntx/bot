@@ -2482,7 +2482,7 @@ dependencies = [
  "num-integer",
  "num-traits",
  "percent-encoding",
- "referencing",
+ "referencing 0.66.1",
  "regex",
  "serde",
  "serde_json",
@@ -2499,7 +2499,7 @@ checksum = "ad5e5b98294f58c524d65562fed8c6d50c6326f4d85bccebe2407e96a004a393"
 dependencies = [
  "ahash",
  "jsonschema-value",
- "referencing",
+ "referencing 0.66.1",
  "serde_json",
 ]
 
@@ -3277,7 +3277,7 @@ dependencies = [
  "jsonschema",
  "ovo-ai",
  "ovo-testkit",
- "referencing",
+ "referencing 0.67.0",
  "regex",
  "serde",
  "serde_json",
@@ -3747,6 +3747,22 @@ name = "referencing"
 version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcf808dd79a497cf7fac45f1035de324b0a5e2b1da251f63bc7aef1590e6fd5"
+dependencies = [
+ "ahash",
+ "fluent-uri",
+ "hashbrown",
+ "itoa",
+ "micromap",
+ "parking_lot",
+ "percent-encoding",
+ "serde_json",
+]
+
+[[package]]
+name = "referencing"
+version = "0.67.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "99d1575e5d3d1e095cf0ef4921d921074813f9599aa22ce3b2b9ed70a07d7c2d"
 dependencies = [
  "ahash",
  "fluent-uri",
