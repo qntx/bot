@@ -7,13 +7,13 @@ use tokio::sync::mpsc;
 #[cfg(feature = "http")]
 use crate::auth::redact::CredentialRedactor;
 use crate::stream::event::{AssistantMessageEvent, DoneReason, ErrorReason};
+#[cfg(feature = "http")]
+use crate::stream::publication::{CredentialPublication, TerminalDiagnostic, classify};
 use crate::types::content::{
     AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
 };
 use crate::types::deferred::DeferredHandle;
 use crate::types::diagnostic::AssistantMessageDiagnostic;
-#[cfg(feature = "http")]
-use crate::types::diagnostic::DiagnosticCode;
 use crate::types::message::{AssistantMessage, ErrorClassification};
 use crate::types::usage::Usage;
 
@@ -99,74 +99,6 @@ pub(crate) enum Item {
     },
 }
 
-/// Metadata can be observed on a partial before the terminal error arrives.
-#[cfg(feature = "http")]
-fn redact_item(redactor: &CredentialRedactor, mut item: Item) -> Item {
-    match &mut item {
-        Item::Event(AssistantMessageEvent::Error { error_message, .. }, classification) => {
-            redact_error(redactor, error_message, classification);
-        }
-        Item::Meta(
-            Metadata::RawStopReason(text)
-            | Metadata::ResponseId(text)
-            | Metadata::ResponseModel(text)
-            | Metadata::ProviderThinkingLevel(text),
-        ) => redactor.redact_field(text),
-        Item::Meta(Metadata::Diagnostic(diagnostic)) => redactor.redact_diagnostic(diagnostic),
-        Item::Replace(message) => redact_message(redactor, message),
-        Item::DeferredTerminal { message, event, .. } => {
-            redact_message(redactor, message);
-            if let AssistantMessageEvent::Error { error_message, .. } = event {
-                redactor.redact_field(error_message);
-            }
-        }
-        _ => {}
-    }
-    item
-}
-
-#[cfg(feature = "http")]
-fn classify(text: &str) -> ErrorClassification {
-    ErrorClassification {
-        retryable: crate::retry::retryable_error(text),
-        overflow: crate::overflow::overflow_match(text),
-    }
-}
-
-#[cfg(feature = "http")]
-fn redact_error(
-    redactor: &CredentialRedactor,
-    text: &mut String,
-    class: &mut Option<ErrorClassification>,
-) {
-    let original = text.clone();
-    redactor.redact_field(text);
-    if *text != original {
-        class.get_or_insert_with(|| classify(&original));
-    }
-}
-
-#[cfg(feature = "http")]
-fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage) {
-    if let Some(error) = &mut message.error_message {
-        redact_error(redactor, error, &mut message.error_classification);
-    }
-    for text in [
-        &mut message.raw_stop_reason,
-        &mut message.response_id,
-        &mut message.response_model,
-        &mut message.provider_thinking_level,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        redactor.redact_field(text);
-    }
-    for diagnostic in message.diagnostics.iter_mut().flatten() {
-        redactor.redact_diagnostic(diagnostic);
-    }
-}
-
 /// The producer half of `AssistantStream::channel`.
 ///
 /// Adapter code calls its methods and they emit the wire events. Ordering
@@ -197,7 +129,7 @@ fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage)
 pub struct AssistantStreamSender {
     sender: mpsc::Sender<Item>,
     #[cfg(feature = "http")]
-    redactor: CredentialRedactor,
+    publication: CredentialPublication,
     started: bool,
     terminated: bool,
     next_index: usize,
@@ -224,7 +156,7 @@ impl AssistantStreamSender {
         Self {
             sender,
             #[cfg(feature = "http")]
-            redactor: CredentialRedactor::unconfigured(),
+            publication: CredentialPublication::offline(),
             started: false,
             terminated: false,
             next_index: 0,
@@ -238,17 +170,33 @@ impl AssistantStreamSender {
 
     #[cfg(feature = "http")]
     pub(crate) fn set_request_headers(&mut self, headers: &crate::http::headers::ProviderHeaders) {
-        self.redactor = headers.into();
+        self.publication.matcher = headers.into();
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) fn set_provider_headers(&mut self, headers: &crate::http::headers::ProviderHeaders) {
+        self.publication = CredentialPublication::provider(headers);
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) const fn publication(&self) -> &CredentialPublication {
+        &self.publication
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) fn terminal(&mut self, error: TerminalDiagnostic) -> String {
+        self.terminal_class = error.classification;
+        error.display
     }
 
     #[cfg(feature = "http")]
     pub(crate) const fn redactor(&self) -> &CredentialRedactor {
-        &self.redactor
+        &self.publication.matcher
     }
 
     #[cfg(feature = "http")]
     pub(crate) const fn redactor_mut(&mut self) -> &mut CredentialRedactor {
-        &mut self.redactor
+        &mut self.publication.matcher
     }
 
     /// Non-async send for pre-filled channels (`AssistantStream::failed`):
@@ -282,17 +230,13 @@ impl AssistantStreamSender {
             return Ok(());
         }
         #[cfg(feature = "http")]
-        let item = if self.redactor.is_configured() {
-            redact_item(&self.redactor, item)
-        } else {
-            item
-        };
+        let item = self.publication.item(item);
         self.sender.send(item).await.map_err(|_| StreamClosed)
     }
 
     /// Adapters that must sanitize before truncating or assembling a
     /// diagnostic supply the original terminal error here, never its bytes
-    /// to the channel. Ordinary errors are classified by `redact_item`.
+    /// to the channel. Ordinary errors are classified during publication.
     #[cfg(feature = "http")]
     pub(crate) fn classify_terminal(&mut self, original: &str) {
         self.terminal_class = Some(classify(original));
@@ -757,42 +701,3 @@ impl AssistantStreamSender {
 
 #[cfg(feature = "http")]
 pub(crate) const INPUT_TRANSFORMATIONS: &str = "anthropic_input_transformations";
-
-#[cfg(feature = "http")]
-impl CredentialRedactor {
-    fn redact_diagnostic(&self, diagnostic: &mut AssistantMessageDiagnostic) {
-        let transformations = diagnostic.kind == INPUT_TRANSFORMATIONS;
-        self.redact_field(&mut diagnostic.kind);
-        if let Some(error) = &mut diagnostic.error {
-            self.redact_field(&mut error.message);
-            for text in [&mut error.name, &mut error.stack].into_iter().flatten() {
-                self.redact_field(text);
-            }
-            match &mut error.code {
-                Some(DiagnosticCode::Text(code)) => self.redact_field(code),
-                Some(DiagnosticCode::Number(n))
-                    if self.contains_form(&crate::text::js_number_to_string(*n))
-                        || self.contains_form(&format!("{n:?}")) =>
-                {
-                    error.code = Some(DiagnosticCode::Text("<redacted>".into()));
-                }
-                _ => {}
-            }
-        }
-        let Some(details) = &mut diagnostic.details else {
-            return;
-        };
-        for value in details.values_mut() {
-            // The adapter constructs each transformation record too.
-            if transformations && let serde_json::Value::Array(entries) = value {
-                entries
-                    .iter_mut()
-                    .filter_map(serde_json::Value::as_object_mut)
-                    .flat_map(serde_json::Map::values_mut)
-                    .for_each(|field| self.redact_json(field));
-            } else {
-                self.redact_json(value);
-            }
-        }
-    }
-}

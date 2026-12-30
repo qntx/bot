@@ -1,0 +1,180 @@
+//! Request-local display copies. Protocol decisions never consume these values.
+
+use serde_json::Value;
+
+use super::AssistantMessageEvent;
+use super::sender::{Item, Metadata};
+use crate::auth::redact::CredentialRedactor;
+use crate::http::headers::ProviderHeaders;
+use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticCode};
+use crate::types::message::{AssistantMessage, ErrorClassification};
+
+#[derive(Debug)]
+pub(crate) struct CredentialPublication {
+    pub(super) matcher: CredentialRedactor,
+}
+
+/// Classification follows the SDK rendering, even when the display must
+/// replace a number with a string or withhold an entire field.
+pub(crate) struct TerminalDiagnostic {
+    pub(super) display: String,
+    pub(super) classification: Option<ErrorClassification>,
+}
+
+pub(super) fn classify(text: &str) -> ErrorClassification {
+    ErrorClassification {
+        retryable: crate::retry::retryable_error(text),
+        overflow: crate::overflow::overflow_match(text),
+    }
+}
+
+impl TerminalDiagnostic {
+    pub(crate) fn plain(display: String) -> Self {
+        Self {
+            display,
+            classification: None,
+        }
+    }
+
+    fn projected(original: String, display: String) -> Self {
+        let classification = (original != display).then(|| classify(&original));
+        Self {
+            display,
+            classification,
+        }
+    }
+
+    pub(crate) fn into_display(self) -> String {
+        self.display
+    }
+}
+
+impl CredentialPublication {
+    pub(super) const fn offline() -> Self {
+        Self {
+            matcher: CredentialRedactor::unconfigured(),
+        }
+    }
+
+    pub(super) fn provider(headers: &ProviderHeaders) -> Self {
+        let mut matcher = CredentialRedactor::from(headers);
+        let numbers = matcher.project(|text| {
+            if text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let number = text.parse::<f64>().ok()?;
+            number
+                .is_finite()
+                .then(|| crate::text::js_number_to_string(number))
+        });
+        matcher.merge(numbers);
+        Self { matcher }
+    }
+
+    /// Render the SDK value for classification and scrub a separate JSON
+    /// tree before JS number formatting or escaping can lose information.
+    pub(crate) fn json_diagnostic(
+        &self,
+        mut value: Value,
+        render: impl Fn(&Value) -> Result<String, crate::json::JsonError>,
+    ) -> Result<TerminalDiagnostic, String> {
+        let original = render(&value).map_err(|e| e.to_string())?;
+        self.matcher.redact_json(&mut value);
+        let display = render(&value).map_err(|e| e.to_string())?;
+        Ok(TerminalDiagnostic::projected(original, display))
+    }
+
+    /// Metadata is visible on partials before the terminal arrives.
+    pub(super) fn item(&self, mut item: Item) -> Item {
+        if !self.matcher.is_configured() {
+            return item;
+        }
+        match &mut item {
+            Item::Event(AssistantMessageEvent::Error { error_message, .. }, classification) => {
+                self.error(error_message, classification);
+            }
+            Item::Meta(
+                Metadata::RawStopReason(text)
+                | Metadata::ResponseId(text)
+                | Metadata::ResponseModel(text)
+                | Metadata::ProviderThinkingLevel(text),
+            ) => self.matcher.redact_field(text),
+            Item::Meta(Metadata::Diagnostic(diagnostic)) => self.diagnostic(diagnostic),
+            Item::Replace(message) => self.message(message),
+            Item::DeferredTerminal { message, event, .. } => {
+                self.message(message);
+                if let AssistantMessageEvent::Error { error_message, .. } = event {
+                    self.matcher.redact_field(error_message);
+                }
+            }
+            _ => {}
+        }
+        item
+    }
+
+    fn error(&self, text: &mut String, class: &mut Option<ErrorClassification>) {
+        let original = text.clone();
+        self.matcher.redact_field(text);
+        if *text != original {
+            class.get_or_insert_with(|| classify(&original));
+        }
+    }
+
+    fn message(&self, message: &mut AssistantMessage) {
+        if let Some(error) = &mut message.error_message {
+            self.error(error, &mut message.error_classification);
+        }
+        for text in [
+            &mut message.raw_stop_reason,
+            &mut message.response_id,
+            &mut message.response_model,
+            &mut message.provider_thinking_level,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.matcher.redact_field(text);
+        }
+        for diagnostic in message.diagnostics.iter_mut().flatten() {
+            self.diagnostic(diagnostic);
+        }
+    }
+
+    fn diagnostic(&self, diagnostic: &mut AssistantMessageDiagnostic) {
+        let transformations = diagnostic.kind == super::sender::INPUT_TRANSFORMATIONS;
+        self.matcher.redact_field(&mut diagnostic.kind);
+        if let Some(error) = &mut diagnostic.error {
+            self.matcher.redact_field(&mut error.message);
+            for text in [&mut error.name, &mut error.stack].into_iter().flatten() {
+                self.matcher.redact_field(text);
+            }
+            match &mut error.code {
+                Some(DiagnosticCode::Text(code)) => self.matcher.redact_field(code),
+                Some(DiagnosticCode::Number(n))
+                    if self
+                        .matcher
+                        .contains_form(&crate::text::js_number_to_string(*n))
+                        || self.matcher.contains_form(&format!("{n:?}")) =>
+                {
+                    error.code = Some(DiagnosticCode::Text("<redacted>".into()));
+                }
+                _ => {}
+            }
+        }
+        let Some(details) = &mut diagnostic.details else {
+            return;
+        };
+        for value in details.values_mut() {
+            // The adapter constructs each transformation record too.
+            if transformations && let Value::Array(entries) = value {
+                entries
+                    .iter_mut()
+                    .filter_map(Value::as_object_mut)
+                    .flat_map(serde_json::Map::values_mut)
+                    .for_each(|field| self.matcher.redact_json(field));
+            } else {
+                self.matcher.redact_json(value);
+            }
+        }
+    }
+}

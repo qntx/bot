@@ -30,6 +30,7 @@ use crate::json::repair::parse_json_with_repair;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::accumulator::wall_ms;
+use crate::stream::publication::{CredentialPublication, TerminalDiagnostic};
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::transcript::{TranscriptContext, get_current_tools};
 use crate::types::content::{StopReason, TextContent, ThinkingContent, ToolCall};
@@ -155,7 +156,7 @@ async fn run(
             return Err(String::from("This operation was aborted"));
         }
         let request = build_request(model, context, options, disable_preferred_strict_tools)?;
-        sender.set_request_headers(&request.headers);
+        sender.set_provider_headers(&request.headers);
         publish_effort(sender, request.provider_thinking_level).await?;
         // `onPayload` runs per attempt; a replacement is spread and
         // `stream` forced on like `{ ...nextParams, stream: true }`.
@@ -186,21 +187,22 @@ async fn run(
             Ok(response) => break response,
             // `retryProviderRequest` replaces any failure of an aborted request.
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
-            Err(SendError::Provider(error))
-                if !disable_preferred_strict_tools
-                    && request.has_preferred_strict_tools
-                    && is_strict_tool_limit_rejection(&error) =>
-            {
+            Err(SendError::Provider(error)) => {
+                let (diagnostic, strict_limit) = sdk_error_message(&error, sender.publication())?;
+                if disable_preferred_strict_tools
+                    || !request.has_preferred_strict_tools
+                    || !strict_limit
+                {
+                    return Err(sender.terminal(diagnostic));
+                }
                 // Only a rejected request is downgraded, never a started stream.
                 disable_preferred_strict_tools = true;
-                let message = sdk_error_message(&error);
                 send(
                     sender,
-                    Metadata::Diagnostic(strict_fallback_diagnostic(message)),
+                    Metadata::Diagnostic(strict_fallback_diagnostic(diagnostic.into_display())),
                 )
                 .await?;
             }
-            Err(SendError::Provider(error)) => return Err(sdk_error_message(&error)),
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }
@@ -241,24 +243,40 @@ async fn run(
 
 /// The Anthropic SDK's `APIError` message (`makeMessage`): status plus the
 /// body's `message`, else the re-serialized JSON body, else the raw text.
-fn sdk_error_message(error: &HttpError) -> String {
+fn sdk_error_message(
+    error: &HttpError,
+    publication: &CredentialPublication,
+) -> Result<(TerminalDiagnostic, bool), String> {
     let Some(body) = error.protocol_body() else {
-        return error.message.clone();
+        return Ok((TerminalDiagnostic::plain(error.message.clone()), false));
     };
-    let message = crate::json::from_str::<Value>(body).map_or_else(
-        |_| body.to_owned(),
-        |parsed| match parsed.get("message") {
-            Some(Value::String(text)) if !text.is_empty() => text.clone(),
-            Some(other) if !other.is_null() && other != &Value::Bool(false) => {
-                crate::json::to_string(other).unwrap_or_default()
-            }
-            _ => crate::json::to_string(&parsed).unwrap_or_default(),
-        },
-    );
+    let Ok(parsed) = crate::json::from_str::<Value>(body) else {
+        return Ok((TerminalDiagnostic::plain(with_status(error, body)), false));
+    };
+    let invalid_request = error.status == Some(400)
+        && parsed.pointer("/error/type").and_then(Value::as_str) == Some("invalid_request_error");
+    let value = match parsed.get("message") {
+        Some(Value::String(text)) if !text.is_empty() => {
+            let message = with_status(error, text);
+            let strict = invalid_request && is_strict_tool_limit_error_message(&message);
+            return Ok((TerminalDiagnostic::plain(message), strict));
+        }
+        Some(other) if !other.is_null() && other != &Value::Bool(false) => other.clone(),
+        _ => parsed,
+    };
+    let render = |value: &Value| Ok(with_status(error, &crate::json::to_string(value)?));
+    let strict = invalid_request
+        && is_strict_tool_limit_error_message(
+            &render(&value).map_err(|e: crate::json::JsonError| e.to_string())?,
+        );
+    Ok((publication.json_diagnostic(value, render)?, strict))
+}
+
+fn with_status(error: &HttpError, message: &str) -> String {
     match (error.status, message.is_empty()) {
         (Some(status), false) => format!("{status} {message}"),
         (Some(status), true) => format!("{status} status code (no body)"),
-        (None, _) => message,
+        (None, _) => message.to_owned(),
     }
 }
 
@@ -279,22 +297,6 @@ fn has_request_auth(options: &StreamOptions) -> bool {
                 .as_str()
                 .is_some_and(|value| !crate::text::js_trim(value).is_empty())
     })
-}
-
-/// A 400 `invalid_request_error` saying the strict tools exceed Claude's limits.
-fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
-    let Some(body) = error.protocol_body() else {
-        return false;
-    };
-    let kind = crate::json::from_str::<Value>(body).ok().and_then(|body| {
-        body.get("error")
-            .and_then(|e| e.get("type"))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    });
-    error.status == Some(400)
-        && kind.as_deref() == Some("invalid_request_error")
-        && is_strict_tool_limit_error_message(&sdk_error_message(error))
 }
 
 /// The diagnostic recorded when strict mode is dropped after a rejection.

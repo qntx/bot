@@ -187,6 +187,34 @@ impl CredentialRedactor {
                 add(id, trimmed);
             }
         }
+        self.deduplicate();
+    }
+
+    /// Project intact spellings, retaining their source for overlap checks.
+    pub(crate) fn project(&self, projection: impl Fn(&str) -> Option<String>) -> Self {
+        let mut projected = Self {
+            forms: Some(
+                self.forms()
+                    .iter()
+                    .filter_map(|(form, id)| {
+                        projection(form.expose_secret()).map(|text| (SecretString::from(text), *id))
+                    })
+                    .collect(),
+            ),
+        };
+        projected.deduplicate();
+        projected
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.forms
+            .get_or_insert_default()
+            .extend(other.forms.into_iter().flatten());
+        self.deduplicate();
+    }
+
+    fn deduplicate(&mut self) {
+        let forms = self.forms.get_or_insert_default();
         forms.sort_unstable_by(|(a, i), (b, j)| {
             let (a, b) = (a.expose_secret(), b.expose_secret());
             b.len()

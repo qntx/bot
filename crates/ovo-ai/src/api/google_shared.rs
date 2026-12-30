@@ -1880,6 +1880,7 @@ pub(crate) mod stream {
     use crate::http::client::HttpClient;
     use crate::http::retry::jitter;
     use crate::options::StreamOptions;
+    use crate::stream::publication::{CredentialPublication, TerminalDiagnostic};
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
     use crate::types::content::{
         AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
@@ -2012,7 +2013,7 @@ pub(crate) mod stream {
             variant,
             tool_counter,
         } = input;
-        sender.set_request_headers(headers);
+        sender.set_provider_headers(headers);
         let sent = http
             .post_json_inner(
                 url,
@@ -2034,7 +2035,8 @@ pub(crate) mod stream {
                 return Err(String::from("Request aborted"));
             }
             Err(crate::http::client::SendError::Provider(error)) => {
-                return Err(sdk_error_message(&error));
+                let diagnostic = sdk_error_message(&error, sender.publication())?;
+                return Err(sender.terminal(diagnostic));
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         };
@@ -2230,8 +2232,11 @@ pub(crate) mod stream {
                     .get("status")
                     .and_then(Value::as_str)
                     .unwrap_or("undefined");
-                let reserialized = crate::json::to_string(&parsed).unwrap_or_default();
-                return Err(format!("got status: {status}. {reserialized}"));
+                let prefix = format!("got status: {status}. ");
+                let diagnostic = sender.publication().json_diagnostic(parsed, |value| {
+                    Ok(format!("{prefix}{}", crate::json::to_string(value)?))
+                })?;
+                return Err(sender.terminal(diagnostic));
             }
         }
         let mut converted = convert_response(&parsed, variant);
@@ -2249,12 +2254,15 @@ pub(crate) mod stream {
     /// surfaces the message unchanged. A JSON parse failure inside
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
-    fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
+    fn sdk_error_message(
+        error: &crate::http::client::HttpError,
+        publication: &CredentialPublication,
+    ) -> Result<TerminalDiagnostic, String> {
         let body = error.protocol_body().unwrap_or_default();
         if error.json_content {
             return match crate::json::from_str::<Value>(body) {
-                Ok(parsed) => crate::json::to_string(&parsed).unwrap_or_default(),
-                Err(parse_error) => parse_error.to_string(),
+                Ok(parsed) => publication.json_diagnostic(parsed, crate::json::to_string),
+                Err(parse_error) => Err(parse_error.to_string()),
             };
         }
         let mut synthetic = serde_json::Map::new();
@@ -2265,7 +2273,7 @@ pub(crate) mod stream {
         // (HTTP/2 has none either, the common case upstream).
         inner.insert("status".into(), Value::from(""));
         synthetic.insert("error".into(), Value::Object(inner));
-        crate::json::to_string(&Value::Object(synthetic)).unwrap_or_default()
+        publication.json_diagnostic(Value::Object(synthetic), crate::json::to_string)
     }
 
     /// The fold state upstream keeps on `output` plus the open block.
