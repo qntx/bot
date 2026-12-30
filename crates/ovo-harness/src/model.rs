@@ -127,10 +127,9 @@ pub enum ModelError {
     Auth(ovo_ai::models_error::ModelsError),
 }
 
-/// A scope pattern matches a model by `provider/id` or bare `id`.
-fn glob_scoped_match(pattern: &str, model: &Model) -> bool {
-    glob_match(pattern, &format!("{}/{}", model.provider, model.id))
-        || glob_match(pattern, &model.id)
+/// A compiled scope pattern matches a model by `provider/id` or bare `id`.
+fn glob_scoped_match(glob: &globset::GlobMatcher, model: &Model) -> bool {
+    glob.is_match(format!("{}/{}", model.provider, model.id)) || glob.is_match(&model.id)
 }
 
 fn split_thinking_suffix(text: &str) -> Option<(String, ModelThinkingLevel)> {
@@ -247,7 +246,11 @@ enum ReferenceResult {
 }
 
 struct ReferenceTarget {
-    provider: String,
+    /// One catalog model of the fallback provider; the non-emptiness of
+    /// `provider_models` in type form.
+    anchor: Model,
+    /// The provider's catalog models ordered for the fallback lookup:
+    /// the anchor first, then its other models.
     provider_models: Vec<Model>,
     model_text: String,
     model_id: String,
@@ -304,13 +307,7 @@ fn select_reference(
     if candidates.is_empty() {
         return None;
     }
-    let single_provider = candidates
-        .iter()
-        .map(|model| model.provider.as_str())
-        .collect::<std::collections::BTreeSet<_>>()
-        .len()
-        == 1;
-    if single_provider {
+    if same_provider(&candidates) {
         return candidates
             .into_iter()
             .next()
@@ -361,16 +358,18 @@ fn select_reference(
     })
 }
 
+/// Whether every model in the list carries the same provider id.
+fn same_provider(models: &[Model]) -> bool {
+    models.first().is_none_or(|first| {
+        models.iter().all(|model| model.provider == first.provider)
+    })
+}
+
 fn select_fuzzy(matches: Vec<Model>, usable: &dyn Fn(&str) -> bool) -> Option<ReferenceResult> {
     if matches.is_empty() {
         return None;
     }
-    let multiple_providers = matches
-        .iter()
-        .map(|model| model.provider.as_str())
-        .collect::<std::collections::BTreeSet<_>>()
-        .len()
-        > 1;
+    let multiple_providers = !same_provider(&matches);
     let usable_matches = if multiple_providers {
         matches
             .iter()
@@ -391,13 +390,7 @@ fn select_fuzzy(matches: Vec<Model>, usable: &dyn Fn(&str) -> bool) -> Option<Re
         .filter(|model| model.id == best.id)
         .cloned()
         .collect::<Vec<_>>();
-    if tied
-        .iter()
-        .map(|model| model.provider.as_str())
-        .collect::<std::collections::BTreeSet<_>>()
-        .len()
-        == 1
-    {
+    if same_provider(&tied) {
         return Some(ReferenceResult::Resolved {
             model: best,
             thinking_level: None,
@@ -566,7 +559,7 @@ fn resolve_reference_mode(
         .collect();
     ReferenceResult::NotFound {
         target: Some(ReferenceTarget {
-            provider: anchor.provider.to_string(),
+            anchor: anchor.clone(),
             provider_models,
             model_id: suffix
                 .as_ref()
@@ -577,45 +570,18 @@ fn resolve_reference_mode(
     }
 }
 
-fn build_fallback_model(provider_models: &[Model], model_id: &str) -> Model {
-    let first = provider_models.first().cloned().unwrap_or_else(|| Model {
-        id: model_id.to_owned(),
-        name: model_id.to_owned(),
-        api: ovo_ai::types::api::Api::from("unknown"),
-        provider: ovo_ai::types::api::ProviderId::from("unknown"),
-        base_url: String::new(),
-        input: Vec::new(),
-        input_limits: None,
-        cost: ovo_ai::types::model::ModelCost {
-            input: 0.0,
-            output: 0.0,
-            cache_read: 0.0,
-            cache_write: 0.0,
-            image_output: None,
-            tiers: None,
-            extra: serde_json::Map::new(),
-        },
-        headers: None,
-        rank: None,
-        label: None,
-        kind: None,
-        reasoning: false,
-        thinking_level_map: None,
-        prompt_cache: None,
-        context_window: 0,
-        max_tokens: 0,
-        sampling_params: None,
-        sampling_params_by_thinking_level: None,
-        compat: None,
-        extra: serde_json::Map::new(),
-    });
+/// The custom-id fallback model: the provider's default catalog entry
+/// with the requested id, or the anchor entry when the provider is not in
+/// the default map. `anchor` is always a model of the provider, so no
+/// empty-catalog shape exists to fill in.
+fn build_fallback_model(anchor: &Model, provider_models: &[Model], model_id: &str) -> Model {
     let default_id = DEFAULT_MODEL_PER_PROVIDER
         .iter()
-        .find(|(provider, _)| *provider == first.provider.as_str())
+        .find(|(provider, _)| *provider == anchor.provider.as_str())
         .map(|(_, id)| *id);
     let mut model = default_id
         .and_then(|id| provider_models.iter().find(|model| model.id == id).cloned())
-        .unwrap_or(first);
+        .unwrap_or_else(|| anchor.clone());
     model_id.clone_into(&mut model.id);
     model_id.clone_into(&mut model.name);
     model
@@ -725,7 +691,8 @@ pub async fn resolve_cli_model(
             } else {
                 target.thinking_level
             };
-            let mut fallback = build_fallback_model(&target.provider_models, &model_id);
+            let mut fallback =
+                build_fallback_model(&target.anchor, &target.provider_models, &model_id);
             let requested = thinking.or(fallback_thinking);
             if requested.is_some_and(|level| level != ModelThinkingLevel::Off) {
                 fallback.reasoning = true;
@@ -735,7 +702,7 @@ pub async fn resolve_cli_model(
                 thinking_level: fallback_thinking,
                 warning: Some(format!(
                     "Model \"{model_id}\" not found for provider \"{}\". Using custom model id.",
-                    target.provider
+                    target.anchor.provider
                 )),
             })
         }
@@ -897,13 +864,12 @@ pub struct ScopeResult {
 }
 
 fn ambiguous_scope_diagnostic(pattern: &str, candidates: &[Model]) -> ScopeDiagnostic {
-    let mut providers: Vec<String> = candidates
+    let providers: Vec<String> = candidates
         .iter()
         .map(|model| model.provider.to_string())
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    providers.sort();
     ScopeDiagnostic {
         code: ScopeDiagnosticCode::Ambiguous,
         message: format!(
@@ -914,21 +880,20 @@ fn ambiguous_scope_diagnostic(pattern: &str, candidates: &[Model]) -> ScopeDiagn
     }
 }
 
-/// Glob matching in minimatch's `nocase` mode (`*`/`?` never cross `/`,
-/// backslash escapes). Extglob forms (`+(a|b)`, `!(x)`) are unsupported
-/// (class `minimatch-extglob`): they simply fail to match. A pattern
-/// globset cannot parse (an unterminated `[`, which minimatch treats as
-/// a literal) only exact-matches.
-fn glob_match(pattern: &str, candidate: &str) -> bool {
-    let Ok(glob) = globset::GlobBuilder::new(pattern)
+/// One glob compiled in minimatch's `nocase` mode (`*`/`?` never cross
+/// `/`, backslash escapes), once per pattern rather than once per model.
+/// Extglob forms (`+(a|b)`, `!(x)`) are unsupported (class
+/// `minimatch-extglob`): they simply fail to match. A pattern globset
+/// cannot parse (an unterminated `[`, which minimatch treats as a
+/// literal) compiles to a never-matching `None`.
+fn compile_scope_glob(pattern: &str) -> Option<globset::GlobMatcher> {
+    globset::GlobBuilder::new(pattern)
         .case_insensitive(true)
         .literal_separator(true)
         .backslash_escape(true)
         .build()
-    else {
-        return false;
-    };
-    glob.compile_matcher().is_match(candidate)
+        .ok()
+        .map(|glob| glob.compile_matcher())
 }
 
 /// `resolveModelScopeFromModels` (model-resolver.ts L336-L410).
@@ -977,9 +942,13 @@ pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult
                     matches = candidates;
                 }
                 ReferenceResult::NotFound { .. } => {
+                    let glob = compile_scope_glob(&glob_pattern);
                     matches = models
                         .iter()
-                        .filter(|model| glob_scoped_match(&glob_pattern, model))
+                        .filter(|model| {
+                            glob.as_ref()
+                                .is_some_and(|glob| glob_scoped_match(glob, model))
+                        })
                         .cloned()
                         .collect();
                 }

@@ -446,14 +446,16 @@ fn resolve_kind(
         &mut target,
     );
     // Auto-discovery. The override matching uses the whole settings entry
-    // list of the owning scope, not only the pattern entries.
+    // list of the owning scope, not only the pattern entries; the override
+    // globs compile once per batch rather than once per collected file.
     let mut add_auto = |collected: Vec<PathBuf>,
                         rank: u8,
                         scope: source_info::SourceScope,
                         overrides: &[String],
                         base: &Path| {
+        let overrides = patterns::Overrides::compile(overrides);
         for path in collected {
-            let enabled = patterns::is_enabled_by_overrides(&path, overrides, base);
+            let enabled = overrides.is_enabled(&path, base);
             target.add(
                 path,
                 enabled,
@@ -660,31 +662,34 @@ fn discover_prompt_file(options: &ResourceOptions, name: &str) -> Option<PathBuf
 }
 
 /// `dedupePrompts`: the first occurrence of a name survives; later
-/// duplicates report a collision after every load diagnostic.
+/// duplicates report a collision after every load diagnostic. The winner
+/// is always the first pushed template of the name, so its index answers
+/// the collision in constant time rather than rescanning the output.
 fn dedupe_prompts(
     load: templates::TemplatesLoad,
 ) -> (Vec<PromptTemplate>, Vec<ResourceDiagnostic>) {
-    let mut seen_names = std::collections::HashSet::new();
+    let mut winners = std::collections::HashMap::new();
     let mut templates_out: Vec<PromptTemplate> = Vec::new();
     let mut diagnostics = load.diagnostics;
     for template in load.templates {
-        if seen_names.insert(template.name.clone()) {
-            templates_out.push(template);
-        } else if let Some(winner) = templates_out
-            .iter()
-            .find(|known: &&PromptTemplate| known.name == template.name)
-        {
-            diagnostics.push(ResourceDiagnostic {
-                kind: ResourceDiagnosticKind::Collision,
-                message: format!("name \"/{}\" collision", template.name),
-                path: template.file_path.clone(),
-                collision: Some(Collision {
-                    resource_type: ResourceType::Prompt,
-                    name: template.name.clone(),
-                    winner_path: winner.file_path.clone(),
-                    loser_path: template.file_path.clone(),
-                }),
-            });
+        match winners.entry(template.name.clone()) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(template.file_path.clone());
+                templates_out.push(template);
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                diagnostics.push(ResourceDiagnostic {
+                    kind: ResourceDiagnosticKind::Collision,
+                    message: format!("name \"/{}\" collision", template.name),
+                    path: template.file_path.clone(),
+                    collision: Some(Collision {
+                        resource_type: ResourceType::Prompt,
+                        name: template.name.clone(),
+                        winner_path: slot.get().clone(),
+                        loser_path: template.file_path.clone(),
+                    }),
+                });
+            }
         }
     }
     (templates_out, diagnostics)
