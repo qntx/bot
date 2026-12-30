@@ -77,13 +77,10 @@ fn parse_list_options(argv: &[String]) -> Result<ListOptions, String> {
         match arg.as_str() {
             "--all" => options.all = true,
             "--session-dir" => {
-                let Some(value) = iter.next() else {
-                    return Err("--session-dir requires a value".to_owned());
-                };
-                options.session_dir = Some(value.clone());
+                options.session_dir = Some(crate::args::flag_value(arg, iter.next())?.to_owned());
             }
             _ if arg.starts_with('-') => {
-                return Err(format!("Unknown option: {arg}"));
+                return Err(crate::args::unknown_option(arg));
             }
             _ => options.positional.push(arg.clone()),
         }
@@ -163,15 +160,15 @@ fn delete(argv: &[String], agent: &ovo_config::AgentDir, cwd: &Path) -> ExitCode
     let mut iter = argv.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "--session-dir" => {
-                let Some(value) = iter.next() else {
-                    stderr_line("--session-dir requires a value");
+            "--session-dir" => match crate::args::flag_value(arg, iter.next()) {
+                Ok(value) => session_dir = Some(value),
+                Err(message) => {
+                    stderr_line(&message);
                     return ExitCode::from(1);
-                };
-                session_dir = Some(value.as_str());
-            }
+                }
+            },
             _ if arg.starts_with('-') => {
-                stderr_line(&format!("Unknown option: {arg}"));
+                stderr_line(&crate::args::unknown_option(arg));
                 return ExitCode::from(1);
             }
             _ if target.is_none() && !arg.is_empty() => target = Some(arg.as_str()),

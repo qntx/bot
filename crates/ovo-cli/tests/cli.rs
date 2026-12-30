@@ -198,6 +198,47 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
+fn invalid_key_option_omits_value() {
+    let root = Root::new();
+    let marker = format!("marker-{}", std::process::id());
+    let faux = script("unexpected");
+    let check = |prefix: &[&str], token: &str, expected: &str| {
+        let mut argv = prefix.to_vec();
+        argv.push(token);
+        let (stdout, stderr, code) = root.run(&argv, Some(&faux), "");
+        assert_eq!(code, 1);
+        assert!(
+            !stdout.contains(&marker) && !stderr.contains(&marker),
+            "marker leaked for {prefix:?}"
+        );
+        assert_eq!(stdout, "");
+        let label = if prefix[0] == "-p" { "Error: " } else { "" };
+        assert_eq!(stderr, format!("{label}Unknown option: {expected}\n"));
+        assert!(root.session_files().is_empty(), "unexpected session");
+        assert!(!root.path().join("requests.jsonl").exists());
+    };
+    let token = format!("--api-key={marker}=tail==");
+    for prefix in [
+        &["-p", "q", "--model", "faux/faux-1"][..],
+        &["sessions", "list"],
+        &["sessions", "delete"],
+        &["import-pi"],
+    ] {
+        check(prefix, &format!("--api-key={marker}"), "--api-key");
+        check(prefix, &token, "--api-key");
+        check(prefix, "--model=test", "--model=test");
+    }
+    for prefix in [
+        &["-p", "q", "--thinking"][..],
+        &["-p", "q", "--agent-dir"],
+        &["sessions", "list", "--session-dir"],
+        &["sessions", "delete", "id", "--session-dir"],
+    ] {
+        check(prefix, &token, "--api-key");
+    }
+}
+
+#[test]
 fn rejected_upstream_flags_name_the_flag() {
     for (argv, token) in [
         (vec!["--session-id", "abc", "-p", "q"], "--session-id"),

@@ -57,8 +57,8 @@ pub(crate) async fn run() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let (argv, agent_dir_flag) = match crate::args::take_agent_dir_arg(&argv) {
         AgentDirArg::Ok { args, agent_dir } => (args, agent_dir),
-        AgentDirArg::Error => {
-            stderr_line("Error: --agent-dir requires a directory");
+        AgentDirArg::Error(message) => {
+            stderr_line(&format!("Error: {message}"));
             return ExitCode::from(1);
         }
     };

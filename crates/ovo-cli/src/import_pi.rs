@@ -17,7 +17,7 @@ use crate::app::{stderr_line, stdout_write};
 pub(crate) fn run(argv: &[String], agent: &ovo_config::AgentDir) -> ExitCode {
     if let Some(arg) = argv.first() {
         if arg.starts_with('-') {
-            stderr_line(&format!("Unknown option: {arg}"));
+            stderr_line(&crate::args::unknown_option(arg));
         } else {
             stderr_line("Usage: ovo import-pi");
         }
