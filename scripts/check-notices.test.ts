@@ -82,7 +82,7 @@ function fixture() {
     }
     writeFileSync(target, original);
   }
-  return { read, reject, run };
+  return { cwd, read, reject, run };
 }
 
 test("matches ports in both directions", { timeout: 60_000 }, () => {
@@ -99,7 +99,9 @@ test("matches ports in both directions", { timeout: 60_000 }, () => {
   reject(source, `${headers.toReversed().join("\n")}\n${body}`);
   reject(source, `${body}${read(source)}`);
   reject(source, read(source).replace("(MIT)", "(PRIVATE_INPUT)"));
-  reject("scripts/independent.ts", `${body}${headers[0]}\n`);
+  for (const prefix of [body, "\uFEFF", "\t"]) {
+    reject("scripts/independent.ts", `${prefix}${headers[0]}\n`);
+  }
   reject(source, Buffer.concat([Buffer.from(read(source)), Buffer.from([0xff])]));
   reject(ports, Buffer.from([0xff]));
   reject(source, null);
@@ -128,7 +130,7 @@ test("preserves original licenses", { timeout: 60_000 }, () => {
 });
 
 test("finds every public entry", { timeout: 60_000 }, () => {
-  const { read, reject, run } = fixture();
+  const { cwd, read, reject, run } = fixture();
   expect(run()).toMatchObject({ status: 0, stderr: "" });
   for (const path of ["docs/cli.mdx", "docs/development.mdx", architecture, sdk, notices]) {
     const target = path.replace(/^docs\//, "./");
@@ -146,4 +148,10 @@ test("finds every public entry", { timeout: 60_000 }, () => {
   reject(readme, Buffer.from([0xff]));
   reject(manifest, read(manifest).replace('readme = "README.md"', ""));
   reject(manifest, read(manifest).replace("README.md", "../../THIRD_PARTY.md"));
+  const privateManifest = "crates/ovo-testkit/Cargo.toml";
+  execFileSync("git", ["rm", "--cached", "-q", privateManifest], { cwd });
+  expect(run()).toMatchObject({
+    status: 1,
+    stderr: `check-notices: ${privateManifest}: not tracked\n`,
+  });
 });

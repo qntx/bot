@@ -107,7 +107,7 @@ function checkPorts({ tracked, read }: Checkout): void {
     const prefix = expected.get(path) ?? "";
     if (
       !text.startsWith(prefix) ||
-      /^[ \t]*\/\/+!?[ \t]*Ported from earendil-works\/pi\b/im.test(text.slice(prefix.length))
+      /^[^\S\r\n]*\/\/+!?[ \t]*Ported from earendil-works\/pi\b/im.test(text.slice(prefix.length))
     ) {
       fail(path, "leading notices do not match scripts/ports.tsv");
     }
@@ -190,7 +190,10 @@ function checkLinks({ read }: Checkout): void {
 }
 
 function checkWorkspace({ read }: Checkout): void {
-  const members = new Set(memberManifestPaths(parse(cargo, read(cargo))));
+  const members = new Map<string, string>();
+  for (const manifest of memberManifestPaths(parse(cargo, read(cargo)))) {
+    members.set(manifest, read(manifest));
+  }
   const raw = command(cargo, "cargo", [
     "metadata",
     "--offline",
@@ -219,16 +222,18 @@ function checkWorkspace({ read }: Checkout): void {
       fail(cargo, "invalid package metadata");
     }
     const manifest = relative(process.cwd(), absolute);
-    if (!members.delete(manifest)) {
+    const text = members.get(manifest);
+    if (text === undefined) {
       fail(cargo, "unexpected member manifest");
     }
+    members.delete(manifest);
     if (!map.has(name) && !map.has(dirname(manifest))) {
       fail(architecture, `missing workspace member ${name}`);
     }
     if (publish?.length === 0) {
       continue;
     }
-    const declaration = parse(manifest, read(manifest))["package"];
+    const declaration = parse(manifest, text)["package"];
     if (!isRecord(declaration) || !validPath(readme) || declaration["readme"] !== readme) {
       fail(manifest, "declare a package-relative README");
     }
