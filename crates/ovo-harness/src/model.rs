@@ -132,6 +132,12 @@ fn glob_scoped_match(glob: &globset::GlobMatcher, model: &Model) -> bool {
     glob.is_match(format!("{}/{}", model.provider, model.id)) || glob.is_match(&model.id)
 }
 
+/// `glob_scoped_match` over a pattern that may not compile: an
+/// uncompilable glob matches nothing.
+fn glob_scoped_matches(glob: Option<&globset::GlobMatcher>, model: &Model) -> bool {
+    glob.is_some_and(|glob| glob_scoped_match(glob, model))
+}
+
 fn split_thinking_suffix(text: &str) -> Option<(String, ModelThinkingLevel)> {
     let (base, suffix) = text.rsplit_once(':')?;
     let level = ModelThinkingLevel::deserialize(serde::de::value::StrDeserializer::<
@@ -224,10 +230,6 @@ fn best_fuzzy_match(matches: &[Model]) -> Option<Model> {
     pool.into_iter().next()
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Resolved carries a full Model; the enum is a short-lived return value built once per resolution and never stored"
-)]
 enum ReferenceResult {
     Resolved {
         model: Model,
@@ -945,10 +947,7 @@ pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult
                     let glob = compile_scope_glob(&glob_pattern);
                     matches = models
                         .iter()
-                        .filter(|model| {
-                            glob.as_ref()
-                                .is_some_and(|glob| glob_scoped_match(glob, model))
-                        })
+                        .filter(|model| glob_scoped_matches(glob.as_ref(), model))
                         .cloned()
                         .collect();
                 }

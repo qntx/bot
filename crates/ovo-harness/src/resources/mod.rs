@@ -678,6 +678,9 @@ fn dedupe_prompts(
                 templates_out.push(template);
             }
             std::collections::hash_map::Entry::Occupied(slot) => {
+                // The losing template is dropped here; its file path moves
+                // into the collision record after the clone the diagnostic
+                // itself needs.
                 diagnostics.push(ResourceDiagnostic {
                     kind: ResourceDiagnosticKind::Collision,
                     message: format!("name \"/{}\" collision", template.name),
@@ -686,7 +689,7 @@ fn dedupe_prompts(
                         resource_type: ResourceType::Prompt,
                         name: template.name.clone(),
                         winner_path: slot.get().clone(),
-                        loser_path: template.file_path.clone(),
+                        loser_path: template.file_path,
                     }),
                 });
             }

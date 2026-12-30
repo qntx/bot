@@ -318,12 +318,10 @@ impl IgnoreStack {
             let Ok(content) = read_resource(&ignore_path) else {
                 continue;
             };
-            for line in content.split('\n') {
-                let line = line.trim_suffix('\r');
-                if let Some(pattern) = prefix_ignore_pattern(line, &prefix) {
-                    self.patterns.push(pattern);
-                }
-            }
+            let prefixed = content.split('\n').filter_map(|line| {
+                prefix_ignore_pattern(line.trim_suffix('\r'), &prefix)
+            });
+            self.patterns.extend(prefixed);
         }
     }
 
