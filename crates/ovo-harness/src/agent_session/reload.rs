@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
 //! `AgentSession::reload` (agent-session.ts L3907-L3949): reload settings
 //! and resources mid-session and rebuild the runtime over them.
 //!

@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/model-config.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/provider-composer.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/utils/json.ts (MIT).
 //! Blocking models.json loading and provider catalog composition.
 
 use std::path::{Path, PathBuf};

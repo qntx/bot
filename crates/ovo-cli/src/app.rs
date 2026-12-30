@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/cli/list-models.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/main.ts (MIT).
+// Ported from earendil-works/pi packages/tui/src/fuzzy.ts (MIT).
 //! `ca/main.ts` — mode decision, argument-to-host mapping, `--list-models`
 //! output, print-mode startup, and process exit codes.
 

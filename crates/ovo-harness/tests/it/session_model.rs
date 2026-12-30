@@ -370,6 +370,13 @@ fn session_orders() {
 struct Shell;
 
 impl Executor for Shell {
+    fn open_stdio(
+        &self,
+        _: ExecRequest,
+    ) -> BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>> {
+        panic!("unexpected stdio launch")
+    }
+
     fn exec(&self, request: ExecRequest) -> ExecRun {
         futures::stream::iter(0..258)
             .take_while(move |_| futures::future::ready(!request.signal.is_cancelled()))
@@ -386,6 +393,13 @@ struct Search {
 }
 
 impl Executor for Search {
+    fn open_stdio(
+        &self,
+        _: ExecRequest,
+    ) -> BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>> {
+        panic!("unexpected stdio launch")
+    }
+
     fn exec(&self, request: ExecRequest) -> ExecRun {
         self.child.set(request.signal.clone()).expect("one grep");
         self.entered.notify_one();
@@ -813,6 +827,13 @@ struct Gate {
 }
 
 impl Executor for Gate {
+    fn open_stdio(
+        &self,
+        _: ExecRequest,
+    ) -> BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>> {
+        panic!("unexpected stdio launch")
+    }
+
     fn exec(&self, request: ExecRequest) -> ExecRun {
         self.starts.fetch_add(1, Ordering::Relaxed);
         self.entered.notify_one();

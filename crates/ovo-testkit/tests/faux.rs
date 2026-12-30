@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/test/faux-provider.test.ts (MIT).
 //! `faux-provider.test.ts` — the scripted provider's queue, usage
 //! estimation, cache simulation, chunked streaming, pacing and aborts.
 

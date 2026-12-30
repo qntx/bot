@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/types.ts (MIT).
 //! Tool declarations and constrained-sampling configuration.
 
 use serde::{Deserialize, Serialize};

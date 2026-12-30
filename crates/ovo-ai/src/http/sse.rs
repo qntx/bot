@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/sse.ts (MIT).
 //! Server-Sent Events decoding — a verbatim port of the Stainless
 //! `LineDecoder` (`internal/decoders/line.js`, `openai` 7.19 semantics)
 //! and `SSEDecoder` (`core/streaming.js`) used by both provider SDKs.

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/types.ts (MIT).
 //! Transcript messages: `#[serde(tag = "role")]` union plus each role's
 //! payload.
 

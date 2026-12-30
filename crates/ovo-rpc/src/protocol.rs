@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/modes/rpc/rpc-mode.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/modes/rpc/rpc-types.ts (MIT).
 //! The pi RPC command and response shapes.
 
 use std::collections::HashMap;

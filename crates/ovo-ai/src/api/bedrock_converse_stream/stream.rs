@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/bedrock-converse-stream.ts (MIT).
 //! Bearer-token transport, AWS `EventStream` decoding and the Bedrock stream fold.
 
 use std::collections::BTreeMap;

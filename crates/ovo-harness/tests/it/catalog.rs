@@ -16,17 +16,22 @@ use ovo_ai::models::{
     ProviderOrModel, create_models,
 };
 use ovo_ai::models_error::{ModelsError, ModelsErrorCode};
-use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
+use ovo_ai::options::{ClassifierOptions, ImagesOptions, SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::{
     BoxFuture, ModelsPublication, PersistAction, Provider, ProviderAuth, RefreshModels,
     RefreshModelsContext,
 };
 use ovo_ai::stream::AssistantStream;
 use ovo_ai::transcript::TranscriptContext;
+use ovo_ai::types::classifier::{ClassifierContext, ClassifierResult, ClassifierStopReason};
+use ovo_ai::types::content::{TextContent, UserContentBlock};
+use ovo_ai::types::images::{AssistantImages, ImagesContext, ImagesStopReason};
 use ovo_ai::types::message::AssistantMessage;
-use ovo_ai::types::model::{AnyModel, Model, ModelsStoreEntry};
+use ovo_ai::types::model::{AnyModel, ClassifierModel, ImageModel, Model, ModelsStoreEntry};
 use ovo_config::CatalogStore;
+use ovo_harness::agent_session::select::ModelSelectError;
 use ovo_harness::providers::FileModelsStore;
+use ovo_testkit::faux::{FauxModelDefinition, FauxOptions, faux_provider_with_auth};
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
@@ -464,6 +469,88 @@ fn ambient_auth() -> ProviderAuth {
     }
 }
 
+fn selection_provider(id: &str, checks: Vec<Result<Option<String>, String>>) -> Arc<dyn Provider> {
+    let mut auth = ambient_auth();
+    let checks = Mutex::new(checks.into_iter());
+    auth.api_key.as_mut().expect("api key").check = Some(Arc::new(move |_| {
+        let result = checks
+            .lock()
+            .expect("checks")
+            .next()
+            .expect("scheduled probe");
+        Box::pin(std::future::ready(result))
+    }));
+    let options = FauxOptions {
+        provider: Some(id.into()),
+        models: vec![FauxModelDefinition {
+            id: "m1".into(),
+            name: None,
+            reasoning: false,
+            context_window: 128_000,
+            max_tokens: 16_384,
+            input: None,
+            rank: None,
+            label: None,
+        }],
+        ..FauxOptions::default()
+    };
+    faux_provider_with_auth(options, auth)
+        .expect("provider")
+        .provider
+}
+
+#[tokio::test]
+async fn set_model_probes_only_target_provider() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let session = super::runtime(temp.path(), &super::provider()).await;
+    for broken_first in [false, true] {
+        let available = Ok(Some("local".to_owned()));
+        let failed = Err("probe failed".to_owned());
+        let mut providers = [
+            selection_provider("healthy", vec![available.clone(), available.clone()]),
+            selection_provider("broken", vec![failed.clone()]),
+        ];
+        if broken_first {
+            providers.reverse();
+        }
+        session.models().clear_providers();
+        for provider in providers {
+            session.models().set_provider(provider);
+        }
+        let selected = session.set_model("healthy", "m1").await.expect("select");
+        assert_eq!(selected.provider.as_str(), "healthy");
+        assert_eq!(selected.id, "m1");
+        assert!(matches!(
+            session.set_model("broken", "m1").await,
+            Err(ModelSelectError::Availability)
+        ));
+        session.models().set_provider(selection_provider(
+            "revoked",
+            vec![available.clone(), available.clone(), Ok(None)],
+        ));
+        assert!(matches!(
+            session.set_model("revoked", "missing").await,
+            Err(ModelSelectError::NotFound(provider, id)) if provider == "revoked" && id == "missing"
+        ));
+        assert!(matches!(
+            session.set_model("revoked", "m1").await,
+            Err(ModelSelectError::NoAuth(provider, id)) if provider == "revoked" && id == "m1"
+        ));
+        session
+            .models()
+            .set_provider(selection_provider("failing", vec![available, failed]));
+        assert!(matches!(
+            session.set_model("failing", "m1").await,
+            Err(ModelSelectError::Probe)
+        ));
+        assert_eq!(
+            session.model().expect("unchanged").provider.as_str(),
+            "healthy"
+        );
+    }
+    session.close().await;
+}
+
 type SyntheticSnapshots = (Arc<[Model]>, Arc<[AnyModel]>);
 
 struct SyntheticProvider {
@@ -578,6 +665,45 @@ impl Provider for SyntheticProvider {
         _options: SimpleStreamOptions,
     ) -> AssistantStream {
         noop_stream(model)
+    }
+
+    fn generate_images(
+        &self,
+        model: &ImageModel,
+        context: ImagesContext,
+        options: ImagesOptions,
+    ) -> Option<BoxFuture<'static, AssistantImages>> {
+        Some(Box::pin(std::future::ready(AssistantImages {
+            api: model.api.clone(),
+            provider: model.provider.clone(),
+            model: model.id.clone(),
+            output: context.input,
+            response_id: options.session_id,
+            usage: None,
+            stop_reason: ImagesStopReason::Stop,
+            error_message: None,
+            timestamp: 0,
+        })))
+    }
+
+    fn classify(
+        &self,
+        model: &ClassifierModel,
+        context: ClassifierContext,
+        options: ClassifierOptions,
+    ) -> Option<BoxFuture<'static, ClassifierResult>> {
+        let mut answers = context.state;
+        answers.insert("session".into(), options.session_id.into());
+        Some(Box::pin(std::future::ready(ClassifierResult {
+            api: model.api.clone(),
+            provider: model.provider.clone(),
+            model: model.id.clone(),
+            answers,
+            usage: None,
+            stop_reason: ClassifierStopReason::Stop,
+            error_message: None,
+            timestamp: 0,
+        })))
     }
 }
 
@@ -838,8 +964,7 @@ async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
     })
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn api_key_only_override_reuses_snapshots_until_publication() {
+fn api_key_only_override() -> RefreshRuntime {
     let shared = Arc::new(RefreshShared::new(Vec::new()));
     let base = Arc::new(SyntheticProvider::new(shared));
     let models = create_models(CreateModelsOptions::default());
@@ -859,6 +984,65 @@ async fn api_key_only_override_reuses_snapshots_until_publication() {
         &std::collections::BTreeMap::new(),
     );
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    RefreshRuntime {
+        models,
+        provider: base,
+    }
+}
+
+#[tokio::test]
+async fn providers_auth_composed_forwards_generate_images_and_classify() {
+    let runtime = api_key_only_override();
+    let composed = runtime
+        .models
+        .get_provider(REFRESH_PROVIDER)
+        .expect("composed provider");
+    let mut image = json!(refresh_model("draw"));
+    image["type"] = json!("image");
+    image["output"] = json!(["image"]);
+    let image = serde_json::from_value(image).expect("image model");
+    let mut classifier = json!(refresh_model("judge"));
+    classifier["type"] = json!("classifier");
+    let classifier = serde_json::from_value(classifier).expect("classifier model");
+    let block = UserContentBlock::Text(TextContent {
+        text: "sample".into(),
+        text_signature: None,
+    });
+
+    for count in 1..=3 {
+        let mut options = ImagesOptions::default();
+        options.session_id = Some(format!("request-{count}"));
+        let images = ImagesContext {
+            input: vec![block.clone(); count],
+        };
+        let classification = ClassifierContext {
+            state: std::iter::once(("count".into(), json!(count))).collect(),
+            images: None,
+            questions: serde_json::Map::new(),
+        };
+        let generated = composed
+            .generate_images(&image, images.clone(), options.clone())
+            .expect("image dispatch")
+            .await;
+        assert_eq!(generated.model, image.id);
+        assert_eq!(generated.output, images.input);
+        assert_eq!(generated.response_id, options.session_id);
+        let result = composed
+            .classify(&classifier, classification, options.clone())
+            .expect("classifier dispatch")
+            .await;
+        assert_eq!(result.model, classifier.id);
+        assert_eq!(result.answers["count"], count);
+        assert_eq!(result.answers["session"], json!(options.session_id));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn api_key_only_override_reuses_snapshots_until_publication() {
+    let RefreshRuntime {
+        models,
+        provider: base,
+    } = api_key_only_override();
     let composed = models
         .get_provider(REFRESH_PROVIDER)
         .expect("composed provider");

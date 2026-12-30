@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/find.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/6104-find-root-relativization.test.ts (MIT).
 //! The `find` file-search tool.
 
 #![expect(

@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/package-manager.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/resource-loader.ts (MIT).
 //! Resource loading: frontmatter, prompt templates, skills, and context
 //! files.
 

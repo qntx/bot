@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/utils/sanitize-unicode.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/utils/text.ts (MIT).
 //! JS-semantics string helpers and the upstream `utils/text.ts` +
 //! `utils/sanitize-unicode.ts` ports.
 //!

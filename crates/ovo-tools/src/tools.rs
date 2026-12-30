@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/index.ts (MIT).
 //! Built-in coding tool implementations.
 
 mod bash;

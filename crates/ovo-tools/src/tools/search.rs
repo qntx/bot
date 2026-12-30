@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/utils/tools-manager.ts (MIT).
 //! Shared helpers for the search tools.
 
 #![expect(

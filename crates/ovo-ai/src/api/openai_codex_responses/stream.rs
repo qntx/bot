@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-codex-responses.ts (MIT).
 //! Codex Responses transport orchestration: the WebSocket upgrade attempt
 //! with its diagnostic and fallback decision, compressed SSE with retries,
 //! and the shared event mapping and Responses fold.

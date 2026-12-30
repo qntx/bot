@@ -1,3 +1,9 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/compaction/compaction.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/compaction/utils.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/usage-totals.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/compaction-nested-calls.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/compaction-serialization.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/compaction-summary-reasoning.test.ts (MIT).
 //! Shared summary serialization, prompts, file tracking, and usage combination.
 
 use ovo_ai::json;

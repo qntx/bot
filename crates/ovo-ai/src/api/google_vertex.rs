@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/google-vertex.ts (MIT).
 //! The `google-vertex` adapter (upstream `api/google-vertex.ts`).
 //!
 //! Like [`crate::api::google_generative_ai`] but for Vertex AI: either a

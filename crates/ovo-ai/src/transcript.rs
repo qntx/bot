@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/transcript.ts (MIT).
 //! The transcript fold: upstream `utils/transcript.ts`.
 //!
 //! A `Context`'s `systemPrompt`/`tools` become a leading system message via

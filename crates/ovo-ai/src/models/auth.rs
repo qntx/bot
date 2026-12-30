@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/auth/resolve.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/models.ts (MIT).
 //! `Models` auth — credential resolution and login/logout.
 
 use std::sync::Arc;

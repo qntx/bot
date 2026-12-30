@@ -1,3 +1,8 @@
+// Ported from earendil-works/pi packages/ai/src/api/cloudflare.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/cloudflare-ai-gateway.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/cloudflare-auth.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/cloudflare-stream.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/cloudflare-workers-ai.ts (MIT).
 //! Cloudflare auth resolution and endpoint materialization.
 
 use std::sync::Arc;

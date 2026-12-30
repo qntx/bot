@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/overflow.ts (MIT).
 //! Context-overflow detection: upstream `utils/overflow.ts`.
 //!
 //! The error-text pattern table is kept verbatim as JS regex fragments and

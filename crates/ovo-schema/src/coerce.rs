@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/schema/src/coerce.ts (MIT).
 //! Coercion: upstream `schema/src/coerce.ts` — three passes
 //! (drop optional nulls → TypeBox-style conversion → primitive
 //! coercion), copy-on-write along changed paths only.

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/error-body.ts (MIT).
 //! `error-body.ts`: normalizing the SDK error object shapes providers
 //! surface (Mistral, `openai`, `@google/genai`, AWS Bedrock) and the
 //! `formatProviderError` rendering.

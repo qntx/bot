@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 
 // The repo does not depend on @types/bun; declare the used surface.
 declare const Bun: {
@@ -60,31 +60,35 @@ export function checkVersion(
     }
   }
 
-  for (const { path, manifest } of crates) {
-    const crate = asRecord(asRecord(manifest)["package"]);
-    const { version } = crate;
-    if (isRecord(version) && version["workspace"] === true) {
-      continue;
+  function checkPins(file: string, dependencies: unknown): number {
+    let count = 0;
+    for (const [name, spec] of Object.entries(asRecord(dependencies))) {
+      const { path, version } = asRecord(spec);
+      if (typeof path !== "string" || !join(dirname(file), path).startsWith(`crates${sep}`)) {
+        continue;
+      }
+      count += 1;
+      const expected = `=${typeof cargoVersion === "string" ? cargoVersion : ""}`;
+      if (version !== expected) {
+        errors.push(
+          `${file}: internal dependency "${name}" must use version "${expected}", got ${JSON.stringify(version)}`,
+        );
+      }
     }
-    errors.push(`${path}: package version must be "version.workspace = true"`);
+    return count;
   }
 
-  let internalDeps = 0;
-  const dependencies = asRecord(workspace["dependencies"]);
-  for (const [name, spec] of Object.entries(dependencies)) {
-    const entry = asRecord(spec);
-    const { path } = entry;
-    if (typeof path !== "string" || !path.startsWith("crates/")) {
-      continue;
+  for (const { path, manifest } of crates) {
+    const member = asRecord(manifest);
+    const { version } = asRecord(member["package"]);
+    if (!isRecord(version) || version["workspace"] !== true) {
+      errors.push(`${path}: package version must be "version.workspace = true"`);
     }
-    internalDeps += 1;
-    const expected = `=${typeof cargoVersion === "string" ? cargoVersion : ""}`;
-    if (entry["version"] !== expected) {
-      errors.push(
-        `Cargo.toml: internal dependency "${name}" must use version "${expected}", got ${JSON.stringify(entry["version"])}`,
-      );
-    }
+    checkPins(path, member["dependencies"]);
+    checkPins(path, member["dev-dependencies"]);
   }
+
+  const internalDeps = checkPins("Cargo.toml", workspace["dependencies"]);
 
   if (typeof cargoVersion === "string") {
     const occurrences =

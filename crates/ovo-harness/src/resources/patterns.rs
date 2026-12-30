@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/package-manager.ts (MIT).
 //! Settings `skills`/`prompts` entry patterns (package-manager.ts
 //! `applyPatterns` and its helpers).
 //!

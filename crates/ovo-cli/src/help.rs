@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/cli/args.ts (MIT).
 //! `--help` output — upstream's layout reduced to the supported slice.
 
 use ovo_config::{APP_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR};

@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/http-dispatcher.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/sdk.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/main.ts (MIT).
 //! Session assembly and runtime start.
 
 use std::ffi::OsString;
@@ -233,18 +236,36 @@ enum SessionExecutor {
     Unavailable,
 }
 
-impl Executor for SessionExecutor {
-    fn exec(&self, mut request: ExecRequest) -> ExecRun {
-        let error = match self {
-            _ if request.signal.is_cancelled() => ExecError::Aborted,
-            Self::Invalid(error) => ExecError::Backend(error.public_message().to_owned()),
-            Self::Unavailable => ExecError::SandboxUnavailable,
+impl SessionExecutor {
+    fn authorize(&self, request: &mut ExecRequest) -> Result<&dyn Executor, ExecError> {
+        match self {
+            _ if request.signal.is_cancelled() => Err(ExecError::Aborted),
+            Self::Invalid(error) => Err(ExecError::Backend(error.public_message().to_owned())),
+            Self::Unavailable => Err(ExecError::SandboxUnavailable),
             Self::Sandboxed { inner, policy } => {
                 request.policy.sandbox = Some(policy.clone());
-                return inner.exec(request);
+                Ok(inner.as_ref())
             }
-        };
-        Box::pin(futures::stream::iter([ExecEvent::Exit(Err(error))]))
+        }
+    }
+}
+
+impl Executor for SessionExecutor {
+    fn exec(&self, mut request: ExecRequest) -> ExecRun {
+        match self.authorize(&mut request) {
+            Ok(inner) => inner.exec(request),
+            Err(error) => Box::pin(futures::stream::iter([ExecEvent::Exit(Err(error))])),
+        }
+    }
+
+    fn open_stdio(
+        &self,
+        mut request: ExecRequest,
+    ) -> BoxFuture<'static, Result<ovo_tools::StdioRun, ExecError>> {
+        match self.authorize(&mut request) {
+            Ok(inner) => inner.open_stdio(request),
+            Err(error) => Box::pin(async { Err(error) }),
+        }
     }
 }
 

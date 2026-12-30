@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/api/azure-openai-config.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/api/azure-openai-responses.ts (MIT).
 //! The `azure-openai-responses` adapter (upstream
 //! `api/azure-openai-responses.ts` and `api/azure-openai-config.ts`).
 //!
