@@ -1,7 +1,12 @@
-//! Codex Responses request preparation and SSE transport.
+//! Codex Responses request preparation and its two transports.
+//!
+//! The default auto mode opens a WebSocket first and falls back to compressed
+//! SSE when the connection fails before the first mapped event;
+//! `Transport::Sse` skips the WebSocket entirely. Each turn owns its socket.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::{
     Engine, alphabet,
@@ -23,15 +28,28 @@ use crate::cost::clamp_thinking_level;
 use crate::http::client::HttpClient;
 use crate::http::headers::{FetchHeaders, ProviderHeaders};
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
-use crate::options::{CacheRetention, SimpleStreamOptions, StreamOptions, build_base_options};
+use crate::options::{
+    CacheRetention, SimpleStreamOptions, StreamOptions, Transport, build_base_options,
+};
 use crate::transcript::{TranscriptContext, get_declared_tools, resolve_transcript};
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevelMapValue};
 use crate::types::tool::ToolChoice;
 
 mod stream;
+mod websocket;
 
 const INVALID_TOKEN: &str = "Failed to extract accountId from token";
 const ABORTED: &str = "Request was aborted";
+
+/// Node's `setTimeout` coerces non-numbers and delays outside the signed
+/// 32-bit timer range to 1 ms. Callers handle disabled timers separately.
+fn node_timeout(delay_ms: f64) -> Duration {
+    if (1.0..=f64::from(i32::MAX)).contains(&delay_ms) {
+        Duration::from_secs_f64(delay_ms / 1000.0)
+    } else {
+        Duration::from_millis(1)
+    }
+}
 
 /// Race a callback wait with cancellation. The future arm is biased first so
 /// a hook that completes in the same poll as it cancels the signal still
@@ -171,7 +189,7 @@ impl OpenAiCodexResponsesOptions {
     }
 }
 
-/// Owned Codex SSE request, with uncompressed JSON and replay metadata.
+/// Owned Codex request, with uncompressed JSON and replay metadata.
 pub struct CodexRequest {
     /// Normalized Responses endpoint.
     pub url: String,
@@ -179,10 +197,16 @@ pub struct CodexRequest {
     pub headers: ProviderHeaders,
     /// Exact JSON bytes after the payload hook.
     pub body: Vec<u8>,
+    websocket: Option<WebsocketRequest>,
     /// Input property by custom grammar tool name.
     pub grammar_tool_input_properties: BTreeMap<String, String>,
     /// Current mapped effort for the reply, independent of the initial request effort.
     pub provider_thinking_level: Option<String>,
+}
+
+struct WebsocketRequest {
+    headers: ProviderHeaders,
+    frame: Vec<u8>,
 }
 
 impl std::fmt::Debug for CodexRequest {
@@ -206,7 +230,7 @@ impl OpenAiCodexResponsesApi {
         Self { http }
     }
 
-    /// Prepare an SSE request from one resolved credential snapshot, without I/O.
+    /// Prepare the selected transports from one resolved credential snapshot, without I/O.
     ///
     /// Only the unsigned account routing claim is decoded locally; this is
     /// not token signature verification. Pass the credential resolved for the
@@ -284,10 +308,20 @@ impl OpenAiCodexResponsesApi {
                 body = next;
             }
         }
+        let bytes = crate::json::to_vec(&body).map_err(|e| e.to_string())?;
+        let websocket = if base.transport == Some(Transport::Sse) {
+            None
+        } else {
+            Some(WebsocketRequest {
+                headers: websocket_headers(headers.clone(), session),
+                frame: websocket::response_create_frame(&body)?,
+            })
+        };
         Ok(CodexRequest {
             url,
             headers,
-            body: crate::json::to_vec(&body).map_err(|e| e.to_string())?,
+            body: bytes,
+            websocket,
             grammar_tool_input_properties,
             provider_thinking_level: current.map(str::to_owned),
         })
@@ -436,6 +470,24 @@ fn codex_url(base: &str) -> Result<String, String> {
     } else {
         format!("{base}/codex/responses")
     })
+}
+
+fn websocket_headers(mut headers: ProviderHeaders, session: Option<String>) -> ProviderHeaders {
+    for name in ["accept", "content-type", "content-encoding"] {
+        headers.shift_remove(name);
+    }
+    headers.insert(
+        "openai-beta".into(),
+        Value::from(websocket::OPENAI_BETA_RESPONSES_WEBSOCKETS),
+    );
+    // A cache session was already normalized and installed by request_headers.
+    if session.is_none_or(|id| id.is_empty()) {
+        let id = uuid::Uuid::now_v7().to_string();
+        for name in ["session-id", "x-client-request-id"] {
+            headers.insert(String::from(name), Value::from(id.clone()));
+        }
+    }
+    headers
 }
 
 fn request_headers(

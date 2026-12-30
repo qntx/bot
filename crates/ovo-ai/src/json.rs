@@ -87,6 +87,35 @@ pub(crate) fn array_index(key: &str) -> Option<u32> {
         .filter(|index| *index != u32::MAX && index.to_string() == key)
 }
 
+/// `JSON.stringify({ [name]: value, ...text })` for a non-index name. The
+/// indexed properties come first, one per UTF-16 unit. Surrogate halves
+/// cannot be Rust strings and must be escaped independently.
+#[cfg(feature = "http")]
+pub(crate) fn with_string_spread(
+    name: &str,
+    value: &str,
+    text: &str,
+) -> Result<Vec<u8>, JsonError> {
+    use std::io::Write as _;
+
+    let mut bytes = vec![b'{'];
+    for (index, unit) in text.encode_utf16().enumerate() {
+        write!(bytes, r#""{index}":"#).map_err(|e| JsonError(serde_json::Error::io(e)))?;
+        if let Some(ch) = char::from_u32(u32::from(unit)) {
+            ch.serialize(&mut Serializer::new(&mut bytes))
+                .map_err(JsonError)?;
+        } else {
+            write!(bytes, r#""\u{unit:04x}""#).map_err(|e| JsonError(serde_json::Error::io(e)))?;
+        }
+        bytes.push(b',');
+    }
+    bytes.extend(to_vec(name)?);
+    bytes.push(b':');
+    bytes.extend(to_vec(value)?);
+    bytes.push(b'}');
+    Ok(bytes)
+}
+
 /// Serialize `value` into the exact bytes `JSON.stringify(value)` produces.
 ///
 /// # Errors

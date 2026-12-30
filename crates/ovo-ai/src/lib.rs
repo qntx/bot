@@ -52,6 +52,8 @@
 struct ReadmeDoctest;
 
 #[cfg(test)]
+use log as _;
+#[cfg(test)]
 use ovo_testkit as _;
 #[cfg(test)]
 use tempfile as _;

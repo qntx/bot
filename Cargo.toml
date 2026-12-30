@@ -32,6 +32,8 @@ referencing            = "=0.66.1"
 ryu-js                 = "1"
 tokio                  = { version = "1.54", features = [] }
 tokio-util             = "0.7"
+tokio-tungstenite      = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+tokio-websockets       = { version = "=0.13.4", default-features = false, features = ["client", "aws_lc_rs", "rand"] }
 rustix                 = "1.1"
 landlock               = "0.4.8"
 libc                   = "0.2.191"

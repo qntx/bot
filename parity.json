@@ -673,10 +673,17 @@
         "packages/ai/src/auth/oauth/openai-codex.ts",
         "packages/ai/src/auth/resolve.ts"
       ],
-      "vectors": ["vectors/ai/codex-request.json", "vectors/ai/codex-stream.json"],
+      "vectors": [
+        "vectors/ai/codex-request.json",
+        "vectors/ai/codex-stream.json",
+        "vectors/ai/codex-websocket.json"
+      ],
       "rust": [
+        "crates/ovo-ai/tests/codex_logging.rs",
         "crates/ovo-ai/tests/it/codex.rs",
         "crates/ovo-ai/tests/it/codex_stream.rs",
+        "crates/ovo-ai/tests/it/codex_websocket.rs",
+        "crates/ovo-ai/tests/it/codex_websocket/boundaries.rs",
         "crates/ovo-ai/tests/it/models.rs",
         "crates/ovo-ai/tests/it/providers.rs",
         "crates/ovo-ai/tests/it/redaction.rs"
@@ -689,6 +696,7 @@
         "error-body-over-cap",
         "error-body-withheld",
         "sse-body-budget",
+        "codex-websocket-budget",
         "codex-replay-signatures"
       ],
       "audit": {
@@ -1867,6 +1875,7 @@
     "error-stacks": "JavaScript Error.stack strings embed engine and installation paths; frozen vectors omit them and ovo does not synthesize them.",
     "credential-redaction": "Provider-controlled error text and diagnostic data are redacted for echoed request credentials before storage or truncation; upstream reproduces the server's text unchanged.",
     "sse-body-budget": "Unlike pi, ovo counts every body byte through the first terminal, including SSE framing and heartbeats. A terminal within 16 MiB wins; overflow is a source error, not EOF for a cut record.",
+    "codex-websocket-budget": "Unlike pi, ovo bounds individual WebSocket frames, reassembled messages and cumulative data payloads across a turn's WebSocket attempts to 16 MiB. Overflow rejects the whole offending message before hooks and preserves accepted partials without replay.",
     "codex-replay-signatures": "Codex keeps accepted partials on overflow and omits whole replay signatures, tool item IDs and namespaces that echo final request secrets, including encrypted backfills. Unsafe required call IDs or tool names fail before publication. The raw event hook and visible model content stay unchanged.",
     "error-body-over-cap": "OVO-019: an HTTP chat error body with bytes beyond the 65536-byte transport cap is never reproduced, even in part; the body text is the fixed string `response body exceeded 65536 bytes`.",
     "error-body-withheld": "OVO-019: when undoing JSON escapes over server-controlled text reveals a request credential at any of up to eight levels, or the text still changes after the eighth, the whole string is withheld as `<redacted>` rather than partially edited; upstream reproduces the server's text unchanged.",

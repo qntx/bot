@@ -74,8 +74,16 @@ pub struct StreamOptions {
     pub headers: Option<ProviderHeaders>,
     /// `identity` — `User-Agent` / attribution.
     pub identity: Option<ClientIdentity>,
-    /// `timeoutMs`.
+    /// `timeoutMs`. For WebSocket message idleness, zero disables the timer
+    /// and values above `i32::MAX` milliseconds become 1 ms, as in Node.
     pub timeout_ms: Option<u64>,
+    /// `transport` — preferred transport; `None` behaves like
+    /// [`Transport::Auto`].
+    pub transport: Option<Transport>,
+    /// `websocketConnectTimeoutMs` — bounds the WebSocket connect/open
+    /// handshake only; stream idleness uses `timeoutMs`. `Some(0)` disables
+    /// the connect timer. Values above `i32::MAX` milliseconds become 1 ms.
+    pub websocket_connect_timeout_ms: Option<u64>,
     /// `maxRetries` — SDK retry budget (default 2 upstream).
     pub max_retries: Option<u32>,
     /// `maxRetryDelayMs` — cap on server-requested delay (0 disables).
@@ -132,6 +140,36 @@ pub enum CacheRetention {
     Short,
     /// `long`.
     Long,
+}
+
+/// `Transport` — the preferred transport for providers that support
+/// several. Providers that do not support it ignore the option.
+///
+/// Runtime-only: it is never persisted in catalogs or configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Transport {
+    /// Force the HTTP SSE transport.
+    Sse,
+    /// Force the WebSocket transport. A failure before the first mapped
+    /// event still falls back to SSE, like upstream.
+    Websocket,
+    /// Try WebSocket first, fall back to SSE before the first mapped event.
+    /// The default when the option is omitted.
+    #[default]
+    Auto,
+}
+
+impl Transport {
+    /// The wire value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sse => "sse",
+            Self::Websocket => "websocket",
+            Self::Auto => "auto",
+        }
+    }
 }
 
 /// `SimpleStreamOptions`: `StreamOptions` plus the simple-request
@@ -218,6 +256,8 @@ pub fn build_base_options(
         headers: base.headers,
         identity: base.identity,
         timeout_ms: base.timeout_ms,
+        transport: base.transport,
+        websocket_connect_timeout_ms: base.websocket_connect_timeout_ms,
         max_retries: base.max_retries,
         max_retry_delay_ms: base.max_retry_delay_ms,
         metadata: base.metadata,

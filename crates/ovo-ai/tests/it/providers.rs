@@ -744,6 +744,8 @@ fn local_model_base_url(server: &MockServer, base_url: &str, provider: &str) -> 
 fn captured_api_options(provider: &str, value: &Value) -> StreamOptions {
     let mut options = StreamOptions::default();
     let api_key = if provider == "openai-codex" {
+        // generate-providers.ts forces SSE when capturing this HTTP route.
+        options.transport = Some(ovo_ai::options::Transport::Sse);
         assert!(
             value.get("apiKey").is_none(),
             "openai-codex recorded its bearer credential"
@@ -814,6 +816,8 @@ async fn codex_uses_current_oauth() {
     let mut options = StreamOptions::default();
     options.api_key = Some(secrecy::SecretString::from(String::from("caller-key")));
     options.max_retries = Some(0);
+    // The SSE-only scripted server cannot upgrade; transport is not the subject.
+    options.transport = Some(ovo_ai::options::Transport::Sse);
 
     let requests_before = server.received_requests().await.unwrap_or_default().len();
     for (credential, expected) in [
