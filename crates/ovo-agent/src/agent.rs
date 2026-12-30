@@ -38,7 +38,7 @@ use crate::event::AgentEvent;
 use crate::message::AgentMessage;
 use crate::queue::PendingMessageQueue;
 pub use crate::subscribe::{Lagged, Subscription};
-use crate::subscribe::{SubscriberState, push_event};
+use crate::subscribe::{SubscriberState, close_all, push_event};
 use crate::tool::{AgentTool, ToolExecutionMode};
 
 /// An awaited run observer (upstream `Agent.subscribe` listener): the run does not advance
@@ -1141,5 +1141,6 @@ impl Drop for Agent {
             active.token.cancel();
             active.abort.abort();
         }
+        close_all(&self.subscribers);
     }
 }

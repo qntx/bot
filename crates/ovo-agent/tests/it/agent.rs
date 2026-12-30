@@ -386,6 +386,172 @@ async fn never_polled_subscriber_does_not_stall_and_drop_unsubscribes() {
     drop(subscription);
 }
 
+struct CountWake(AtomicUsize);
+
+impl std::task::Wake for CountWake {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Dropping the last `Agent` owner closes every subscriber queue: parked
+/// wakers wake, buffered items drain in order before the stream ends, an
+/// overflowed queue yields its single `Lagged` first, and a surviving clone
+/// keeps the stream open.
+#[tokio::test(flavor = "current_thread")]
+async fn subscription_drains_and_wakes_on_last_owner_drop() {
+    // Part 1: an active run; the parked waker wakes on drop and the closed
+    // stream ends instead of parking forever.
+    let notify = Arc::new(Notify::new());
+    let notify_tool = Arc::clone(&notify);
+    let tool = Arc::new(FnTool {
+        declaration: text_tool("wait", "wait"),
+        run: Arc::new(move |_call| {
+            let notify = Arc::clone(&notify_tool);
+            stream::once(async move {
+                notify.notified().await;
+                ToolRunEvent::Finished(Ok(AgentToolResult::text("done")))
+            })
+            .boxed()
+        }),
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                tool_call_stream(model, tool_call("call-wait", "wait"))
+            } else {
+                text_stream(model, "done")
+            }
+        },
+    );
+    let agent = Arc::new(agent_with_stream(stream_fn, vec![tool]));
+    let mut subscription = agent.subscribe(64);
+    let handle = agent.prompt(vec![user_text("hi")]).expect("prompt");
+    for _ in 0..100 {
+        if agent.state().pending_tool_calls == ["call-wait"] {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(agent.state().pending_tool_calls, ["call-wait"]);
+    let mut buffered = 0usize;
+    while let Some(Some(item)) = subscription.next().now_or_never() {
+        item.expect("no lag at capacity 64");
+        buffered += 1;
+    }
+    assert!(buffered > 0, "the active run must have buffered events");
+
+    let wake_count = Arc::new(CountWake(AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(wake_count.clone());
+    let mut cx = std::task::Context::from_waker(&waker);
+    assert!(matches!(
+        futures::Stream::poll_next(std::pin::Pin::new(&mut subscription), &mut cx),
+        std::task::Poll::Pending
+    ));
+    drop(agent);
+    assert!(
+        wake_count.0.load(Ordering::SeqCst) > 0,
+        "dropping the last owner must wake the parked subscriber"
+    );
+    assert!(matches!(
+        futures::Stream::poll_next(std::pin::Pin::new(&mut subscription), &mut cx),
+        std::task::Poll::Ready(None)
+    ));
+    tokio::time::timeout(Duration::from_secs(1), handle)
+        .await
+        .expect("dropping the owner releases the run");
+
+    // Part 2: an idle agent with undrained events; the buffered items drain
+    // in order before the stream yields None.
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            text_stream(model, "done")
+        },
+    );
+    let agent = Arc::new(agent_with_stream(stream_fn, Vec::new()));
+    let mut subscription = agent.subscribe(64);
+    let handle = agent.prompt(vec![user_text("hi")]).expect("prompt");
+    handle.await;
+    drop(agent);
+    let mut drained = Vec::new();
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(1), subscription.next())
+        .await
+        .expect("the closed stream must terminate")
+    {
+        drained.push(item.expect("no lag at capacity 64"));
+    }
+    assert!(
+        matches!(drained.first(), Some(ovo_agent::AgentEvent::AgentStart)),
+        "buffered events must survive the drop in order, got {drained:?}"
+    );
+    assert!(
+        matches!(drained.last(), Some(ovo_agent::AgentEvent::AgentEnd { .. })),
+        "the full completed run must drain before None, got {drained:?}"
+    );
+
+    // Part 3: an overflowed queue yields exactly one Lagged before None.
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            text_stream(model, "done")
+        },
+    );
+    let agent = Arc::new(agent_with_stream(stream_fn, Vec::new()));
+    let mut subscription = agent.subscribe(1);
+    let handle = agent.prompt(vec![user_text("hi")]).expect("prompt");
+    handle.await;
+    drop(agent);
+    let first = tokio::time::timeout(Duration::from_secs(1), subscription.next())
+        .await
+        .expect("lagged item")
+        .expect("lagged item");
+    assert!(matches!(first, Err(ovo_agent::Lagged { capacity: 1 })));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), subscription.next())
+            .await
+            .expect("stream end")
+            .is_none(),
+        "the overflowed stream must end right after its single Lagged"
+    );
+
+    // Part 4: a surviving second owner keeps the stream open; the final drop
+    // closes it.
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            text_stream(model, "done")
+        },
+    );
+    let agent = Arc::new(agent_with_stream(stream_fn, Vec::new()));
+    let second = Arc::clone(&agent);
+    let mut subscription = agent.subscribe(64);
+    drop(agent);
+    assert!(
+        subscription.next().now_or_never().is_none(),
+        "a surviving owner must keep the subscription open"
+    );
+    let handle = second
+        .prompt(vec![user_text("hi")])
+        .expect("the surviving owner still runs");
+    handle.await;
+    assert!(
+        subscription.next().now_or_never().is_some(),
+        "events must still flow while an owner survives"
+    );
+    drop(second);
+    let mut rest = Vec::new();
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(1), subscription.next())
+        .await
+        .expect("the final drop must close the stream")
+    {
+        rest.push(item.expect("no lag at capacity 64"));
+    }
+    assert!(
+        rest.iter()
+            .any(|event| matches!(event, ovo_agent::AgentEvent::AgentEnd { .. })),
+        "the remaining run events must drain before None, got {rest:?}"
+    );
+}
+
 struct LateUpdateTool;
 impl AgentTool for LateUpdateTool {
     fn tool(&self) -> &Tool {
