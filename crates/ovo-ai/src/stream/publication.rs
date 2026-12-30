@@ -241,16 +241,17 @@ impl CredentialPublication {
         render: impl Fn(&str, &[String]) -> String,
     ) -> TerminalDiagnostic {
         let original = render(&event.data, &event.raw);
-        if end == RecordEnd::Delimiter {
+        let RecordEnd::EofFlushed(tail) = end else {
             return TerminalDiagnostic::plain(original);
-        }
-        let cut_data = self.matcher.has_partial_suffix(&event.data);
-        if cut_data
-            || event
-                .raw
-                .last()
-                .is_some_and(|line| self.matcher.has_partial_suffix(line))
-        {
+        };
+        let last = event.raw.last();
+        let data_tail = if last.is_some_and(|line| line.starts_with("data:")) {
+            tail.as_slice()
+        } else {
+            &[]
+        };
+        let cut_data = self.matcher.has_partial_suffix(&event.data, data_tail);
+        if cut_data || last.is_some_and(|line| self.matcher.has_partial_suffix(line, &tail)) {
             let data = if cut_data { "<redacted>" } else { &event.data };
             return TerminalDiagnostic::projected(&original, render(data, &["<redacted>".into()]));
         }

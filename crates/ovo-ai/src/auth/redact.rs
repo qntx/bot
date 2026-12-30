@@ -269,13 +269,18 @@ impl CredentialRedactor {
 
     /// A transport EOF can split a literal, a form escape or one of the
     /// JSON escape levels that `checked_text` would otherwise decode.
-    pub(crate) fn has_partial_suffix(&self, text: &str) -> bool {
-        let mut level = std::borrow::Cow::Borrowed(text);
+    pub(crate) fn has_partial_suffix(&self, text: &str, utf8_tail: &[u8]) -> bool {
+        let visible = if utf8_tail.is_empty() {
+            text
+        } else {
+            text.trim_suffix(char::REPLACEMENT_CHARACTER)
+        };
+        let mut level = std::borrow::Cow::Borrowed(visible);
         for _ in 0..=8 {
             if self
                 .forms()
                 .iter()
-                .any(|(form, _)| partial_suffix(&level, form.expose_secret()))
+                .any(|(form, _)| partial_suffix(&level, utf8_tail, form.expose_secret()))
             {
                 return true;
             }
@@ -394,7 +399,7 @@ impl CredentialRedactor {
 /// Linear suffix/prefix matching, even for a repeated-byte credential. The
 /// last scalar may itself be partway through a JSON UTF-16 escape pair.
 #[cfg(feature = "http")]
-fn partial_suffix(text: &str, form: &str) -> bool {
+fn partial_suffix(text: &str, utf8_tail: &[u8], form: &str) -> bool {
     let pattern = form.as_bytes();
     let advance = |links: &[usize], matched: usize, byte: u8| {
         prefixes(links, matched)
@@ -411,6 +416,7 @@ fn partial_suffix(text: &str, form: &str) -> bool {
     let start = text.len().saturating_sub(pattern.len() + 11);
     for (offset, &byte) in text.as_bytes().iter().enumerate().skip(start) {
         if byte == b'\\'
+            && utf8_tail.is_empty()
             && text.len() - offset < 12
             && let Some(tail) = text.get(offset..)
             && prefixes(&links, matched)
@@ -421,7 +427,10 @@ fn partial_suffix(text: &str, form: &str) -> bool {
         }
         matched = advance(&links, matched, byte);
     }
-    matched > 0 && matched < pattern.len()
+    for &byte in utf8_tail {
+        matched = advance(&links, matched, byte);
+    }
+    matched > utf8_tail.len() && matched < pattern.len()
 }
 
 #[cfg(feature = "http")]

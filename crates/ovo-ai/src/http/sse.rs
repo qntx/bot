@@ -224,10 +224,10 @@ pub struct SseEvent {
 /// Keep the public event and Stream item shape independent of how the
 /// transport finished the record.
 #[cfg(feature = "http")]
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordEnd {
     Delimiter,
-    EofFlushed,
+    /// Original bytes of a final invalid UTF-8 sequence, if any.
+    EofFlushed(Vec<u8>),
 }
 
 /// `EndOfStream`: what to do with a record left pending when the
@@ -366,6 +366,8 @@ pub struct SseEventStream<S> {
     lines: LineDecoder,
     decoder: SseDecoder,
     pending: std::collections::VecDeque<SseEvent>,
+    #[cfg(feature = "http")]
+    eof_tail: Vec<u8>,
     done: bool,
 }
 
@@ -382,7 +384,7 @@ where
     ) -> Option<Result<(SseEvent, RecordEnd), SseStreamError<E>>> {
         let event = futures::StreamExt::next(self).await?;
         let end = if self.done {
-            RecordEnd::EofFlushed
+            RecordEnd::EofFlushed(std::mem::take(&mut self.eof_tail))
         } else {
             RecordEnd::Delimiter
         };
@@ -396,6 +398,8 @@ where
             lines: LineDecoder::default(),
             decoder: SseDecoder::new(policy),
             pending: std::collections::VecDeque::new(),
+            #[cfg(feature = "http")]
+            eof_tail: Vec::new(),
             done: false,
         }
     }
@@ -512,6 +516,12 @@ where
             }
             Poll::Ready(None) => {
                 self.done = true;
+                // Lossy line decoding would make a split scalar indistinguishable
+                // from a literal replacement character in a clean diagnostic.
+                #[cfg(feature = "http")]
+                if let Some(chunk) = self.lines.buffer.utf8_chunks().last() {
+                    self.eof_tail.extend_from_slice(chunk.invalid());
+                }
                 let failed =
                     finish_decoder(&mut self.lines, &mut self.decoder, &mut self.pending).err();
                 failed.map_or_else(

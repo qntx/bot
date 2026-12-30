@@ -65,6 +65,24 @@ async fn anthropic_retry_error_redacts_effective_key_at_sse_eof() {
 }
 
 #[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_at_utf8_eof() {
+    let prefix = marker();
+    for scalar in ['é', '中', '🦀'] {
+        let key = format!("{prefix}{scalar}tail");
+        let body = format!("event: error\ndata: overloaded {prefix}{scalar}");
+        for cut in 1..scalar.len_utf8() {
+            let bytes = &body.as_bytes()[..body.len() - cut];
+            let (message, _) = exchange(Anthropic, &key, Reply::sse(bytes), &[&prefix]).await;
+            assert!(ovo_ai::retry::is_retryable_assistant_error(&message));
+        }
+        let clean = format!("overloaded {prefix}�");
+        let body = format!("event: error\ndata: {clean}");
+        let (message, _) = exchange(Anthropic, &key, Reply::sse(&body), &[&key]).await;
+        assert_eq!(message.error_message.as_deref(), Some(clean.as_str()));
+    }
+}
+
+#[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key_preserves_clean_eof() {
     let key = marker();
     for ending in ["", "\n", "\n\n"] {

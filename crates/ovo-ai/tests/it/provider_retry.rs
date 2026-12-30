@@ -82,16 +82,16 @@ pub(super) struct Reply<'a> {
     pub end: End,
     pub status: &'a str,
     pub headers: &'a str,
-    pub body: &'a str,
+    pub body: &'a [u8],
 }
 
 impl<'a> Reply<'a> {
-    pub(super) const fn sse(body: &'a str) -> Self {
+    pub(super) fn sse(body: &'a (impl AsRef<[u8]> + ?Sized)) -> Self {
         Self {
             end: End::Close,
             status: "200 OK",
             headers: "Content-Type: text/event-stream\r\n",
-            body,
+            body: body.as_ref(),
         }
     }
 
@@ -100,7 +100,7 @@ impl<'a> Reply<'a> {
             end: End::Close,
             status: "429 Busy",
             headers: "Content-Type: application/json\r\n",
-            body,
+            body: body.as_bytes(),
         }
     }
 }
@@ -230,10 +230,11 @@ pub(super) async fn exchange(
             assert!(socket.read_buf(&mut request).await? > 0, "incomplete body");
         }
         let response = format!(
-            "HTTP/1.1 {}\r\nConnection: close\r\n{}\r\n{}",
-            reply.status, reply.headers, reply.body
+            "HTTP/1.1 {}\r\nConnection: close\r\n{}\r\n",
+            reply.status, reply.headers
         );
         socket.write_all(response.as_bytes()).await?;
+        socket.write_all(reply.body).await?;
         match reply.end {
             End::Close => socket.shutdown().await?,
             End::Hold => (),
@@ -566,7 +567,7 @@ async fn header_projection(
         end: End::Close,
         status: "429 Busy",
         headers: &headers,
-        body: "overloaded",
+        body: b"overloaded",
     };
     let (_, rejected) = exchange(api, key, error, forbidden).await;
     assert_eq!(rejected.responses.len(), 1, "rejection observed");
