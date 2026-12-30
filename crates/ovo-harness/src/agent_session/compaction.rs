@@ -244,8 +244,6 @@ async fn summarize_with_retry_events(
 
 #[derive(Debug, thiserror::Error)]
 enum AutoCompactionError {
-    #[error("Compaction cancelled")]
-    Cancelled,
     #[error("{0}")]
     Summarization(#[from] SummarizationError),
     #[error("{0}")]
@@ -336,12 +334,12 @@ async fn execute_auto_compaction(
     reason: CompactionReason,
 ) -> Result<CompactionResult, AutoCompactionError> {
     if token.is_cancelled() {
-        return Err(AutoCompactionError::Cancelled);
+        return Err(SummarizationError::Cancelled.into());
     }
     let result = summarize_with_retry_events(preparation, request, None, shared, reason).await?;
     persist_compaction_result(shared, agent, token, result, AppendSource::Prompt)
         .await?
-        .ok_or(AutoCompactionError::Cancelled)
+        .ok_or(SummarizationError::Cancelled.into())
 }
 
 fn finish_auto_compaction(
@@ -361,8 +359,12 @@ fn finish_auto_compaction(
             (Some(result), false, retry, None)
         }
         Err(error) => {
-            let aborted = matches!(error, AutoCompactionError::Cancelled)
-                || (matches!(error, AutoCompactionError::Summarization(_)) && token.is_cancelled());
+            let aborted = match &error {
+                AutoCompactionError::Summarization(cause) => {
+                    token.is_cancelled() || matches!(cause, SummarizationError::Cancelled)
+                }
+                AutoCompactionError::Persist(_) => false,
+            };
             let message = if aborted {
                 None
             } else if reason == CompactionReason::Overflow {
@@ -731,7 +733,7 @@ pub(crate) async fn run_manual_compaction(
         if let Some(error) = shared.writer.persist_error() {
             return Err(CompactError::Persist(error));
         }
-        if token.is_cancelled() {
+        if token.is_cancelled() || matches!(result, Err(SummarizationError::Cancelled)) {
             return Err(CompactError::Cancelled);
         }
         persist_compaction_result(&shared, &agent, &token, result?, AppendSource::Session)

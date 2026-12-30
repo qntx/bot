@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use super::prepare::CompactionPreparation;
 use super::summary::{
     SUMMARIZATION_SYSTEM_PROMPT, combine_usage, compute_file_lists, format_file_operations,
-    history_prompt, serialize_conversation, summarization_failure, turn_prefix_prompt,
+    history_prompt, response_failure, serialize_conversation, turn_prefix_prompt,
 };
 
 /// Inputs shared by every summarization model call.
@@ -166,6 +166,9 @@ pub(crate) fn has_tool_call(response: &AssistantMessage) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SummarizationError {
+    /// The provider aborted generation or the caller cancelled it.
+    #[error("Compaction cancelled")]
+    Cancelled,
     /// Provider error response.
     #[error("{label} failed: {message}")]
     Failed {
@@ -192,20 +195,8 @@ pub enum SummarizationError {
 }
 
 fn check_response(response: &AssistantMessage, label: &str) -> Result<(), SummarizationError> {
-    if let Some(failure) = summarization_failure(response, label) {
-        if response.stop_reason == ovo_ai::types::content::StopReason::Length {
-            return Err(SummarizationError::Length {
-                label: label.to_owned(),
-            });
-        }
-        let message = failure
-            .strip_prefix(&format!("{label} failed: "))
-            .unwrap_or("Unknown error")
-            .to_owned();
-        return Err(SummarizationError::Failed {
-            label: label.to_owned(),
-            message,
-        });
+    if let Some(failure) = response_failure(response, label) {
+        return Err(failure);
     }
     if has_tool_call(response) {
         return Err(SummarizationError::ToolCall {
@@ -289,12 +280,10 @@ fn details_value(read_files: &[String], modified_files: &[String]) -> Value {
     Value::Object(details)
 }
 
-/// Generate the built-in compaction summary for a preparation. Aborted
-/// responses are not inspected here, matching upstream; callers check the
-/// cancellation token before persisting.
+/// Generate a checkpoint only from complete summary responses.
 ///
 /// # Errors
-/// Returns [`SummarizationError`] for provider errors, token-cap truncation,
+/// Returns [`SummarizationError`] for cancellation, provider errors, token-cap truncation,
 /// or a tool call in either summary response.
 pub async fn compact(
     preparation: &CompactionPreparation,
@@ -322,6 +311,9 @@ pub async fn compact(
                 history_text = text;
                 Some(usage)
             };
+            if request.signal.is_cancelled() {
+                return Err(SummarizationError::Cancelled);
+            }
             let (turn_text, turn_usage) = generate_turn_prefix_summary(
                 &preparation.turn_prefix_messages,
                 request,

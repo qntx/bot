@@ -8,11 +8,13 @@
 
 use ovo_ai::json;
 use ovo_ai::text::{content_text_blocks, js_len};
-use ovo_ai::types::content::AssistantContentBlock;
+use ovo_ai::types::content::{AssistantContentBlock, StopReason};
 use ovo_ai::types::message::{AssistantMessage, Message};
 use ovo_ai::types::usage::Usage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use super::SummarizationError;
 
 /// File-operation sets in insertion order (`Set<string>` in `utils.ts`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,23 +293,30 @@ pub(crate) fn turn_prefix_prompt(
     prompt
 }
 
-/// `getSummarizationFailure`: unsafe summarization responses as upstream's
-/// exact error text; `None` for a usable response (including an aborted one,
-/// which the caller's cancellation check handles).
+/// The failure text for an error, truncated or aborted response.
 #[must_use]
 pub fn summarization_failure(response: &AssistantMessage, label: &str) -> Option<String> {
+    response_failure(response, label).map(|failure| failure.to_string())
+}
+
+pub(super) fn response_failure(
+    response: &AssistantMessage,
+    label: &str,
+) -> Option<SummarizationError> {
     match response.stop_reason {
-        ovo_ai::types::content::StopReason::Error => Some(format!(
-            "{label} failed: {}",
-            response
+        StopReason::Aborted => Some(SummarizationError::Cancelled),
+        StopReason::Error => Some(SummarizationError::Failed {
+            label: label.to_owned(),
+            message: response
                 .error_message
                 .as_deref()
                 .filter(|message| !message.is_empty())
                 .unwrap_or("Unknown error")
-        )),
-        ovo_ai::types::content::StopReason::Length => Some(format!(
-            "{label} failed: generation hit the token cap and the summary is incomplete"
-        )),
+                .to_owned(),
+        }),
+        StopReason::Length => Some(SummarizationError::Length {
+            label: label.to_owned(),
+        }),
         _ => None,
     }
 }
