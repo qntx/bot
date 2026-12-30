@@ -37,11 +37,13 @@ aws-smithy-types       = { workspace = true, optional = true }
 zstd                   = { workspace = true, optional = true }
 uuid                   = { workspace = true, optional = true }
 tokio-tungstenite      = { workspace = true, optional = true }
+tokio-websockets       = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"], optional = true }
 
 [dev-dependencies]
+log                = "0.4"
 ovo-testkit        = { path = "../ovo-testkit", version = "=0.10.0" }
 tempfile           = "3"
 wiremock           = "0.6.5"
@@ -58,9 +60,13 @@ workspace = true
 [features]
 default = ["runtime", "http", "host"]
 runtime = ["dep:tokio", "dep:tokio-util", "dep:futures", "dep:bytes", "dep:url"]
-http    = ["runtime", "dep:reqwest", "dep:hyper", "dep:jsonwebtoken", "dep:base64", "dep:percent-encoding", "dep:zstd", "dep:uuid", "dep:tokio-tungstenite"]
+http    = ["runtime", "dep:reqwest", "dep:hyper", "dep:jsonwebtoken", "dep:base64", "dep:percent-encoding", "dep:zstd", "dep:uuid", "dep:tokio-tungstenite", "dep:tokio-websockets"]
 host    = ["runtime", "tokio/process", "dep:rustix"]
 bedrock = ["http", "dep:indexmap", "dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4", "dep:aws-smithy-eventstream", "dep:aws-smithy-types"]
+
+[[test]]
+name              = "codex_logging"
+required-features = ["http"]
 
 [[test]]
 name              = "e2e"

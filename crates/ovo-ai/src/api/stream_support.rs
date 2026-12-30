@@ -78,13 +78,19 @@ enum BodyError {
     TooLarge,
 }
 
+/// Cumulative inbound data limit, independent of individual frame limits.
+pub(super) const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+pub(super) fn response_too_large(protocol: &str) -> String {
+    format!("{protocol} response exceeded the {MAX_RESPONSE_BYTES} byte limit")
+}
+
 /// Count the entire response body, including heartbeats discarded by the decoder.
 pub(super) fn bounded_sse(
     response: reqwest::Response,
     protocol: &'static str,
 ) -> impl Stream<Item = Result<SseEvent, String>> {
-    const LIMIT: usize = 16 * 1024 * 1024;
-    let mut remaining = LIMIT;
+    let mut remaining = MAX_RESPONSE_BYTES;
     let chunks = response.bytes_stream().flat_map(move |chunk| {
         // A terminal in the allowed prefix wins. Queue overflow after it
         // as an error, because EOF would flush a truncated record.
@@ -100,9 +106,7 @@ pub(super) fn bounded_sse(
         futures::stream::iter(std::iter::once(accepted).chain(overflow))
     });
     SseEventStream::new(chunks, EndOfStream::Flush).map_err(move |error| match error {
-        SseStreamError::Source(BodyError::TooLarge) => {
-            format!("{protocol} response exceeded the {LIMIT} byte limit")
-        }
+        SseStreamError::Source(BodyError::TooLarge) => response_too_large(protocol),
         SseStreamError::Source(BodyError::Read(error)) => SseStreamError::Source(error).to_string(),
         SseStreamError::Limit(error) => error.to_string(),
     })

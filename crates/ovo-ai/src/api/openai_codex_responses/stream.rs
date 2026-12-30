@@ -11,11 +11,14 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::websocket::{self, WsError};
-use super::{ABORTED, OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions, cancellable};
+use super::{
+    ABORTED, OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions, cancellable, node_timeout,
+};
 use crate::api::openai_responses::shared::ResponsesState;
 use crate::api::stream_support::{
-    STREAM_CAPACITY, bounded_sse, byte_string_headers, closed, finish, header_pairs,
-    initial_message, on_provider_stream_event, publish_effort, response_status_text, send,
+    MAX_RESPONSE_BYTES, STREAM_CAPACITY, bounded_sse, byte_string_headers, closed, finish,
+    header_pairs, initial_message, on_provider_stream_event, publish_effort, response_status_text,
+    send,
 };
 use crate::http::client::{HttpClient, SendError, now_ms};
 use crate::http::error_body::with_cause_detail;
@@ -100,9 +103,9 @@ impl OpenAiCodexResponsesApi {
     /// zero and reuse the prepared body. A positive `timeout_ms` bounds SSE
     /// response headers and WebSocket message idleness, not callbacks.
     ///
-    /// Unlike pi, each WebSocket frame and assembled message is limited to
-    /// 16 MiB. On SSE, the first terminal record must fit in 16 MiB of body
-    /// bytes, including framing and heartbeats. Overflow preserves accepted partials
+    /// Unlike pi, the first terminal record must fit in 16 MiB of inbound
+    /// data: cumulative WebSocket message payloads across attempts, or SSE
+    /// body bytes including framing and heartbeats. Overflow preserves accepted partials
     /// without flushing a cut record. The raw event hook runs before folding;
     /// echoes of final request headers are masked in diagnostics and cause
     /// the entire affected text or thinking replay signature to be omitted.
@@ -154,7 +157,8 @@ impl OpenAiCodexResponsesApi {
         if let Some(ws) = request.websocket.take() {
             let ws_headers = bind_headers(&ws.headers, sender);
             publish_effort(sender, effort.take()).await?;
-            let turn = WsTurn {
+            let mut turn = WsTurn {
+                remaining: MAX_RESPONSE_BYTES,
                 model,
                 options,
                 request: &request,
@@ -162,7 +166,7 @@ impl OpenAiCodexResponsesApi {
                 frame: &ws.frame,
                 signal,
             };
-            if let Some(reason) = self.run_websocket(&turn, sender).await? {
+            if let Some(reason) = self.run_websocket(&mut turn, sender).await? {
                 return Ok(reason);
             }
         }
@@ -212,7 +216,7 @@ impl OpenAiCodexResponsesApi {
     /// diagnostic. `Ok(None)` means run the SSE path.
     async fn run_websocket(
         &self,
-        turn: &WsTurn<'_>,
+        turn: &mut WsTurn<'_>,
         sender: &mut AssistantStreamSender,
     ) -> Result<Option<DoneReason>, String> {
         let mut retried_connection_limit = false;
@@ -246,7 +250,7 @@ impl OpenAiCodexResponsesApi {
     /// event emitted the stream start exactly once.
     async fn websocket_turn(
         &self,
-        turn: &WsTurn<'_>,
+        turn: &mut WsTurn<'_>,
         sender: &mut AssistantStreamSender,
         started: &mut bool,
     ) -> Result<DoneReason, WsError> {
@@ -259,9 +263,10 @@ impl OpenAiCodexResponsesApi {
             turn.options.base.websocket_connect_timeout_ms,
         )
         .await?;
+        let signal = turn.signal;
         let result = tokio::select! {
             biased;
-            () = turn.signal.cancelled() => Err(WsError::Aborted),
+            () = signal.cancelled() => Err(WsError::Aborted),
             result = Self::websocket_fold(turn, &mut socket, sender, started) => result,
         };
         websocket::close(&mut socket, "done");
@@ -269,7 +274,7 @@ impl OpenAiCodexResponsesApi {
     }
 
     async fn websocket_fold(
-        turn: &WsTurn<'_>,
+        turn: &mut WsTurn<'_>,
         socket: &mut websocket::Socket,
         sender: &mut AssistantStreamSender,
         started: &mut bool,
@@ -285,7 +290,12 @@ impl OpenAiCodexResponsesApi {
         );
         let idle_timeout_ms = options.base.timeout_ms.unwrap_or_default();
         loop {
-            let text = websocket::next_message(socket, idle_timeout_ms).await?;
+            // Coalesced messages can all be ready in the same outer select poll.
+            if signal.is_cancelled() {
+                return Err(WsError::Aborted);
+            }
+            let text =
+                websocket::next_message(socket, idle_timeout_ms, &mut turn.remaining).await?;
             let event: Value = crate::json::from_str(&text).map_err(|error| {
                 WsError::Protocol(format!("Invalid Codex WebSocket JSON: {error}"))
             })?;
@@ -350,6 +360,7 @@ fn bind_headers<'a>(
 
 /// The shared inputs of one WebSocket turn.
 struct WsTurn<'a> {
+    remaining: usize,
     model: &'a Model,
     options: &'a OpenAiCodexResponsesOptions,
     request: &'a super::CodexRequest,
@@ -663,19 +674,6 @@ async fn sleep(delay_ms: f64, signal: &CancellationToken) -> bool {
         () = signal.cancelled() => false,
         () = tokio::time::sleep(node_timeout(delay_ms)) => true,
     }
-}
-
-/// Node's `setTimeout` range coercion: non-numbers, values below 1 ms and
-/// values outside the signed 32-bit range become a 1 ms timer. pi's `sleep`
-/// inherits that behavior from the pinned runtime.
-fn node_timeout(delay_ms: f64) -> Duration {
-    const NODE_MAX_TIMEOUT_MS: f64 = 2_147_483_647.0;
-    let delay_ms = if (1.0..=NODE_MAX_TIMEOUT_MS).contains(&delay_ms) {
-        delay_ms
-    } else {
-        1.0
-    };
-    Duration::from_secs_f64(delay_ms / 1000.0)
 }
 
 fn validate_retry_delay(delay_ms: f64, max_retry_delay_ms: Option<f64>) -> Option<String> {

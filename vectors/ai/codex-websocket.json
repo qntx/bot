@@ -225,6 +225,217 @@
 			}
 		},
 		{
+			"name": "spread-string-payload",
+			"model": {
+				"id": "gpt-5.2-codex",
+				"name": "GPT-5.2 Codex",
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"baseUrl": "https://chatgpt.invalid/backend-api",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"connections": [
+				{
+					"frames": [
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}"
+						},
+						{
+							"type": "text",
+							"data": "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120,\"input_tokens_details\":{\"cached_tokens\":10}}}}"
+						}
+					]
+				}
+			],
+			"options": {
+				"maxRetries": 0,
+				"sessionId": "ws-session"
+			},
+			"payloadReplacement": "😀a\"\\\n𐀀�",
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "Hello"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Hello",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_codex",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120,
+							"input_tokens_details": {
+								"cached_tokens": 10
+							}
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				},
+				{
+					"id": "gpt-5.2-codex",
+					"provider": "openai-codex",
+					"api": "openai-codex-responses"
+				}
+			],
+			"responseMetadata": [],
+			"payloadCount": 1,
+			"wsConnections": [
+				{
+					"url": "wss://chatgpt.invalid/backend-api/codex/responses",
+					"headers": {
+						"openai-beta": "responses_websockets=2026-02-06",
+						"originator": "pi",
+						"session-id": "ws-session",
+						"user-agent": "example/1",
+						"x-client-request-id": "ws-session"
+					},
+					"frames": [
+						"{\"0\":\"\\ud83d\",\"1\":\"\\ude00\",\"2\":\"a\",\"3\":\"\\\"\",\"4\":\"\\\\\",\"5\":\"\\n\",\"6\":\"\\ud800\",\"7\":\"\\udc00\",\"8\":\"�\",\"type\":\"response.create\"}"
+					],
+					"closes": [
+						{
+							"code": 1000,
+							"reason": "done"
+						}
+					]
+				}
+			],
+			"requests": [],
+			"requestCount": 0,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "Hello",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "openai-codex-responses",
+				"provider": "openai-codex",
+				"model": "gpt-5.2-codex",
+				"usage": {
+					"input": 90,
+					"output": 20,
+					"cacheRead": 10,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00008999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0.0000049999999999999996,
+						"cacheWrite": 0,
+						"total": 0.00013499999999999997,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_codex",
+				"rawStopReason": "completed"
+			}
+		},
+		{
 			"name": "binary-text-frames",
 			"model": {
 				"id": "gpt-5.2-codex",

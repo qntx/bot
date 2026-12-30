@@ -63,7 +63,7 @@ pub(crate) enum FrameScript {
 pub(crate) struct ConnectionScript {
     /// Milliseconds before the 101 response is written.
     pub open_delay_ms: Option<u64>,
-    /// Milliseconds between scripted frames; absent sends back to back.
+    /// Milliseconds between scripted frames; zero batches them into one flush.
     pub frame_delay_ms: Option<u64>,
     /// Accept TCP and never answer the upgrade.
     pub never_open: bool,
@@ -449,7 +449,9 @@ async fn pump_frames(
         if matches!(frame, FrameScript::Eof) {
             break;
         }
-        tokio::time::sleep(gap).await;
+        if !gap.is_zero() {
+            tokio::time::sleep(gap).await;
+        }
         let message = match frame {
             FrameScript::Text { data } => Message::Text(Utf8Bytes::from(data.clone())),
             FrameScript::InvalidText => {
@@ -467,10 +469,12 @@ async fn pump_frames(
             })),
             FrameScript::Eof => unreachable!("EOF frames never reach the send loop"),
         };
-        if writer.send(message).await.is_err() {
+        if writer.feed(message).await.is_err() || (!gap.is_zero() && writer.flush().await.is_err())
+        {
             break;
         }
     }
+    drop(writer.flush().await);
     drop(writer);
     if script
         .frames

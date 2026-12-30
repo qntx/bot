@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::{
     Engine, alphabet,
@@ -39,6 +40,16 @@ mod websocket;
 
 const INVALID_TOKEN: &str = "Failed to extract accountId from token";
 const ABORTED: &str = "Request was aborted";
+
+/// Node's `setTimeout` coerces non-numbers and delays outside the signed
+/// 32-bit timer range to 1 ms. Callers handle disabled timers separately.
+fn node_timeout(delay_ms: f64) -> Duration {
+    if (1.0..=f64::from(i32::MAX)).contains(&delay_ms) {
+        Duration::from_secs_f64(delay_ms / 1000.0)
+    } else {
+        Duration::from_millis(1)
+    }
+}
 
 /// Race a callback wait with cancellation. The future arm is biased first so
 /// a hook that completes in the same poll as it cancels the signal still

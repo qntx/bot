@@ -175,7 +175,7 @@ type Case = {
   connections?: ConnectionScript[];
   responses?: ScriptedResponse[];
   abortAfterStartCount?: number;
-  classes?: string[];
+  payloadReplacement?: string;
 };
 const wsCase = (
   name: string,
@@ -229,6 +229,9 @@ const ALL_CASES: Case[] = [
       ],
     },
   ]),
+  wsCase("spread-string-payload", [{ frames: HELLO }], {
+    payloadReplacement: '😀a"\\\n𐀀�',
+  }),
   wsCase("binary-text-frames", [
     { frames: [binaryMessage(added), binaryMessage(textDelta("bin")), binaryMessage(completed())] },
   ]),
@@ -715,7 +718,7 @@ for (const testCase of ALL_CASES) {
     signal: controller.signal,
     onPayload: () => {
       payloadCount += 1;
-      return undefined;
+      return testCase.payloadReplacement;
     },
     onResponse: (response: Json) => {
       responseMetadata.push(response);

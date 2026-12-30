@@ -24,6 +24,8 @@ use tokio_util::sync::CancellationToken;
 use super::codex::token;
 use super::ws_loopback::{ConnectionScript, FrameScript, Loopback, Recording, ResponseScript};
 
+mod boundaries;
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -120,11 +122,13 @@ fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptio
     let payload_count = Arc::new(Mutex::new(0usize));
     {
         let captured = Arc::clone(&payload_count);
+        let replacement = case.get("payloadReplacement").cloned();
         options.on_payload = Some(Arc::new(move |_body, _model| {
             let captured = Arc::clone(&captured);
+            let replacement = replacement.clone();
             Box::pin(async move {
                 *lock(&captured) += 1;
-                None
+                replacement
             })
         }));
     }
@@ -530,34 +534,7 @@ fn assert_frames(name: &str, case: &Value, recording: &Recording) {
             .get(index)
             .cloned()
             .unwrap_or_default();
-        // The scripted server close is echoed by the client automatically;
-        // pi's in-process fake cannot observe that wire frame, so exact
-        // echoes of scripted closes are filtered.
-        let scripted_closes: Vec<(u16, String)> = case["connections"][index]["frames"]
-            .as_array()
-            .map_or_else(Vec::new, |scripted| {
-                scripted
-                    .iter()
-                    .filter(|frame| frame["type"] == "close")
-                    .map(|frame| {
-                        (
-                            u16::try_from(frame["code"].as_u64().unwrap_or(1005)).unwrap_or(1005),
-                            frame["reason"].as_str().unwrap_or_default().to_owned(),
-                        )
-                    })
-                    .collect()
-            });
-        let filtered: Vec<&Value> = wire_frames
-            .iter()
-            .filter(|frame| {
-                !(frame["type"] == "close"
-                    && scripted_closes.iter().any(|(code, reason)| {
-                        frame["code"].as_u64() == Some(u64::from(*code))
-                            && frame["reason"].as_str() == Some(reason.as_str())
-                    }))
-            })
-            .collect();
-        let texts: Vec<&str> = filtered
+        let texts: Vec<&str> = wire_frames
             .iter()
             .filter(|frame| frame["type"] == "text")
             .filter_map(|frame| frame["data"].as_str())
@@ -573,7 +550,7 @@ fn assert_frames(name: &str, case: &Value, recording: &Recording) {
                 "{name}: conn {index} frame bytes differ"
             );
         }
-        let closes: Vec<Value> = filtered
+        let closes: Vec<Value> = wire_frames
             .iter()
             .filter(|frame| frame["type"] == "close")
             .map(|frame| {
@@ -585,6 +562,20 @@ fn assert_frames(name: &str, case: &Value, recording: &Recording) {
                 Value::Object(close)
             })
             .collect();
+        // pi's socket fake only observes application closes. On a peer close
+        // the framing layer must acknowledge the status without echoing its text.
+        if want_closes.is_empty()
+            && let Some(peer) = case["connections"][index]["frames"]
+                .as_array()
+                .and_then(|frames| frames.iter().find(|frame| frame["type"] == "close"))
+        {
+            assert_eq!(
+                closes,
+                [json!({"code": peer["code"], "reason":""})],
+                "{name}: close acknowledgement"
+            );
+            continue;
+        }
         assert!(
             js_value_eq(
                 &Value::Array(closes.clone()),
@@ -688,7 +679,7 @@ async fn codex_never_replays_started_output() {
 
 async fn scripted_stream(
     script: ConnectionScript,
-    header: &str,
+    configure: impl FnOnce(&mut StreamOptions),
 ) -> (Loopback, AssistantStream, CancellationToken) {
     let vectors = vector("vectors/ai/codex-websocket.json");
     let case = &vectors["cases"][0];
@@ -705,14 +696,11 @@ async fn scripted_stream(
     let context: Context =
         serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
     let (mut base, _) = stream_options(case, &vectors["identity"], "test-account");
+    configure(&mut base);
     let signal = base
         .signal
         .clone()
         .unwrap_or_else(|| panic!("missing signal"));
-    base.headers = Some(serde_json::Map::from_iter([(
-        String::from("x-private"),
-        json!(header),
-    )]));
     let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
     (
         server,
@@ -725,8 +713,7 @@ async fn scripted_stream(
 async fn codex_websocket_releases_idle_socket_before_start() {
     let limit = std::time::Duration::from_secs(2);
     for cancel in [true, false] {
-        let (server, stream, signal) =
-            scripted_stream(ConnectionScript::default(), "control").await;
+        let (server, stream, signal) = scripted_stream(ConnectionScript::default(), |_| {}).await;
         assert!(
             server
                 .wait_for(
@@ -771,7 +758,7 @@ async fn codex_websocket_rejects_invalid_text_without_replaying() {
         frames: vec![FrameScript::InvalidText],
         ..ConnectionScript::default()
     };
-    let (server, stream, _) = scripted_stream(script, "control").await;
+    let (server, stream, _) = scripted_stream(script, |_| {}).await;
     let message = stream.result().await;
     assert_eq!(
         server.recording().posts.len(),
@@ -795,7 +782,10 @@ async fn codex_websocket_masks_header_spellings_before_fallback_start() {
             frames: vec![close],
             ..ConnectionScript::default()
         };
-        let (server, mut stream, _) = scripted_stream(script, &header).await;
+        let (server, mut stream, _) = scripted_stream(script, |base| {
+            base.headers = json!({"x-private": header}).as_object().cloned();
+        })
+        .await;
         assert!(
             matches!(stream.next().await, Some(AssistantMessageEvent::Start)),
             "SSE fallback must start"
@@ -847,7 +837,7 @@ async fn codex_websocket_validates_upgrade_response() {
             ..ConnectionScript::default()
         },
     ] {
-        let (server, stream, _) = scripted_stream(script, "upgrade-check").await;
+        let (server, stream, _) = scripted_stream(script, |_| {}).await;
         let message = stream.result().await;
         assert_eq!(
             message.stop_reason,

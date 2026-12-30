@@ -74,14 +74,15 @@ pub struct StreamOptions {
     pub headers: Option<ProviderHeaders>,
     /// `identity` — `User-Agent` / attribution.
     pub identity: Option<ClientIdentity>,
-    /// `timeoutMs`.
+    /// `timeoutMs`. For WebSocket message idleness, zero disables the timer
+    /// and values above `i32::MAX` milliseconds become 1 ms, as in Node.
     pub timeout_ms: Option<u64>,
     /// `transport` — preferred transport; `None` behaves like
     /// [`Transport::Auto`].
     pub transport: Option<Transport>,
     /// `websocketConnectTimeoutMs` — bounds the WebSocket connect/open
     /// handshake only; stream idleness uses `timeoutMs`. `Some(0)` disables
-    /// the connect timer, like upstream.
+    /// the connect timer. Values above `i32::MAX` milliseconds become 1 ms.
     pub websocket_connect_timeout_ms: Option<u64>,
     /// `maxRetries` — SDK retry budget (default 2 upstream).
     pub max_retries: Option<u32>,

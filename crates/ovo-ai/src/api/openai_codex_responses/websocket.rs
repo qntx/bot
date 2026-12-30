@@ -1,21 +1,21 @@
 //! Codex Responses WebSocket transport.
 //!
-//! The HTTP/1.1 upgrade handshake runs over the shared client pool, RFC 6455
-//! framing through `tokio-tungstenite`, with connect and idle timeouts and
-//! the typed failure taxonomy the transport fallback decision needs.
+//! The shared HTTP/1.1 pool owns the upgrade. Only use tungstenite's handshake
+//! helpers: its framing layer logs payloads and close reasons before redaction.
+//! `tokio-websockets` takes over the upgraded connection without logging frames.
 
 use std::time::Duration;
 
 use futures::{FutureExt, SinkExt, StreamExt};
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::error::ProtocolError;
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
-use tokio_tungstenite::tungstenite::{Error as FrameError, Message, Utf8Bytes};
 use tokio_util::sync::CancellationToken;
+use tokio_websockets::{
+    ClientBuilder, CloseCode, Error as FrameError, Limits, Message, WebSocketStream,
+};
 
-use super::ABORTED;
+use super::{ABORTED, node_timeout};
+use crate::api::stream_support::response_too_large;
 use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{HttpClient, SendError};
 use crate::http::error_body::with_cause_detail;
@@ -28,15 +28,6 @@ pub(crate) const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const OPENAI_BETA_RESPONSES_WEBSOCKETS: &str = "responses_websockets=2026-02-06";
 /// Close code the browser reports for a connection lost without a close frame.
 const ABNORMAL_CLOSE: u16 = 1006;
-
-/// The shared incoming budget: one frame or one reassembled message may not
-/// exceed the SSE event cap. Upstream does not limit message size.
-fn websocket_config() -> WebSocketConfig {
-    let mut config = WebSocketConfig::default();
-    config.max_message_size = Some(MAX_SSE_EVENT_BYTES);
-    config.max_frame_size = Some(MAX_SSE_EVENT_BYTES);
-    config
-}
 
 pub(crate) type Socket = WebSocketStream<reqwest::Upgraded>;
 
@@ -54,7 +45,7 @@ pub(super) struct Closed {
 pub(super) enum WsError {
     /// `WebSocketCloseError` — the connection closed or was lost.
     TransportClose(Box<Closed>),
-    /// Any other transport failure: connect, timeout, framing or a fold
+    /// Any other transport failure: connect, timeout, send or a fold
     /// error that upstream throws as a plain `Error`.
     Transport(String),
     /// `CodexApiError` — a provider `error` or `response.failed` event.
@@ -168,6 +159,12 @@ fn upgrade_headers(key: &str) -> [(&'static str, String); 4] {
     ]
 }
 
+/// Zero disables a WebSocket timer. Any delay that does not fit in u32 is
+/// already outside Node's signed timer range.
+fn websocket_timeout(ms: u64) -> Option<Duration> {
+    (ms != 0).then(|| node_timeout(f64::from(u32::try_from(ms).unwrap_or(u32::MAX))))
+}
+
 /// Connect one WebSocket through the shared HTTP pool.
 ///
 /// GET upgrade without redirects, validated 101, client framing over the
@@ -187,20 +184,12 @@ pub(crate) async fn connect(
     let key = generate_key();
     let handshake = handshake(http, url, headers, redactor, signal, &key);
     let timeout_ms = connect_timeout_ms.unwrap_or(DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS);
-    let socket = if timeout_ms == 0 {
-        handshake.await?
-    } else {
-        let bounded = tokio::time::timeout(Duration::from_millis(timeout_ms), handshake);
-        match bounded.await {
-            Ok(socket) => socket?,
-            Err(_elapsed) => {
-                return Err(WsError::Transport(format!(
-                    "WebSocket connect timeout after {timeout_ms}ms"
-                )));
-            }
-        }
+    let Some(limit) = websocket_timeout(timeout_ms) else {
+        return handshake.await;
     };
-    Ok(socket)
+    tokio::time::timeout(limit, handshake).await.map_err(|_| {
+        WsError::Transport(format!("WebSocket connect timeout after {timeout_ms}ms"))
+    })?
 }
 
 async fn handshake(
@@ -231,7 +220,10 @@ async fn handshake(
         .upgrade()
         .await
         .map_err(|error| WsError::Transport(format!("HTTP request failed: {error}")))?;
-    Ok(WebSocketStream::from_raw_socket(upgraded, Role::Client, Some(websocket_config())).await)
+    // The decoder applies this to frame headers and reassembled messages.
+    Ok(ClientBuilder::new()
+        .limits(Limits::default().max_payload_len(Some(MAX_SSE_EVENT_BYTES)))
+        .take_over(upgraded))
 }
 
 fn map_send_error(error: SendError) -> WsError {
@@ -289,10 +281,8 @@ fn validate_upgrade(response: &reqwest::Response, key: &str) -> Result<(), WsErr
 /// Queue the request like pi's synchronous `socket.send`. The first idle
 /// deadline includes flushing it if the server stops reading.
 pub(super) async fn send_frame(socket: &mut Socket, frame: &[u8]) -> Result<(), WsError> {
-    let text = Utf8Bytes::try_from(frame.to_vec())
-        .map_err(|_| WsError::Transport(String::from("response.create frame is not UTF-8")))?;
     socket
-        .feed(Message::Text(text))
+        .feed(Message::text(frame.to_vec()))
         .await
         .map_err(|error| WsError::Transport(error.to_string()))
 }
@@ -302,73 +292,60 @@ pub(super) async fn send_frame(socket: &mut Socket, frame: &[u8]) -> Result<(), 
 pub(super) async fn next_message(
     socket: &mut Socket,
     idle_timeout_ms: u64,
+    remaining: &mut usize,
 ) -> Result<String, WsError> {
-    if idle_timeout_ms == 0 {
-        return read_message(socket).await;
-    }
-    let limit = Duration::from_millis(idle_timeout_ms);
-    tokio::time::timeout(limit, read_message(socket))
-        .await
-        .unwrap_or_else(|_| {
-            close(socket, "idle_timeout");
-            Err(WsError::Transport(format!(
-                "WebSocket idle timeout after {idle_timeout_ms}ms"
-            )))
-        })
+    let read = read_message(socket, remaining);
+    let Some(limit) = websocket_timeout(idle_timeout_ms) else {
+        return read.await;
+    };
+    tokio::time::timeout(limit, read).await.unwrap_or_else(|_| {
+        close(socket, "idle_timeout");
+        Err(WsError::Transport(format!(
+            "WebSocket idle timeout after {idle_timeout_ms}ms"
+        )))
+    })
 }
 
-async fn read_message(socket: &mut Socket) -> Result<String, WsError> {
-    socket
-        .flush()
-        .await
-        .map_err(|error| WsError::Transport(error.to_string()))?;
+async fn read_message(socket: &mut Socket, remaining: &mut usize) -> Result<String, WsError> {
     loop {
-        match socket.next().await {
-            None
-            | Some(Err(
-                FrameError::Protocol(ProtocolError::ResetWithoutClosingHandshake)
-                | FrameError::Io(_),
-            )) => {
-                // pi's `ws` reports a transport death without a close frame
-                // as a close event with the abnormal code 1006, whether the
-                // stream ended cleanly at TCP level, was reset, or hit an IO
-                // error; pi cannot tell them apart either.
+        // Apply backpressure to auto-pongs as well as the initial request.
+        socket
+            .flush()
+            .await
+            .map_err(|error| WsError::Transport(error.to_string()))?;
+        let message = match socket.next().await {
+            Some(Ok(message)) => message,
+            None | Some(Err(FrameError::Io(_))) => {
                 return Err(WsError::TransportClose(Box::new(Closed {
                     code: ABNORMAL_CLOSE,
                     reason: String::new(),
                 })));
             }
-            Some(Ok(Message::Text(text))) => {
-                if !text.is_empty() {
-                    return Ok(text.to_string());
-                }
-            }
-            Some(Ok(Message::Binary(bytes))) => {
-                // TextDecoder removes a single leading UTF-8 BOM.
-                let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-                if !bytes.is_empty() {
-                    return Ok(String::from_utf8_lossy(bytes).into_owned());
-                }
-            }
-            Some(Ok(Message::Close(frame))) => {
-                let closed = frame.map_or_else(
-                    || Closed {
-                        code: 1005,
-                        reason: String::new(),
-                    },
-                    |frame| Closed {
-                        code: frame.code.into(),
-                        reason: frame.reason.to_string(),
-                    },
-                );
-                // Tungstenite queues the close reply when reading the frame.
-                drop(socket.flush().now_or_never());
-                return Err(WsError::TransportClose(Box::new(closed)));
-            }
-            Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
-            Some(Err(error)) => {
-                return Err(WsError::Protocol(error.to_string()));
-            }
+            Some(Err(error)) => return Err(WsError::Protocol(error.to_string())),
+        };
+        if let Some((code, reason)) = message.as_close() {
+            // The decoder queues the close acknowledgement with the status only.
+            drop(socket.flush().now_or_never());
+            return Err(WsError::TransportClose(Box::new(Closed {
+                code: code.into(),
+                reason: reason.to_owned(),
+            })));
+        }
+        if message.is_ping() || message.is_pong() {
+            continue;
+        }
+        // Charge original bytes before BOM removal, decoding, hooks or folding.
+        let bytes: &[u8] = message.as_payload();
+        *remaining = remaining
+            .checked_sub(bytes.len())
+            .ok_or_else(|| WsError::Protocol(response_too_large("Codex")))?;
+        let bytes = if message.is_binary() {
+            bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+        } else {
+            bytes
+        };
+        if !bytes.is_empty() {
+            return Ok(String::from_utf8_lossy(bytes).into_owned());
         }
     }
 }
@@ -376,11 +353,8 @@ async fn read_message(socket: &mut Socket) -> Result<String, WsError> {
 /// Best-effort close: a peer that stopped reading must not block cancellation
 /// or delivery of the terminal event. Dropping the socket releases the IO.
 pub(super) fn close(socket: &mut Socket, reason: &str) {
-    let frame = tokio_tungstenite::tungstenite::protocol::CloseFrame {
-        code: 1000.into(),
-        reason: reason.into(),
-    };
-    drop(socket.close(Some(frame)).now_or_never());
+    let frame = Message::close(Some(CloseCode::NORMAL_CLOSURE), reason);
+    drop(socket.send(frame).now_or_never());
 }
 
 /// pi's frame text: `JSON.stringify({ type: "response.create", ...body })`.
@@ -390,8 +364,9 @@ pub(super) fn close(socket: &mut Socket, reason: &str) {
 /// unit, and every other value contributes no properties.
 pub(crate) fn response_create_frame(body: &serde_json::Value) -> Result<Vec<u8>, String> {
     use serde_json::Value;
+    const KIND: &str = "response.create";
     let mut frame = serde_json::Map::new();
-    frame.insert(String::from("type"), Value::from("response.create"));
+    frame.insert(String::from("type"), Value::from(KIND));
     match body {
         Value::Object(map) => {
             for (key, value) in map {
@@ -404,16 +379,8 @@ pub(crate) fn response_create_frame(body: &serde_json::Value) -> Result<Vec<u8>,
             }
         }
         Value::String(text) => {
-            for (index, unit) in text.encode_utf16().enumerate() {
-                frame.insert(
-                    index.to_string(),
-                    Value::from(
-                        char::from_u32(u32::from(unit))
-                            .unwrap_or('\u{fffd}')
-                            .to_string(),
-                    ),
-                );
-            }
+            return crate::json::with_string_spread("type", KIND, text)
+                .map_err(|error| error.to_string());
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
