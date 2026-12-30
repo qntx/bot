@@ -267,6 +267,30 @@ impl CredentialRedactor {
             .any(|(form, _)| text.contains(form.expose_secret()))
     }
 
+    /// A transport EOF can split a literal, a form escape or one of the
+    /// JSON escape levels that `checked_text` would otherwise decode.
+    pub(crate) fn has_partial_suffix(&self, text: &str) -> bool {
+        let mut level = std::borrow::Cow::Borrowed(text);
+        for _ in 0..=8 {
+            if self
+                .forms()
+                .iter()
+                .any(|(form, _)| partial_suffix(&level, form.expose_secret()))
+            {
+                return true;
+            }
+            if !level.contains('\\') {
+                break;
+            }
+            let decoded = unescape_json_level(&level);
+            if decoded == level {
+                break;
+            }
+            level = decoded.into();
+        }
+        false
+    }
+
     // Masking before and after rendering must agree. Otherwise a match
     // exists only in the rendering, or one credential obscures another.
     fn agrees(&self, original: &str, masked: &str) -> bool {
@@ -365,6 +389,51 @@ impl CredentialRedactor {
             Value::Null | Value::Bool(_) => {}
         }
     }
+}
+
+/// Linear suffix/prefix matching, even for a repeated-byte credential. The
+/// last scalar may itself be partway through a JSON UTF-16 escape pair.
+#[cfg(feature = "http")]
+fn partial_suffix(text: &str, form: &str) -> bool {
+    let pattern = form.as_bytes();
+    let advance = |links: &[usize], mut matched: usize, byte: u8| {
+        while matched > 0 && pattern.get(matched) != Some(&byte) {
+            matched = links[matched - 1];
+        }
+        matched + usize::from(pattern.get(matched) == Some(&byte))
+    };
+    let mut links = vec![0];
+    for &byte in pattern.iter().skip(1) {
+        let matched = advance(&links, links[links.len() - 1], byte);
+        links.push(matched);
+    }
+    let mut matched = 0;
+    let start = text.len().saturating_sub(pattern.len() + 11);
+    for (offset, &byte) in text.as_bytes()[start..].iter().enumerate() {
+        if byte == b'\\' && text.len() - start - offset < 12 {
+            let tail = &text[start + offset..];
+            let mut prefix = matched;
+            loop {
+                if let Some(next) = form.get(prefix..).and_then(|rest| rest.chars().next()) {
+                    let mut units = [0; 2];
+                    let escape = next
+                        .encode_utf16(&mut units)
+                        .iter()
+                        .map(|unit| format!("\\u{unit:04x}"))
+                        .collect::<String>();
+                    if tail.len() < escape.len() && escape.starts_with(&tail.to_ascii_lowercase()) {
+                        return true;
+                    }
+                }
+                if prefix == 0 {
+                    break;
+                }
+                prefix = links[prefix - 1];
+            }
+        }
+        matched = advance(&links, matched, byte);
+    }
+    matched > 0 && matched < pattern.len()
 }
 
 #[cfg(feature = "http")]

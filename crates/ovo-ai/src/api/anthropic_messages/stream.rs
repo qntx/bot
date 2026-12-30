@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use futures::StreamExt;
 use secrecy::ExposeSecret;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -24,7 +23,7 @@ use crate::api::stream_support::{
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, HttpError, PostRequest, SendError, StatusHeaders};
-use crate::http::sse::{EndOfStream, SseEvent, SseEventStream};
+use crate::http::sse::{EndOfStream, RecordEnd, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
@@ -221,11 +220,14 @@ async fn run(
         let next = tokio::select! {
             biased;
             () = signal.cancelled() => return Err(String::from("Request was aborted")),
-            next = events.next() => next,
+            next = events.next_record() => next,
         };
         let Some(next) = next else { break };
-        let sse = next.map_err(|error| error.to_string())?;
-        if let Some(event) = gate.admit(&sse)? {
+        let (sse, end) = next.map_err(|error| error.to_string())?;
+        if let Some(event) = gate
+            .admit(&sse, end, sender.publication())
+            .map_err(|error| sender.terminal(error))?
+        {
             if let Some(hook) = &base.on_provider_stream_event {
                 hook(&event, model).await;
             }
@@ -330,20 +332,26 @@ struct Gate {
 
 impl Gate {
     /// The parsed event for an admitted record, `None` for skipped ones.
-    fn admit(&mut self, sse: &SseEvent) -> Result<Option<Value>, String> {
+    fn admit(
+        &mut self,
+        sse: &SseEvent,
+        end: RecordEnd,
+        publication: &CredentialPublication,
+    ) -> Result<Option<Value>, TerminalDiagnostic> {
         let name = sse.event.as_deref().unwrap_or_default();
         if name == "error" {
-            return Err(sse.data.clone());
+            return Err(publication.sse_diagnostic(sse, end, |data, _| data.to_owned()));
         }
         if !ANTHROPIC_MESSAGE_EVENTS.contains(&name) {
             return Ok(None);
         }
         let event = parse_json_with_repair(&sse.data).map_err(|error| {
-            format!(
-                "Could not parse Anthropic SSE event {name}: {error}; data={}; raw={}",
-                sse.data,
-                sse.raw.join("\\n"),
-            )
+            publication.sse_diagnostic(sse, end, |data, raw| {
+                format!(
+                    "Could not parse Anthropic SSE event {name}: {error}; data={data}; raw={}",
+                    raw.join("\\n"),
+                )
+            })
         })?;
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => self.saw_start = true,

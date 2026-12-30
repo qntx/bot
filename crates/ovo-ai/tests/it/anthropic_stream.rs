@@ -19,7 +19,49 @@ use serde_json::Value;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::provider_retry::{self, Api::Anthropic};
+use super::provider_retry::{self, Api::Anthropic, Reply, exchange, marker};
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_at_sse_eof() {
+    let prefix = marker();
+    let key = format!("{prefix}Z+\"tail");
+    for cut in ["", "Z%2", "Z+\\", r"\u005", r"\\u005"] {
+        for ending in ["", "\n"] {
+            let body = format!("event: error\ndata: overloaded {prefix}{cut}{ending}");
+            let (message, _) = exchange(Anthropic, &key, Reply::sse(&body), &[&prefix]).await;
+            assert!(ovo_ai::retry::is_retryable_assistant_error(&message));
+        }
+    }
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_preserves_clean_eof() {
+    let key = marker();
+    for ending in ["", "\n", "\n\n"] {
+        let body = format!("event: error\ndata: overloaded{ending}");
+        let (message, _) = exchange(Anthropic, &key, Reply::sse(&body), &[&key]).await;
+        assert!(ovo_ai::retry::is_retryable_assistant_error(&message));
+        assert_eq!(message.error_message.as_deref(), Some("overloaded"));
+    }
+    let body = "event: message_start\ndata: broken";
+    let (message, _) = exchange(Anthropic, &key, Reply::sse(body), &[&key]).await;
+    let diagnostic = message.error_message.expect("diagnostic");
+    assert!(diagnostic.starts_with("Could not parse Anthropic SSE event message_start: "));
+    assert!(diagnostic.ends_with(r"; data=broken; raw=event: message_start\ndata: broken"));
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_at_malformed_sse_eof() {
+    let prefix = marker();
+    let key = format!("{prefix}Ztail");
+    for cut in ["", r"\u00", "Zta"] {
+        let body = format!("event: message_start\ndata: {{\"id\":\"{prefix}{cut}");
+        let (message, _) = exchange(Anthropic, &key, Reply::sse(&body), &[&prefix]).await;
+        let diagnostic = message.error_message.expect("diagnostic");
+        assert!(diagnostic.contains("; data="));
+        assert!(diagnostic.contains("; raw="));
+    }
+}
 
 #[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key_in_header_names() {
