@@ -276,7 +276,7 @@ pub(super) async fn header_callbacks(
 
 /// parity: AI-API-ANTHROPIC
 /// parity: AI-API-GOOGLE
-pub(super) async fn numeric_echoes(exact: u64, rounded: u64, credential: u64) {
+pub(super) async fn numeric_echoes(exact: &str, rounded: &str, key: &str) {
     use ovo_ai::api::anthropic_messages::AnthropicMessagesApi;
     use ovo_ai::api::google_generative_ai::GoogleGenerativeAiApi;
     use ovo_ai::http::client::HttpClient;
@@ -285,8 +285,7 @@ pub(super) async fn numeric_echoes(exact: u64, rounded: u64, credential: u64) {
     let http = Arc::new(HttpClient::default());
     let anthropic: &dyn ChatApi = &AnthropicMessagesApi::new(Arc::clone(&http));
     let google: &dyn ChatApi = &GoogleGenerativeAiApi::new(http);
-    let key = credential.to_string();
-    let markers = [exact.to_string(), rounded.to_string()];
+    // Keep the original decimal on the wire even beyond the parser's integer range.
     let body = format!(r#"{{"error":{{"code":429,"message":{exact},"detail":42}}}}"#);
     let limited = ResponseTemplate::new(429)
         .insert_header("retry-after", "61")
@@ -325,12 +324,12 @@ pub(super) async fn numeric_echoes(exact: u64, rounded: u64, credential: u64) {
         options.api_key = Some("synthetic-base".into());
         options.headers = Some(serde_json::Map::from_iter([(
             header.into(),
-            Value::from(key.as_str()),
+            Value::from(key),
         )]));
         options.max_retries = Some(1);
         let calls = capture_callbacks(&mut options);
         let stream = api.stream(&model, normalize_context(&context), options);
-        let message = private_result(stream, &[&markers[0], &markers[1]], &calls).await;
+        let message = private_result(stream, &[exact, rounded], &calls).await;
         let requests = server
             .received_requests()
             .await
@@ -354,17 +353,34 @@ pub(super) async fn numeric_echoes(exact: u64, rounded: u64, credential: u64) {
     }
 }
 
-/// Slide the HTTP body limit across every byte of each encoded credential suffix.
-pub(super) fn cut_echoes(marker: &str) -> impl Iterator<Item = String> {
+#[tokio::test]
+async fn numeric_echoes_crossing_u64_stay_private() {
+    // Node prints the same shortest decimal on both sides of this boundary.
+    let boundary = 1_u128 << 64;
+    let rounded = (boundary + 384).to_string();
+    for value in [boundary + 1, boundary, boundary - 1] {
+        let exact = value.to_string();
+        numeric_echoes(&exact, &rounded, &exact).await;
+    }
+    for exponent in [21, 40, 100, 308] {
+        let exact = format!("1{}1", "0".repeat(exponent - 1));
+        numeric_echoes(&exact, &format!("1e+{exponent}"), &exact).await;
+    }
+}
+
+/// Each possible cut before the last byte of the encoded credential suffix.
+pub(super) fn suffix_cuts() -> impl Iterator<Item = (&'static str, usize)> {
     ["+suffix", "%2Bsuffix", r"\u002Bsuffix"]
         .into_iter()
-        .flat_map(move |suffix| {
-            (0..suffix.len()).map(move |cut| {
-                let padding =
-                    "x".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES - marker.len() - cut);
-                format!("{padding}{marker}{suffix}")
-            })
-        })
+        .flat_map(|suffix| (0..suffix.len()).map(move |cut| (suffix, cut)))
+}
+
+/// Slide the HTTP body limit across every byte of each encoded credential suffix.
+pub(super) fn cut_echoes(marker: &str) -> impl Iterator<Item = String> {
+    suffix_cuts().map(move |(suffix, cut)| {
+        let padding = "x".repeat(ovo_ai::http::client::MAX_ERROR_BODY_BYTES - marker.len() - cut);
+        format!("{padding}{marker}{suffix}")
+    })
 }
 
 pub(super) async fn private_result(

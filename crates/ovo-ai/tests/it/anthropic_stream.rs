@@ -328,13 +328,48 @@ async fn closed_event(record: &str, marker: &str) -> ovo_ai::types::message::Ass
 }
 
 #[tokio::test]
-async fn anthropic_retry_error_redacts_effective_key_at_sse_eof() {
-    let marker = format!("synthetic-close-{}", std::process::id());
-    for cut in 0.."+suffix".len() {
-        let data = format!("event: error\ndata: busy {marker}{}", &"+suffix"[..cut]);
-        let result = closed_event(&data, &marker).await;
-        assert_eq!(result.error_message.as_deref(), Some("<truncated>"));
+async fn anthropic_retry_error_redacts_effective_key_preserves_clean_eof() {
+    let marker = format!("synthetic-eof-{}", std::process::id());
+    for ending in ["", "\n", "\n\n"] {
+        let record = format!("event: error\ndata: overloaded{ending}");
+        let response = ResponseTemplate::new(200).set_body_raw(record, "text/event-stream");
+        let result = anthropic_error(response, &marker, StrictTools::Off).await;
+        assert_eq!(
+            result.error_message.as_deref(),
+            Some("overloaded"),
+            "ending {ending:?}"
+        );
+        assert!(
+            ovo_ai::retry::is_retryable_assistant_error(&result),
+            "ending {ending:?}"
+        );
     }
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_at_sse_eof() {
+    let marker = format!("synthetic-close-x{}", std::process::id());
+    for (suffix, cut) in super::provider_retry::suffix_cuts() {
+        for (reason, ending, retryable) in [("busy", "", false), ("overloaded", "\n", true)] {
+            let data = format!(
+                "event: error\ndata: {reason} {marker}{}{ending}",
+                &suffix[..cut]
+            );
+            let result = closed_event(&data, &marker).await;
+            assert_eq!(result.error_message.as_deref(), Some("<truncated>"));
+            assert_eq!(
+                ovo_ai::retry::is_retryable_assistant_error(&result),
+                retryable,
+                "cut at {cut}"
+            );
+        }
+    }
+    let echo = closed_event(
+        &format!("event: error\ndata: busy {marker}+suffix"),
+        &marker,
+    )
+    .await;
+    assert_eq!(echo.error_message.as_deref(), Some("busy <redacted>"));
     let complete = closed_event("event: error\ndata: busy\n\n", &marker).await;
     assert_eq!(complete.error_message.as_deref(), Some("busy"));
     let tail = r#"{"type":"error","message":"busy"}"#;

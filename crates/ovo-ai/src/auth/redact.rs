@@ -3,7 +3,8 @@
 //! Server errors are untrusted input: a provider or intermediary can echo
 //! request credentials verbatim or in the transport encodings the request
 //! used. These helpers remove the canonical raw, form and JSON-string
-//! renderings before error text is stored or surfaced.
+//! renderings before error text is stored or surfaced. Numeric fields also
+//! match the credential after JSON number conversion.
 
 #[cfg(feature = "http")]
 use secrecy::{ExposeSecret, SecretString};
@@ -233,10 +234,66 @@ impl CredentialRedactor {
         Some(result)
     }
 
-    pub(crate) fn contains_form(&self, text: &str) -> bool {
+    fn contains_form(&self, text: &str) -> bool {
         self.forms()
             .iter()
             .any(|(form, _)| text.contains(form.expose_secret()))
+    }
+
+    /// A JSON number outside the integer range has already been rounded by
+    /// the parser. Equal finite doubles have the same JS spelling. Compare
+    /// only numeric fields so a short alias cannot mask unrelated text.
+    pub(crate) fn matches_number(&self, number: f64, exact: &str) -> bool {
+        self.contains_form(exact)
+            || self.contains_form(&crate::text::js_number_to_string(number))
+            || self.forms().iter().any(|(form, _)| {
+                form.expose_secret()
+                    .parse::<serde_json::Number>()
+                    .ok()
+                    .and_then(|n| n.as_f64())
+                    == Some(number)
+            })
+    }
+
+    fn ends_in_prefix(&self, text: &str) -> bool {
+        self.forms().iter().any(|(form, _)| {
+            let form = form.expose_secret();
+            !text.ends_with(form)
+                && form
+                    .char_indices()
+                    .skip(1)
+                    .filter_map(|(end, _)| form.get(..end))
+                    .any(|prefix| text.ends_with(prefix))
+        })
+    }
+
+    /// An unterminated record can end partway through a credential, even
+    /// inside the JSON escape for its next character. Complete echoes go
+    /// through ordinary field redaction.
+    pub(crate) fn has_cut_echo(&self, text: &str) -> bool {
+        let mut layer = std::borrow::Cow::Borrowed(text);
+        for _ in 0..=Self::ESCAPE_DEPTH {
+            if self.ends_in_prefix(&layer) {
+                return true;
+            }
+            let Some((before, escape)) = layer.rsplit_once('\\') else {
+                return false;
+            };
+            if (escape.is_empty()
+                || escape.strip_prefix('u').is_some_and(|digits| {
+                    digits.len() < 4 && digits.bytes().all(|b| b.is_ascii_hexdigit())
+                }))
+                && self.ends_in_prefix(before)
+            {
+                return true;
+            }
+            let next = unescape_json_level(&layer);
+            if next == layer {
+                return false;
+            }
+            layer = next.into();
+        }
+        true
     }
 
     // Masking before and after rendering must agree. Otherwise a match
@@ -314,6 +371,8 @@ impl CredentialRedactor {
         Some(masked)
     }
 
+    const ESCAPE_DEPTH: usize = 8;
+
     fn checked_text(&self, text: &str) -> Option<String> {
         let masked = self.literals(text)?;
         if !text.contains('\\') {
@@ -321,7 +380,7 @@ impl CredentialRedactor {
         }
         let mut original = std::borrow::Cow::Borrowed(text);
         let mut probe = std::borrow::Cow::Borrowed(masked.as_str());
-        for _ in 0..8 {
+        for _ in 0..Self::ESCAPE_DEPTH {
             let next = unescape_json_level(&original);
             if next == original {
                 return Some(masked);
@@ -370,9 +429,8 @@ impl CredentialRedactor {
             }
             Value::Number(n) => {
                 // The session wire uses JS numbers; Debug can retain exact integers.
-                if self.contains_form(&n.to_string())
-                    || n.as_f64()
-                        .is_some_and(|x| self.contains_form(&crate::text::js_number_to_string(x)))
+                if n.as_f64()
+                    .is_some_and(|x| self.matches_number(x, &n.to_string()))
                 {
                     *value = Value::String("<redacted>".into());
                 }

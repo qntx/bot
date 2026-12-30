@@ -299,6 +299,10 @@ const CASES: Case[] = [
       stop,
     ].join(""),
   },
+  ...[0, 1, 2].map((lines) => ({
+    name: `error-event-trailing-lf-${lines}`,
+    sse: `event: error\ndata: overloaded${"\n".repeat(lines)}`,
+  })),
   {
     name: "error-event",
     sse: [

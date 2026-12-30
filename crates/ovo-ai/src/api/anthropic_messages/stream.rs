@@ -77,9 +77,9 @@ impl AnthropicMessagesApi {
 impl AnthropicMessagesApi {
     /// `stream` with the Anthropic-specific options.
     ///
-    /// Valid trailing events are folded at EOF. Without a blank-line terminator,
-    /// only a complete error object is shown; raw parse excerpts are withheld
-    /// because a disconnect can cut through an echoed credential.
+    /// Valid trailing events and clean error text are retained at EOF. Without
+    /// a blank-line terminator, a possible cut credential or a raw parse
+    /// excerpt is withheld without changing recovery classification.
     #[must_use]
     pub fn stream_with(
         &self,
@@ -222,7 +222,7 @@ async fn run(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        if let Some(event) = gate.admit(&sse, events.flushed_at_eof())? {
+        if let Some(event) = gate.admit(&sse, events.flushed_at_eof(), sender)? {
             notify_sdk_event(base, &event, model, sender).await;
             state.apply(&event, sender).await?;
         }
@@ -347,15 +347,16 @@ struct Gate {
 
 impl Gate {
     /// The parsed event for an admitted record, `None` for skipped ones.
-    fn admit(&mut self, sse: &SseEvent, flushed_at_eof: bool) -> Result<Option<Value>, String> {
+    fn admit(
+        &mut self,
+        sse: &SseEvent,
+        flushed_at_eof: bool,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<Option<Value>, String> {
         let name = sse.event.as_deref().unwrap_or_default();
         if name == "error" {
-            // EOF can cut through an echo. Only a complete error object
-            // confirms the payload in the absence of a record terminator.
-            if flushed_at_eof
-                && !crate::json::from_str::<Value>(&sse.data).is_ok_and(|v| v.is_object())
-            {
-                return Err(String::from("<truncated>"));
+            if flushed_at_eof && sender.redactor().has_cut_echo(&sse.data) {
+                return Err(sender.terminal_diagnostic(&sse.data, "<truncated>".into()));
             }
             return Err(sse.data.clone());
         }

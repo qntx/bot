@@ -781,10 +781,7 @@ impl CredentialRedactor {
             }
             match &mut error.code {
                 Some(DiagnosticCode::Text(code)) => self.redact_field(code),
-                Some(DiagnosticCode::Number(n))
-                    if self.contains_form(&crate::text::js_number_to_string(*n))
-                        || self.contains_form(&format!("{n:?}")) =>
-                {
+                Some(DiagnosticCode::Number(n)) if self.matches_number(*n, &format!("{n:?}")) => {
                     error.code = Some(DiagnosticCode::Text("<redacted>".into()));
                 }
                 _ => {}
