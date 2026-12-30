@@ -161,21 +161,18 @@ impl AgentSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone_from(&active_names);
 
-        let base = {
-            let loader = self
-                .resource_loader
+        // The loader lock releases at the end of the block, before the
+        // system base publishes under its own lock.
+        let base = build_system_prompt_base(
+            &self.cwd,
+            &self.package_dir,
+            &registry,
+            active_names,
+            self.resource_loader
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let base = build_system_prompt_base(
-                &self.cwd,
-                &self.package_dir,
-                &registry,
-                active_names,
-                loader.resources(),
-            );
-            drop(loader);
-            base
-        };
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .resources(),
+        );
         *self
             .system_base
             .lock()

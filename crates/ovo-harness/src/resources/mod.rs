@@ -663,8 +663,8 @@ fn discover_prompt_file(options: &ResourceOptions, name: &str) -> Option<PathBuf
 
 /// `dedupePrompts`: the first occurrence of a name survives; later
 /// duplicates report a collision after every load diagnostic. The winner
-/// is always the first pushed template of the name, so its index answers
-/// the collision in constant time rather than rescanning the output.
+/// is always the first pushed template of the name, so a name map of the
+/// winners' paths answers the collision instead of rescanning the output.
 fn dedupe_prompts(
     load: templates::TemplatesLoad,
 ) -> (Vec<PromptTemplate>, Vec<ResourceDiagnostic>) {
