@@ -272,51 +272,102 @@ fn list_with_session_dir_flag() {
 }
 
 #[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum SessionDirInput {
+    FlagRelative,
+    FlagAbsolute,
+    Environment,
+    Setting,
+}
+
+#[cfg(unix)]
 #[test]
 /// parity: CLI-SESSIONS
 fn sessions_list_and_delete_use_the_resolved_session_dir() {
-    let root = Root::new();
-    let work = root.root.join("work");
-    let external_child = root.root.join("external").join("child");
-    std::fs::create_dir_all(&external_child).expect("external child");
-    std::os::unix::fs::symlink(&external_child, work.join("link")).expect("symlink");
-    let saved = work.join("saved");
-    let path = write_session(
-        &saved,
-        "dddd5555aaaa",
-        &work.to_string_lossy(),
-        1_767_323_045_000,
-        "resolved directory",
-    );
-    let flag = "link/../saved";
+    for input in [
+        SessionDirInput::FlagRelative,
+        SessionDirInput::FlagAbsolute,
+        SessionDirInput::Environment,
+        SessionDirInput::Setting,
+    ] {
+        let root = Root::new();
+        let work = root.root.join("work");
+        let external_child = root.root.join("external").join("child");
+        std::fs::create_dir_all(&external_child).expect("external child");
+        std::os::unix::fs::symlink(&external_child, work.join("link")).expect("symlink");
+        let saved = work.join("saved");
+        let path = write_session(
+            &saved,
+            "dddd5555aaaa",
+            &work.to_string_lossy(),
+            1_767_323_045_000,
+            "resolved directory",
+        );
+        let relative = "link/../saved";
+        let absolute = work.join(relative);
+        let absolute = absolute.to_string_lossy();
+        let session_dir_arg = match input {
+            SessionDirInput::FlagRelative => Some(relative),
+            SessionDirInput::FlagAbsolute => Some(absolute.as_ref()),
+            SessionDirInput::Environment | SessionDirInput::Setting => None,
+        };
+        let env_dir = match input {
+            SessionDirInput::Environment => Some(relative),
+            _ => None,
+        };
+        if matches!(input, SessionDirInput::Setting) {
+            std::fs::write(
+                root.root.join("agent").join("settings.json"),
+                serde_json::json!({ "sessionDir": relative }).to_string(),
+            )
+            .expect("settings");
+        }
 
-    let (stdout, stderr, code) = root.run(&["sessions", "list", "--session-dir", flag], "work");
-    assert_eq!(code, 0, "stderr: {stderr}");
-    let first_column = stdout
-        .lines()
-        .next()
-        .and_then(|line| line.split('\t').next());
-    assert_eq!(
-        first_column,
-        Some(path.to_string_lossy().as_ref()),
-        "stdout: {stdout}"
-    );
+        let mut list_args = vec!["sessions", "list"];
+        if let Some(dir) = session_dir_arg {
+            list_args.extend(["--session-dir", dir]);
+        }
+        let mut command = root.command(&list_args, "work");
+        if let Some(dir) = env_dir {
+            command.env("OVO_CODING_AGENT_SESSION_DIR", dir);
+        }
+        let output = command.output().expect("run list");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(0), "{input:?} stderr: {stderr}");
+        let first_column = stdout
+            .lines()
+            .next()
+            .and_then(|line| line.split('\t').next());
+        assert_eq!(
+            first_column,
+            Some(path.to_string_lossy().as_ref()),
+            "{input:?} stdout: {stdout}"
+        );
 
-    let bin = no_trash_bin(&root);
-    let mut command = root.command(
-        &["sessions", "delete", "dddd5555aaaa", "--session-dir", flag],
-        "work",
-    );
-    command.env("PATH", &bin);
-    let output = command.output().expect("run");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "Session deleted\n",
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(!path.exists(), "file gone");
-    assert!(!root.root.join("external").join("saved").exists());
+        let bin = no_trash_bin(&root);
+        let mut delete_args = vec!["sessions", "delete", "dddd5555aaaa"];
+        if let Some(dir) = session_dir_arg {
+            delete_args.extend(["--session-dir", dir]);
+        }
+        let mut command = root.command(&delete_args, "work");
+        command.env("PATH", &bin);
+        if let Some(dir) = env_dir {
+            command.env("OVO_CODING_AGENT_SESSION_DIR", dir);
+        }
+        let output = command.output().expect("run delete");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "Session deleted\n",
+            "{input:?} stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!path.exists(), "{input:?} file gone");
+        assert!(
+            !root.root.join("external").join("saved").exists(),
+            "{input:?} symlink target untouched"
+        );
+    }
 }
 
 #[test]

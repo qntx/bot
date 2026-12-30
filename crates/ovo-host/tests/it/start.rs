@@ -1040,7 +1040,7 @@ async fn selection_flag_combinations_are_typed_host_errors() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn unknown_model_is_a_typed_host_error() {
+async fn unknown_provider_is_a_typed_host_error() {
     let (_temp, work, agent) = fixture();
     let mut options = in_memory_options(work, agent);
     options.model.provider = Some("not-a-provider".to_owned());
@@ -1049,6 +1049,18 @@ async fn unknown_model_is_a_typed_host_error() {
     assert!(matches!(
         error,
         HostError::Model(ovo_harness::model::ModelError::UnknownProvider { .. })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_model_is_a_typed_host_error() {
+    let (_temp, work, agent) = fixture();
+    let mut options = in_memory_options(work, agent);
+    options.model.pattern = Some("no-such-model-xyz".to_owned());
+    let error = start_error(options).await;
+    assert!(matches!(
+        error,
+        HostError::Model(ovo_harness::model::ModelError::NotFound { .. })
     ));
 }
 
