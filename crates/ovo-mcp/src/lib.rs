@@ -234,7 +234,12 @@ impl McpConnection {
         loop {
             let params = PaginatedRequestParams::default().with_cursor(cursor);
             let result = generation
-                .request(ListToolsRequest::with_param(params).into(), &signal, until)
+                .request(
+                    ListToolsRequest::with_param(params).into(),
+                    &signal,
+                    until,
+                    Ok,
+                )
                 .await?;
             let size = ovo_ai::json::to_vec(&result)
                 .map_err(|_| McpError::Protocol)?
@@ -256,7 +261,7 @@ impl McpConnection {
     /// Invoke a tool once. Cancelling after dispatch disconnects the generation.
     ///
     /// # Errors
-    /// A missing acknowledgement returns [`McpError::OutcomeUnknown`], never a retry.
+    /// A missing or malformed acknowledgement returns [`McpError::OutcomeUnknown`], never a retry.
     /// An explicit JSON-RPC error returns [`McpError::Protocol`].
     pub async fn call_tool(
         &self,
@@ -266,10 +271,14 @@ impl McpConnection {
     ) -> Result<CallToolResult, McpError> {
         let (_slot, generation, until) = self.begin(&signal).await?;
         let params = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
-        let result = generation
-            .request(CallToolRequest::new(params).into(), &signal, until)
-            .await?;
-        serde_json::from_value(result).map_err(|_| McpError::Protocol)
+        generation
+            .request(
+                CallToolRequest::new(params).into(),
+                &signal,
+                until,
+                serde_json::from_value,
+            )
+            .await
     }
 
     /// Cancel all requests and wait for process cleanup. Safe to call repeatedly.

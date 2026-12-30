@@ -137,9 +137,23 @@ pub(super) async fn interleavings() {
     tokio::time::resume();
 }
 
+#[derive(Clone, Copy)]
+enum Interruption {
+    Cancel,
+    InvalidEnvelope,
+    WrongResult,
+    Timeout,
+}
+
 async fn restart_orders() {
-    for first in 0..3 {
-        for second in 0..3 {
+    let actions = [
+        Interruption::Cancel,
+        Interruption::InvalidEnvelope,
+        Interruption::WrongResult,
+        Interruption::Timeout,
+    ];
+    for first in actions {
+        for second in actions {
             let (client, mut sessions) = connection();
             for action in [first, second] {
                 let mut peer = open(&client, &mut sessions).await;
@@ -324,7 +338,7 @@ async fn opening_cancellation() {
     );
 }
 
-async fn retire(client: &McpConnection, peer: &mut Peer, action: u8) {
+async fn retire(client: &McpConnection, peer: &mut Peer, action: Interruption) {
     let cancel = token();
     let call = client.call_tool("effect", Map::new(), cancel.clone());
     tokio::pin!(call);
@@ -335,9 +349,13 @@ async fn retire(client: &McpConnection, peer: &mut Peer, action: u8) {
         "generation-local ID"
     );
     match action {
-        0 => cancel.cancel(),
-        1 => peer.send(json!({"invalid":true})).await,
-        _ => advance(Duration::from_secs(61)).await,
+        Interruption::Cancel => cancel.cancel(),
+        Interruption::InvalidEnvelope => peer.send(json!({"invalid":true})).await,
+        Interruption::WrongResult => {
+            peer.send(json!({"jsonrpc":"2.0","id":2,"result":{"tools":[]}}))
+                .await;
+        }
+        Interruption::Timeout => advance(Duration::from_secs(61)).await,
     }
     assert_eq!(
         call.await.expect_err("unacknowledged"),

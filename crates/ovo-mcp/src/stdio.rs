@@ -382,11 +382,14 @@ impl Generation {
             Implementation::new("ovo", env!("CARGO_PKG_VERSION")),
         )
         .with_protocol_version(ProtocolVersion::V_2025_11_25);
-        let value = self
-            .request(InitializeRequest::new(params).into(), &self.stop, until)
+        let info: InitializeResult = self
+            .request(
+                InitializeRequest::new(params).into(),
+                &self.stop,
+                until,
+                serde_json::from_value,
+            )
             .await?;
-        let info: InitializeResult =
-            serde_json::from_value(value).map_err(|_| McpError::Protocol)?;
         if ![
             ProtocolVersion::V_2025_11_25,
             ProtocolVersion::V_2025_06_18,
@@ -496,12 +499,13 @@ impl Generation {
         }
     }
 
-    pub(super) async fn request(
+    pub(super) async fn request<T>(
         &self,
         mut request: ClientRequest,
         signal: &CancellationToken,
         until: Instant,
-    ) -> Result<Value, McpError> {
+        decode: fn(Value) -> serde_json::Result<T>,
+    ) -> Result<T, McpError> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let id = RequestId::Number(number);
         let tool = matches!(request, ClientRequest::CallToolRequest(_));
@@ -550,15 +554,20 @@ impl Generation {
             drop(entries);
         }
         drop(writer);
-        // A dropped caller must also retire its generation. Only a matching
-        // response (including a JSON-RPC error) disarms this guard.
+        // A matching ID alone cannot confirm a tool's outcome. Only a valid
+        // result or an explicit JSON-RPC error disarms the retirement guard.
         let retire = self.stop.clone().drop_guard();
         let error = loop {
             let wake = *updates.borrow_and_update();
             tokio::select! {
                 biased;
                 result = &mut response => match result {
-                    Ok(result) => { retire.disarm(); return result; }
+                    Ok(Ok(value)) => {
+                        let Ok(decoded) = decode(value) else { break McpError::Protocol };
+                        retire.disarm();
+                        return Ok(decoded);
+                    }
+                    Ok(Err(error)) => { retire.disarm(); return Err(error); }
                     Err(_) if Instant::now() >= wake => break McpError::Timeout,
                     Err(_) => break self.interruption(),
                 },
