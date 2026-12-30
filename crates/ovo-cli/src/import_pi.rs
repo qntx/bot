@@ -205,7 +205,7 @@ fn import_bytes(
     Some(bytes)
 }
 
-/// Migrated legacy settings as `JSON.stringify(value, null, 2)` bytes.
+/// Migrate legacy settings without rounding unrelated configuration integers.
 fn settings_bytes(path: &Path, relative: &str, outcome: &mut ImportOutcome) -> Option<Vec<u8>> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -228,7 +228,7 @@ fn settings_bytes(path: &Path, relative: &str, outcome: &mut ImportOutcome) -> O
         }
     };
     ovo_config::settings::migrate_legacy_settings(&mut document);
-    match ovo_ai::json::to_string_pretty(&Value::Object(document)) {
+    match ovo_ai::json::to_string_pretty_exact(&Value::Object(document)) {
         Ok(pretty) => Some(pretty.into_bytes()),
         Err(error) => {
             outcome.report_failure(relative, &error);

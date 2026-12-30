@@ -197,6 +197,45 @@ fn import_preserves_distinct_native_names() {
     );
 }
 
+#[test]
+fn import_settings_preserves_exact_integers() {
+    let root = Root::new();
+    let values = [
+        i64::MIN.to_string(),
+        "-9007199254740993".to_owned(),
+        "9007199254740993".to_owned(),
+        i64::MAX.to_string(),
+        u64::MAX.to_string(),
+    ];
+    let text = format!(
+        r#"{{"queueMode":"all","extension":{{"ids":[{}]}}}}"#,
+        values.join(",")
+    );
+    let source = root.pi().join("settings.json");
+    std::fs::write(&source, &text).expect("settings");
+    let (_, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 0, "{stderr}");
+    let target = root.ovo().join("settings.json");
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&target).expect("imported")).expect("json");
+    assert_eq!(migrated["steeringMode"], "all");
+    assert!(migrated.get("queueMode").is_none());
+    let ids = migrated["extension"]["ids"].as_array().expect("ids");
+    assert_eq!(
+        ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        values
+    );
+    assert_eq!(std::fs::read_to_string(source).expect("source"), text);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            target.metadata().expect("metadata").permissions().mode() & 0o077,
+            0
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn partial_write_is_retryable() {
