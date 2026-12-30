@@ -145,7 +145,7 @@ async fn target(session: &AgentSession) -> String {
         .expect("target")
 }
 
-async fn summary_pressure(navigate: bool) {
+async fn summary_pressure(navigate: bool, drain_first: bool) {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
     let entered = Arc::new(Notify::new());
@@ -162,7 +162,7 @@ async fn summary_pressure(navigate: bool) {
         super::sources(),
     )
     .await;
-    let mut run: Events = if navigate {
+    let run: Events = if navigate {
         let target = target(&session).await;
         let mut options = NavigateTreeOptions::default();
         options.summarize = true;
@@ -171,7 +171,13 @@ async fn summary_pressure(navigate: bool) {
         Box::new(session.compact(None).await)
     };
     bounded(&session, entered.notified()).await;
-    let shell = fill_shell(&session).await;
+    let mut shell = fill_shell(&session).await;
+    // A cooperative yield can precede the actual wait for route capacity.
+    assert!(
+        tokio::task::unconstrained(shell.as_mut())
+            .now_or_never()
+            .is_none()
+    );
     for index in 0..257 {
         assert!(
             bounded(&session, session.steer(index.to_string(), Vec::new()))
@@ -181,16 +187,30 @@ async fn summary_pressure(navigate: bool) {
         );
     }
     bounded(&session, session.abort()).await;
-    let result = bounded(&session, shell)
-        .await
-        .expect("shell released by route retirement");
-    assert!(
-        !result.cancelled,
-        "summary cancellation must not abort shell"
-    );
+    let resume = async {
+        let result = bounded(&session, shell)
+            .await
+            .expect("shell released by route retirement");
+        assert!(
+            !result.cancelled,
+            "summary cancellation must not abort shell"
+        );
+    };
+    if drain_first {
+        drain_summary(&session, run).await;
+        resume.await;
+    } else {
+        resume.await;
+        drain_summary(&session, run).await;
+    }
+    bounded(&session, workers.join()).await;
+    session.close().await;
+}
+
+async fn drain_summary(session: &AgentSession, mut run: Events) {
     let mut chunks = 0;
     let mut expected = Vec::new();
-    while let Some(event) = bounded(&session, run.next()).await {
+    while let Some(event) = bounded(session, run.next()).await {
         if let SessionEvent::BashExecutionUpdate { delta, .. } = &event {
             assert_eq!(*delta, format!("{chunks}\n"), "shell order");
             chunks += 1;
@@ -210,8 +230,6 @@ async fn summary_pressure(navigate: bool) {
         "only the first 256 chunks preceded summary completion"
     );
     assert_eq!(expected.len(), 257, "missing queue update");
-    bounded(&session, workers.join()).await;
-    session.close().await;
 }
 
 #[test]
@@ -313,8 +331,10 @@ fn session_orders() {
         pressure(false, false).await;
         pressure(true, false).await;
         pressure(false, true).await;
-        summary_pressure(false).await;
-        summary_pressure(true).await;
+        for navigate in [false, true] {
+            summary_pressure(navigate, false).await;
+            summary_pressure(navigate, true).await;
+        }
         let gaps = trace(&[], 0, Reader::Fast, 1).await;
         for gap in 0..=gaps {
             trace(&[], gap, Reader::Fast, 1).await;
