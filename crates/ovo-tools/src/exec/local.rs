@@ -17,8 +17,8 @@ use tokio::sync::mpsc;
 
 use crate::exec::shell::resolve_powershell_config;
 use crate::exec::{
-    CommandTransport, EnvBase, ExecError, ExecEvent, ExecExit, ExecRequest, ExecRun, Executor,
-    KillPolicy, Shell, ShellExit, resolve_shell_config,
+    CommandTransport, ExecError, ExecEvent, ExecExit, ExecRequest, ExecRun, Executor, KillPolicy,
+    Shell, ShellExit, resolve_shell_config,
 };
 
 #[expect(
@@ -395,9 +395,8 @@ async fn run_local(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .current_dir(&request.policy.cwd);
-    if matches!(request.policy.env.base, EnvBase::Explicit(_)) {
-        process.env_clear();
-    }
+    // Even inherited environments are complete snapshots with removals applied.
+    process.env_clear();
     for (key, value) in request.policy.env.build() {
         process.env(key, value);
     }
