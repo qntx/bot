@@ -511,6 +511,32 @@ mod tests {
             }))
         }
 
+        #[test]
+        fn missing_file_poison_is_sticky() {
+            use std::fs;
+
+            use futures::executor::block_on;
+
+            let temp = tempfile::tempdir().expect("tempdir");
+            let (writer, agent) = writer_in(temp.path(), PropSources::start());
+            block_on(writer.append(user_message(0, 1))).expect("flush");
+            let path = only_session_file(&agent);
+            let before = fs::read(&path).expect("session");
+            let moved = temp.path().join("moved");
+            fs::rename(&path, &moved).expect("move");
+            let first = block_on(writer.append(user_message(0, 2))).expect_err("missing file");
+            assert!(
+                matches!(&first, WriteError::Append(error) if matches!(error.as_ref(), AppendError::Write { source, .. } if source.kind() == std::io::ErrorKind::NotFound))
+            );
+            assert!(!path.exists());
+            fs::rename(&moved, &path).expect("restore");
+            let next = block_on(writer.append(user_message(0, 3))).expect_err("poisoned");
+            assert_eq!(next.operator_detail(), first.operator_detail());
+            let manager = block_on(writer.close()).expect("manager");
+            assert_eq!(manager.session().entry_count(), 1);
+            assert_eq!(fs::read(path).expect("session"), before);
+        }
+
         fn message_tag(line: &Value) -> Option<(usize, usize)> {
             if line["type"].as_str() != Some("message")
                 || line["message"]["role"].as_str() != Some("user")

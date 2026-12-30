@@ -754,10 +754,7 @@ impl SessionStore {
 }
 
 fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(path)?;
+    let mut file = fs::OpenOptions::new().append(true).open(path)?;
     file.write_all(bytes)
 }
 
@@ -1115,7 +1112,8 @@ impl SessionManager {
     /// Append an entry and persist it. Blocking.
     ///
     /// The file is created only once the session holds a user or assistant
-    /// message (`_persist`); on a write failure the in-memory append —
+    /// message (`_persist`). A missing flushed file is never recreated.
+    /// On a write failure the in-memory append —
     /// including label map changes — is rolled back (issue #10166).
     ///
     /// # Errors

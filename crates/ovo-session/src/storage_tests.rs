@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use crate::session::NewEntry;
+use crate::session::{AppendError, NewEntry};
 use crate::sources::Sources;
 use crate::storage::{CreateOptions, ForkOptions, OpenOptions, SessionStore};
 use crate::test_support::{TestSources, user};
@@ -143,6 +143,36 @@ fn failed_branch_keeps_original_manager() {
             Some(leaf.as_str())
         );
     }
+}
+
+#[test]
+fn removed_flushed_file_is_not_recreated() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, _) = store(temp.path());
+    let mut manager = store.create("/repo", CreateOptions::default()).unwrap();
+    let target = manager.append(NewEntry::Message(user("first"))).unwrap();
+    let label = |value| NewEntry::Label {
+        target_id: target.clone(),
+        label: value,
+    };
+    let leaf = manager.append(label(Some("keep".to_owned()))).unwrap();
+    let path = manager.session_file().unwrap().to_path_buf();
+    let moved = temp.path().join("moved");
+    let before = read_file(&path);
+    fs::rename(&path, &moved).unwrap();
+    assert!(
+        matches!(manager.append(label(None)), Err(AppendError::Write { source, .. }) if source.kind() == std::io::ErrorKind::NotFound)
+    );
+    assert!(!path.exists());
+    assert_eq!(read_file(&moved), before);
+    assert_eq!(manager.session().entry_count(), 2);
+    assert_eq!(manager.session().leaf_id(), Some(leaf.as_str()));
+    assert!(manager.session().entry(&leaf).is_some());
+    assert_eq!(manager.session().label(&target), Some("keep"));
+    assert_eq!(manager.session().to_jsonl().unwrap(), before);
+    fs::rename(&moved, &path).unwrap();
+    append_user(&mut manager, "after restore");
+    assert_eq!(read_file(&path), manager.session().to_jsonl().unwrap());
 }
 
 mod flush {
