@@ -26,7 +26,9 @@ use ovo_ai::transcript::TranscriptContext;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::{AnyModel, Model, ModelsStoreEntry};
 use ovo_config::CatalogStore;
+use ovo_harness::agent_session::select::ModelSelectError;
 use ovo_harness::providers::FileModelsStore;
+use ovo_testkit::faux::{FauxModelDefinition, FauxOptions, faux_provider_with_auth};
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
@@ -462,6 +464,88 @@ fn ambient_auth() -> ProviderAuth {
         )),
         oauth: None,
     }
+}
+
+fn selection_provider(id: &str, checks: Vec<Result<Option<String>, String>>) -> Arc<dyn Provider> {
+    let mut auth = ambient_auth();
+    let checks = Mutex::new(checks.into_iter());
+    auth.api_key.as_mut().expect("api key").check = Some(Arc::new(move |_| {
+        let result = checks
+            .lock()
+            .expect("checks")
+            .next()
+            .expect("scheduled probe");
+        Box::pin(std::future::ready(result))
+    }));
+    let options = FauxOptions {
+        provider: Some(id.into()),
+        models: vec![FauxModelDefinition {
+            id: "m1".into(),
+            name: None,
+            reasoning: false,
+            context_window: 128_000,
+            max_tokens: 16_384,
+            input: None,
+            rank: None,
+            label: None,
+        }],
+        ..FauxOptions::default()
+    };
+    faux_provider_with_auth(options, auth)
+        .expect("provider")
+        .provider
+}
+
+#[tokio::test]
+async fn set_model_probes_only_target_provider() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let session = super::runtime(temp.path(), &super::provider()).await;
+    for broken_first in [false, true] {
+        let available = Ok(Some("local".to_owned()));
+        let failed = Err("probe failed".to_owned());
+        let mut providers = [
+            selection_provider("healthy", vec![available.clone(), available.clone()]),
+            selection_provider("broken", vec![failed.clone()]),
+        ];
+        if broken_first {
+            providers.reverse();
+        }
+        session.models().clear_providers();
+        for provider in providers {
+            session.models().set_provider(provider);
+        }
+        let selected = session.set_model("healthy", "m1").await.expect("select");
+        assert_eq!(selected.provider.as_str(), "healthy");
+        assert_eq!(selected.id, "m1");
+        assert!(matches!(
+            session.set_model("broken", "m1").await,
+            Err(ModelSelectError::Availability)
+        ));
+        session.models().set_provider(selection_provider(
+            "revoked",
+            vec![available.clone(), available.clone(), Ok(None)],
+        ));
+        assert!(matches!(
+            session.set_model("revoked", "missing").await,
+            Err(ModelSelectError::NotFound(provider, id)) if provider == "revoked" && id == "missing"
+        ));
+        assert!(matches!(
+            session.set_model("revoked", "m1").await,
+            Err(ModelSelectError::NoAuth(provider, id)) if provider == "revoked" && id == "m1"
+        ));
+        session
+            .models()
+            .set_provider(selection_provider("failing", vec![available, failed]));
+        assert!(matches!(
+            session.set_model("failing", "m1").await,
+            Err(ModelSelectError::Probe)
+        ));
+        assert_eq!(
+            session.model().expect("unchanged").provider.as_str(),
+            "healthy"
+        );
+    }
+    session.close().await;
 }
 
 type SyntheticSnapshots = (Arc<[Model]>, Arc<[AnyModel]>);
