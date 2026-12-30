@@ -364,6 +364,9 @@ async fn summarize_navigation(
     options.replace_instructions = context.options.replace_instructions;
     options.reserve_tokens = Some(context.shared.branch_summary_reserve_tokens());
     let result = generate_with_retry_events(&context.entries, options, &context.shared).await;
+    if let Some(error) = context.shared.writer.persist_error() {
+        return Err(NavigateTreeError::Persist(error));
+    }
     if result.aborted {
         return Ok(NavigationSummary::Aborted);
     }
@@ -410,18 +413,18 @@ async fn mutate_navigation(
                     Ok(())
                 }
             };
-            let Some(reply) = context.admit(|| context.shared.writer.mutate(select)) else {
+            let Some(reply) = context.admit(|| {
+                context
+                    .shared
+                    .writer
+                    .mutate(move |manager| Ok(select(manager)))
+            }) else {
                 return Ok(TreeNavigation::cancelled());
             };
-            reply
-                .await
-                .ok_or(WriteError::Closed)?
-                .map_err(|error| match error {
-                    ovo_session::BranchError::EntryNotFound(id) => {
-                        NavigateTreeError::EntryNotFound(id)
-                    }
-                    other => NavigateTreeError::Summary(other.to_string()),
-                })?;
+            reply.await?.map_err(|error| match error {
+                ovo_session::BranchError::EntryNotFound(id) => NavigateTreeError::EntryNotFound(id),
+                other => NavigateTreeError::Summary(other.to_string()),
+            })?;
             None
         }
     };

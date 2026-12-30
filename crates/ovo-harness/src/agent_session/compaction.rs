@@ -351,17 +351,14 @@ fn finish_auto_compaction(
     reason: CompactionReason,
     will_retry: bool,
 ) -> bool {
-    shared.lock().compaction_token = None;
-    match result {
+    let mut state = shared.lock();
+    state.compaction_token = None;
+    let (result, aborted, will_retry, error_message) = match result {
         Ok(result) => {
-            shared.emit(&SessionEvent::CompactionEnd {
-                reason,
-                result: Some(result),
-                aborted: false,
-                will_retry,
-                error_message: None,
-            });
-            will_retry
+            // Enqueue committed the checkpoint, not the continuation.
+            let retry =
+                will_retry && !token.is_cancelled() && shared.writer.persist_error().is_none();
+            (Some(result), false, retry, None)
         }
         Err(error) => {
             let aborted = matches!(error, AutoCompactionError::Cancelled)
@@ -373,16 +370,20 @@ fn finish_auto_compaction(
             } else {
                 Some(format!("Auto-compaction failed: {error}"))
             };
-            shared.emit(&SessionEvent::CompactionEnd {
-                reason,
-                result: None,
-                aborted,
-                will_retry: false,
-                error_message: message,
-            });
-            false
+            (None, aborted, false, message)
         }
-    }
+    };
+    state.push(
+        &SessionEvent::CompactionEnd {
+            reason,
+            result,
+            aborted,
+            will_retry,
+            error_message,
+        },
+        std::iter::empty(),
+    );
+    will_retry
 }
 
 /// `_runAutoCompaction`: prepare, summarize, persist, refresh, and report one
@@ -405,7 +406,7 @@ pub(crate) async fn run_auto_compaction(
 
     let token = {
         let mut state = shared.lock();
-        if state.run_token.is_cancelled() {
+        if state.run_token.is_cancelled() || shared.writer.persist_error().is_some() {
             return Ok(false);
         }
         let token = state.run_token.child_token();
@@ -700,6 +701,9 @@ pub(crate) async fn run_manual_compaction(
         else {
             return Err(CompactError::Persist(crate::writer::WriteError::Closed));
         };
+        if let Some(error) = shared.writer.persist_error() {
+            return Err(CompactError::Persist(error));
+        }
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }
@@ -724,6 +728,9 @@ pub(crate) async fn run_manual_compaction(
             CompactionReason::Manual,
         )
         .await;
+        if let Some(error) = shared.writer.persist_error() {
+            return Err(CompactError::Persist(error));
+        }
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }

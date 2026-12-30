@@ -371,6 +371,105 @@ async fn runtime_retries_retryable_error_and_omits_failed_attempt() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn dropped_name_waiter_cannot_hide_poison() {
+    use futures::FutureExt;
+    use ovo_harness::{CompactError, NavigateTreeError, PromptError, WriteError};
+
+    let scenario = session_model::Scenario::new().await;
+    let session = &scenario.session;
+    let before = support::entries_from(session, 0).await;
+    session_model::block_append(&session.session_file().expect("file")).await;
+    let release = session_model::hold_writer(session).await;
+    assert!(session.set_session_name("lost").now_or_never().is_none());
+    release.send(()).expect("release");
+    assert_eq!(support::entries_from(session, 0).await, before);
+    let Err(PromptError::Persist(WriteError::Append(first))) =
+        support::prompt_started(session, "next".into(), vec![]).await
+    else {
+        panic!("poison must reject prompt admission")
+    };
+    let Err(CompactError::Persist(WriteError::Append(manual))) =
+        session.compact(None).await.outcome().await
+    else {
+        panic!("poison must reject manual compaction")
+    };
+    assert!(Arc::ptr_eq(&first, &manual));
+    let target = before[0]["id"].as_str().expect("target");
+    for summarize in [false, true] {
+        let mut options = ovo_harness::NavigateTreeOptions::default();
+        options.summarize = summarize;
+        let Err(NavigateTreeError::Persist(WriteError::Append(tree))) =
+            session.navigate_tree(target, options).await.outcome().await
+        else {
+            panic!("poison must reject navigation")
+        };
+        assert!(Arc::ptr_eq(&first, &tree));
+    }
+    assert_eq!(scenario.calls(), 0);
+    assert_eq!(support::entries_from(session, 0).await, before);
+    session.close().await;
+}
+
+async fn failed_recovery_edit(error: &str) -> Vec<SessionEvent> {
+    let scenario = session_model::Scenario::new().await;
+    let session = &scenario.session;
+    scenario.faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(error_message(error))),
+        text_message("unreachable summary"),
+        text_message("unreachable prefix"),
+    ]);
+    let (mut run, post_run) = scenario.held().await;
+    session_model::block_append(&session.session_file().expect("file")).await;
+    let start = tokio::time::Instant::now();
+    post_run.release();
+    let events = collect(&mut run).await;
+    assert!(matches!(
+        run.outcome().await,
+        Err(ovo_harness::PromptError::Persist(
+            ovo_harness::WriteError::Append(_)
+        ))
+    ));
+    assert_eq!(scenario.calls(), 1, "no summary or retry");
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(2000),
+        "slept through backoff"
+    );
+    assert!(!session.abort_retry());
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        SessionEvent::EntryAppended { .. } | SessionEvent::CompactionStart { .. }
+    )));
+    session.close().await;
+    events
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_retry_edit_ends_without_backoff() {
+    let events = failed_recovery_edit("provider overloaded").await;
+    let retries: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                SessionEvent::AutoRetryStart { .. }
+                    | SessionEvent::AutoRetryEnd { .. }
+                    | SessionEvent::AgentSettled { .. }
+            )
+        })
+        .collect();
+    assert!(matches!(&retries[..], [
+        SessionEvent::AutoRetryStart { attempt: 1, .. },
+        SessionEvent::AutoRetryEnd { success: false, attempt: 1, final_error: Some(reason) },
+        SessionEvent::AgentSettled { .. }
+    ] if reason == "session persistence failed"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_overflow_edit_never_summarizes() {
+    failed_recovery_edit("prompt is too long").await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn recovery_emits_only_new_edits() {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();

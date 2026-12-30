@@ -9,6 +9,7 @@ use futures::channel::oneshot;
 use ovo_agent::AgentMessage;
 use ovo_session::{AppendError, NewEntry, SessionManager, SessionMessage};
 use serde_json::{Map, Value};
+use tokio::sync::watch;
 
 /// Why a session write failed.
 ///
@@ -17,7 +18,7 @@ use serde_json::{Map, Value};
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum WriteError {
-    /// The writer thread is gone: closed, or stopped after a failed write.
+    /// The writer thread is closed or cannot return the inserted record.
     #[error("session writer is closed")]
     Closed,
     /// Writing the session file failed.
@@ -86,21 +87,17 @@ impl AppendEntry for PendingEntry {
     }
 }
 
-type AppendCommand = Box<dyn FnOnce(&mut SessionManager, &mut Option<WriteError>) + Send>;
 type ReadCommand = Box<dyn FnOnce(&SessionManager) -> Box<dyn Any + Send> + Send>;
-type MutateCommand = Box<dyn FnOnce(&mut SessionManager) -> Box<dyn Any + Send> + Send>;
+type MutateCommand =
+    Box<dyn FnOnce(&mut SessionManager, &watch::Sender<Option<WriteError>>) + Send>;
 
 /// Commands owned by the writer thread. Entry order is channel order.
 enum WriterCommand {
-    Append(AppendCommand),
     Read {
         read: ReadCommand,
         reply: oneshot::Sender<Box<dyn Any + Send>>,
     },
-    Mutate {
-        mutate: MutateCommand,
-        reply: oneshot::Sender<Box<dyn Any + Send>>,
-    },
+    Mutate(MutateCommand),
     Shutdown {
         reply: oneshot::Sender<SessionManager>,
     },
@@ -109,6 +106,8 @@ enum WriterCommand {
 /// The asynchronous handle of the blocking writer thread.
 pub(crate) struct SessionWriter {
     sender: std_mpsc::Sender<WriterCommand>,
+    /// Only the FIFO consumer can publish the first failure, before replying.
+    pub(crate) poison: watch::Receiver<Option<WriteError>>,
     join: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -131,11 +130,13 @@ impl SessionWriter {
     /// Returns the thread-spawn I/O error.
     pub(crate) fn spawn(session: SessionManager) -> std::io::Result<Self> {
         let (sender, receiver) = std_mpsc::channel::<WriterCommand>();
+        let (publish, poison) = watch::channel(None);
         let join = std::thread::Builder::new()
             .name("ovo-session-writer".to_owned())
-            .spawn(move || writer_thread(session, &receiver))?;
+            .spawn(move || writer_thread(session, &receiver, &publish))?;
         Ok(Self {
             sender,
+            poison,
             join: std::sync::Mutex::new(Some(join)),
         })
     }
@@ -145,19 +146,32 @@ impl SessionWriter {
         &self,
         entry: E,
     ) -> impl Future<Output = Result<E::Receipt, WriteError>> {
+        self.mutate(move |session| entry.append_to(session))
+    }
+
+    pub(crate) fn persist_error(&self) -> Option<WriteError> {
+        self.poison.borrow().clone()
+    }
+
+    /// Once a write fails, reject later mutations without touching the manager.
+    pub(crate) fn mutate<R: Send + 'static>(
+        &self,
+        mutate: impl FnOnce(&mut SessionManager) -> Result<R, WriteError> + Send + 'static,
+    ) -> impl Future<Output = Result<R, WriteError>> {
         let (reply, response) = oneshot::channel();
-        let sent = self
-            .sender
-            .send(WriterCommand::Append(Box::new(move |session, poisoned| {
-                let result = match poisoned {
-                    Some(error) => Err(error.clone()),
-                    None => entry
-                        .append_to(session)
-                        .inspect_err(|error| *poisoned = Some(error.clone())),
-                };
-                respond(reply, result);
-            })))
-            .map_err(|_| WriteError::Closed);
+        let command = WriterCommand::Mutate(Box::new(move |session, poison| {
+            let prior = poison.borrow().clone();
+            if let Some(error) = prior {
+                respond(reply, Err(error));
+                return;
+            }
+            let result = mutate(session);
+            if let Err(error) = &result {
+                poison.send_replace(Some(error.clone()));
+            }
+            respond(reply, result);
+        }));
+        let sent = self.sender.send(command).map_err(|_| WriteError::Closed);
         async move {
             sent?;
             response.await.unwrap_or_else(|_| closed())
@@ -185,33 +199,6 @@ impl SessionWriter {
             .downcast::<R>()
             .ok()
             .map(|boxed| *boxed)
-    }
-
-    /// Enqueue a mutation immediately and return its pending reply.
-    pub(crate) fn mutate<R>(
-        &self,
-        mutate: impl FnOnce(&mut SessionManager) -> R + Send + 'static,
-    ) -> impl Future<Output = Option<R>>
-    where
-        R: Send + 'static,
-    {
-        let (reply, response) = oneshot::channel();
-        let sent = self
-            .sender
-            .send(WriterCommand::Mutate {
-                mutate: Box::new(move |session| Box::new(mutate(session))),
-                reply,
-            })
-            .ok();
-        async move {
-            sent?;
-            response
-                .await
-                .ok()?
-                .downcast::<R>()
-                .ok()
-                .map(|boxed| *boxed)
-        }
     }
 
     /// Read branch entries, oldest to newest.
@@ -290,16 +277,16 @@ fn respond<T>(reply: oneshot::Sender<T>, value: T) {
     let _ = reply.send(value);
 }
 
-fn writer_thread(mut session: SessionManager, receiver: &std_mpsc::Receiver<WriterCommand>) {
-    let mut poisoned: Option<WriteError> = None;
+fn writer_thread(
+    mut session: SessionManager,
+    receiver: &std_mpsc::Receiver<WriterCommand>,
+    poison: &watch::Sender<Option<WriteError>>,
+) {
     while let Ok(command) = receiver.recv() {
         match command {
-            WriterCommand::Append(append) => append(&mut session, &mut poisoned),
+            WriterCommand::Mutate(mutate) => mutate(&mut session, poison),
             WriterCommand::Read { read, reply } => {
                 respond(reply, read(&session));
-            }
-            WriterCommand::Mutate { mutate, reply } => {
-                respond(reply, mutate(&mut session));
             }
             WriterCommand::Shutdown { reply } => {
                 respond(reply, session);
@@ -345,6 +332,37 @@ mod tests {
         store
             .open(&path, ovo_session::OpenOptions::default())
             .expect("reopen")
+    }
+
+    #[tokio::test]
+    async fn dropped_reply_still_precedes_shutdown() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = SessionStore::new(temp.path().join("agent"), Arc::new(SystemSources));
+        let writer = SessionWriter::spawn(repeated_session(&store, temp.path())).expect("writer");
+        drop(writer.append(NewEntry::Label {
+            target_id: "missing".into(),
+            label: Some("label".into()),
+        }));
+        let selection = writer.mutate(|session| {
+            session.reset_leaf();
+            Ok(())
+        });
+        let next = writer.append(NewEntry::SessionInfo {
+            name: "later".into(),
+        });
+        let manager = writer.close().await.expect("session");
+        assert_eq!(manager.session().leaf_id(), Some("same"));
+        let first = writer
+            .persist_error()
+            .expect("lost first failure on shutdown");
+        for error in [
+            selection.await.expect_err("mutation"),
+            next.await.expect_err("append"),
+        ] {
+            assert!(
+                matches!((&first, error), (WriteError::Append(source), WriteError::Append(other)) if Arc::ptr_eq(source, &other))
+            );
+        }
     }
 
     #[tokio::test]
