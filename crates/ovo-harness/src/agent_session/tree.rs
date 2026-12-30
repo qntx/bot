@@ -398,9 +398,7 @@ async fn mutate_navigation(
             else {
                 return Ok(TreeNavigation::cancelled());
             };
-            // The writer skips distinct IDs over retained entries. Only the last
-            // map is guaranteed to be the single summary we just appended.
-            Some(reply.await?.pop().ok_or(WriteError::Closed)?)
+            Some(reply.await?)
         }
         NavigationSummary::None => {
             let leaf = context.new_leaf.clone();

@@ -578,11 +578,11 @@ impl Shared {
         reply
     }
 
-    fn append(
+    fn append<E: crate::writer::AppendEntry>(
         &self,
         source: AppendSource,
-        entry: impl Into<crate::writer::PendingEntry>,
-    ) -> impl Future<Output = Result<Vec<Map<String, Value>>, crate::writer::WriteError>> {
+        entry: E,
+    ) -> impl Future<Output = Result<E::Receipt, crate::writer::WriteError>> {
         self.writer.append(entry).inspect_err(move |error| {
             let mut state = self.lock();
             state.persist_error = Some(error.clone());

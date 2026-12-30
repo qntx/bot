@@ -58,15 +58,41 @@ impl From<NewEntry> for PendingEntry {
     }
 }
 
+/// Unconditional writes return the exact record; a conditional selection
+/// can be a no-op and only acknowledges completion.
+pub(crate) trait AppendEntry: Send + 'static {
+    type Receipt: Send;
+    fn append_to(self, session: &mut SessionManager) -> Result<Self::Receipt, WriteError>;
+}
+
+impl AppendEntry for NewEntry {
+    type Receipt = Map<String, Value>;
+
+    fn append_to(self, session: &mut SessionManager) -> Result<Self::Receipt, WriteError> {
+        let id = session.append(self)?;
+        let entry = session.session().entry(&id).ok_or(WriteError::Closed)?;
+        Ok(entry.as_map().clone())
+    }
+}
+
+impl AppendEntry for PendingEntry {
+    type Receipt = ();
+
+    fn append_to(self, session: &mut SessionManager) -> Result<(), WriteError> {
+        if let Some(entry) = self.0(session) {
+            session.append(entry)?;
+        }
+        Ok(())
+    }
+}
+
+type AppendCommand = Box<dyn FnOnce(&mut SessionManager, &mut Option<WriteError>) + Send>;
 type ReadCommand = Box<dyn FnOnce(&SessionManager) -> Box<dyn Any + Send> + Send>;
 type MutateCommand = Box<dyn FnOnce(&mut SessionManager) -> Box<dyn Any + Send> + Send>;
 
 /// Commands owned by the writer thread. Entry order is channel order.
 enum WriterCommand {
-    Append {
-        entry: PendingEntry,
-        reply: oneshot::Sender<Result<Vec<Map<String, Value>>, WriteError>>,
-    },
+    Append(AppendCommand),
     Read {
         read: ReadCommand,
         reply: oneshot::Sender<Box<dyn Any + Send>>,
@@ -114,18 +140,23 @@ impl SessionWriter {
         })
     }
 
-    /// Enqueue immediately and return the pending filesystem write result.
-    pub(crate) fn append(
+    /// Enqueue immediately. Resolve the receipt before processing any later command.
+    pub(crate) fn append<E: AppendEntry>(
         &self,
-        entry: impl Into<PendingEntry>,
-    ) -> impl Future<Output = Result<Vec<Map<String, Value>>, WriteError>> {
+        entry: E,
+    ) -> impl Future<Output = Result<E::Receipt, WriteError>> {
         let (reply, response) = oneshot::channel();
         let sent = self
             .sender
-            .send(WriterCommand::Append {
-                entry: entry.into(),
-                reply,
-            })
+            .send(WriterCommand::Append(Box::new(move |session, poisoned| {
+                let result = match poisoned {
+                    Some(error) => Err(error.clone()),
+                    None => entry
+                        .append_to(session)
+                        .inspect_err(|error| *poisoned = Some(error.clone())),
+                };
+                respond(reply, result);
+            })))
             .map_err(|_| WriteError::Closed);
         async move {
             sent?;
@@ -263,10 +294,7 @@ fn writer_thread(mut session: SessionManager, receiver: &std_mpsc::Receiver<Writ
     let mut poisoned: Option<WriteError> = None;
     while let Ok(command) = receiver.recv() {
         match command {
-            WriterCommand::Append { entry, reply } => {
-                let result = append_entry(&mut session, &mut poisoned, entry);
-                respond(reply, result);
-            }
+            WriterCommand::Append(append) => append(&mut session, &mut poisoned),
             WriterCommand::Read { read, reply } => {
                 respond(reply, read(&session));
             }
@@ -279,37 +307,6 @@ fn writer_thread(mut session: SessionManager, receiver: &std_mpsc::Receiver<Writ
             }
         }
     }
-}
-
-/// Append one entry, returning the appended maps. Once an append fails the
-/// writer is poisoned and every subsequent append returns the stored error
-/// without touching the session.
-fn append_entry(
-    session: &mut SessionManager,
-    poisoned: &mut Option<WriteError>,
-    PendingEntry(resolve): PendingEntry,
-) -> Result<Vec<Map<String, Value>>, WriteError> {
-    let result = poisoned.as_ref().map_or_else(
-        || {
-            let Some(entry) = resolve(session) else {
-                return Ok(Vec::new());
-            };
-            let before = session.session().entry_count();
-            session.append(entry).map_err(WriteError::from).map(|_| {
-                session
-                    .session()
-                    .entries()
-                    .skip(before)
-                    .map(|scanned| scanned.as_map().clone())
-                    .collect()
-            })
-        },
-        |error| Err(error.clone()),
-    );
-    if let Err(error) = &result {
-        *poisoned = Some(error.clone());
-    }
-    result
 }
 
 fn as_custom_entry(message: &AgentMessage) -> Option<NewEntry> {
@@ -339,6 +336,30 @@ mod tests {
     use ovo_session::{CreateOptions, SessionStore, SystemSources};
 
     use super::*;
+
+    fn repeated_session(store: &SessionStore, root: &std::path::Path) -> SessionManager {
+        let path = root.join("repeated.jsonl");
+        let row = r#"{"type":"session_info","id":"same","parentId":null,"name":"old"}"#;
+        let header = serde_json::json!({"type":"session", "version":3, "id":"test", "cwd":root, "timestamp":"2026-01-01T00:00:00Z"});
+        std::fs::write(&path, format!("{header}\n{row}\n{row}\n")).expect("seed history");
+        store
+            .open(&path, ovo_session::OpenOptions::default())
+            .expect("reopen")
+    }
+
+    #[tokio::test]
+    async fn append_receipt_is_the_new_record() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = SessionStore::new(temp.path().join("agent"), Arc::new(SystemSources));
+        let writer = SessionWriter::spawn(repeated_session(&store, temp.path())).expect("writer");
+        let receipt = writer
+            .append(NewEntry::SessionInfo { name: "new".into() })
+            .await
+            .expect("append");
+        let manager = writer.close().await.expect("session");
+        let last = manager.session().entries().last().expect("new row");
+        assert_eq!(&receipt, last.as_map());
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn writer_preserves_append_order_and_closes() {
@@ -532,7 +553,8 @@ mod tests {
             /// writer in write order, so the ack carries the file position).
             #[test]
             fn concurrent_appends_preserve_per_task_order(
-                tasks in prop::collection::vec(1..5usize, 2..4)
+                tasks in prop::collection::vec(1..5usize, 2..4),
+                repeated in any::<bool>(),
             ) {
                 let runtime = tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
@@ -542,7 +564,13 @@ mod tests {
                 runtime.block_on(async {
                     let temp = tempfile::tempdir().expect("tempdir");
                     std::fs::create_dir_all(temp.path().join("work")).expect("work");
-                    let (writer, agent) = writer_in(temp.path(), PropSources::start());
+                    let (writer, agent) = if repeated {
+                        let store = ovo_session::SessionStore::new(temp.path().join("agent"), PropSources::start());
+                        let session = super::repeated_session(&store, temp.path());
+                        (SessionWriter::spawn(session).expect("writer"), temp.path().to_owned())
+                    } else {
+                        writer_in(temp.path(), PropSources::start())
+                    };
                     let writer = Arc::new(writer);
                     let mut handles = Vec::new();
                     for (task, count) in tasks.iter().enumerate() {
@@ -551,14 +579,13 @@ mod tests {
                         handles.push(tokio::spawn(async move {
                             let mut acked = Vec::new();
                             for seq in 0..count {
-                                let entries = writer
+                                let receipt = writer
                                     .append(user_message(task, seq))
                                     .await
                                     .expect("append");
-                                prop_assert_eq!(entries.len(), 1, "one entry per append");
-                                acked.push(entries[0]["id"].as_str().expect("id").to_owned());
+                                acked.push(Value::Object(receipt));
                             }
-                            Result::<Vec<String>, TestCaseError>::Ok(acked)
+                            Result::<Vec<Value>, TestCaseError>::Ok(acked)
                         }));
                     }
                     let mut per_task = Vec::new();
@@ -574,23 +601,16 @@ mod tests {
                         .filter(|line| !line.is_empty())
                         .map(|line| serde_json::from_str(line).expect("line json"))
                         .collect();
-                    let positions: std::collections::HashMap<String, usize> = lines
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(position, line)| {
-                            line["id"].as_str().map(|id| (id.to_owned(), position))
-                        })
-                        .collect();
-                    // Every acked id is persisted exactly once.
-                    let total: usize = tasks.iter().sum();
-                    let acked_count: usize = per_task.iter().map(Vec::len).sum();
-                    prop_assert_eq!(acked_count, total);
-                    for acked in per_task.iter().flatten() {
-                        prop_assert!(
-                            positions.contains_key(acked),
-                            "acked id {acked} missing from the file"
-                        );
+                    let mut ids = std::collections::HashSet::new();
+                    let mut next = vec![0; tasks.len()];
+                    for line in lines.iter().filter(|line| line["type"] == "message") {
+                        let (task, seq) = message_tag(line).expect("task and sequence");
+                        prop_assert_eq!(next[task], seq);
+                        prop_assert_eq!(&per_task[task][seq], line);
+                        prop_assert!(ids.insert(line["id"].as_str().expect("id")));
+                        next[task] += 1;
                     }
+                    prop_assert_eq!(next, tasks);
                     // The file's user-message order is the writer's
                     // acknowledgement order: sorted by id (assigned by the
                     // writer in write order) it reproduces the file exactly.
@@ -609,18 +629,6 @@ mod tests {
                         by_id.iter().map(|(_, id)| *id).collect::<Vec<_>>(),
                         "file order is the writer's acknowledgement order"
                     );
-                    // Per-task issue order is a subsequence of the file order.
-                    let file_tags: Vec<(usize, usize)> =
-                        lines.iter().filter_map(message_tag).collect();
-                    for (task, acked) in per_task.iter().enumerate() {
-                        let seqs: Vec<usize> = file_tags
-                            .iter()
-                            .filter(|(t, _)| *t == task)
-                            .map(|(_, seq)| *seq)
-                            .collect();
-                        let expected: Vec<usize> = (0..acked.len()).collect();
-                        prop_assert_eq!(seqs, expected, "task entries missing or out of order");
-                    }
                     Ok(())
                 })?;
             }

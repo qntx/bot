@@ -153,6 +153,24 @@ async fn runtime_for(
     AgentSession::new(options, session).await.expect("runtime")
 }
 
+async fn duplicate_history(cwd: &std::path::Path, faux: &FauxProvider) -> AgentSession {
+    let sources = sources();
+    let store = SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
+    let mut manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    seed_history(&mut manager);
+    let path = manager.session_file().expect("file").to_owned();
+    drop(manager);
+    let mut file = std::fs::read_to_string(&path).expect("seed");
+    let sibling = r#"{"type":"session_info","id":"repeated","parentId":null,"name":"sibling"}"#;
+    let start = file.find('\n').expect("header") + 1;
+    file.insert_str(start, &format!("{sibling}\n{sibling}\n"));
+    std::fs::write(&path, file).expect("duplicate off-branch id");
+    let reopened = store.open(&path, OpenOptions::default()).expect("reopen");
+    runtime_for(cwd, faux, reopened, sources).await
+}
+
 async fn runtime(cwd: &std::path::Path, faux: &FauxProvider) -> AgentSession {
     let sources = sources();
     let store = SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
@@ -350,6 +368,35 @@ async fn runtime_retries_retryable_error_and_omits_failed_attempt() {
         .count();
     assert_eq!(assistants, 1);
     runtime.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_emits_only_new_edits() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(error_message("provider overloaded"))),
+        text_message("recovered"),
+    ]);
+    let session = duplicate_history(temp.path(), &faux).await;
+    let mut run = support::prompt_run(&session, "retry".into(), vec![]).await;
+    let emitted: Vec<_> = collect(&mut run)
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            SessionEvent::EntryAppended { entry } => Some(serde_json::Value::Object(entry)),
+            _ => None,
+        })
+        .collect();
+    run.outcome().await.expect("retry");
+    let edits: Vec<_> = support::entries_from(&session, 0)
+        .await
+        .into_iter()
+        .filter(|entry| entry["type"] == "context_edit")
+        .collect();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(emitted, edits);
+    session.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

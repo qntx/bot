@@ -91,6 +91,26 @@ fn requests_text(requests: &Arc<Mutex<Vec<Value>>>) -> String {
     ovo_ai::json::to_string(&requests.lock().expect("requests").clone()).expect("requests json")
 }
 
+#[tokio::test(start_paused = true)]
+async fn duplicate_id_receipt() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![super::text_message("summary")]);
+    let session = super::duplicate_history(temp.path(), &faux).await;
+    let target = session.user_messages_for_forking().await.expect("users")[0]
+        .entry_id
+        .clone();
+    let start = super::support::entry_count(&session).await;
+    let result = navigate(&session, &target).await;
+    let receipt = Value::Object(result.summary_entry.expect("summary"));
+    assert_eq!(receipt["type"], "branch_summary");
+    assert_eq!(
+        super::support::entries_from(&session, start).await,
+        [receipt]
+    );
+    session.close().await;
+}
+
 /// parity: RUNTIME-TREE-NAV
 /// Upstream #12576: "includes the selected user message, which leaves the context".
 #[tokio::test(flavor = "current_thread", start_paused = true)]

@@ -684,12 +684,10 @@ async fn omit_recovery_attempt(
     for pending in
         std::iter::once(reply).chain(edits.map(|entry| shared.append(AppendSource::Prompt, entry)))
     {
-        let Ok(appended) = pending.await else {
+        let Ok(entry) = pending.await else {
             break;
         };
-        for entry in appended {
-            shared.emit(&SessionEvent::EntryAppended { entry });
-        }
+        shared.emit(&SessionEvent::EntryAppended { entry });
     }
     if let Some(projected) = shared.writer.projection_messages().await
         && let Some(agent) = compaction::agent(shared)

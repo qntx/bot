@@ -915,7 +915,7 @@ pub(super) fn summarization_ids(expected: &Value) -> VecDeque<String> {
 
 pub(super) async fn entry_count(runtime: &AgentSession) -> usize {
     runtime
-        .read_session(|session| session.session().entry_count())
+        .read_session(|session| session.session().entries().count())
         .await
         .expect("read session")
 }
