@@ -415,6 +415,47 @@ fn no_session_writes_nothing() {
 }
 
 #[test]
+fn continue_does_not_mix_colliding_projects() {
+    let root = Root::new();
+    let faux = root.write_script(&script("ok"));
+    let run = |project: &str, args: &[&str], clock, log| {
+        let cwd = root.path().join(project);
+        std::fs::create_dir_all(&cwd).expect("project");
+        let output = root
+            .command_at(args, clock)
+            .current_dir(cwd)
+            .env("OVO_TEST_FAUX_SCRIPT", &faux)
+            .env("OVO_TEST_FAUX_LOG", root.path().join(log))
+            .output()
+            .expect("run");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run(
+        "a-b",
+        &["--model", "faux/faux-1", "-p", "only-in-A"],
+        1_767_323_045_678,
+        "a.jsonl",
+    );
+    let file = root.session_files().pop().expect("session A");
+    let before = std::fs::read(&file).expect("read A");
+    run(
+        "a/b",
+        &["--model", "faux/faux-1", "--continue", "-p", "only-in-B"],
+        1_767_323_046_678,
+        "b.jsonl",
+    );
+    let requests = std::fs::read_to_string(root.path().join("b.jsonl")).expect("requests");
+    assert!(requests.contains("only-in-B"));
+    assert!(!requests.contains("only-in-A"));
+    assert_eq!(std::fs::read(file).expect("read A"), before);
+    assert_eq!(root.session_files().len(), 2);
+}
+
+#[test]
 fn unknown_session_id_errors() {
     let root = Root::new();
     let (_o, stderr, code) = root.run(

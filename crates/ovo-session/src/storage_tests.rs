@@ -439,6 +439,80 @@ mod fork {
     }
 }
 
+#[test]
+fn default_dir_collision_is_not_project_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, _) = store(temp.path());
+    let dir = store.default_session_dir("/a-b").unwrap();
+    let mut original = store.create("/a-b", CreateOptions::default()).unwrap();
+    append_user(&mut original, "original");
+    let file = original.session_file().unwrap();
+    let id = original.session().session_id();
+    let text = read_file(file);
+    let unterminated = text.trim_end();
+    fs::write(file, unterminated).unwrap();
+    for cwd in ["/a/b", "/a:b", "/a/./b"] {
+        assert_eq!(store.default_session_dir(cwd).unwrap(), dir);
+        for scope in [None, Some(dir.as_path())] {
+            let recent = store.continue_recent(cwd, scope).unwrap();
+            assert_eq!(recent.session().entry_count(), 0);
+            assert_ne!(recent.session_file(), Some(file));
+            assert!(store.find_by_id(cwd, id, scope).is_none());
+            assert!(store.list(cwd, scope, None).unwrap().is_empty());
+            assert_eq!(read_file(file), unterminated);
+        }
+    }
+    assert_eq!(store.list_all(None, None).unwrap().len(), 1);
+    assert_eq!(store.find_by_id("/./a-b", id, None).as_deref(), Some(file));
+    assert_eq!(store.list("/a-b", None, None).unwrap().len(), 1);
+    assert_eq!(
+        store.continue_recent("/a-b", None).unwrap().session_file(),
+        Some(file)
+    );
+
+    for cwd in [
+        None,
+        Some(json!(false)),
+        Some(json!("")),
+        Some(json!("relative")),
+    ] {
+        let mut header = json!({"type":"session", "version":3, "id":id});
+        if let Some(value) = cwd {
+            header["cwd"] = value;
+        }
+        let bytes = header.to_string();
+        fs::write(file, &bytes).unwrap();
+        assert_ne!(
+            store.continue_recent("/a-b", None).unwrap().session_file(),
+            Some(file)
+        );
+        assert!(store.find_by_id("/a-b", id, None).is_none());
+        assert!(store.list("/a-b", None, None).unwrap().is_empty());
+        assert_eq!(read_file(file), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn continue_checks_loaded_header_before_repair() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (store, _) = store(root);
+    // Native lookup follows the link before `..`; open resolves it lexically.
+    // Give the header scan and the full load different files without timing a race.
+    fs::create_dir_all(root.join("scan/child")).unwrap();
+    std::os::unix::fs::symlink(root.join("scan/child"), root.join("link")).unwrap();
+    let dir = root.join("link/..");
+    let header = r#"{"type":"session","version":3,"id":"s","cwd":"/a-b"}"#;
+    fs::write(dir.join("s.jsonl"), header).unwrap();
+    let other = root.join("s.jsonl");
+    let foreign = header.replace("/a-b", "/a/b");
+    fs::write(&other, &foreign).unwrap();
+    let recent = store.continue_recent("/a-b", Some(&dir)).unwrap();
+    assert_eq!(read_file(&other), foreign);
+    assert_ne!(recent.session().session_id(), "s");
+}
+
 mod discovery {
     use super::*;
     use crate::session::NewSessionOptions;
