@@ -1,12 +1,14 @@
 // Ported from earendil-works/pi packages/coding-agent/src/core/auth-storage.ts (MIT).
 //! Blocking auth.json storage and API-key resolution.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use ovo_ai::auth::{
-    ApiKeyCredential, Credential, CredentialInfo, Env, OAuthCredential, OverlayEnv,
-    get_missing_config_value_env_var_names, is_command_config_value, parse_config_value_template,
-    resolve_template,
+    ApiKeyCredential, Credential, CredentialInfo, Env, OAuthCredential, OverlayEnv, TemplatePart,
+    env_get, is_command_config_value, parse_config_value_template,
 };
 use ovo_ai::json::{from_str, to_string_pretty};
 use secrecy::{ExposeSecret, SecretString};
@@ -314,10 +316,7 @@ impl AuthStore {
         f: impl FnOnce(Option<Credential>) -> Option<Credential>,
     ) -> Result<Option<Credential>, AuthStoreError> {
         let (mut document, lock) = self.load_locked()?;
-        let current = document
-            .get(provider)
-            .map(|value| credential(provider, value))
-            .transpose()?;
+        let current = read_credential(&document, provider)?;
         let Some(next) = f(current.clone()) else {
             return Ok(current);
         };
@@ -560,19 +559,33 @@ fn resolve_value(raw: &str, env: &dyn Env, source: KeySource) -> KeyResolution {
             source,
         };
     }
-    let missing = get_missing_config_value_env_var_names(raw, env);
-    if !missing.is_empty() {
-        return KeyResolution::Unresolved { source, missing };
+    let mut key = String::new();
+    let mut missing = Vec::new();
+    // Reuse spans of the result rather than keeping another copy of each secret.
+    let mut spans = HashMap::<_, Range<usize>>::new();
+    for part in parse_config_value_template(raw) {
+        match part {
+            TemplatePart::Literal(text) => key.push_str(&text),
+            TemplatePart::Env(name) => match spans.entry(name) {
+                Entry::Occupied(entry) => key.extend_from_within(entry.get().clone()),
+                Entry::Vacant(entry) => {
+                    let start = key.len();
+                    match env_get(env, entry.key()) {
+                        Some(value) => key.push_str(&value),
+                        None => missing.push(entry.key().clone()),
+                    }
+                    entry.insert(start..key.len());
+                }
+            },
+        }
     }
-    match resolve_template(&parse_config_value_template(raw), env) {
-        Some(key) => KeyResolution::Resolved {
+    if missing.is_empty() {
+        KeyResolution::Resolved {
             key: SecretString::from(key),
             source,
-        },
-        None => KeyResolution::Unresolved {
-            source,
-            missing: Vec::new(),
-        },
+        }
+    } else {
+        KeyResolution::Unresolved { source, missing }
     }
 }
 
@@ -582,7 +595,7 @@ fn environment_key<'a>(
     source: KeySource,
 ) -> KeyResolution {
     for name in names {
-        if let Some(key) = ovo_ai::auth::env_get(env, name) {
+        if let Some(key) = env_get(env, name) {
             return KeyResolution::Resolved {
                 key: SecretString::from(key),
                 source,
@@ -593,6 +606,7 @@ fn environment_key<'a>(
 }
 
 /// Resolves API-key input in upstream runtime/stored/models/env order.
+/// Each distinct template variable is read once per resolution.
 #[must_use]
 #[expect(
     clippy::excessive_nesting,
@@ -632,7 +646,7 @@ pub fn resolve_api_key(input: &KeyResolutionInput<'_>, env: &dyn Env) -> KeyReso
         return resolve_value(raw, env, KeySource::ModelsJson);
     }
     for name in input.env_vars {
-        if let Some(key) = ovo_ai::auth::env_get(env, name) {
+        if let Some(key) = env_get(env, name) {
             return KeyResolution::Resolved {
                 key: SecretString::from(key),
                 source: KeySource::Environment((*name).to_owned()),
@@ -730,6 +744,56 @@ mod tests {
         };
         assert_eq!(empty_env_key.expose_secret(), "process-secret");
         assert_eq!(empty_source, KeySource::Stored);
+    }
+
+    #[test]
+    fn templates_observe_each_variable_once_in_first_use_order() {
+        #[derive(Debug, Default)]
+        struct ChangingEnv(std::sync::Mutex<Vec<String>>);
+
+        impl Env for ChangingEnv {
+            fn get(&self, name: &str) -> Option<String> {
+                let mut calls = self.0.lock().unwrap();
+                calls.push(name.to_owned());
+                match name {
+                    "A" if calls.len() == 1 => Some("π".to_owned()),
+                    "B" => Some("b".to_owned()),
+                    "EMPTY" => Some(String::new()),
+                    _ => None,
+                }
+            }
+        }
+
+        for repetitions in 1..=4 {
+            let env = ChangingEnv::default();
+            let raw = format!("$!$A/$B{}$$", "-${A}".repeat(repetitions));
+            let input = KeyResolutionInput::new("p").models_json_key(Some(&raw));
+            assert_eq!(
+                resolve_api_key(&input, &env),
+                KeyResolution::Resolved {
+                    key: SecretString::from(format!("!π/b{}$", "-π".repeat(repetitions))),
+                    source: KeySource::ModelsJson,
+                }
+            );
+            assert_eq!(env.0.into_inner().unwrap(), ["A", "B"]);
+
+            let stored_env = ChangingEnv::default();
+            let stored = Credential::ApiKey(ApiKeyCredential {
+                key: Some(SecretString::from(
+                    "$A:$Z:${EMPTY}:$Z:$A".repeat(repetitions),
+                )),
+                env: None,
+            });
+            let stored_input = KeyResolutionInput::new("p").stored(Some(&stored));
+            assert_eq!(
+                resolve_api_key(&stored_input, &stored_env),
+                KeyResolution::Unresolved {
+                    source: KeySource::Stored,
+                    missing: vec![String::from("Z"), String::from("EMPTY")],
+                }
+            );
+            assert_eq!(stored_env.0.into_inner().unwrap(), ["A", "Z", "EMPTY"]);
+        }
     }
 
     #[test]
