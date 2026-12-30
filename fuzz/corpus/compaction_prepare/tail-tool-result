@@ -1,0 +1,4 @@
+{"type":"session","version":3,"id":"019b7ca9-e51e-7000-8000-003600000001","timestamp":"2026-01-02T03:04:10.678Z","cwd":"/fuzz"}
+{"type":"message","id":"e1","parentId":null,"timestamp":"2026-01-02T03:04:11.000Z","message":{"role":"user","content":"read a.txt","timestamp":1}}
+{"type":"message","id":"e2","parentId":"e1","timestamp":"2026-01-02T03:04:12.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"read","arguments":{"path":"a.txt"}}],"api":"openai-responses","provider":"openai","model":"gpt-5.4","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"toolUse","timestamp":2}}
+{"type":"message","id":"e3","parentId":"e2","timestamp":"2026-01-02T03:04:13.000Z","message":{"role":"toolResult","toolCallId":"c1","toolName":"read","content":[{"type":"text","text":"ok"}],"isError":false,"timestamp":3}}
