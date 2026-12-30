@@ -173,6 +173,26 @@ fn ref_errors_distinguish_unresolved_from_false() {
     assert_eq!(at("/denied").message, "no value is allowed here");
 }
 
+// TypeBox's `TryBigInt` conversion of `n`-suffixed integer strings:
+// only canonical integers within the safe range convert; leading
+// zeros, fractions and huge integers pass through unchanged.
+#[test]
+fn bigint_string_conversion() {
+    let schema = serde_json::json!({"type": "number"});
+    let validator = ovo_schema::ToolSchemaValidator::compile(&schema)
+        .unwrap_or_else(|e| panic!("compile: {e}"));
+    let coerce = |input: &str| validator.coerce(&serde_json::json!(input));
+    assert!(js_value_eq(&coerce("123n"), &serde_json::json!(123)));
+    assert!(js_value_eq(&coerce("-45n"), &serde_json::json!(-45)));
+    assert!(js_value_eq(&coerce("01n"), &serde_json::json!("01n")));
+    assert!(js_value_eq(&coerce("1.5n"), &serde_json::json!("1.5n")));
+    assert!(js_value_eq(&coerce("n"), &serde_json::json!("n")));
+    assert!(js_value_eq(
+        &coerce("12345678901234567890123n"),
+        &serde_json::json!("12345678901234567890123n")
+    ));
+}
+
 #[test]
 fn validation_errors_expose_typebox_params() {
     let schema = serde_json::json!({

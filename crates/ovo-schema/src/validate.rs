@@ -13,7 +13,9 @@ use std::collections::HashMap;
 use ovo_ai::text::js_len;
 use serde_json::{Map, Value};
 
-use super::{ToolSchemaValidator, ValidationError, annotations, deep_equal, is_schema_object};
+use super::{
+    ToolSchemaValidator, ValidationError, annotations, deep_equal, is_schema_object, matches_type,
+};
 
 const LISTED_VALUES: usize = 20;
 
@@ -102,7 +104,7 @@ impl<'v> Explainer<'v> {
                 Value::String(t) => vec![t.clone()],
                 _ => Vec::new(),
             };
-            if !types.iter().any(|t| type_check(v, t)) {
+            if !types.iter().any(|t| matches_type(v, t)) {
                 out.push(err_with_params(
                     path,
                     "type",
@@ -122,7 +124,7 @@ impl<'v> Explainer<'v> {
             push!("const", format!("expected {literal}"));
         }
         if v.is_string() && node.get("type").and_then(Value::as_str) != Some("bytes") {
-            Self::walk_string(node, v, &mut |kw, m, params| {
+            self.walk_string(node, v, &mut |kw, m, params| {
                 out.push(err_with_params(path, kw, m, params));
             });
         }
@@ -213,6 +215,7 @@ impl<'v> Explainer<'v> {
     }
 
     fn walk_string(
+        &self,
         node: &Value,
         v: &Value,
         push: &mut dyn FnMut(&'static str, String, Map<String, Value>),
@@ -238,7 +241,10 @@ impl<'v> Explainer<'v> {
             }
         }
         if let Some(pattern) = node.get("pattern").and_then(Value::as_str)
-            && regex::Regex::new(pattern).is_ok_and(|re| !re.is_match(text))
+            && self
+                .validator
+                .pattern(pattern)
+                .is_some_and(|re| !re.is_match(text))
         {
             push(
                 "pattern",
@@ -331,7 +337,7 @@ impl<'v> Explainer<'v> {
                 self.walk(property, b, val, &pointer(path, k), out);
             }
         }
-        let patterns = pattern_entries(node);
+        let patterns = self.validator.pattern_entries(node);
         for (k, val) in &map {
             let mut matched = properties.is_some_and(|m| m.contains_key(k));
             for (re, schema) in &patterns {
@@ -706,7 +712,7 @@ impl<'v> Explainer<'v> {
                     .map(|res| res.node)
             })
         };
-        annotations::annotate(node, v, a, &ok, &resolve);
+        annotations::annotate(self.validator, node, v, a, &ok, &resolve);
     }
 }
 
@@ -779,22 +785,7 @@ fn numeric_param(value: f64) -> Value {
 }
 
 fn pointer(path: &str, key: &str) -> String {
-    format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
-}
-
-fn type_check(v: &Value, name: &str) -> bool {
-    match name {
-        "string" => v.is_string(),
-        "number" => v.is_number(),
-        "integer" => v
-            .as_f64()
-            .is_some_and(|n| n.fract() == 0.0 && n.is_finite()),
-        "boolean" => v.is_boolean(),
-        "null" => v.is_null(),
-        "array" => v.is_array(),
-        "object" => v.is_object(),
-        _ => false,
-    }
+    format!("{path}/{}", super::escape_segment(key))
 }
 
 fn type_name(v: &Value) -> &'static str {
@@ -863,14 +854,4 @@ fn unique(items: &[Value]) -> bool {
         }
     }
     true
-}
-
-fn pattern_entries(node: &Value) -> Vec<(regex::Regex, &Value)> {
-    node.get("patternProperties")
-        .and_then(Value::as_object)
-        .map_or_default(|map| {
-            map.iter()
-                .filter_map(|(p, s)| regex::Regex::new(p).ok().map(|re| (re, s)))
-                .collect()
-        })
 }

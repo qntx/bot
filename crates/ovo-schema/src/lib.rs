@@ -26,10 +26,10 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctest;
 
-pub mod annotations;
-pub mod coerce;
-pub mod formats;
-pub mod validate;
+mod annotations;
+mod coerce;
+mod formats;
+mod validate;
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -69,6 +69,22 @@ const ARRAY_KEYWORDS: &[&str] = &["allOf", "anyOf", "oneOf", "prefixItems", "ite
 /// primitive.
 pub(crate) fn is_schema_object(value: &Value) -> bool {
     value.is_object()
+}
+
+/// Whether `value` matches a JSON-schema `type` name.
+pub(crate) fn matches_type(value: &Value, type_name: &str) -> bool {
+    match type_name {
+        "number" => value.is_number(),
+        "integer" => value
+            .as_f64()
+            .is_some_and(|v| v.fract() == 0.0 && v.is_finite()),
+        "boolean" => value.is_boolean(),
+        "string" => value.is_string(),
+        "null" => value.is_null(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        _ => false,
+    }
 }
 
 fn node_key(node: &Value) -> usize {
@@ -304,7 +320,7 @@ impl Resolver {
     }
 }
 
-fn escape_segment(key: &str) -> String {
+pub(crate) fn escape_segment(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
@@ -367,6 +383,9 @@ pub struct ToolSchemaValidator {
     check: jsonschema::Validator,
     /// Compiled `{"$ref": "<root>#<ptr>"}` validators by pointer.
     compiled: Mutex<HashMap<String, jsonschema::Validator>>,
+    /// The regexes of every `pattern` and `patternProperties` key in
+    /// the schema, compiled once — `None` where the pattern is invalid.
+    patterns: HashMap<String, Option<regex::Regex>>,
     /// The lazily built `referencing` registry for sub-schema compiles.
     registry_cache: OnceLock<Option<referencing::Registry<'static>>>,
     /// The resolver's immutable tables: node identity to document
@@ -410,11 +429,13 @@ impl ToolSchemaValidator {
             &root_base,
         );
         let check = compile_root(&preprocessed)?;
+        let patterns = collect_patterns(&original);
         Ok(Self {
             original,
             preprocessed,
             check,
             compiled: Mutex::new(HashMap::new()),
+            patterns,
             registry_cache: OnceLock::new(),
             resolver,
             root_base,
@@ -452,7 +473,7 @@ impl ToolSchemaValidator {
         if self.check(&coerced) {
             Ok(coerced)
         } else {
-            Err(self.errors(&coerced))
+            Err(validate::Explainer::new(self).errors(&coerced))
         }
     }
 
@@ -500,6 +521,24 @@ impl ToolSchemaValidator {
             .as_ref()
     }
 
+    /// The schema's compiled regex of `pattern` — `None` when the
+    /// pattern is invalid (it never matches).
+    pub(crate) fn pattern(&self, pattern: &str) -> Option<&regex::Regex> {
+        self.patterns.get(pattern).and_then(Option::as_ref)
+    }
+
+    /// The `[regex, schema]` pairs of a node's `patternProperties`,
+    /// using the compiled-at-compile regexes.
+    pub(crate) fn pattern_entries<'n>(&self, node: &'n Value) -> Vec<(&regex::Regex, &'n Value)> {
+        node.get("patternProperties")
+            .and_then(Value::as_object)
+            .map_or_default(|map| {
+                map.iter()
+                    .filter_map(|(pattern, schema)| self.pattern(pattern).map(|re| (re, schema)))
+                    .collect()
+            })
+    }
+
     /// `ok(node, v)` / `passes(node, v)`: the compiled check of a
     /// sub-schema in document context — `{"$ref": "<root>#<ptr>"}`
     /// compiled once per pointer. `Err(())` when the node is not part of
@@ -541,6 +580,42 @@ impl ToolSchemaValidator {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key, validator);
         Ok(valid)
+    }
+}
+
+/// Every regex the schema's walks can use: `pattern` values and
+/// `patternProperties` keys anywhere in the document, compiled once and
+/// looked up by exact pattern string. Patterns the regex crate rejects
+/// are `None` and never match.
+fn collect_patterns(node: &Value) -> HashMap<String, Option<regex::Regex>> {
+    let mut out = HashMap::new();
+    collect_patterns_into(node, &mut out);
+    out
+}
+
+fn collect_patterns_into(node: &Value, out: &mut HashMap<String, Option<regex::Regex>>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(pattern) = map.get("pattern").and_then(Value::as_str) {
+                out.entry(pattern.to_owned())
+                    .or_insert_with(|| regex::Regex::new(pattern).ok());
+            }
+            if let Some(patterns) = map.get("patternProperties").and_then(Value::as_object) {
+                for pattern in patterns.keys() {
+                    out.entry(pattern.clone())
+                        .or_insert_with(|| regex::Regex::new(pattern).ok());
+                }
+            }
+            for child in map.values() {
+                collect_patterns_into(child, out);
+            }
+        }
+        Value::Array(list) => {
+            for child in list {
+                collect_patterns_into(child, out);
+            }
+        }
+        _ => {}
     }
 }
 
