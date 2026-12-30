@@ -523,7 +523,11 @@ async fn discarded_driver_case(poll_to_listener: bool, abort_first: bool) {
     let agent = Agent::new(options, spawn);
     let handle = agent.prompt(vec![user()]).expect("prompt");
 
-    let mut task = captured.lock().expect("captured").pop().expect("driver task");
+    let mut task = captured
+        .lock()
+        .expect("captured")
+        .pop()
+        .expect("driver task");
     if poll_to_listener {
         let waker = noop_waker_ref();
         let mut cx = Context::from_waker(waker);

@@ -139,6 +139,8 @@ fn coalesce(state: &mut SubscriberState, event: &AgentEvent) -> bool {
 /// scanning back over update events only, and likewise for
 /// `tool_execution_update` with the same call id. Any other overflow clears
 /// the queue, yields `Err(Lagged)` once, and ends the subscription.
+/// Dropping the last `Agent` owner ends it the same way: items already
+/// buffered still drain before the stream yields `None`.
 #[derive(Debug)]
 pub struct Subscription {
     pub(crate) id: u64,
