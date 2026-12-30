@@ -13,7 +13,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value};
 
 use crate::storage::{
-    Create, DirMode, FileLock, LockError, LockOptions, auth_lock_options, ensure_dir, read_text,
+    Create, FileLock, LockError, LockOptions, auth_lock_options, create_file_if_missing, read_text,
     write_atomic,
 };
 
@@ -94,6 +94,7 @@ pub enum AuthStoreError {
 }
 
 /// Blocking `auth.json` store. Values are returned unresolved.
+/// First access creates a private file without replacing an existing entry.
 pub struct AuthStore {
     path: PathBuf,
     lock_options: LockOptions,
@@ -245,18 +246,9 @@ impl AuthStore {
         }
     }
 
-    fn ensure_file(&self) -> Result<(), AuthStoreError> {
-        if let Some(parent) = self.path.parent() {
-            ensure_dir(parent, DirMode::Private).map_err(|source| self.io(source))?;
-        }
-        if !self.path.exists() {
-            write_atomic(&self.path, "{}", Create::Private).map_err(|source| self.io(source))?;
-        }
-        Ok(())
-    }
-
     fn load_locked(&self) -> Result<(Map<String, Value>, FileLock), AuthStoreError> {
-        self.ensure_file()?;
+        create_file_if_missing(&self.path, "{}", Create::Private)
+            .map_err(|source| self.io(source))?;
         let lock = FileLock::acquire(&self.path, &self.lock_options).map_err(|source| {
             AuthStoreError::Lock {
                 path: self.path.clone(),
@@ -828,6 +820,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn concurrent_first_init_never_clobbers_credentials() {
+        use crate::storage::BEFORE_WRITE_TARGET;
+
+        fn save(path: &Path) {
+            AuthStore::new(path)
+                .set(
+                    "p",
+                    Credential::ApiKey(ApiKeyCredential {
+                        key: None,
+                        env: None,
+                    }),
+                )
+                .unwrap();
+        }
+        fn read(path: &Path) {
+            AuthStore::new(path).read("p").unwrap();
+        }
+
+        // Suspend each first caller at the storage boundary while the other finishes.
+        type Operation = fn(&Path);
+        let orders: [(Operation, Operation); 2] = [(read, save), (save, read)];
+        for (first, second) in orders {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("auth.json");
+            BEFORE_WRITE_TARGET.set(Some(second));
+            first(&path);
+            assert!(BEFORE_WRITE_TARGET.take().is_none());
+            assert!(AuthStore::new(&path).has("p").unwrap());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlink_is_not_replaced_by_ensure_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let missing = temp.path().join("missing.json");
+        std::os::unix::fs::symlink(&missing, &path).unwrap();
+
+        let result = AuthStore::new(&path).read("p");
+        assert!(path.is_symlink());
+        assert_eq!(std::fs::read_link(&path).unwrap(), missing);
+        assert!(!missing.exists());
+        assert!(matches!(
+            result,
+            Err(AuthStoreError::Lock {
+                source: LockError::Io { .. },
+                ..
+            })
+        ));
+    }
+
     #[cfg(unix)]
     #[test]
     fn creates_private_file_and_directory() {
@@ -844,6 +889,35 @@ mod tests {
         assert_eq!(
             std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
             0o700
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restrictive_umask_keeps_private_auth_writable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD: &str = "OVO_AUTH_UMASK_PATH";
+        if let Some(path) = std::env::var_os(CHILD) {
+            AuthStore::new(Path::new(&path)).list().unwrap();
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agent/auth.json");
+        let status = std::process::Command::new("sh")
+            .args(["-c", "umask 0200; exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "auth::tests::restrictive_umask_keeps_private_auth_writable",
+            ])
+            .env(CHILD, &path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
         );
     }
 

@@ -106,7 +106,16 @@ pub(crate) fn ensure_dir(path: &Path, mode: DirMode) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static BEFORE_WRITE_TARGET: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 fn write_target(path: &Path) -> PathBuf {
+    #[cfg(test)]
+    if let Some(interleave) = BEFORE_WRITE_TARGET.take() {
+        interleave(path);
+    }
     if let Ok(real) = fs::canonicalize(path) {
         return real;
     }
@@ -252,6 +261,12 @@ pub(crate) fn create_file_if_missing(path: &Path, text: &str, create: Create) ->
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
         Err(error) => return Err(error),
     };
+    #[cfg(unix)]
+    if create != Create::Default {
+        use std::os::unix::fs::PermissionsExt;
+
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     drop(file);
