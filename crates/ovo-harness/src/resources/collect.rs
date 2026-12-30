@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use ovo_config::paths::resource_path_key;
 
-use crate::resources::skills::{IgnoreStack, entry_kind, pathdiff};
+use crate::resources::skills::{IgnoreStack, entry_kind, pathdiff, sorted_entries};
 
 /// The skill collection mode: `pi` directories take root `.md` files and
 /// stop at `SKILL.md` roots; `agents` directories take `.md` files below
@@ -22,15 +22,6 @@ pub(crate) enum SkillMode {
     Pi,
     /// `.agents`-style directories.
     Agents,
-}
-
-fn sorted_entries(dir: &Path) -> Vec<std::fs::DirEntry> {
-    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(dir) {
-        Ok(entries) => entries.flatten().collect(),
-        Err(_) => return Vec::new(),
-    };
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    entries
 }
 
 /// `collectSkillEntries`: a readable `SKILL.md` file makes the directory a

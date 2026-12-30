@@ -360,12 +360,7 @@ fn load_templates_from_dir(dir: &Path, roots: &TemplateRoots<'_>) -> TemplatesLo
     if !dir.try_exists().unwrap_or(false) {
         return result;
     }
-    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(dir) {
-        Ok(entries) => entries.flatten().collect(),
-        Err(_) => return result,
-    };
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    for entry in entries {
+    for entry in super::skills::sorted_entries(dir) {
         let Some((_, is_file)) = super::skills::entry_kind(&entry) else {
             continue;
         };

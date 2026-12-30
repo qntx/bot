@@ -452,6 +452,18 @@ impl WalkState {
     }
 }
 
+/// The directory's entries sorted by file name, empty when the directory
+/// cannot be read (the stated deviation from upstream's `readdirSync`
+/// order, shared by every resource walk).
+pub(crate) fn sorted_entries(dir: &Path) -> Vec<std::fs::DirEntry> {
+    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries.flatten().collect(),
+        Err(_) => return Vec::new(),
+    };
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    entries
+}
+
 pub(crate) fn entry_kind(entry: &std::fs::DirEntry) -> Option<(bool, bool)> {
     let file_type = entry.file_type().ok()?;
     if file_type.is_symlink() {
@@ -484,11 +496,7 @@ fn load_skills_from_dir_internal(
         return result;
     }
     state.ignores.add_dir(dir);
-    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(dir) {
-        Ok(entries) => entries.flatten().collect(),
-        Err(_) => return result,
-    };
-    entries.sort_by_key(std::fs::DirEntry::file_name);
+    let entries = sorted_entries(dir);
     for entry in &entries {
         if entry.file_name() != "SKILL.md" {
             continue;
