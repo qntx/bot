@@ -327,7 +327,8 @@ async fn prepare_prompts(
     stdin_is_terminal: bool,
     cwd: &Path,
 ) -> Result<Vec<ovo_rpc::PrintPrompt>, RunError> {
-    let stdin_content = read_piped_stdin(stdin_is_terminal);
+    let stdin_content = read_piped_stdin(stdin_is_terminal)
+        .map_err(|error| fatal(format!("Could not read stdin: {error}")))?;
     let processed = process_file_arguments(&args.file_args, cwd)
         .await
         .map_err(|e| fatal(e.to_string()))?;
