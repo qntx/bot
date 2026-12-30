@@ -345,7 +345,7 @@ pub fn openai_codex(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError>
         headers: None,
         auth: ProviderAuth {
             api_key: None,
-            oauth: Some(crate::auth::resolve::openai_codex_oauth()),
+            oauth: Some(crate::auth::resolve::openai_codex_oauth(http)),
         },
         models: crate::catalog::models("openai-codex", ModelType::Chat)?,
         api: Some(ApiDispatch::Single(Arc::new(OpenAiCodexResponsesApi::new(

@@ -397,10 +397,10 @@ async fn request_key_beats_stored_through_models() {
             "qwen-token-plan",
             Box::new(move |_| {
                 Box::pin(async move {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(String::from("stored"))),
                         env: None,
-                    }))
+                    })))
                 })
             }),
         )
@@ -416,6 +416,7 @@ async fn request_key_beats_stored_through_models() {
                 api_key: Some(secrecy::SecretString::from(String::from("request"))),
                 env: None,
                 signal: None,
+                min_oauth_validity_ms: None,
             },
         )
         .await
@@ -833,9 +834,12 @@ async fn codex_uses_current_oauth() {
             Some(codex_credential(String::from("expired"), 0.0)),
             "OAuth refresh failed for openai-codex",
         ),
+        // Upstream checks only expiry: an empty but unexpired access
+        // token resolves, and the API layer rejects the empty bearer
+        // before any request leaves.
         (
             Some(codex_credential(String::new(), FUTURE)),
-            "OAuth refresh failed for openai-codex",
+            "No API key for provider: openai-codex",
         ),
     ] {
         if let Some(credential) = credential {
@@ -1618,7 +1622,7 @@ async fn vertex_request_env_selects_the_adc_file() {
                 .modify(
                     "google-vertex",
                     Box::new(move |_| {
-                        Box::pin(async move { Some(Credential::ApiKey(credential)) })
+                        Box::pin(async move { Ok(Some(Credential::ApiKey(credential))) })
                     }),
                 )
                 .await
@@ -1681,7 +1685,7 @@ async fn replay_cloudflare_route(entry: &Value) {
         credentials
             .modify(
                 provider_id,
-                Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+                Box::new(move |_| Box::pin(async move { Ok(Some(Credential::ApiKey(stored))) })),
             )
             .await
             .unwrap_or_else(|error| panic!("{name}: store credential: {error}"));
@@ -1865,7 +1869,7 @@ async fn cloudflare_empty_stored_key_makes_no_http() {
             "cloudflare-ai-gateway",
             Box::new(move |_| {
                 Box::pin(async move {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(String::new())),
                         env: json!({
                             "CLOUDFLARE_ACCOUNT_ID": "stored-account",
@@ -1873,7 +1877,7 @@ async fn cloudflare_empty_stored_key_makes_no_http() {
                         })
                         .as_object()
                         .cloned(),
-                    }))
+                    })))
                 })
             }),
         )
@@ -2055,7 +2059,7 @@ async fn malformed_stored_id_gives_no_auth(
     credentials
         .modify(
             provider_id,
-            Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+            Box::new(move |_| Box::pin(async move { Ok(Some(Credential::ApiKey(stored))) })),
         )
         .await
         .unwrap_or_else(|error| panic!("{provider_id}: store credential: {error}"));
@@ -2152,7 +2156,7 @@ async fn cloudflare_workers_ignores_malformed_stored_gateway_id() {
     credentials
         .modify(
             provider_id,
-            Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+            Box::new(move |_| Box::pin(async move { Ok(Some(Credential::ApiKey(stored))) })),
         )
         .await
         .unwrap_or_else(|error| panic!("{provider_id}: store credential: {error}"));
@@ -2251,7 +2255,7 @@ async fn cloudflare_reresolves_credentials_without_touching_template() {
                 "cloudflare-ai-gateway",
                 Box::new(move |_| {
                     Box::pin(async move {
-                        Some(Credential::ApiKey(ApiKeyCredential {
+                        Ok(Some(Credential::ApiKey(ApiKeyCredential {
                             key: Some(secrecy::SecretString::from(String::from("stored-token"))),
                             env: json!({
                                 "CLOUDFLARE_ACCOUNT_ID": account,
@@ -2259,7 +2263,7 @@ async fn cloudflare_reresolves_credentials_without_touching_template() {
                             })
                             .as_object()
                             .cloned(),
-                        }))
+                        })))
                     })
                 }),
             )
@@ -2647,10 +2651,10 @@ async fn mistral_auth_precedence() {
                 "mistral",
                 Box::new(move |_| {
                     Box::pin(async move {
-                        Some(Credential::ApiKey(ApiKeyCredential {
+                        Ok(Some(Credential::ApiKey(ApiKeyCredential {
                             key: Some(secrecy::SecretString::from(key)),
                             env: None,
-                        }))
+                        })))
                     })
                 }),
             )

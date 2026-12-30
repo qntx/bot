@@ -31,6 +31,7 @@ mod cache_warming;
 mod catalog;
 mod compaction_properties;
 mod compaction_vectors;
+mod credentials;
 mod lifecycle_vectors;
 mod queue_vectors;
 mod reload;

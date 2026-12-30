@@ -305,6 +305,27 @@
       }
     },
     {
+      "id": "AI-AUTH-OAUTH",
+      "upstream": [
+        "packages/ai/src/auth/resolve.ts",
+        "packages/ai/src/auth/oauth/openai-codex.ts",
+        "packages/coding-agent/src/core/runtime-credentials.ts",
+        "packages/coding-agent/src/core/agent-session-runtime.ts"
+      ],
+      "vectors": [],
+      "rust": [
+        "crates/ovo-ai/tests/it/models.rs",
+        "crates/ovo-harness/tests/it/credentials.rs",
+        "crates/ovo-harness/src/runtime.rs"
+      ],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [223]
+      }
+    },
+    {
       "id": "AI-API-ANTHROPIC",
       "upstream": [
         "packages/ai/src/api/anthropic-messages.ts",
