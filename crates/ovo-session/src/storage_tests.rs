@@ -234,6 +234,35 @@ mod flush {
     }
 }
 
+#[test]
+fn unsupported_unterminated_source_is_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, _) = store(temp.path());
+    let file = temp.path().join("source.jsonl");
+    for version in [json!(2), json!(null), json!("3"), json!(false)] {
+        let text =
+            json!({"type":"session", "id":"s", "cwd":"/repo", "version":version}).to_string();
+        fs::write(&file, &text).unwrap();
+        assert!(matches!(
+            store.open(&file, OpenOptions::default()),
+            Err(crate::storage::OpenError::UnsupportedVersion { .. })
+        ));
+        let after_open = read_file(&file);
+        fs::write(&file, &text).unwrap();
+        assert!(matches!(
+            store.fork_from(&file, "/other", ForkOptions::default()),
+            Err(crate::storage::ForkError::UnsupportedVersion { .. })
+        ));
+        assert_eq!((after_open, read_file(&file)), (text.clone(), text));
+    }
+    let valid = r#"{"type":"session","id":"s","cwd":"/repo","version":3}"#;
+    fs::write(&file, valid).unwrap();
+    store
+        .fork_from(&file, "/other", ForkOptions::default())
+        .unwrap();
+    assert_eq!(read_file(&file), format!("{valid}\n"));
+}
+
 mod open {
     use super::*;
 

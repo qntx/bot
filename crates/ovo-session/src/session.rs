@@ -1445,7 +1445,7 @@ impl Session {
 
 /// The version check of `_loadEntries`: `version` must be a JSON number
 /// ≥ 3; absent or null reads as v1, anything else is its JSON text.
-fn check_version(version: Option<&Value>) -> Result<(), LoadError> {
+pub(crate) fn check_version(version: Option<&Value>) -> Result<(), LoadError> {
     let ok =
         matches!(version, Some(Value::Number(number)) if number.as_f64().is_some_and(|v| v >= 3.0));
     if ok {

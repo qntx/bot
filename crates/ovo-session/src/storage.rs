@@ -371,7 +371,7 @@ impl SessionStore {
 
     /// Open a specific session file. Blocking.
     ///
-    /// An unterminated final line is repaired by appending `"\n"`. An empty
+    /// After validation an unterminated final line is repaired with LF. An empty
     /// file is initialized with a fresh header; a non-empty file that is not
     /// a session fails with its bytes untouched.
     ///
@@ -433,13 +433,6 @@ impl SessionStore {
                 }
                 return Err(OpenError::NotASession { path: path.clone() });
             }
-            // Repair an unterminated final line.
-            if !text.is_empty() && !text.ends_with('\n') {
-                append_bytes(&path, b"\n").map_err(|source| OpenError::Write {
-                    path: path.clone(),
-                    source,
-                })?;
-            }
             let cwd = match options.cwd.clone() {
                 Some(cwd) => cwd,
                 None => records
@@ -459,6 +452,12 @@ impl SessionStore {
                 path: path.clone(),
                 source,
             })?;
+            if !text.ends_with('\n') {
+                append_bytes(&path, b"\n").map_err(|source| OpenError::Write {
+                    path: path.clone(),
+                    source,
+                })?;
+            }
             return Ok(self.persisted(session, &path, &options, true));
         }
         // Missing file: new session, not flushed.
@@ -624,22 +623,21 @@ impl SessionStore {
         };
         let text = String::from_utf8_lossy(&bytes);
         let records = parse_session_lines(&text);
-        if records.is_empty() || !records.first().is_some_and(is_header) {
-            return Err(ForkError::EmptySource {
+        let Some(header) = records.first().filter(|header| is_header(header)) else {
+            return Err(ForkError::EmptySource { path: source });
+        };
+        crate::session::check_version(header.get("version")).map_err(|load_error| {
+            ForkError::UnsupportedVersion {
                 path: source.clone(),
-            });
-        }
-        if !text.is_empty() && !text.ends_with('\n') {
+                source: load_error,
+            }
+        })?;
+        if !text.ends_with('\n') {
             append_bytes(&source, b"\n").map_err(|source_error| ForkError::Write {
                 path: source.clone(),
                 source: source_error,
             })?;
         }
-        let header = records.first().cloned().unwrap_or(Value::Null);
-        check_records_version(&header).map_err(|load_error| ForkError::UnsupportedVersion {
-            path: source.clone(),
-            source: load_error,
-        })?;
 
         let default_dir =
             paths::default_session_dir(&self.agent_dir, &resolved_target.to_string_lossy());
@@ -788,22 +786,6 @@ impl SessionStore {
     ) -> Result<Vec<SessionInfo>, ListError> {
         crate::list::list_all_sessions(&self.sessions_dir(), session_dir, progress)
     }
-}
-
-fn check_records_version(header: &Value) -> Result<(), LoadError> {
-    let version = header.get("version");
-    let ok =
-        matches!(version, Some(Value::Number(number)) if number.as_f64().is_some_and(|v| v >= 3.0));
-    if ok {
-        return Ok(());
-    }
-    let version_text = match version {
-        None | Some(Value::Null) => "1 (no version field)".to_owned(),
-        Some(value) => ovo_ai::json::to_string(value).unwrap_or_else(|_| "unknown".to_owned()),
-    };
-    Err(LoadError::UnsupportedVersion {
-        version: version_text,
-    })
 }
 
 fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
