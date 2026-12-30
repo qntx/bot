@@ -182,21 +182,9 @@ fn enabled(name: &str, fields: &mut HashMap<String, Field>) -> Result<bool, Comm
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
-enum QueuedInputDisposition {
-    Queued,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "reserved by pi for extension interception")
-    )]
-    Handled,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
 enum PromptDisposition {
     Started,
-    #[serde(untagged)]
-    Input(QueuedInputDisposition),
+    Queued,
 }
 
 #[derive(Serialize)]
@@ -678,7 +666,7 @@ impl Replies {
             result = async {
                 let outcome = session.prompt(input.message, options).await?;
                 match outcome {
-                    PromptOutcome::Queued { .. } => Ok(PromptDisposition::Input(QueuedInputDisposition::Queued)),
+                    PromptOutcome::Queued { .. } => Ok(PromptDisposition::Queued),
                     PromptOutcome::Started(mut run) => {
                         while run.next().await.is_some() {}
                         run.outcome().await?;
@@ -885,7 +873,7 @@ impl Replies {
         if let Some(error) = error {
             self.expansion(error).await;
         }
-        Ok(Some(disposition(QueuedInputDisposition::Queued)?))
+        Ok(Some(disposition(PromptDisposition::Queued)?))
     }
 }
 
@@ -918,27 +906,5 @@ impl RpcResponse<'_> {
         }
         line.push_str("}\n");
         Ok(line)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn intercepted_input_dispositions() {
-        let expected = r#"{"disposition":"handled"}"#;
-        assert_eq!(
-            disposition(QueuedInputDisposition::Handled)
-                .expect("queue")
-                .0,
-            expected
-        );
-        assert_eq!(
-            disposition(PromptDisposition::Input(QueuedInputDisposition::Handled))
-                .expect("prompt")
-                .0,
-            expected
-        );
     }
 }
