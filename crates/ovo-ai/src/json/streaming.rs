@@ -1142,7 +1142,10 @@ mod tests {
         let (char_changes, char_value) = feed(&char_refs);
         let (chunk_changes, chunk_value) = feed(&chunks);
         let (whole_changes, whole_value) = feed(&[&text]);
-        assert_eq!(char_value["s"].as_str(), Some(inner.as_str()));
+        assert_eq!(
+            char_value.get("s").and_then(Value::as_str),
+            Some(inner.as_str())
+        );
         assert_eq!(chunk_value, char_value);
         assert_eq!(whole_value, char_value);
 
@@ -1182,7 +1185,9 @@ mod tests {
         for _ in 0..depth {
             deep_text.push('[');
         }
-        deep_text.push_str(&format!("\"{inner}\""));
+        deep_text.push('"');
+        deep_text.push_str(&inner);
+        deep_text.push('"');
         for _ in 0..depth {
             deep_text.push(']');
         }
