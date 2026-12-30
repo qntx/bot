@@ -5,9 +5,8 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use futures::future::BoxFuture;
 use futures::{FutureExt, Stream, StreamExt};
-use ovo_harness::{AgentSession, AgentSessionRuntime, RebindSession, SessionEvent, SessionEvents};
+use ovo_harness::{AgentSession, AgentSessionRuntime, SessionEvent, SessionEvents};
 use tokio::sync::watch;
 
 use crate::event_json::to_json_event;
@@ -156,14 +155,6 @@ fn write_stderr(stderr: &SharedStderr, text: &str) {
     drop(stderr.flush());
 }
 
-fn write_diagnostic(stderr: &SharedStderr, diagnostic: &ovo_harness::diagnostics::Diagnostic) {
-    let prefix = match diagnostic.kind {
-        ovo_harness::diagnostics::DiagnosticKind::Error => "Error",
-        ovo_harness::diagnostics::DiagnosticKind::Warning => "Warning",
-    };
-    stderr_line(stderr, &format!("{prefix}: {}", diagnostic.message));
-}
-
 struct Outcome {
     stdout: String,
     stderr: String,
@@ -241,26 +232,6 @@ enum ForwardError {
     Closed,
     #[error("{0}")]
     Prompt(String),
-}
-
-type Subscription = Arc<tokio::sync::Mutex<Option<SessionEvents>>>;
-
-struct PrintRebind {
-    subscription: Option<Subscription>,
-    stderr: SharedStderr,
-}
-
-impl RebindSession for PrintRebind {
-    fn rebind<'a>(&'a mut self, runtime: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            if let Some(subscription) = &self.subscription {
-                *subscription.lock().await = Some(runtime.session().subscribe());
-            }
-            for diagnostic in runtime.take_unreported_diagnostics() {
-                write_diagnostic(&self.stderr, &diagnostic);
-            }
-        })
-    }
 }
 
 async fn write_session_event(
@@ -414,7 +385,7 @@ fn listen(
 }
 
 async fn run_prompts(
-    runtime: &mut AgentSessionRuntime,
+    runtime: &AgentSessionRuntime,
     mode: PrintMode,
     prompts: Vec<PrintPrompt>,
     writer: &mut StdoutWriter,
@@ -422,7 +393,10 @@ async fn run_prompts(
     signal: &mut watch::Receiver<u8>,
     executor: &ovo_tools::LocalExecutor,
 ) -> Result<(), ForwardError> {
-    let subscription = if mode == PrintMode::Json {
+    // Print mode never replaces its session, so one subscription covers
+    // every prompt. Draining it between prompts keeps each settlement in
+    // order ahead of the next prompt's events.
+    let mut events = if mode == PrintMode::Json {
         let header = runtime
             .session()
             .read_session(|manager| manager.session().header().as_map().clone())
@@ -430,25 +404,14 @@ async fn run_prompts(
             .map_err(|error| ForwardError::Prompt(error.to_string()))?;
         writer.write(JsonlEncoder::encode(&header)?).await?;
         writer.drain().await?;
-        Some(Arc::new(tokio::sync::Mutex::new(Some(
-            runtime.session().subscribe(),
-        ))))
+        Some(runtime.session().subscribe())
     } else {
         None
     };
-    runtime.set_rebind_session(PrintRebind {
-        subscription: subscription.as_ref().map(Arc::clone),
-        stderr: Arc::clone(stderr),
-    });
-    let mut prompts = prompts.into_iter().peekable();
-    while let Some(prompt) = prompts.next() {
+    for prompt in prompts {
         if *signal.borrow() != 0 {
             break;
         }
-        let mut events = match &subscription {
-            Some(stream) => stream.lock().await.take(),
-            None => None,
-        };
         let result = drive_prompt(
             runtime.session(),
             prompt,
@@ -465,11 +428,6 @@ async fn run_prompts(
             drain_subscription(stream, writer).await?;
         }
         result?;
-        if let Some(subscription) = &subscription
-            && prompts.peek().is_some()
-        {
-            *subscription.lock().await = events;
-        }
     }
     Ok(())
 }
@@ -477,7 +435,7 @@ async fn run_prompts(
 /// Run print mode to completion, dispose the runtime once and flush stdout.
 pub async fn run_print_mode(input: PrintModeInput) -> PrintOutcome {
     let PrintModeInput {
-        mut runtime,
+        runtime,
         executor,
         task_handle,
         mode,
@@ -504,7 +462,7 @@ pub async fn run_print_mode(input: PrintModeInput) -> PrintOutcome {
         }
     };
     let result = run_prompts(
-        &mut runtime,
+        &runtime,
         mode,
         prompts,
         &mut writer,
@@ -548,9 +506,165 @@ pub async fn run_print_mode(input: PrintModeInput) -> PrintOutcome {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::indexing_slicing,
+        reason = "wire assertions require these JSON fields"
+    )]
+
     use serde_json::json;
 
     use super::*;
+
+    fn resolved_auth() -> ovo_ai::auth::types::AuthResult {
+        ovo_ai::auth::types::AuthResult {
+            auth: ovo_ai::auth::types::ModelAuth::default(),
+            env: None,
+            source: Some(String::from("faux")),
+        }
+    }
+
+    // Auth that rejects the first probe and grants every later one, so a
+    // first-prompt preflight failure is transient: a wrongly dispatched
+    // second prompt would reach the model and stream.
+    fn fail_first_auth() -> ovo_ai::provider::ProviderAuth {
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        ovo_ai::provider::ProviderAuth {
+            api_key: Some(ovo_ai::auth::resolve::ApiKeyAuth::custom(
+                "Faux",
+                Arc::new(move |_| {
+                    let attempts = Arc::clone(&attempts);
+                    Box::pin(async move {
+                        let granted = attempts.fetch_add(1, Ordering::SeqCst) != 0;
+                        Ok(granted.then(resolved_auth))
+                    })
+                }),
+            )),
+            oauth: None,
+        }
+    }
+
+    fn scripted_answer(text: &str) -> ovo_testkit::faux::FauxResponseStep {
+        ovo_testkit::faux::FauxResponseStep::Message(Box::new(
+            ovo_testkit::faux::faux_assistant_message_with(
+                vec![ovo_testkit::faux::faux_text(text)],
+                &ovo_testkit::faux::FauxMessageOptions::default(),
+            ),
+        ))
+    }
+
+    async fn json_prompts(
+        faux: &ovo_testkit::faux::FauxProvider,
+        prompts: Vec<PrintPrompt>,
+    ) -> (PrintOutcome, Vec<serde_json::Value>, String) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cwd = temp.path().join("work");
+        std::fs::create_dir_all(&cwd).expect("cwd");
+        let executor = Arc::new(ovo_tools::LocalExecutor::new());
+        let agent_runtime = crate::testutil::test_runtime(&cwd, faux, &executor).await;
+        let (stdout, captured_stdout) = crate::testutil::Capture::new();
+        let (stderr, captured_stderr) = crate::testutil::Capture::new();
+        let outcome = run_print_mode(PrintModeInput::new(
+            agent_runtime,
+            executor,
+            tokio::runtime::Handle::current(),
+            PrintMode::Json,
+            prompts,
+            PrintStreams::new(Box::new(stdout), Box::new(stderr)),
+            Arc::new(|code| unreachable!("forced exit {code}")),
+        ))
+        .await;
+        let lines: Vec<serde_json::Value> = captured_stdout
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("jsonl record"))
+            .collect();
+        (outcome, lines, captured_stderr.text())
+    }
+
+    // One subscription carries both prompts: exactly one session header, the
+    // two settlements in order, and every answer reaching the wire. A first
+    // prompt rejected before dispatch stops the loop even though the second
+    // prompt would have succeeded.
+    #[test]
+    fn two_prompts_share_one_subscription() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
+                .expect("faux");
+            faux.set_responses(vec![
+                scripted_answer("answer one"),
+                scripted_answer("answer two"),
+            ]);
+            let (outcome, lines, stderr) = json_prompts(
+                &faux,
+                vec![
+                    PrintPrompt::new("one".to_owned(), Vec::new()),
+                    PrintPrompt::new("two".to_owned(), Vec::new()),
+                ],
+            )
+            .await;
+            assert_eq!(outcome.exit_code, 0, "{stderr}");
+            assert_eq!(stderr, "");
+            assert_eq!(lines[0]["type"], json!("session"));
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line["type"] == "session")
+                    .count(),
+                1,
+                "one header: {lines:?}"
+            );
+            let lifecycle: Vec<&str> = lines
+                .iter()
+                .filter_map(|line| line["type"].as_str())
+                .filter(|kind| matches!(*kind, "agent_start" | "agent_settled"))
+                .collect();
+            assert_eq!(
+                lifecycle,
+                [
+                    "agent_start",
+                    "agent_settled",
+                    "agent_start",
+                    "agent_settled"
+                ],
+                "ordered settlements: {lines:?}"
+            );
+            let answers: Vec<&str> = lines
+                .iter()
+                .filter(|line| {
+                    line["type"] == "message_update"
+                        && line["assistantMessageEvent"]["type"] == "text_end"
+                })
+                .filter_map(|line| line["assistantMessageEvent"]["content"].as_str())
+                .collect();
+            assert_eq!(answers, ["answer one", "answer two"], "{lines:?}");
+            assert_eq!(faux.state.lock().expect("state").call_count, 2);
+
+            let auth = fail_first_auth();
+            let failing = ovo_testkit::faux::faux_provider_with_auth(
+                ovo_testkit::faux::FauxOptions::default(),
+                auth,
+            )
+            .expect("faux");
+            failing.set_responses(vec![scripted_answer("unreachable answer")]);
+            let (failed, failure_lines, failure_stderr) = json_prompts(
+                &failing,
+                vec![
+                    PrintPrompt::new("rejected".to_owned(), Vec::new()),
+                    PrintPrompt::new("would succeed".to_owned(), Vec::new()),
+                ],
+            )
+            .await;
+            assert_eq!(failed.exit_code, 1);
+            assert!(!failure_stderr.is_empty(), "the rejection is reported");
+            assert_eq!(failure_lines.len(), 1, "only the header: {failure_lines:?}");
+            assert_eq!(failure_lines[0]["type"], json!("session"));
+            assert_eq!(failing.state.lock().expect("state").call_count, 0);
+        });
+    }
 
     fn assistant(stop_reason: &str, error_message: Option<&str>) -> ovo_agent::AgentMessage {
         serde_json::from_value(json!({
@@ -699,79 +813,6 @@ mod tests {
         }
     }
 
-    struct TokioSpawn;
-
-    impl ovo_agent::Spawn for TokioSpawn {
-        fn spawn(&self, task: BoxFuture<'static, ()>) {
-            drop(tokio::spawn(task));
-        }
-    }
-
-    struct TestSessionFactory {
-        models: Arc<ovo_ai::models::Models>,
-        executor: Arc<dyn ovo_tools::Executor>,
-        sources: Arc<dyn ovo_session::Sources>,
-        package_dir: std::path::PathBuf,
-    }
-
-    fn factory_error(error: ovo_harness::CreateError) -> ovo_harness::FactoryError {
-        Box::new(error)
-    }
-
-    impl ovo_harness::SessionFactory for TestSessionFactory {
-        fn create(
-            &self,
-            request: ovo_harness::SessionRequest,
-        ) -> BoxFuture<'_, Result<ovo_harness::CreatedSession, ovo_harness::FactoryError>> {
-            Box::pin(async move {
-                let options = ovo_harness::AgentSessionOptions::new(
-                    request.cwd.clone(),
-                    Arc::clone(&self.models),
-                    ovo_config::SettingsManager::in_memory(serde_json::Map::new()),
-                    Arc::clone(&self.executor),
-                    Arc::new(TokioSpawn),
-                    Arc::clone(&self.sources),
-                    self.package_dir.clone(),
-                );
-                let session = AgentSession::new(options, request.manager)
-                    .await
-                    .map_err(factory_error)?;
-                Ok(ovo_harness::CreatedSession::new(session, Vec::new()))
-            })
-        }
-    }
-
-    async fn test_runtime(
-        cwd: &std::path::Path,
-        faux: &ovo_testkit::faux::FauxProvider,
-        executor: &Arc<ovo_tools::LocalExecutor>,
-    ) -> AgentSessionRuntime {
-        let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
-        models.set_provider(Arc::clone(&faux.provider));
-        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
-        let session = ovo_session::Session::new(
-            &cwd.to_string_lossy(),
-            ovo_session::NewSessionOptions::default(),
-            Arc::clone(&sources),
-        )
-        .expect("in-memory session");
-        let manager = ovo_session::SessionManager::in_memory(session);
-        let store = ovo_session::SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
-        let factory = Arc::new(TestSessionFactory {
-            models,
-            executor: Arc::<ovo_tools::LocalExecutor>::clone(executor),
-            sources,
-            package_dir: cwd.to_path_buf(),
-        });
-        AgentSessionRuntime::start(
-            store,
-            factory,
-            ovo_harness::SessionRequest::new(cwd.to_path_buf(), manager),
-        )
-        .await
-        .expect("runtime")
-    }
-
     #[test]
     fn json_stdout_failure_aborts_the_prompt_promptly() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -794,7 +835,7 @@ mod tests {
                 )),
             )]);
             let executor = Arc::new(ovo_tools::LocalExecutor::new());
-            let agent_runtime = test_runtime(&cwd, &faux, &executor).await;
+            let agent_runtime = crate::testutil::test_runtime(&cwd, &faux, &executor).await;
             let session = Arc::clone(agent_runtime.session());
             let outcome = run_print_mode(PrintModeInput::new(
                 agent_runtime,
