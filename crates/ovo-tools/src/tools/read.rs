@@ -1,6 +1,8 @@
 // Ported from earendil-works/pi packages/coding-agent/src/core/tools/read.ts (MIT).
 //! The `read` tool.
 
+use std::io;
+
 use ovo_agent::{AgentTool, AgentToolResult, ToolCallRequest, ToolRun};
 use ovo_ai::text::js_number_to_string;
 use ovo_ai::types::model::ModelInputModality;
@@ -240,7 +242,7 @@ async fn select_lines_from_stream(
     path: &str,
     start_line: f64,
     limit: Option<f64>,
-) -> Result<SelectedLines, std::io::Error> {
+) -> io::Result<SelectedLines> {
     let mut file = crate::async_file::AsyncReadFile::open(path).await?;
     let stats = file.metadata().await?;
     let mut remaining = if stats.is_file() && stats.len() > 0 {
@@ -331,6 +333,14 @@ fn select_lines_from_buffer(bytes: &[u8], start_line: f64, limit: Option<f64>) -
         total_file_lines: len,
         truncation,
         first_line_bytes,
+    }
+}
+
+fn map_read_error(error: &io::Error, path: &str) -> String {
+    if error.kind() == io::ErrorKind::IsADirectory {
+        node_error::fs_error(error, "read")
+    } else {
+        node_error::fs_error_with_path(error, "read", path)
     }
 }
 
@@ -449,29 +459,13 @@ impl AgentTool for ReadTool {
                         return Err(String::from("Operation aborted"));
                     }
                     let selected = if streamable(offset, limit) {
-                        select_lines_from_stream(&absolute, start_line, limit)
-                            .await
-                            .map_err(|error| {
-                                if error.raw_os_error() == Some(21)
-                                    || error.kind() == std::io::ErrorKind::IsADirectory
-                                {
-                                    node_error::fs_error(&error, "read")
-                                } else {
-                                    node_error::fs_error_with_path(&error, "read", &absolute)
-                                }
-                            })?
+                        select_lines_from_stream(&absolute, start_line, limit).await
                     } else {
-                        let bytes = tokio::fs::read(&absolute).await.map_err(|error| {
-                            if error.raw_os_error() == Some(21)
-                                || error.kind() == std::io::ErrorKind::IsADirectory
-                            {
-                                node_error::fs_error(&error, "read")
-                            } else {
-                                node_error::fs_error_with_path(&error, "read", &absolute)
-                            }
-                        })?;
-                        select_lines_from_buffer(&bytes, start_line, limit)
-                    };
+                        tokio::fs::read(&absolute)
+                            .await
+                            .map(|bytes| select_lines_from_buffer(&bytes, start_line, limit))
+                    }
+                    .map_err(|error| map_read_error(&error, &absolute))?;
                     if start_line >= selected.total_file_lines as f64 {
                         return Err(format!(
                             "Offset {} is beyond end of file ({} lines total)",
