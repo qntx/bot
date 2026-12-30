@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/agent/src/agent.ts (MIT).
+// Ported from earendil-works/pi packages/agent/src/types.ts (MIT).
 //! Stateful agent runtime built on the low-level loop.
 
 #![expect(

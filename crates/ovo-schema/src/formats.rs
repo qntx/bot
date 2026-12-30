@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/schema/src/formats/index.ts (MIT).
 //! Format names pi-schema registers.
 //!
 //! Checks run through `jsonschema`'s built-in format validation

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/streaming-json.ts (MIT).
 //! Incremental, tolerant parsing of JSON text that arrives in pieces.
 //!
 //! Port of `streaming-json.ts` for streamed tool-call arguments, minus

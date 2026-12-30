@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/api/lazy.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/models.ts (MIT).
 //! `Models` dispatch — stream/complete/fetch entry points.
 
 use std::future::Future;

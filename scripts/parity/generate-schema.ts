@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/ai/test/validation-probes.test.ts (MIT).
+// Ported from earendil-works/pi packages/schema/test/coerce.test.ts (MIT).
+// Ported from earendil-works/pi packages/schema/test/validator.test.ts (MIT).
 // Generates vectors/ai/schema-coerce.json and schema-validate.json:
 // pi-schema coercion (compile + coerce) and tool-argument validation
 // (pi-ai validateToolArguments shape) cases computed by upstream.

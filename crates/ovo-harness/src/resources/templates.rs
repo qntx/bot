@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/prompt-templates.ts (MIT).
 //! `core/prompt-templates.ts` — prompt-template argument parsing,
 //! substitution, and `/name` expansion.
 

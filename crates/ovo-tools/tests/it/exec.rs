@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/test/shell-kill-process-tree.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/5208-late-bash-output.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/tools.test.ts (MIT).
 //! Behaviour tests for local process execution.
 
 use std::path::{Path, PathBuf};

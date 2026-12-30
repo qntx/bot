@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/resolve-config-value.ts (MIT).
 //! `resolve-config-value.ts` port: `!command`, `$NAME`/`${NAME}`
 //! templates, `$$`/`$!` escapes, per-store command cache.
 

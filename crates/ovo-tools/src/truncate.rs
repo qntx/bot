@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/truncate.ts (MIT).
 //! Shared line and byte truncation utilities.
 
 use serde::{Deserialize, Serialize};

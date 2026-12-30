@@ -1,3 +1,21 @@
+// Ported from earendil-works/pi packages/coding-agent/test/agent-session-branching.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/agent-session-runtime-events.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/agent-session-stats.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/agent-session-tree-navigation.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/branch-summarization.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/interactive-mode-import-command.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/interactive-mode-resume-missing-cwd.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-context-edit.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-retry-events.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-runtime.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/11451-thinking-level-after-tree-navigation.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/12576-tree-summary-selected-user-message.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/3686-session-name-event.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/5996-session-name-newlines.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/8724-in-memory-fork-active-tool.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/9154-prompt-during-tree-navigation.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/9178-tree-during-compaction.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/tree-during-streaming.test.ts (MIT).
 /// <reference types="node" />
 /* oxlint-disable no-await-in-loop -- scenarios and steps run strictly in order */
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null */

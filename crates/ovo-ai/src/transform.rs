@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/transform-messages.ts (MIT).
 //! Cross-model message transformation: upstream
 //! `api/transform-messages.ts`.
 //!

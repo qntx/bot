@@ -1,8 +1,11 @@
-//! `AgentSessionRuntime` behaviour tests ported from upstream
-//! `agent-session-runtime.test.ts`, `agent-session-runtime-diagnostics.test.ts`
-//! and the #8724/#9124 regression tests, for what the vectors cannot carry
-//! (active-tool settlement, custom session directory inheritance, cwd
-//! overrides, diagnostics reporting).
+// Ported from earendil-works/pi packages/coding-agent/test/agent-session-runtime-diagnostics.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/agent-session-stats.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-runtime.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/8724-in-memory-fork-active-tool.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/9124-runtime-dispose-tool-settlement.test.ts (MIT).
+//! `AgentSessionRuntime` behaviour the vectors cannot carry: active-tool
+//! settlement (#8724/#9124), custom session directory inheritance, cwd
+//! overrides and diagnostics reporting.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

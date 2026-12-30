@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/settings-manager.ts (MIT).
 //! Application, resource, terminal, and notice settings accessors.
 
 use ovo_ai::auth::Env;

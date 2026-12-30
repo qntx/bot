@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/agent/src/agent.ts (MIT).
 //! Pending steering and follow-up message queues.
 
 use crate::config::QueueMode;

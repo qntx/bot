@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/identity.ts (MIT).
 //! Client identity: upstream `utils/identity.ts` — `User-Agent`
 //! formatting, provider attribution headers, and identity merging.
 //!

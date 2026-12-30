@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
 //! Print/interactive prompt expansion (agent-session.ts
 //! `_expandSkillCommand` plus the `expandPromptTemplate` call order).
 

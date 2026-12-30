@@ -1,4 +1,8 @@
-//! Shell discovery and command transport, ported from upstream `utils/shell.ts`.
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/powershell.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/utils/shell.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/powershell-config.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/windows-shell-config.test.ts (MIT).
+//! Shell discovery and command transport.
 
 use std::path::{Path, PathBuf};
 

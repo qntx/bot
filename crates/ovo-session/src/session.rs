@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/session-export.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/session-manager.ts (MIT).
 //! The in-memory session model: lines, index, labels, and the leaf pointer.
 
 #![expect(

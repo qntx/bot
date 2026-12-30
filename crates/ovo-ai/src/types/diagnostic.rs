@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/diagnostics.ts (MIT).
 //! Redacted provider/runtime diagnostics attached to assistant messages.
 
 use serde::{Deserialize, Serialize};

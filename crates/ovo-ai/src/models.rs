@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/models.ts (MIT).
 //! `Models`/`MutableModels` — `models.ts` runtime collection.
 //!
 //! Holds providers, the credential store, a `ModelsStore` for

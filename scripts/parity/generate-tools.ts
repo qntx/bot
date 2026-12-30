@@ -1,3 +1,16 @@
+// Ported from earendil-works/pi packages/coding-agent/test/builtin-tool-strict-mode.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/edit-diff-window.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/edit-tool-diff-before-write.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/edit-tool-legacy-input.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/image-process.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/output-file-failures.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/path-utils.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/read-line-range-display.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/read-streaming.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/5208-late-bash-output.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/tool-system-prompt-contributions.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/tools.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/truncate-surrogates.test.ts (MIT).
 /// <reference types="node" />
 /* oxlint-disable no-await-in-loop -- scenarios run strictly in order, each in its own directory */
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null */

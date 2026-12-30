@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/models-error.ts (MIT).
 //! `models-error.ts`: `ModelsError` — the provider/model error type
 //! (also the auth error type).
 

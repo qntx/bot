@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/auth-storage.ts (MIT).
 //! `AuthStoreCredentials` — the async credential store over `ovo_config::AuthStore`.
 //!
 //! Upstream `AuthStorage.read`'s lazy key resolution (auth-storage.ts

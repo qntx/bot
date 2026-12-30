@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/estimate.ts (MIT).
 //! Context token estimation: upstream `utils/estimate.ts`.
 
 use crate::text::js_len;

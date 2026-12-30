@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session-services.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/settings-diagnostics.ts (MIT).
 //! Startup diagnostic types (`AgentSessionRuntimeDiagnostic` in
 //! agent-session-services.ts) and the `deduplicateDiagnostics` rule
 //! (settings-diagnostics.ts).

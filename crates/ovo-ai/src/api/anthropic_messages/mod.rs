@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/api/anthropic-messages.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/compat-schema.ts (MIT).
 //! The `anthropic-messages` adapter (upstream `api/anthropic-messages.ts`).
 //!
 //! [`build_request`](crate::api::anthropic_messages::build_request) ports `buildParams` and `createClient`: the request body

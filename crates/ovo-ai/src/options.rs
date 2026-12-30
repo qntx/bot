@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/api/simple-options.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/types.ts (MIT).
 //! `SimpleStreamOptions`/`StreamOptions` and `buildBaseOptions`
 //! (`api/simple-options.ts`).
 //!

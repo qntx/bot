@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/agent-session-auto-compaction-queue.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-compaction.test.ts (MIT).
 //! Post-run recovery (`agent-session.ts` recovery paths).
 //!
 //! Recovery triggers (23b38e60 `agent-session.ts`):

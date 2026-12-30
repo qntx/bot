@@ -1,7 +1,11 @@
 ---
-title: CLI print mode
-description: Running one non-interactive coding task with the ovo command-line interface.
+title: CLI
+description: Run a task in text or JSON mode or connect a trusted RPC client to ovo.
 ---
+
+Use `ovo -p` for a final answer, [JSON mode](#json-mode) for a live event
+stream or [RPC mode](#rpc-mode) for a two-way session. Only connect trusted
+clients: prompts can run tools and RPC can execute shell commands.
 
 ## Print mode
 
@@ -20,7 +24,11 @@ git diff | ovo -p "Review this diff"         # piped stdin joins the prompt
 ovo -p @notes.md @screenshot.png "Summarize"  # @file text and images
 ```
 
-Flags (same names and semantics as pi's `cli/args.ts`): `-p/--print`,
+Use `ovo sessions list` to find saved sessions, `ovo sessions delete <path|id>`
+to remove one, or `ovo import-pi` to import a pi agent directory without
+overwriting existing files. See `ovo --help` for options and import exclusions.
+
+Flags: `-p/--print`,
 positional messages, `@file`, `--`, `--model <pattern>` (`provider/id`,
 `:<thinking>` suffix), `--provider`, `--api-key`, `--thinking <level>`,
 `--tools/-t <list>` (names, `*` patterns, or only `+name`/`-name`),
@@ -29,9 +37,12 @@ positional messages, `@file`, `--`, `--model <pattern>` (`provider/id`,
 parsing, last one wins), `--mode <mode>` (`text`, `json`, or `rpc`; the last
 valid value wins), `--models <patterns>` (model scope overrides
 `enabledModels`), `--list-models [search]`, `--exclude-tools/-xt <list>`,
-`--approve/-a`, `--no-approve/-na` (project trust override), `--offline`
-(skip the RPC catalog refresh), `--version`, `--help`. Any other pi flag or subcommand is rejected with a message naming
-it. In text mode without `-p` (and with a terminal on stdin and stdout) `ovo` exits with
+`--approve/-a`, `--no-approve/-na` (project trust override), `--skill <path>`,
+`--no-skills/-ns`, `--prompt-template <path>`, `--no-prompt-templates/-np`,
+`--no-context-files/-nc`, `--offline`
+(skip the RPC catalog refresh), `--version`, `--help`. Unsupported pi flags
+and subcommands are rejected by name. In text mode without `-p` (and with a
+terminal on stdin and stdout) `ovo` exits with
 "Interactive mode is not available in ovo yet". Exit codes: 0 success; 1 for
 an error or aborted response, a truncated response, or invalid arguments;
 143 SIGTERM, 129 SIGHUP, 130 SIGINT (ovo kills the tool process trees and

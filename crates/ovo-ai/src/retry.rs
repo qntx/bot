@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/retry.ts (MIT).
 //! Agent-level retry classification and policy: upstream `utils/retry.ts`.
 //!
 //! Cancellation in ovo is `tokio_util::sync::CancellationToken` and the

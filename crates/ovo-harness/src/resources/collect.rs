@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/package-manager.ts (MIT).
 //! Resource file collection (package-manager.ts `collectSkillEntries`,
 //! `collectFiles`, `collectAutoPromptEntries`, `collectResourceFiles`).
 //!

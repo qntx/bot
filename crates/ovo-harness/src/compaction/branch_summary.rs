@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/compaction/branch-summarization.ts (MIT).
 //! Branch-history collection, preparation, and generation (`branch-summarization.ts` port).
 
 use ovo_ai::retry::RetryCallbacks;

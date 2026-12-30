@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-codex-responses.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/api/openai-responses-shared.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/api/openai-responses.ts (MIT).
 //! Shared Responses stream folding (`processResponsesStream` in upstream
 //! `openai-responses-shared.ts`): SDK record iteration, raw event hooks,
 //! output blocks, usage, signatures and terminal errors.
