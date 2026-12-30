@@ -189,6 +189,14 @@ impl CredentialPublication {
         value: &mut Value,
     ) {
         if generated.contains(&key.as_str()) {
+            // Only values consumed as generated content by the fold are exempt.
+            let content = match key.as_str() {
+                "input" | "args" => value.is_object(),
+                _ => value.is_string(),
+            };
+            if !content {
+                self.event_part(value, EventPart::Field);
+            }
             return;
         }
         let child = part.child(key);

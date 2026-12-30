@@ -351,13 +351,14 @@ pub(super) async fn stream_metadata(api: Api) {
     let key = marker();
     let token = bearer(&key);
     let stop = format!("unknown-{key}");
+    let malformed = json!({"type":"text","text":{"sdkHttpResponse":{"headers":{(key.to_ascii_lowercase()):token}}}});
     let body = if api == Api::Anthropic {
-        let start = json!({"type":"message_start","message":{"id":key,"model":token,"extra":{(key.as_str()):token,"clean":42}}});
+        let start = json!({"type":"message_start","message":{"id":key,"model":token,"content":[malformed],"extra":{(key.as_str()):token,"clean":42}}});
         let delta = json!({"type":"message_delta","delta":{"stop_reason":stop,"data":key}});
         format!("event: message_start\ndata: {start}\n\nevent: message_delta\ndata: {delta}\n\n")
     } else {
         let first = json!({"responseId":key,"modelVersion":token,"promptFeedback":{"clean":42,(key.as_str()):token,"sdkHttpResponse":{"headers":{(key.to_ascii_lowercase()):key}}}});
-        let last = json!({"candidates":[{"finishReason":stop,"content":{"parts":[{"data":key}]}}]});
+        let last = json!({"candidates":[{"finishReason":stop,"content":{"parts":[{"data":key},malformed]}}]});
         format!("data: {first}\n\ndata: {last}\n\n")
     };
     let lower = key.to_ascii_lowercase();
