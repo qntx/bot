@@ -2402,6 +2402,64 @@ async fn cancel_during_navigation_read(closing: bool) {
     bounded(session, scenario.workers.join()).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn discarded_unpolled_compaction_worker_releases_slot() {
+    #[derive(Default)]
+    struct DiscardFirst(std::sync::atomic::AtomicBool);
+
+    impl ovo_agent::Spawn for DiscardFirst {
+        fn spawn(&self, task: BoxFuture<'static, ()>) {
+            if self.0.swap(true, Ordering::Relaxed) {
+                tokio::spawn(task);
+            }
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        text_message("answer"),
+        text_message("summary"),
+        text_message("prefix"),
+    ]);
+    let store = ovo_session::SessionStore::new(temp.path().join("agent"), super::sources());
+    let options = scripted_options(
+        temp.path(),
+        super::models_with(&faux),
+        Arc::new(Shell),
+        Arc::new(DiscardFirst::default()),
+        super::sources(),
+    );
+    let session = AgentSession::new(options, seeded_manager(&store, temp.path()))
+        .await
+        .expect("session");
+    let leaf = support::leaf_id(&session).await;
+    let mut run = session.compact(None).await;
+    assert!(!session.is_compacting(), "discarded worker retained slot");
+    assert_eq!(bounded(&session, run.next()).await, None);
+    assert!(matches!(
+        run.outcome().await,
+        Err(ovo_harness::CompactError::Cancelled)
+    ));
+    let prompt = support::prompt_run(&session, "next".into(), vec![]).await;
+    bounded(&session, prompt.outcome()).await.expect("prompt");
+    let navigation = session
+        .navigate_tree(
+            leaf.as_str().expect("seeded leaf"),
+            NavigateTreeOptions::default(),
+        )
+        .await;
+    assert!(
+        !bounded(&session, navigation.outcome())
+            .await
+            .expect("navigation")
+            .cancelled
+    );
+    let compact = session.compact(None).await;
+    bounded(&session, compact.outcome()).await.expect("compact");
+    session.close().await;
+}
+
 async fn cancel_compact(before_poll: bool) {
     let scenario = Scenario::new().await;
     let session = &scenario.session;

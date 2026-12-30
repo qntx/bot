@@ -2438,19 +2438,19 @@ impl AgentSession {
             drop(outcome.send(Err(error)));
             return run;
         }
-        let shared = Arc::clone(&self.shared);
-        let package_dir = self.package_dir.clone();
-        self.spawner.spawn(Box::pin(async move {
-            compaction::run_manual_compaction(
-                shared,
-                package_dir,
+        let occupancy = CompactionOccupancy {
+            shared: Arc::clone(&self.shared),
+            _settled: settled_sender,
+            end: None,
+        };
+        self.spawner
+            .spawn(Box::pin(compaction::run_manual_compaction(
+                occupancy,
+                self.package_dir.clone(),
                 custom_instructions,
                 token,
                 outcome,
-                settled_sender,
-            )
-            .await;
-        }));
+            )));
         run
     }
 
@@ -2503,6 +2503,26 @@ impl AgentSession {
         self.resource_reads.close();
         self.resource_reads.wait().await;
         self.shared.writer.close().await
+    }
+}
+
+// The slot belongs to the task even before its first poll. Dropping the
+// sender wakes abort and competing claims only after the slot is clear.
+struct CompactionOccupancy {
+    shared: Arc<Shared>,
+    _settled: oneshot::Sender<()>,
+    end: Option<SessionEvent>,
+}
+
+impl Drop for CompactionOccupancy {
+    fn drop(&mut self) {
+        let mut state = self.shared.lock();
+        state.compaction_token = None;
+        if let Some(end) = &self.end {
+            state.push(end, std::iter::empty());
+        }
+        state.manual_compaction_sender = None;
+        state.settled = None;
     }
 }
 
