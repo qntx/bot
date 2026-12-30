@@ -6,7 +6,6 @@
     clippy::indexing_slicing,
     clippy::tests_outside_test_module,
     clippy::shadow_unrelated,
-    clippy::option_if_let_else,
     clippy::disallowed_methods,
     clippy::panic,
     clippy::items_after_statements,
