@@ -989,6 +989,7 @@ async fn awaited_listener_backpressures_loop_and_idle() {
         tokio::task::yield_now().await;
     }
     assert_eq!(seen_tool_gate.load(Ordering::SeqCst), 1);
+    assert!(agent.state().is_streaming);
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
@@ -1002,6 +1003,10 @@ async fn awaited_listener_backpressures_loop_and_idle() {
         tokio::task::yield_now().await;
     }
     assert_eq!(end_started.load(Ordering::SeqCst), 1);
+    assert!(
+        agent.state().is_streaming,
+        "a run whose agent_end listener is still gated counts as streaming"
+    );
     let idle = agent.wait_for_idle();
     futures::pin_mut!(idle);
     assert!(
@@ -1013,6 +1018,10 @@ async fn awaited_listener_backpressures_loop_and_idle() {
     tokio::time::timeout(Duration::from_secs(2), handle)
         .await
         .expect("run completion");
+    assert!(
+        !agent.state().is_streaming,
+        "streaming flips off only once the agent_end listener settles"
+    );
 
     let events = events.lock().expect("events").clone();
     let first_tool_end = events
