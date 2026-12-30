@@ -778,12 +778,7 @@ mod tests {
             assert_eq!(env.0.into_inner().unwrap(), ["A", "B"]);
 
             let stored_env = ChangingEnv::default();
-            let stored = Credential::ApiKey(ApiKeyCredential {
-                key: Some(SecretString::from(
-                    "$A:$Z:${EMPTY}:$Z:$A".repeat(repetitions),
-                )),
-                env: None,
-            });
+            let stored = api_key(&"$A:$Z:${EMPTY}:$Z:$A".repeat(repetitions));
             let stored_input = KeyResolutionInput::new("p").stored(Some(&stored));
             assert_eq!(
                 resolve_api_key(&stored_input, &stored_env),
@@ -885,21 +880,21 @@ mod tests {
         }
     }
 
+    fn api_key(template: &str) -> Credential {
+        Credential::ApiKey(ApiKeyCredential {
+            key: Some(SecretString::from(template)),
+            env: None,
+        })
+    }
+
     #[test]
     fn concurrent_first_init_never_clobbers_credentials() {
         use crate::storage::BEFORE_WRITE_TARGET;
 
         fn save(path: &Path) {
-            AuthStore::new(path)
-                .set(
-                    "p",
-                    Credential::ApiKey(ApiKeyCredential {
-                        key: None,
-                        env: None,
-                    }),
-                )
-                .unwrap();
+            AuthStore::new(path).set("p", api_key("$SAVED")).unwrap();
         }
+
         fn read(path: &Path) {
             AuthStore::new(path).read("p").unwrap();
         }
@@ -913,7 +908,10 @@ mod tests {
             BEFORE_WRITE_TARGET.set(Some(second));
             first(&path);
             assert!(BEFORE_WRITE_TARGET.take().is_none());
-            assert!(AuthStore::new(&path).has("p").unwrap());
+            assert_eq!(
+                AuthStore::new(&path).read("p").unwrap(),
+                Some(api_key("$SAVED"))
+            );
         }
     }
 
@@ -926,7 +924,6 @@ mod tests {
         std::os::unix::fs::symlink(&missing, &path).unwrap();
 
         let result = AuthStore::new(&path).read("p");
-        assert!(path.is_symlink());
         assert_eq!(std::fs::read_link(&path).unwrap(), missing);
         assert!(!missing.exists());
         assert!(matches!(
@@ -1070,12 +1067,6 @@ mod tests {
         let path = temp.path().join("auth.json");
         let store_a = AuthStore::new(&path);
         let store_b = AuthStore::new(&path);
-        let key = |name: &str| {
-            Credential::ApiKey(ApiKeyCredential {
-                key: Some(SecretString::from(name)),
-                env: None,
-            })
-        };
         let expected = to_string_pretty(&serde_json::json!({
             "second": {"type": "api_key", "key": "$SECOND"}
         }))
@@ -1087,7 +1078,7 @@ mod tests {
             let publish = move |_| {
                 ready_tx.send(()).unwrap();
                 release_rx.recv_timeout(WAIT).unwrap();
-                Some(key("$SECOND"))
+                Some(api_key("$SECOND"))
             };
             let writer = scope.spawn(move || store.modify("second", publish));
             if let Err(error) = ready_rx.recv_timeout(WAIT) {
@@ -1104,11 +1095,11 @@ mod tests {
             let lock = crate::storage::lock_path(&std::fs::canonicalize(&path).unwrap());
             crate::storage::set_epoch_time(&lock).unwrap();
             match order {
-                ResumeOrder::AfterBRelease => store_b.set("second", key("$SECOND")).unwrap(),
+                ResumeOrder::AfterBRelease => store_b.set("second", api_key("$SECOND")).unwrap(),
                 ResumeOrder::BeforeBRelease => paused = Some(pause_b(store_b, lock)),
             }
             snapshot = std::fs::read(&path).unwrap();
-            Some(key("$FIRST"))
+            Some(api_key("$FIRST"))
         });
 
         assert_eq!(
@@ -1135,7 +1126,7 @@ mod tests {
             "not a lost-lock error in {order:?}: {error:?}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes());
-        store_a.set("next", key("$NEXT")).unwrap();
+        store_a.set("next", api_key("$NEXT")).unwrap();
     }
 
     #[cfg(unix)]

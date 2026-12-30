@@ -109,7 +109,8 @@ pub(crate) fn ensure_dir(path: &Path, mode: DirMode) -> io::Result<()> {
 
 #[cfg(test)]
 std::thread_local! {
-    pub(crate) static BEFORE_WRITE_TARGET: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    pub(crate) static BEFORE_WRITE_TARGET: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 fn write_target(path: &Path) -> PathBuf {
