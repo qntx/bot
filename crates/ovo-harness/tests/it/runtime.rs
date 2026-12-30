@@ -404,7 +404,7 @@ async fn replacement_settles_active_response() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn switch_current_file_includes_aborted_tail() {
-    for import in [false, true] {
+    for (import, alias) in [(false, false), (true, false), (false, true), (true, true)] {
         let temp = tempfile::tempdir().expect("tempdir");
         let cwd = temp.path();
         let custom = cwd.join("sessions");
@@ -424,20 +424,23 @@ async fn switch_current_file_includes_aborted_tail() {
         let file = outgoing.session_file().expect("file");
         let mut run =
             super::support::prompt_run(&outgoing, "run tool".to_owned(), Vec::new()).await;
-        loop {
-            if matches!(
-                run.next().await.expect("tool started"),
-                ovo_harness::SessionEvent::ToolExecutionStart { .. }
-            ) {
-                break;
-            }
-        }
+        while !matches!(
+            run.next().await.expect("tool started"),
+            ovo_harness::SessionEvent::ToolExecutionStart { .. }
+        ) {}
 
+        let path = if alias {
+            let link = custom.join("../sessions/alias.jsonl");
+            std::fs::hard_link(&file, &link).expect("second name for current file");
+            link
+        } else {
+            file.clone()
+        };
         for target in [cwd.join("missing"), next.clone()] {
             let result = if import {
-                runtime.import_from_jsonl(&file, Some(&target)).await
+                runtime.import_from_jsonl(&path, Some(&target)).await
             } else {
-                runtime.switch_session(&file, Some(&target)).await
+                runtime.switch_session(&path, Some(&target)).await
             };
             if target == next {
                 result.expect("replace during tool");
@@ -996,7 +999,7 @@ async fn cancelled_rebind_keeps_next_registration() {
                 }
                 if let Some(entered) = self.entered.take() {
                     entered.send(()).expect("waiting for rebind");
-                    std::future::pending().await
+                    std::future::pending::<()>().await;
                 }
             })
         }

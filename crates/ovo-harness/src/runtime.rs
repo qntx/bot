@@ -181,7 +181,7 @@ struct SessionFile {
 }
 
 impl SessionFile {
-    fn stored(path: PathBuf) -> Self {
+    const fn stored(path: PathBuf) -> Self {
         Self { path, staged: None }
     }
 
@@ -196,14 +196,15 @@ impl SessionFile {
             return Err(RuntimeError::ImportFileNotFound(source));
         }
         let dir = session_dir.ok_or(RuntimeError::InMemoryImport)?;
-        let basename = source
-            .file_name()
+        let (parent, basename) = source
+            .parent()
+            .zip(source.file_name().and_then(|name| name.to_str()))
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-        let mut path = dir.join(basename.to_string_lossy().as_ref());
-        if paths_equal(&path, &source) {
+        std::fs::create_dir_all(&dir)?;
+        let mut path = dir.join(basename);
+        if paths_equal(parent, &dir) || paths_equal(&parent.canonicalize()?, &dir.canonicalize()?) {
             return Ok(Self::stored(path));
         }
-        std::fs::create_dir_all(&dir)?;
         let stem = source
             .file_stem()
             .map_or_default(|name| name.to_string_lossy());
@@ -482,13 +483,16 @@ impl AgentSessionRuntime {
         file: SessionFile,
         options: OpenOptions,
     ) -> Result<(), RuntimeError> {
-        // Reject invalid targets before aborting. Only the outgoing file
-        // can acquire a new tail while its writer is settling.
+        // Reject invalid targets before aborting. A hard link can hide a
+        // shared file, so also refresh stored sessions with the same header
+        // ID. A privately published copy cannot share the outgoing writer.
+        let stored = file.staged.is_none();
         let mut manager = self.open_file(file, options.clone()).await?;
         let current = self.session.session_file();
         Self::teardown(&self.session).await;
         if let (Some(current), Some(target)) = (current, manager.session_file())
-            && paths_equal(&current, target)
+            && (paths_equal(&current, target)
+                || (stored && self.session.session_id() == manager.session().session_id()))
         {
             manager = self
                 .open_file(SessionFile::stored(target.to_path_buf()), options)
@@ -555,12 +559,11 @@ impl AgentSessionRuntime {
 
         let outgoing = self.outgoing().await?;
         let previous_file = self.session.session_file();
-        let cwd_string = self.cwd.to_string_lossy().into_owned();
         if outgoing.persisted {
             let custom_dir = outgoing.custom_session_dir;
             let Some(target) = target else {
                 let manager = self.store.create(
-                    &cwd_string,
+                    &self.cwd.to_string_lossy(),
                     create_options(custom_dir, previous_file.as_ref()),
                 )?;
                 Self::teardown(&self.session).await;
@@ -576,12 +579,9 @@ impl AgentSessionRuntime {
                 .ok_or(RuntimeError::Unsaved)?;
             // Keep the cwd the session runs in; it differs from the
             // header's after "continue in current cwd" (23b38e60 L339).
-            let mut manager = self.store.open(&current_file, {
-                let mut options = OpenOptions::default();
-                options.session_dir = custom_dir;
-                options.cwd = Some(cwd_string);
-                options
-            })?;
+            let mut manager = self
+                .store
+                .open(&current_file, open_options(custom_dir, Some(&self.cwd)))?;
             manager.create_branched_session(&target)?;
             Self::teardown(&self.session).await;
             let factory_cwd = PathBuf::from(manager.session().cwd());
@@ -617,7 +617,9 @@ impl AgentSessionRuntime {
     /// upstream's `resolvePath` uses `process.cwd()` and expands `~` — the
     /// library takes no process state, so the host expands `~`. External
     /// files are copied and validated privately before publication without
-    /// replacement. Already-stored files are switched to in place.
+    /// replacement. Cancelling during staging discards the copy; once
+    /// publication starts, the validated file can outlive the switch.
+    /// Already-stored files are switched to in place.
     ///
     /// # Errors
     /// Returns [`RuntimeError::ImportFileNotFound`] for a missing source,
