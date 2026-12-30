@@ -199,13 +199,7 @@ fn header_record_get_is_case_insensitive() {
     assert_eq!(record.get("RETRY-AFTER"), Some("5"));
     assert_eq!(record.get("missing"), None);
     let entries: Vec<(&str, &str)> = record.iter().collect();
-    assert_eq!(
-        entries,
-        [
-            ("Retry-After", "5"),
-            ("X-Should-Retry", "false")
-        ]
-    );
+    assert_eq!(entries, [("Retry-After", "5"), ("X-Should-Retry", "false")]);
 }
 
 #[test]

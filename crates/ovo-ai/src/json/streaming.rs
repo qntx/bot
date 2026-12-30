@@ -621,9 +621,7 @@ impl StreamingJsonParser {
     fn open_container(&mut self, is_object: bool) {
         let slot = self.value_slot();
         let path = self.reported_path(slot.as_ref());
-        let reports_inside = path
-            .as_ref()
-            .is_some_and(|p| p.len() < MAX_REPORTED_DEPTH);
+        let reports_inside = path.as_ref().is_some_and(|p| p.len() < MAX_REPORTED_DEPTH);
         let empty = if is_object {
             Value::Object(Map::new())
         } else {
@@ -646,10 +644,7 @@ impl StreamingJsonParser {
             phase: if is_object { Phase::Key } else { Phase::Value },
         });
         if let Some(path) = path {
-            self.changes.push(JsonChange::Set {
-                path,
-                value: empty,
-            });
+            self.changes.push(JsonChange::Set { path, value: empty });
         }
     }
 

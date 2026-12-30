@@ -599,9 +599,11 @@ fn plain_headers(headers: &[(&str, impl AsRef<[u8]>)]) -> Result<HeaderMap, Send
 }
 
 fn header_record(headers: &HeaderMap) -> HeaderRecord {
-    HeaderRecord::from_pairs(headers.iter().filter_map(|(name, value)| {
-        value.to_str().ok().map(|v| (name.as_str(), v))
-    }))
+    HeaderRecord::from_pairs(
+        headers
+            .iter()
+            .filter_map(|(name, value)| value.to_str().ok().map(|v| (name.as_str(), v))),
+    )
 }
 
 #[expect(
