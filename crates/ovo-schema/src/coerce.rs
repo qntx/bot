@@ -42,18 +42,20 @@ impl<'v> Coercer<'v> {
 
     /// `coerce(value)`: all three passes in order.
     pub(crate) fn coerce(&mut self, value: &Value) -> Value {
-        let base = self.validator.root_base().to_owned();
-        let schema = self.validator.original().clone();
-        let without_nulls = self.drop_optional_nulls(value, &schema, &base);
+        let validator = self.validator;
+        let base = validator.root_base().to_owned();
+        let schema = validator.original();
+        let without_nulls = self.drop_optional_nulls(value, schema, &base);
         let converted = self.convert_only(&without_nulls);
-        self.coerce_types(&converted, &schema, &base).into_owned()
+        self.coerce_types(&converted, schema, &base).into_owned()
     }
 
     /// `convertOnly`: pass 2 alone (conversion rules).
     pub(crate) fn convert_only(&mut self, value: &Value) -> Value {
-        let base = self.validator.root_base().to_owned();
-        let schema = self.validator.original().clone();
-        let out = self.convert(&schema, &base, value).into_owned();
+        let validator = self.validator;
+        let base = validator.root_base().to_owned();
+        let schema = validator.original();
+        let out = self.convert(schema, &base, value).into_owned();
         self.memo.clear();
         self.cuts = 0;
         out
@@ -209,14 +211,11 @@ impl<'v> Coercer<'v> {
             let Ok(resolved) = self.validator.resolve(reference, &b) else {
                 return Cow::Borrowed(value);
             };
-            let Some(target) = self.validator.node_at_ptr(&resolved.ptr) else {
-                return Cow::Borrowed(value);
-            };
-            return if is_schema_object(target) {
-                // The target may live in `self.validator`'s schema; the
+            return if is_schema_object(resolved.node) {
+                // The target lives in `self.validator`'s schema; the
                 // re-entered value's identity is the pointer's value.
                 let out = self
-                    .reenter(target, &resolved.base, value, true)
+                    .reenter(resolved.node, &resolved.base, value, true)
                     .into_owned();
                 if js_object_is(&out, value) {
                     Cow::Borrowed(value)
