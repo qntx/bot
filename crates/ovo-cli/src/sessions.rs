@@ -1,11 +1,11 @@
 // Ported from earendil-works/pi packages/coding-agent/src/modes/interactive/components/session-selector.ts (MIT).
 //! `ovo sessions list|delete` — session file management (CLI-SESSIONS).
-//! Upstream pi has no such subcommand; the delete semantics follow the
-//! interactive selector's `deleteSessionFile` (session-selector.ts
-//! L674-L709).
+//! Delete verifies one session before dispatch. Only a missing `trash`
+//! executable permits permanent deletion.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
 use ovo_host::{custom_session_dir, load_startup_settings, resolve_session_arg};
 use ovo_session::{SessionInfo, SessionStore, SystemSources};
@@ -158,8 +158,8 @@ fn line(session: &SessionInfo, with_cwd: bool) -> String {
 }
 
 fn delete(argv: &[String], agent: &ovo_config::AgentDir, cwd: &Path) -> ExitCode {
-    let mut target: Option<String> = None;
-    let mut session_dir: Option<String> = None;
+    let mut target = None;
+    let mut session_dir = None;
     let mut iter = argv.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -168,20 +168,24 @@ fn delete(argv: &[String], agent: &ovo_config::AgentDir, cwd: &Path) -> ExitCode
                     stderr_line("--session-dir requires a value");
                     return ExitCode::from(1);
                 };
-                session_dir = Some(value.clone());
+                session_dir = Some(value.as_str());
             }
             _ if arg.starts_with('-') => {
                 stderr_line(&format!("Unknown option: {arg}"));
                 return ExitCode::from(1);
             }
-            _ => target = Some(arg.clone()),
+            _ if target.is_none() && !arg.is_empty() => target = Some(arg.as_str()),
+            _ => {
+                stderr_line(USAGE);
+                return ExitCode::from(1);
+            }
         }
     }
     let Some(target) = target else {
         stderr_line(USAGE);
         return ExitCode::from(1);
     };
-    let context = match session_context(agent, cwd, session_dir.as_deref()) {
+    let context = match session_context(agent, cwd, session_dir) {
         Ok(context) => context,
         Err(code) => return code,
     };
@@ -190,71 +194,81 @@ fn delete(argv: &[String], agent: &ovo_config::AgentDir, cwd: &Path) -> ExitCode
         .or_else(|| context.store.default_session_dir(&context.cwd_string).ok());
     // A session of another project is a valid delete target.
     let resolved =
-        match resolve_session_arg(&context.store, &context.cwd_string, dir.as_deref(), &target) {
+        match resolve_session_arg(&context.store, &context.cwd_string, dir.as_deref(), target) {
             Ok(resolved) => resolved,
             Err(error) => {
                 stderr_line(&error);
                 return ExitCode::from(1);
             }
         };
-    delete_file(&resolved.path)
-}
-
-/// `deleteSessionFile` (session-selector.ts L674-L709): `trash` first with
-/// piped stdio, the unlink fallback, then the combined error.
-fn delete_file(path: &Path) -> ExitCode {
-    let path_string = path.to_string_lossy().into_owned();
-    let mut command = std::process::Command::new("trash");
-    if path_string.starts_with('-') {
-        command.arg("--");
-    }
-    command
-        .arg(&path_string)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let spawned = command.output();
-    let trash_status_ok = spawned.as_ref().is_ok_and(|out| out.status.success());
-    if trash_status_ok || !path.exists() {
-        stdout_write("Session moved to trash\n");
-        return ExitCode::SUCCESS;
-    }
-    match std::fs::remove_file(path) {
-        Ok(()) => {
-            stdout_write("Session deleted\n");
+    match delete_file(&resolved.path) {
+        Ok(message) => {
+            stdout_write(message);
             ExitCode::SUCCESS
         }
         Err(error) => {
-            let unlink_text = ovo_tools::fs_error_with_path(&error, "unlink", &path_string);
-            let hint = trash_error_hint(spawned.as_ref());
-            let detail = match hint {
-                Some(hint) => format!("{unlink_text} ({hint})"),
-                None => unlink_text,
-            };
-            stderr_line(&format!("Failed to delete: {detail}"));
+            stderr_line(&format!("Failed to delete: {error}"));
             ExitCode::from(1)
         }
     }
 }
 
-/// `getTrashErrorHint`: the spawn error message and the first stderr line
-/// joined with ` · `, cut to 200 UTF-16 units, `trash: `-prefixed.
-fn trash_error_hint(result: Result<&std::process::Output, &std::io::Error>) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    match result {
-        Err(error) => parts.push(error.to_string()),
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let trimmed = ovo_ai::text::js_trim(&stderr);
-            if !trimmed.is_empty() {
-                parts.push(trimmed.split('\n').next().unwrap_or(trimmed).to_owned());
-            }
+fn delete_file(path: &Path) -> Result<&'static str, String> {
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok("Session already absent\n"),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    if !metadata.is_file()
+        || !ovo_session::has_session_header(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?
+    {
+        return Err(format!("Not a session file: {}", path.display()));
+    }
+    let mut command = Command::new("trash");
+    if path.as_os_str().as_encoded_bytes().starts_with(b"-") {
+        command.arg("--");
+    }
+    let spawned = command
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn();
+    let child = match spawned {
+        Ok(child) => child,
+        Err(error) if error.kind() == ErrorKind::NotFound && trash_missing() => {
+            std::fs::remove_file(path).map_err(|unlink| {
+                let detail =
+                    ovo_tools::fs_error_with_path(&unlink, "unlink", &path.to_string_lossy());
+                format!("{detail} (trash: {error})")
+            })?;
+            return Ok("Session deleted\n");
         }
+        Err(error) => return Err(format!("trash: {error}")),
+    };
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("trash: {error}"))?;
+    if output.status.success() {
+        return Ok("Session moved to trash\n");
     }
-    if parts.is_empty() {
-        return None;
-    }
-    let joined = parts.join(" · ");
-    let cut = ovo_ai::text::js_slice(&joined, 0, 200);
-    Some(format!("trash: {cut}"))
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let hint = ovo_ai::text::js_trim(&stderr).lines().next().map_or_else(
+        || output.status.to_string(),
+        |line| ovo_ai::text::js_slice(line, 0, 200).to_owned(),
+    );
+    Err(format!("trash: {hint}"))
+}
+
+// ENOENT can also mean that an installed script's interpreter is missing.
+fn trash_missing() -> bool {
+    let name = format!("trash{}", std::env::consts::EXE_SUFFIX);
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).all(|dir| {
+            dir.join(&name)
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        })
+    })
 }

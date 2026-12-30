@@ -1,6 +1,9 @@
 // Ported from earendil-works/pi packages/coding-agent/src/core/session-manager.ts (MIT).
 //! Session file line parsing: JS-truthy JSON values in file order.
 
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::Path;
+
 use ovo_ai::json;
 use ovo_ai::text::js_trim;
 use serde_json::Value;
@@ -14,18 +17,33 @@ use serde_json::Value;
 /// not a session) and the session record loader drops them.
 #[must_use]
 pub fn parse_session_lines(text: &str) -> Vec<Value> {
-    let mut values = Vec::new();
-    for line in text.split('\n') {
-        if js_trim(line).is_empty() {
-            continue;
-        }
-        if let Ok(value) = json::from_str::<Value>(line)
-            && json::is_truthy(&value)
-        {
-            values.push(value);
-        }
+    text.split('\n').filter_map(parse_line).collect()
+}
+
+fn parse_line(line: &str) -> Option<Value> {
+    if js_trim(line).is_empty() {
+        return None;
     }
-    values
+    json::from_str::<Value>(line).ok().filter(json::is_truthy)
+}
+
+/// Check the first truthy record without repairing the file or loading its history.
+/// Unlike discovery, this accepts headers beyond the listing scan limit.
+///
+/// # Errors
+/// Returns filesystem and UTF-8 errors encountered while reading the header.
+pub fn has_session_header(path: &Path) -> io::Result<bool> {
+    let file = std::fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut reader = BufReader::new(file.take(length));
+    let mut line = String::new();
+    while reader.read_line(&mut line)? != 0 {
+        if let Some(value) = parse_line(&line) {
+            return Ok(is_header(&value));
+        }
+        line.clear();
+    }
+    Ok(false)
 }
 
 /// True when the value is a session header: an object with `type` `"session"`

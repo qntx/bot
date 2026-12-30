@@ -44,7 +44,7 @@ mod storage_tests;
 
 pub use entry::{Entry, EntryError, EntryKind, SessionHeader};
 pub use js::to_iso_string;
-pub use lines::parse_session_lines;
+pub use lines::{has_session_header, parse_session_lines};
 pub use list::{ListProgress, ListProgressFn, SessionInfo};
 pub use messages::{
     BashExecutionMessage, BranchSummaryMessage, CompactionSummaryMessage, CustomRoleMessage,
