@@ -252,14 +252,11 @@ pub fn find_env_keys(provider: &str, env: &dyn Env) -> Vec<String> {
 /// `ANTHROPIC_AUTH_TOKEN` (it must not be passed as the API key).
 #[must_use]
 pub fn get_env_api_key(provider: &str, env: &dyn Env) -> Option<String> {
-    let keys = find_env_keys(provider, env);
-    if provider == "anthropic" {
-        return keys
-            .iter()
-            .find(|k| k.as_str() != "ANTHROPIC_AUTH_TOKEN")
-            .and_then(|k| env_get(env, k));
-    }
-    keys.first().and_then(|k| env_get(env, k))
+    api_key_env_vars(provider)
+        .iter()
+        .copied()
+        .filter(|&name| name != "ANTHROPIC_AUTH_TOKEN")
+        .find_map(|name| env_get(env, name))
 }
 
 /// `envApiKeyAuth` resolve step — a stored key wins; else the first
@@ -267,6 +264,14 @@ pub fn get_env_api_key(provider: &str, env: &dyn Env) -> Option<String> {
 #[must_use]
 pub fn resolve_api_key_env(
     env_vars: &[&str],
+    credential: Option<&ApiKeyCredential>,
+    env: &dyn Env,
+) -> Option<AuthResult> {
+    resolve_api_key_names(env_vars.iter().copied(), credential, env)
+}
+
+fn resolve_api_key_names<'a>(
+    env_vars: impl Iterator<Item = &'a str>,
     credential: Option<&ApiKeyCredential>,
     env: &dyn Env,
 ) -> Option<AuthResult> {
@@ -288,7 +293,7 @@ pub fn resolve_api_key_env(
                     ..ModelAuth::default()
                 },
                 env: None,
-                source: Some((*name).to_owned()),
+                source: Some(name.to_owned()),
             });
         }
     }
@@ -394,7 +399,8 @@ impl std::fmt::Debug for ApiKeyAuth {
 }
 
 impl ApiKeyAuth {
-    /// `envApiKeyAuth(name, envVars)` — stored key → env vars in order.
+    /// `envApiKeyAuth(name, envVars)` — resolve the stored key or first set
+    /// variable synchronously when the resolver is called.
     #[must_use]
     pub fn env_api_key(name: &str, env_vars: &[&str]) -> Self {
         let vars: Vec<String> = env_vars.iter().map(|s| (*s).to_owned()).collect();
@@ -402,14 +408,12 @@ impl ApiKeyAuth {
             name: name.to_owned(),
             check: None,
             resolve: Arc::new(move |input| {
-                let vars = vars.clone();
-                Box::pin(async move {
-                    Ok(resolve_api_key_env(
-                        &vars.iter().map(String::as_str).collect::<Vec<_>>(),
-                        input.credential,
-                        input.env,
-                    ))
-                })
+                let result = resolve_api_key_names(
+                    vars.iter().map(String::as_str),
+                    input.credential,
+                    input.env,
+                );
+                Box::pin(std::future::ready(Ok(result)))
             }),
         }
     }
@@ -487,6 +491,51 @@ impl std::fmt::Debug for OAuthAuth {
         f.debug_struct("OAuthAuth")
             .field("name", &self.name)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::auth::file_exists::MapFileExists;
+
+    #[derive(Debug, Default)]
+    struct Probe(Mutex<Vec<String>>);
+
+    impl Env for Probe {
+        fn get(&self, name: &str) -> Option<String> {
+            self.0.lock().unwrap().push(name.to_owned());
+            Some(name.to_owned())
+        }
+    }
+
+    #[test]
+    fn get_env_api_key_reads_only_the_first_eligible_key_once() {
+        for (provider, key) in [
+            ("anthropic", "ANTHROPIC_OAUTH_TOKEN"),
+            ("google", "GEMINI_API_KEY"),
+        ] {
+            let env = Probe::default();
+            assert_eq!(get_env_api_key(provider, &env).as_deref(), Some(key));
+            assert_eq!(*env.0.lock().unwrap(), [key]);
+        }
+    }
+
+    #[test]
+    fn env_api_key_resolves_before_polling() {
+        let env = Probe::default();
+        let auth = ApiKeyAuth::env_api_key("test", &["FIRST", "SECOND"]);
+        let input = ApiKeyResolveInput {
+            credential: None,
+            env: &env,
+            file_exists: &MapFileExists::default(),
+            signal: &tokio_util::sync::CancellationToken::new(),
+        };
+        let result = (auth.resolve)(input);
+        assert_eq!(*env.0.lock().unwrap(), ["FIRST"]);
+        drop(result);
     }
 }
 
