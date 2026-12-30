@@ -19,6 +19,8 @@ description: Repository structure and the role of each ovo crate, package and ap
   trust and model catalogs, plus configuration paths and schemas.
 - **`crates/ovo-tools`** — the built-in tools `read`, `bash`, `powershell`,
   `edit`, `write`, `grep`, `find`, `ls` and the process `Executor`.
+- **`crates/ovo-mcp`** — stateful MCP clients for approved local servers.
+  Starts programs through the session `Executor`, lists tools and tracks requests over stdio.
 - **`crates/ovo-ext`** — statically linked Rust extensions, registration and dispatch.
 - **`crates/ovo-harness`** — the coding-agent session runtime shared by print
   and RPC modes: system prompt, tool selection, model selection, session persistence,

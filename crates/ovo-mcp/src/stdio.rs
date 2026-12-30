@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/extensions/mcp/runtime.ts (MIT).
+// Ported from earendil-works/pi packages/mcp/src/client.ts (MIT).
+// Ported from earendil-works/pi packages/mcp/src/transports/stdio.ts (MIT).
 //! Policy-bound launch, newline framing and generation-local RPC routing.
 #![expect(
     deprecated,

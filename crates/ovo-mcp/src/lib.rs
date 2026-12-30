@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/extensions/mcp/runtime.ts (MIT).
+// Ported from earendil-works/pi packages/mcp/src/client.ts (MIT).
 //! Stateful MCP clients. The caller supplies a session's policy-bound executor;
 //! constructing a handle neither resolves configuration expressions nor starts a child.
 
