@@ -937,9 +937,7 @@ mod tests {
             .expect("collision record");
         assert_eq!(collision.name, "dup");
         assert!(
-            collision
-                .winner_path
-                .ends_with("work/.ovo/prompts/dup.md"),
+            collision.winner_path.ends_with("work/.ovo/prompts/dup.md"),
             "{}",
             collision.winner_path.display()
         );

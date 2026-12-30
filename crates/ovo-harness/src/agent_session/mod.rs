@@ -1615,8 +1615,10 @@ fn build_system_prompt_base(
     active_names: Vec<String>,
     resources: &crate::resources::Resources,
 ) -> SystemPromptOptions {
-    let mut prompt_options =
-        SystemPromptOptions::new(cwd.to_string_lossy().into_owned(), package_dir.to_path_buf());
+    let mut prompt_options = SystemPromptOptions::new(
+        cwd.to_string_lossy().into_owned(),
+        package_dir.to_path_buf(),
+    );
     prompt_options.selected_tools = active_names;
     prompt_options.tool_snippets = registry.snippets().to_vec();
     prompt_options.tool_guidelines = registry.guidelines().to_vec();

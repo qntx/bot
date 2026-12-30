@@ -318,9 +318,9 @@ impl IgnoreStack {
             let Ok(content) = read_resource(&ignore_path) else {
                 continue;
             };
-            let prefixed = content.split('\n').filter_map(|line| {
-                prefix_ignore_pattern(line.trim_suffix('\r'), &prefix)
-            });
+            let prefixed = content
+                .split('\n')
+                .filter_map(|line| prefix_ignore_pattern(line.trim_suffix('\r'), &prefix));
             self.patterns.extend(prefixed);
         }
     }
@@ -782,10 +782,7 @@ mod tests {
                     "agent/skills/parent/hidden/SKILL.md",
                     b"---\nname: hidden\ndescription: H.\n---\nB\n",
                 ),
-                (
-                    "agent/skills/parent/deep/.gitignore",
-                    b"deepsecret/\n",
-                ),
+                ("agent/skills/parent/deep/.gitignore", b"deepsecret/\n"),
                 (
                     "agent/skills/parent/deep/deepsecret/SKILL.md",
                     b"---\nname: deepsecret\ndescription: D.\n---\nB\n",

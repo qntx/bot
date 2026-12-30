@@ -101,11 +101,7 @@ fn normalize_exact_patterns(patterns: &[String]) -> Vec<String> {
 /// `matchesAnyExactPattern`: literal comparison against the relative or
 /// absolute posix path (and the parent variants for `SKILL.md`); the file
 /// name alone never matches. `patterns` carry normalized entries.
-fn matches_any_exact_pattern(
-    file_path: &Path,
-    patterns: &[String],
-    base_dir: &Path,
-) -> bool {
+fn matches_any_exact_pattern(file_path: &Path, patterns: &[String], base_dir: &Path) -> bool {
     let rel = relative_posix(base_dir, file_path);
     let name = file_path
         .file_name()
@@ -164,9 +160,7 @@ impl Overrides {
     /// Compile the override entries of a settings list; non-override
     /// entries never participate.
     pub(crate) fn compile(entries: &[String]) -> Self {
-        let overrides = entries
-            .iter()
-            .filter(|entry| is_override_pattern(entry));
+        let overrides = entries.iter().filter(|entry| is_override_pattern(entry));
         let mut exclude_patterns = Vec::new();
         let mut force_include_patterns = Vec::new();
         let mut force_exclude_patterns = Vec::new();

@@ -362,9 +362,9 @@ fn select_reference(
 
 /// Whether every model in the list carries the same provider id.
 fn same_provider(models: &[Model]) -> bool {
-    models.first().is_none_or(|first| {
-        models.iter().all(|model| model.provider == first.provider)
-    })
+    models
+        .first()
+        .is_none_or(|first| models.iter().all(|model| model.provider == first.provider))
 }
 
 fn select_fuzzy(matches: Vec<Model>, usable: &dyn Fn(&str) -> bool) -> Option<ReferenceResult> {
