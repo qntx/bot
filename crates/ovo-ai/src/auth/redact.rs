@@ -352,6 +352,19 @@ impl CredentialRedactor {
         self.redact_strings(value, Self::redact_field);
     }
 
+    /// SDK JSON is itself embedded in a string. Check that extra escape
+    /// layer on each payload, never on the surrounding SDK punctuation.
+    pub(crate) fn redact_diagnostic_json(&self, value: &mut Value) {
+        self.redact_strings(value, |matcher, text| {
+            matcher.redact_field(text);
+            let quoted = crate::json::to_string(text).ok();
+            let payload = quoted.as_deref().and_then(quoted_payload);
+            if !payload.is_some_and(|s| s == text || matcher.safe_to_replay(s)) {
+                *text = "<redacted>".into();
+            }
+        });
+    }
+
     /// A field that needs no edit stays intact until the JSON display is
     /// rendered. A literal in that display can still be replaced in place.
     pub(crate) fn prepare_display(&self, value: &mut Value) {

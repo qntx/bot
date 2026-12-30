@@ -18,21 +18,21 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, post_json,
-    publish_effort, publish_response, send,
+    PayloadMerge, STREAM_CAPACITY, closed, finish_provider, header_pairs, initial_message,
+    post_json, publish_effort, publish_response, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
-use crate::http::client::{HttpClient, HttpError, PostRequest, SendError, StatusHeaders};
+use crate::http::client::{
+    HttpClient, HttpError, PostRequest, ProtocolError, SendError, StatusHeaders,
+};
 use crate::http::sse::{EndOfStream, RecordEnd, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
-use crate::stream::accumulator::wall_ms;
-use crate::stream::publication::{CredentialPublication, TerminalDiagnostic};
+use crate::stream::publication::{CredentialPublication, ProviderFailure, TerminalDiagnostic};
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::transcript::{TranscriptContext, get_current_tools};
 use crate::types::content::{StopReason, TextContent, ThinkingContent, ToolCall};
-use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticErrorInfo};
 use crate::types::model::Model;
 use crate::types::tool::Tool;
 use crate::types::usage::Usage;
@@ -94,7 +94,7 @@ impl AnthropicMessagesApi {
         AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
             let signal = options.base.signal.clone().unwrap_or_default();
             let outcome = run(&http, &model, &context, &options, &signal, &mut sender).await;
-            finish(sender, outcome, signal.is_cancelled()).await;
+            finish_provider(sender, outcome, signal.is_cancelled()).await;
         })
         .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
     }
@@ -136,10 +136,10 @@ async fn run(
     options: &AnthropicOptions,
     signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
-) -> Result<DoneReason, String> {
+) -> Result<DoneReason, ProviderFailure> {
     let base = &options.base;
     if !has_request_auth(base) {
-        return Err(format!("No API key for provider: {}", model.provider));
+        return Err(format!("No API key for provider: {}", model.provider).into());
     }
     let oauth = is_claude_oauth_token(
         model,
@@ -151,7 +151,7 @@ async fn run(
     let response = loop {
         // `signal.throwIfAborted()` throws the signal's default reason.
         if signal.is_cancelled() {
-            return Err(String::from("This operation was aborted"));
+            return Err(TerminalDiagnostic::fixed("This operation was aborted").into());
         }
         let request = build_request(model, context, options, disable_preferred_strict_tools)?;
         let post = http
@@ -187,25 +187,28 @@ async fn run(
         match sent {
             Ok(response) => break response,
             // `retryProviderRequest` replaces any failure of an aborted request.
-            Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
+            Err(_) if signal.is_cancelled() => {
+                return Err(TerminalDiagnostic::fixed("Request aborted").into());
+            }
             Err(SendError::Provider(error)) => {
                 let (diagnostic, strict_limit) = sdk_error_message(&error, sender.publication())?;
                 if disable_preferred_strict_tools
                     || !request.has_preferred_strict_tools
                     || !strict_limit
                 {
-                    return Err(sender.terminal(diagnostic));
+                    return Err(diagnostic.into());
                 }
                 // Only a rejected request is downgraded, never a started stream.
                 disable_preferred_strict_tools = true;
-                send(
-                    sender,
-                    Metadata::Diagnostic(strict_fallback_diagnostic(diagnostic.into_display())),
-                )
-                .await?;
+                sender
+                    .strict_fallback(diagnostic)
+                    .await
+                    .map_err(|_| closed())?;
             }
-            Err(SendError::Aborted) => return Err(String::from("Request aborted")),
-            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
+            Err(SendError::Aborted) => {
+                return Err(TerminalDiagnostic::fixed("Request aborted").into());
+            }
+            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error).into()),
         }
     };
     publish_response(sender, base, &response, model).await;
@@ -219,26 +222,28 @@ async fn run(
     loop {
         let next = tokio::select! {
             biased;
-            () = signal.cancelled() => return Err(String::from("Request was aborted")),
+            () = signal.cancelled() => {
+                return Err(TerminalDiagnostic::fixed("Request was aborted").into());
+            }
             next = events.next_record() => next,
         };
         let Some(next) = next else { break };
         let (sse, end) = next.map_err(|error| error.to_string())?;
-        if let Some(event) = gate
-            .admit(&sse, end, sender.publication())
-            .map_err(|error| sender.terminal(error))?
-        {
+        if let Some(event) = gate.admit(&sse, end, sender.publication())? {
             crate::api::stream_support::publish_provider_event(sender, base, &event, model).await;
             state.apply(&event, sender).await?;
         }
     }
     gate.finish()?;
     if signal.is_cancelled() {
-        return Err(String::from("Request was aborted"));
+        return Err(TerminalDiagnostic::fixed("Request was aborted").into());
     }
     let reason = state.outcome()?;
-    if let Some(diagnostic) = state.input_transformations_diagnostic() {
-        send(sender, Metadata::Diagnostic(diagnostic)).await?;
+    if let Some(entries) = state.input_transformations() {
+        sender
+            .input_transformations(entries)
+            .await
+            .map_err(|_| closed())?;
     }
     Ok(reason)
 }
@@ -249,11 +254,26 @@ fn sdk_error_message(
     error: &HttpError,
     publication: &CredentialPublication,
 ) -> Result<(TerminalDiagnostic, bool), String> {
-    let Some(body) = error.protocol_body() else {
-        return Ok((TerminalDiagnostic::plain(error.message.clone()), false));
+    let body = match error.protocol.as_ref() {
+        ProtocolError::Text { body, .. } => body.expose_secret(),
+        ProtocolError::Notice(notice) => {
+            return Ok((
+                publication.text_diagnostic(|_| with_status(error, notice)),
+                false,
+            ));
+        }
+        ProtocolError::SdkJson(_) => {
+            return Ok((
+                publication.text_diagnostic(|field| field(&error.message)),
+                false,
+            ));
+        }
     };
     let Ok(parsed) = crate::json::from_str::<Value>(body) else {
-        return Ok((TerminalDiagnostic::plain(with_status(error, body)), false));
+        return Ok((
+            publication.text_diagnostic(|field| with_status(error, &field(body))),
+            false,
+        ));
     };
     let invalid_request = error.status == Some(400)
         && parsed.pointer("/error/type").and_then(Value::as_str) == Some("invalid_request_error");
@@ -261,7 +281,10 @@ fn sdk_error_message(
         Some(Value::String(text)) if !text.is_empty() => {
             let message = with_status(error, text);
             let strict = invalid_request && is_strict_tool_limit_error_message(&message);
-            return Ok((TerminalDiagnostic::plain(message), strict));
+            return Ok((
+                publication.text_diagnostic(|field| with_status(error, &field(text))),
+                strict,
+            ));
         }
         Some(other) if !other.is_null() && other != &Value::Bool(false) => other.clone(),
         _ => parsed,
@@ -271,7 +294,10 @@ fn sdk_error_message(
         && is_strict_tool_limit_error_message(
             &render(&value).map_err(|e: crate::json::JsonError| e.to_string())?,
         );
-    Ok((publication.json_diagnostic(value, render)?, strict))
+    Ok((
+        publication.json_diagnostic([value], |[field]| render(field))?,
+        strict,
+    ))
 }
 
 fn with_status(error: &HttpError, message: &str) -> String {
@@ -301,26 +327,6 @@ fn has_request_auth(options: &StreamOptions) -> bool {
     })
 }
 
-/// The diagnostic recorded when strict mode is dropped after a rejection.
-fn strict_fallback_diagnostic(message: String) -> AssistantMessageDiagnostic {
-    let mut details = Map::new();
-    details.insert(
-        String::from("reason"),
-        Value::from("strict_tool_limits_exceeded"),
-    );
-    AssistantMessageDiagnostic {
-        kind: String::from("anthropic_strict_tools_fallback"),
-        timestamp: wall_ms(),
-        error: Some(DiagnosticErrorInfo {
-            name: None,
-            message,
-            stack: None,
-            code: None,
-        }),
-        details: Some(details),
-    }
-}
-
 /// `iterateAnthropicEvents`: SSE records to Anthropic events.
 #[derive(Debug, Default)]
 struct Gate {
@@ -338,16 +344,15 @@ impl Gate {
     ) -> Result<Option<Value>, TerminalDiagnostic> {
         let name = sse.event.as_deref().unwrap_or_default();
         if name == "error" {
-            return Err(publication.sse_diagnostic(sse, end, |data, _| data.to_owned()));
+            return Err(publication.sse_diagnostic(sse, end, |_, data, _| data.to_owned()));
         }
         if !ANTHROPIC_MESSAGE_EVENTS.contains(&name) {
             return Ok(None);
         }
         let event = parse_json_with_repair(&sse.data).map_err(|error| {
-            publication.sse_diagnostic(sse, end, |data, raw| {
+            publication.sse_diagnostic(sse, end, |event_name, data, raw| {
                 format!(
-                    "Could not parse Anthropic SSE event {name}: {error}; data={data}; raw={}",
-                    raw.join("\\n"),
+                    "Could not parse Anthropic SSE event {event_name}: {error}; data={data}; raw={raw}",
                 )
             })
         })?;
@@ -360,9 +365,11 @@ impl Gate {
     }
 
     /// The end-of-stream check upstream runs after the last record.
-    fn finish(&self) -> Result<(), String> {
+    fn finish(&self) -> Result<(), TerminalDiagnostic> {
         if self.saw_start && !self.saw_stop {
-            return Err(String::from("Anthropic stream ended before message_stop"));
+            return Err(TerminalDiagnostic::fixed(
+                "Anthropic stream ended before message_stop",
+            ));
         }
         Ok(())
     }
@@ -392,7 +399,7 @@ struct EventState<'a> {
     tools: &'a [Tool],
     usage: Usage,
     stop_reason: StopReason,
-    error_message: Option<String>,
+    error_message: Option<TerminalDiagnostic>,
     content_len: usize,
     open: HashMap<u64, OpenBlock>,
     input_transformations: Option<Vec<Value>>,
@@ -419,15 +426,16 @@ impl<'a> EventState<'a> {
         &mut self,
         event: &Value,
         sender: &mut AssistantStreamSender,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProviderFailure> {
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => self.message_start(event, sender).await,
-            Some("content_block_start") => self.block_start(event, sender).await,
+            Some("content_block_start") => return self.block_start(event, sender).await,
             Some("content_block_delta") => self.block_delta(event, sender).await,
             Some("content_block_stop") => self.block_stop(event, sender).await,
-            Some("message_delta") => self.message_delta(event, sender).await,
+            Some("message_delta") => return self.message_delta(event, sender).await,
             _ => Ok(()),
         }
+        .map_err(Into::into)
     }
 
     async fn message_start(
@@ -463,15 +471,16 @@ impl<'a> EventState<'a> {
         &mut self,
         event: &Value,
         sender: &mut AssistantStreamSender,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProviderFailure> {
         let block = event.get("content_block").unwrap_or(&Value::Null);
         let key = event.get("index").and_then(Value::as_u64).unwrap_or(0);
         let open = match block.get("type").and_then(Value::as_str) {
             Some("fallback") => {
                 if self.content_len > 0 {
-                    return Err(String::from(
+                    return Err(TerminalDiagnostic::fixed(
                         "Anthropic performed an unsupported mid-output model fallback",
-                    ));
+                    )
+                    .into());
                 }
                 return Ok(());
             }
@@ -598,7 +607,7 @@ impl<'a> EventState<'a> {
         &mut self,
         event: &Value,
         sender: &mut AssistantStreamSender,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProviderFailure> {
         if let Some(Value::Array(items)) = event.get("input_transformations") {
             self.input_transformations = Some(items.clone());
         }
@@ -609,7 +618,8 @@ impl<'a> EventState<'a> {
             .filter(|r| !r.is_empty())
         {
             send(sender, Metadata::RawStopReason(reason.to_owned())).await?;
-            let (stop_reason, error_message) = map_stop_reason(reason, delta.get("stop_details"))?;
+            let (stop_reason, error_message) =
+                map_stop_reason(reason, delta.get("stop_details"), sender.publication())?;
             self.stop_reason = stop_reason;
             if error_message.is_some() {
                 self.error_message = error_message;
@@ -639,7 +649,7 @@ impl<'a> EventState<'a> {
                 self.usage.reasoning = Some(n);
             }
         }
-        self.update_usage(usage, sender).await
+        self.update_usage(usage, sender).await.map_err(Into::into)
     }
 
     /// Recompute the total and cost, take `OpenRouter`'s billed cost from a
@@ -661,38 +671,26 @@ impl<'a> EventState<'a> {
     /// The terminal decision upstream makes after the event loop.
     /// `appendAssistantMessageDiagnostic` at stream end — emitted only when
     /// transformations were reported (upstream :902-912).
-    fn input_transformations_diagnostic(&self) -> Option<AssistantMessageDiagnostic> {
+    fn input_transformations(&self) -> Option<Vec<Value>> {
         let transformations = self
             .input_transformations
             .as_ref()?
             .iter()
             .map(transformation_entry)
             .collect::<Vec<_>>();
-        if transformations.is_empty() {
-            return None;
-        }
-        let mut details = Map::new();
-        details.insert(
-            String::from("transformations"),
-            Value::Array(transformations),
-        );
-        Some(AssistantMessageDiagnostic {
-            kind: String::from(crate::stream::sender::INPUT_TRANSFORMATIONS),
-            timestamp: wall_ms(),
-            error: None,
-            details: Some(details),
-        })
+        (!transformations.is_empty()).then_some(transformations)
     }
 
-    fn outcome(&self) -> Result<DoneReason, String> {
+    fn outcome(&mut self) -> Result<DoneReason, ProviderFailure> {
         match self.stop_reason {
-            StopReason::Pending => {
-                Err(String::from("Anthropic stream ended without a stop reason"))
-            }
-            StopReason::Aborted | StopReason::Error => Err(self
-                .error_message
-                .clone()
-                .unwrap_or_else(|| String::from("An unknown error occurred"))),
+            StopReason::Pending => Err(TerminalDiagnostic::fixed(
+                "Anthropic stream ended without a stop reason",
+            )
+            .into()),
+            StopReason::Aborted | StopReason::Error => Err(self.error_message.take().map_or_else(
+                || TerminalDiagnostic::fixed("An unknown error occurred").into(),
+                ProviderFailure::Rendered,
+            )),
             StopReason::Stop => Ok(DoneReason::Stop),
             StopReason::Length => Ok(DoneReason::Length),
             StopReason::ToolUse => Ok(DoneReason::ToolUse),
@@ -718,7 +716,8 @@ fn transformation_entry(item: &Value) -> Value {
 fn map_stop_reason(
     reason: &str,
     details: Option<&Value>,
-) -> Result<(StopReason, Option<String>), String> {
+    publication: &CredentialPublication,
+) -> Result<(StopReason, Option<TerminalDiagnostic>), TerminalDiagnostic> {
     match reason {
         "end_turn" | "pause_turn" | "stop_sequence" => Ok((StopReason::Stop, None)),
         "max_tokens" => Ok((StopReason::Length, None)),
@@ -727,15 +726,15 @@ fn map_stop_reason(
             let explanation = details
                 .and_then(|d| d.get("explanation"))
                 .and_then(Value::as_str)
-                .filter(|text| !text.is_empty())
-                .unwrap_or("The model refused to complete the request");
-            Ok((StopReason::Error, Some(explanation.to_owned())))
+                .filter(|text| !text.is_empty());
+            let diagnostic = publication.text_diagnostic(|field| {
+                explanation
+                    .map_or_else(|| "The model refused to complete the request".into(), field)
+            });
+            Ok((StopReason::Error, Some(diagnostic)))
         }
-        "sensitive" => Ok((
-            StopReason::Error,
-            Some(String::from("Provider stopped with: sensitive")),
-        )),
-        other => Err(format!("Unhandled stop reason: {other}")),
+        "sensitive" => Ok((StopReason::Error, Some(publication.stopped_with(reason)))),
+        other => Err(publication.unhandled_stop(other)),
     }
 }
 

@@ -78,6 +78,7 @@ pub(super) enum End {
     Cancel,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Reply<'a> {
     pub end: End,
     pub status: &'a str,
@@ -601,6 +602,179 @@ async fn header_projection(
         }
     }
     projected.clone()
+}
+
+#[tokio::test]
+async fn anthropic_status_framing_preserves_clean_diagnostics() {
+    let body = r#"{"error":{"message":"overloaded","detail":42}}"#;
+    for key in [r#"429 {\""#, "429"] {
+        let (message, _) = exchange(Api::Anthropic, key, Reply::json(body), &[]).await;
+        assert!(is_retryable_assistant_error(&message));
+        assert_eq!(message.error_message, Some(format!("429 {body}")));
+    }
+}
+
+#[tokio::test]
+async fn google_status_framing_preserves_clean_diagnostics() {
+    let body =
+        r#"{"error":{"code":503,"status":"UNAVAILABLE","message":"overloaded","detail":42}}"#;
+    let sse = format!("data: {body}\n\n");
+    for api in GOOGLE {
+        for key in [r#"got status: UNAVAILABLE. {\""#, "got status:"] {
+            let (message, _) = exchange(api, key, Reply::sse(&sse), &[]).await;
+            assert!(is_retryable_assistant_error(&message));
+            assert_eq!(
+                message.error_message,
+                Some(format!("got status: UNAVAILABLE. {body}"))
+            );
+        }
+        // Redacting a colliding JSON key must not drop the clean status framing.
+        for key in ["error", "status"] {
+            let (message, _) = exchange(api, key, Reply::sse(&sse), &[]).await;
+            assert!(is_retryable_assistant_error(&message));
+            let text = message.error_message.expect("SSE error");
+            assert!(
+                text.starts_with("got status: UNAVAILABLE. {"),
+                "unexpected framing for key {key}: {text}"
+            );
+            assert!(text.contains(r#""message":"overloaded""#));
+            assert!(text.contains(r#""detail":42"#));
+        }
+    }
+}
+
+#[tokio::test]
+async fn diagnostic_framing_is_not_an_echo() {
+    let clean = marker();
+    let sse = format!("event: message_start\ndata: broken {clean}");
+    let incomplete = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"usage\":{}}}\n\n";
+    for (key, reply) in [
+        ("429", Reply::json("overloaded")),
+        ("429", Reply::json(r#"{"message":"overloaded"}"#)),
+        ("Could not parse Anthropic SSE event", Reply::sse(&sse)),
+        ("message_stop", Reply::sse(incomplete)),
+    ] {
+        let (control, _) = exchange(Api::Anthropic, &marker(), reply, &[]).await;
+        let (actual, _) = exchange(Api::Anthropic, key, reply, &[]).await;
+        assert_eq!(actual.error_message, control.error_message);
+    }
+    let overflow = "c".repeat(CAP + 1);
+    for api in std::iter::once(Api::Anthropic).chain(GOOGLE) {
+        let reply = Reply {
+            headers: "",
+            ..Reply::json(&overflow)
+        };
+        let (control, _) = exchange(api, &marker(), reply, &[]).await;
+        let (actual, _) = exchange(api, "65536", reply, &[]).await;
+        assert_eq!(actual.error_message, control.error_message);
+    }
+    let transformed = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"input_transformations\":[{\"path\":\"safe\"}]}}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    );
+    let (message, _) = exchange(
+        Api::Anthropic,
+        "anthropic_input_transformations",
+        Reply::sse(transformed),
+        &[],
+    )
+    .await;
+    let diagnostics = message.diagnostics.expect("transformation diagnostic");
+    assert_eq!(diagnostics[0].kind, "anthropic_input_transformations");
+    assert_eq!(
+        diagnostics[0].details.as_ref().expect("details")["transformations"],
+        json!([{"path": "safe"}])
+    );
+}
+
+#[tokio::test]
+async fn stop_framing_is_distinct_from_the_reported_reason() {
+    let unknown = marker();
+    for api in std::iter::once(Api::Anthropic).chain(GOOGLE) {
+        let known = if api == Api::Anthropic {
+            "sensitive"
+        } else {
+            "SAFETY"
+        };
+        for (reason, label) in [
+            (known, "Provider stopped with"),
+            (unknown.as_str(), "Unhandled stop reason"),
+        ] {
+            let body = if api == Api::Anthropic {
+                format!(
+                    "event: message_delta\ndata: {}\n\n",
+                    json!({"type":"message_delta","delta":{"stop_reason":reason}})
+                )
+            } else {
+                format!(
+                    "data: {}\n\n",
+                    json!({"candidates":[{"finishReason":reason}]})
+                )
+            };
+            for (key, expected) in [(label, reason), (reason, "<redacted>")] {
+                let (message, _) = exchange(api, key, Reply::sse(&body), &[]).await;
+                assert_eq!(message.raw_stop_reason.as_deref(), Some(expected));
+                assert_eq!(message.error_message, Some(format!("{label}: {expected}")));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn diagnostic_framing_preserves_siblings_of_escaped_echoes() {
+    let prefix = marker();
+    let key = format!(r"{prefix}\\nend");
+    let body = json!({"error":{"message":format!("{prefix}\nend"),"detail":42}}).to_string();
+    for api in std::iter::once(Api::Anthropic).chain(GOOGLE) {
+        let (message, _) = exchange(api, &key, Reply::json(&body), &[&prefix]).await;
+        assert!(
+            message
+                .error_message
+                .expect("error")
+                .ends_with(r#"{"error":{"message":"<redacted>","detail":42}}"#)
+        );
+    }
+}
+
+#[tokio::test]
+async fn google_diagnostic_framing_keeps_synthetic_fields() {
+    for api in GOOGLE {
+        let reply = Reply {
+            headers: "",
+            ..Reply::json("overloaded 429")
+        };
+        let (message, _) = exchange(api, "429", reply, &[]).await;
+        let body: Value =
+            ovo_ai::json::from_str(&message.error_message.expect("HTTP error")).expect("JSON");
+        assert_eq!(body["error"]["code"], 429);
+        assert_eq!(body["error"]["message"], "overloaded <redacted>");
+        let clean_reply = Reply {
+            headers: "",
+            ..Reply::json("overloaded")
+        };
+        for key in ["error", "message", "code", "status"] {
+            let (synthetic, _) = exchange(api, key, clean_reply, &[]).await;
+            let parsed: Value =
+                ovo_ai::json::from_str(&synthetic.error_message.expect("synthetic")).expect("JSON");
+            assert_eq!(parsed["error"]["code"], 429);
+            assert_eq!(parsed["error"]["message"], "overloaded");
+            assert_eq!(parsed["error"]["status"], "Busy");
+        }
+        let sse = "data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\",\"blockReasonMessage\":\"prompt blocked\"}}\n\n";
+        let (blocked, _) = exchange(api, "prompt blocked", Reply::sse(sse), &[]).await;
+        assert!(
+            blocked
+                .error_message
+                .expect("block")
+                .ends_with(" prompt blocked: SAFETY. <redacted>")
+        );
+        let (incomplete, _) = exchange(api, "Incomplete", Reply::sse("data: {partial"), &[]).await;
+        assert_eq!(
+            incomplete.error_message.as_deref(),
+            Some("Incomplete JSON segment at the end")
+        );
+    }
 }
 
 #[tokio::test]

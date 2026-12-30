@@ -200,6 +200,7 @@ async fn anthropic_retry_error_redacts_effective_key_in_strict_fallback() {
     options.headers = Some(
         [
             ("x-api-key".into(), Value::from(key.clone())),
+            ("cookie".into(), Value::from("token=400")),
             (
                 "authorization".into(),
                 Value::from(format!("Bearer {phrase}")),
@@ -217,7 +218,16 @@ async fn anthropic_retry_error_redacts_effective_key_in_strict_fallback() {
     let stream = api.stream(&model, normalize_context(&context), options);
     let result = provider_retry::private_result(stream, &[&key, phrase]).await;
     assert_eq!(result.stop_reason, ovo_ai::types::content::StopReason::Stop);
-    assert_eq!(result.diagnostics.expect("fallback").len(), 1);
+    let diagnostics = result.diagnostics.expect("fallback");
+    assert_eq!(diagnostics.len(), 1);
+    assert!(
+        diagnostics[0]
+            .error
+            .as_ref()
+            .expect("rejection")
+            .message
+            .starts_with("400 {")
+    );
     assert_eq!(server.received_requests().await.expect("requests").len(), 2);
 }
 

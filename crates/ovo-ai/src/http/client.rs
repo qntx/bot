@@ -172,6 +172,7 @@ pub(crate) enum ProtocolError {
         body: secrecy::SecretString,
         status: secrecy::SecretString,
     },
+    Notice(&'static str),
     SdkJson(Result<Value, crate::json::JsonError>),
 }
 
@@ -180,6 +181,7 @@ impl HttpError {
     pub(crate) fn protocol_body(&self) -> Option<&str> {
         match self.protocol.as_ref() {
             ProtocolError::Text { body, .. } => Some(secrecy::ExposeSecret::expose_secret(body)),
+            ProtocolError::Notice(notice) => Some(notice),
             ProtocolError::SdkJson(_) => None,
         }
     }
@@ -739,15 +741,18 @@ impl ErrorBody {
         }
     }
 
-    fn into_text(self, response: &mut reqwest::Response) -> Result<String, SendError> {
+    fn into_wire(
+        self,
+        response: &mut reqwest::Response,
+    ) -> Result<Result<String, &'static str>, SendError> {
         let notice = match self {
-            Self::Complete(text) => return Ok(text),
+            Self::Complete(text) => return Ok(Ok(text)),
             Self::Disconnected(error) => return Err(SendError::Request(error)),
             Self::Unconfirmed => "<truncated>",
             Self::Overflow => "response body exceeded 65536 bytes",
         };
         response.headers_mut().remove(CONTENT_TYPE);
-        Ok(notice.into())
+        Ok(Err(notice))
     }
 }
 
@@ -767,9 +772,10 @@ impl HttpClient {
         response: &mut reqwest::Response,
         token: &CancellationToken,
     ) -> Result<String, SendError> {
-        ErrorBody::read(response, token, self.adapter_cap())
+        Ok(ErrorBody::read(response, token, self.adapter_cap())
             .await?
-            .into_text(response)
+            .into_wire(response)?
+            .unwrap_or_else(str::to_owned))
     }
 }
 
@@ -836,7 +842,7 @@ impl Observation<'_> {
             complete && json.as_ref().is_none_or(Result::is_ok),
         )
         .await;
-        let wire = completion.into_text(&mut response)?;
+        let wire = completion.into_wire(&mut response)?;
         let local;
         let publication = if let Some((publication, _)) = self.published {
             publication
@@ -849,24 +855,31 @@ impl Observation<'_> {
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(|text| publication.text(text.to_owned()));
-        let body = publication.http_body(&wire);
+        let (body, protocol) = match wire {
+            Ok(text) => {
+                let body = publication.http_body(&text);
+                let protocol = json.map_or_else(
+                    || ProtocolError::Text {
+                        body: text.into(),
+                        status: if sdk {
+                            crate::http::headers::response_status_text(&response).into()
+                        } else {
+                            String::new().into()
+                        },
+                    },
+                    ProtocolError::SdkJson,
+                );
+                (body, protocol)
+            }
+            Err(notice) => (notice.to_owned(), ProtocolError::Notice(notice)),
+        };
         let fields = serde_json::json!({"status":status,"body":body});
         let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
         Ok(HttpError {
             message,
             status: Some(status),
             body: Some(body),
-            protocol: Box::new(json.map_or_else(
-                || ProtocolError::Text {
-                    body: wire.into(),
-                    status: if sdk && complete {
-                        crate::http::headers::response_status_text(&response).into()
-                    } else {
-                        String::new().into()
-                    },
-                },
-                ProtocolError::SdkJson,
-            )),
+            protocol: Box::new(protocol),
             content_type,
             retry_delay_cap,
         })

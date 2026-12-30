@@ -2,11 +2,11 @@
 
 use serde_json::Value;
 
-use super::AssistantMessageEvent;
 use super::sender::{Item, Metadata};
+use super::{AssistantMessageEvent, ErrorReason};
 use crate::auth::redact::CredentialRedactor;
 use crate::http::sse::{RecordEnd, SseEvent};
-use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticCode};
+use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticCode, DiagnosticErrorInfo};
 use crate::types::message::{AssistantMessage, ErrorClassification};
 
 #[derive(Debug)]
@@ -79,8 +79,27 @@ impl EventPart {
 /// Classification follows the SDK rendering, even when the display must
 /// replace a number with a string or withhold an entire field.
 pub(crate) struct TerminalDiagnostic {
-    pub(super) display: String,
-    pub(super) classification: Option<ErrorClassification>,
+    display: String,
+    classification: Option<ErrorClassification>,
+}
+
+/// Unstructured errors still need matching. Only this module can construct
+/// a rendered diagnostic whose provider fields have already been checked.
+pub(crate) enum ProviderFailure {
+    Text(String),
+    Rendered(TerminalDiagnostic),
+}
+
+impl From<String> for ProviderFailure {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl From<TerminalDiagnostic> for ProviderFailure {
+    fn from(diagnostic: TerminalDiagnostic) -> Self {
+        Self::Rendered(diagnostic)
+    }
 }
 
 pub(super) fn classify(text: &str) -> ErrorClassification {
@@ -91,9 +110,10 @@ pub(super) fn classify(text: &str) -> ErrorClassification {
 }
 
 impl TerminalDiagnostic {
-    pub(crate) const fn plain(display: String) -> Self {
+    /// An adapter-owned message that carries no provider bytes.
+    pub(crate) fn fixed(display: &'static str) -> Self {
         Self {
-            display,
+            display: display.to_owned(),
             classification: None,
         }
     }
@@ -106,8 +126,30 @@ impl TerminalDiagnostic {
         }
     }
 
-    pub(crate) fn into_display(self) -> String {
-        self.display
+    pub(super) fn into_error(self, reason: ErrorReason) -> Item {
+        Item::Event(
+            AssistantMessageEvent::Error {
+                reason,
+                error_message: self.display,
+            },
+            self.classification,
+        )
+    }
+
+    pub(super) fn into_strict_fallback(self) -> Item {
+        let mut details = serde_json::Map::new();
+        details.insert("reason".into(), Value::from("strict_tool_limits_exceeded"));
+        Item::Meta(Metadata::Diagnostic(AssistantMessageDiagnostic {
+            kind: "anthropic_strict_tools_fallback".into(),
+            timestamp: super::accumulator::wall_ms(),
+            error: Some(DiagnosticErrorInfo {
+                message: self.display,
+                name: None,
+                stack: None,
+                code: None,
+            }),
+            details: Some(details),
+        }))
     }
 }
 
@@ -211,16 +253,38 @@ impl CredentialPublication {
         text
     }
 
+    /// Only provider fields participate in matching, never the adapter's
+    /// labels, HTTP status codes or separators between fields.
+    pub(crate) fn text_diagnostic(
+        &self,
+        render: impl Fn(&dyn Fn(&str) -> String) -> String,
+    ) -> TerminalDiagnostic {
+        TerminalDiagnostic::projected(
+            &render(&str::to_owned),
+            render(&|text| self.text(text.to_owned())),
+        )
+    }
+
+    pub(crate) fn unhandled_stop(&self, reason: &str) -> TerminalDiagnostic {
+        self.text_diagnostic(|field| format!("Unhandled stop reason: {}", field(reason)))
+    }
+
+    pub(crate) fn stopped_with(&self, reason: &str) -> TerminalDiagnostic {
+        self.text_diagnostic(|field| format!("Provider stopped with: {}", field(reason)))
+    }
+
     /// Render the SDK value for classification and scrub a separate JSON
     /// tree before JS number formatting or escaping can lose information.
-    pub(crate) fn json_diagnostic(
+    pub(crate) fn json_diagnostic<const N: usize>(
         &self,
-        mut value: Value,
-        render: impl Fn(&Value) -> Result<String, crate::json::JsonError>,
+        mut fields: [Value; N],
+        render: impl Fn(&[Value; N]) -> Result<String, crate::json::JsonError>,
     ) -> Result<TerminalDiagnostic, String> {
-        let original = render(&value).map_err(|e| e.to_string())?;
-        self.matcher.redact_json(&mut value);
-        let display = render(&value).map_err(|e| e.to_string())?;
+        let original = render(&fields).map_err(|e| e.to_string())?;
+        for field in &mut fields {
+            self.matcher.redact_diagnostic_json(field);
+        }
+        let display = render(&fields).map_err(|e| e.to_string())?;
         Ok(TerminalDiagnostic::projected(&original, display))
     }
 
@@ -230,23 +294,43 @@ impl CredentialPublication {
         &self,
         event: &SseEvent,
         end: RecordEnd,
-        render: impl Fn(&str, &[String]) -> String,
+        render: impl Fn(&str, &str, &str) -> String,
     ) -> TerminalDiagnostic {
-        let original = render(&event.data, &event.raw);
-        if end == RecordEnd::Delimiter {
-            return TerminalDiagnostic::plain(original);
-        }
-        let cut_data = self.matcher.has_partial_suffix(&event.data);
-        if cut_data
-            || event
-                .raw
-                .last()
-                .is_some_and(|line| self.matcher.has_partial_suffix(line))
-        {
-            let data = if cut_data { "<redacted>" } else { &event.data };
-            return TerminalDiagnostic::projected(&original, render(data, &["<redacted>".into()]));
-        }
-        TerminalDiagnostic::plain(original)
+        let name = event.event.as_deref().unwrap_or_default();
+        let raw = event.raw.join("\\n");
+        let original = render(name, &event.data, &raw);
+        let cut = |text: &str| end != RecordEnd::Delimiter && self.matcher.has_partial_suffix(text);
+        let cut_data = cut(&event.data);
+        let data = if cut_data {
+            "<redacted>".into()
+        } else {
+            self.text(event.data.clone())
+        };
+        let raw = if cut_data || event.raw.last().is_some_and(|line| cut(line)) {
+            "<redacted>".into()
+        } else {
+            self.text(raw)
+        };
+        TerminalDiagnostic::projected(&original, render(&self.text(name.to_owned()), &data, &raw))
+    }
+
+    pub(super) fn input_transformations(&self, mut transformations: Vec<Value>) -> Item {
+        transformations
+            .iter_mut()
+            .filter_map(Value::as_object_mut)
+            .flat_map(serde_json::Map::values_mut)
+            .for_each(|field| self.matcher.redact_json(field));
+        let mut details = serde_json::Map::new();
+        details.insert(
+            String::from("transformations"),
+            Value::Array(transformations),
+        );
+        Item::Meta(Metadata::Diagnostic(AssistantMessageDiagnostic {
+            kind: String::from("anthropic_input_transformations"),
+            timestamp: super::accumulator::wall_ms(),
+            error: None,
+            details: Some(details),
+        }))
     }
 
     /// Metadata is visible on partials before the terminal arrives.
@@ -306,7 +390,6 @@ impl CredentialPublication {
     }
 
     fn diagnostic(&self, diagnostic: &mut AssistantMessageDiagnostic) {
-        let transformations = diagnostic.kind == super::sender::INPUT_TRANSFORMATIONS;
         self.matcher.redact_field(&mut diagnostic.kind);
         if let Some(error) = &mut diagnostic.error {
             self.matcher.redact_field(&mut error.message);
@@ -330,16 +413,7 @@ impl CredentialPublication {
             return;
         };
         for value in details.values_mut() {
-            // The adapter constructs each transformation record too.
-            if transformations && let Value::Array(entries) = value {
-                entries
-                    .iter_mut()
-                    .filter_map(Value::as_object_mut)
-                    .flat_map(serde_json::Map::values_mut)
-                    .for_each(|field| self.matcher.redact_json(field));
-            } else {
-                self.matcher.redact_json(value);
-            }
+            self.matcher.redact_json(value);
         }
     }
 }

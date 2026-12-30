@@ -187,12 +187,6 @@ impl AssistantStreamSender {
     }
 
     #[cfg(feature = "http")]
-    pub(crate) fn terminal(&mut self, error: TerminalDiagnostic) -> String {
-        self.terminal_class = error.classification;
-        error.display
-    }
-
-    #[cfg(feature = "http")]
     pub(crate) const fn redactor(&self) -> &CredentialRedactor {
         &self.publication.matcher
     }
@@ -211,10 +205,40 @@ impl AssistantStreamSender {
         self.sender.try_send(item).ok();
     }
 
-    /// The one channel send path: terminated errs, a pending violation is
-    /// flushed as the terminal `error` event (the item is dropped), else
-    /// the item is sent.
     async fn send(&mut self, item: Item) -> Result<(), StreamClosed> {
+        #[cfg(feature = "http")]
+        let item = self.publication.item(item);
+        self.enqueue(item).await
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) async fn terminal(
+        mut self,
+        reason: ErrorReason,
+        diagnostic: TerminalDiagnostic,
+    ) -> Result<(), StreamClosed> {
+        self.enqueue(diagnostic.into_error(reason)).await
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) async fn strict_fallback(
+        &mut self,
+        diagnostic: TerminalDiagnostic,
+    ) -> Result<(), StreamClosed> {
+        self.enqueue(diagnostic.into_strict_fallback()).await
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) async fn input_transformations(
+        &mut self,
+        entries: Vec<serde_json::Value>,
+    ) -> Result<(), StreamClosed> {
+        let item = self.publication.input_transformations(entries);
+        self.enqueue(item).await
+    }
+
+    /// All published items share the same ordering and close checks.
+    async fn enqueue(&mut self, item: Item) -> Result<(), StreamClosed> {
         if self.terminated {
             return Err(StreamClosed);
         }
@@ -232,8 +256,6 @@ impl AssistantStreamSender {
             self.terminated = true;
             return Ok(());
         }
-        #[cfg(feature = "http")]
-        let item = self.publication.item(item);
         self.sender.send(item).await.map_err(|_| StreamClosed)
     }
 
@@ -701,6 +723,3 @@ impl AssistantStreamSender {
         self.open.retain(|(i, _)| *i != index);
     }
 }
-
-#[cfg(feature = "http")]
-pub(crate) const INPUT_TRANSFORMATIONS: &str = "anthropic_input_transformations";
