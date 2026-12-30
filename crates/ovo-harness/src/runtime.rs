@@ -351,7 +351,8 @@ impl AgentSessionRuntime {
         self.apply(cwd, manager).await
     }
 
-    /// Switch to another session file (`switchSession`).
+    /// Switch to a session file (`switchSession`). Switching back to the
+    /// current file includes any turn settled while closing the session.
     ///
     /// A path that does not exist opens a new session at that path; without
     /// a cwd override the new session's cwd is the runtime's (upstream's
@@ -376,14 +377,36 @@ impl AgentSessionRuntime {
             },
             |cwd| Some(cwd.to_string_lossy().into_owned()),
         );
-        let manager = self.store.open(path, {
-            let mut options = OpenOptions::default();
-            options.session_dir = outgoing.custom_session_dir;
-            options.cwd = cwd_string;
-            options
-        })?;
-        assert_session_cwd_exists(&manager, &self.cwd.to_string_lossy())?;
+        let mut options = OpenOptions::default();
+        options.session_dir = outgoing.custom_session_dir;
+        options.cwd = cwd_string;
+        self.switch_file(path, options).await
+    }
+
+    async fn switch_file(&mut self, path: &Path, options: OpenOptions) -> Result<(), RuntimeError> {
+        let open = async || {
+            let store = self.store.clone();
+            let path = path.to_path_buf();
+            let options = options.clone();
+            let fallback = self.cwd.clone();
+            tokio::task::spawn_blocking(move || {
+                let manager = store.open(&path, options)?;
+                assert_session_cwd_exists(&manager, &fallback.to_string_lossy())?;
+                Ok::<_, RuntimeError>(manager)
+            })
+            .await
+            .map_err(std::io::Error::other)?
+        };
+        // Reject invalid targets before aborting. Only the outgoing file
+        // can acquire a new tail while its writer is settling.
+        let mut manager = open().await?;
+        let current = self.session.session_file();
         Self::teardown(&self.session).await;
+        if let (Some(current), Some(target)) = (current, manager.session_file())
+            && paths_equal(&current, target)
+        {
+            manager = open().await?;
+        }
         let factory_cwd = PathBuf::from(manager.session().cwd());
         self.apply(factory_cwd, manager).await
     }
@@ -540,8 +563,13 @@ impl AgentSessionRuntime {
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned());
         let mut destination = session_dir.join(&basename);
-        let source_already_stored = paths_equal(&destination, &resolved);
-        if !source_already_stored {
+        let mut options = OpenOptions::default();
+        options.session_dir = outgoing.custom_session_dir;
+        options.cwd = cwd_override.map(|cwd| cwd.to_string_lossy().into_owned());
+        if paths_equal(&destination, &resolved) {
+            return self.switch_file(&destination, options).await;
+        }
+        {
             let stem = Path::new(&basename)
                 .file_stem()
                 .map_or_default(|name| name.to_string_lossy().into_owned());
@@ -563,27 +591,18 @@ impl AgentSessionRuntime {
             std::io::copy(&mut source_file, &mut destination_file)?;
         }
 
-        let manager = self.store.open(&destination, {
-            let mut options = OpenOptions::default();
-            options.session_dir = outgoing.custom_session_dir;
-            options.cwd = cwd_override.map(|cwd| cwd.to_string_lossy().into_owned());
-            options
-        });
+        let manager = self.store.open(&destination, options);
         let manager = match manager {
             Ok(manager) => manager,
             Err(error) => {
-                if !source_already_stored {
-                    drop(std::fs::remove_file(&destination));
-                }
+                drop(std::fs::remove_file(&destination));
                 return Err(RuntimeError::Open(error));
             }
         };
         if let Err(error) = assert_session_cwd_exists(&manager, &self.cwd.to_string_lossy()) {
             // The import did not happen; drop the copy so a retry with a
             // cwd override or a fork leaves no stray file (#11060).
-            if !source_already_stored {
-                drop(std::fs::remove_file(&destination));
-            }
+            drop(std::fs::remove_file(&destination));
             return Err(RuntimeError::MissingSessionCwd(error));
         }
         Self::teardown(&self.session).await;

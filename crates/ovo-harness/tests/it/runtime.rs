@@ -18,7 +18,7 @@ use ovo_config::SettingsManager;
 use ovo_harness::diagnostics::Diagnostic;
 use ovo_harness::{
     AgentSession, AgentSessionOptions, AgentSessionRuntime, CreatedSession, FactoryError,
-    ForkPosition, SessionFactory, SessionRequest,
+    ForkPosition, RuntimeError, SessionFactory, SessionRequest,
 };
 use ovo_session::{
     CreateOptions, NewSessionOptions, OpenOptions, SessionManager, SessionStore, SystemSources,
@@ -400,6 +400,93 @@ async fn replacement_settles_active_response() {
         "the outgoing session settled before replacement"
     );
     runtime.dispose().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn switch_current_file_includes_aborted_tail() {
+    for import in [false, true] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cwd = temp.path();
+        let custom = cwd.join("sessions");
+        let next = cwd.join("next");
+        std::fs::create_dir(&next).expect("next cwd");
+        let faux = provider();
+        faux.set_responses(vec![sleep_tool_call(30)]);
+        let store = SessionStore::new(cwd.join("agent"), sources());
+        let mut options = CreateOptions::default();
+        options.session_dir = Some(custom.clone());
+        let manager = store
+            .create(&cwd.to_string_lossy(), options)
+            .expect("session");
+        let factory = TestFactory::plain(&faux, cwd);
+        let mut runtime = start_runtime(store.clone(), factory, manager, cwd).await;
+        let outgoing = Arc::clone(runtime.session());
+        let file = outgoing.session_file().expect("file");
+        let mut run =
+            super::support::prompt_run(&outgoing, "run tool".to_owned(), Vec::new()).await;
+        loop {
+            if matches!(
+                run.next().await.expect("tool started"),
+                ovo_harness::SessionEvent::ToolExecutionStart { .. }
+            ) {
+                break;
+            }
+        }
+
+        for target in [cwd.join("missing"), next.clone()] {
+            let result = if import {
+                runtime.import_from_jsonl(&file, Some(&target)).await
+            } else {
+                runtime.switch_session(&file, Some(&target)).await
+            };
+            if target == next {
+                result.expect("replace during tool");
+            } else {
+                assert!(matches!(result, Err(RuntimeError::MissingSessionCwd(_))));
+                assert!(outgoing.is_streaming(), "failed preflight must not abort");
+            }
+        }
+        assert_eq!(runtime.cwd(), next);
+        let tail = runtime
+            .session()
+            .read_session(move |manager| {
+                assert_eq!(manager.custom_session_dir(), Some(custom.as_path()));
+                assert_eq!(
+                    message_roles(manager),
+                    ["system", "user", "assistant", "toolResult", "assistant"]
+                );
+                let session = manager.session();
+                let leaf = session.leaf_id().expect("settled leaf");
+                let assistant = session.entry(leaf).expect("assistant");
+                assert_eq!(assistant.as_map()["message"]["stopReason"], "aborted");
+                let tool = session
+                    .entry(assistant.parent_id().expect("parent"))
+                    .expect("result");
+                assert_eq!(tool.as_map()["message"]["isError"], true);
+                leaf.to_owned()
+            })
+            .await
+            .expect("installed manager");
+
+        faux.set_responses(vec![text_message("done")]);
+        prompt_to_end(runtime.session(), "continue").await;
+        runtime.dispose().await;
+        let saved = store.open(&file, OpenOptions::default()).expect("saved");
+        let mut entries = saved.session().entries();
+        entries
+            .find(|entry| entry.id() == Some(&tail))
+            .expect("persisted abort");
+        let next_entry = entries.next().expect("append after abort");
+        assert_eq!(next_entry.parent_id(), Some(tail.as_str()));
+        assert!(
+            saved
+                .session()
+                .branch_path(None)
+                .iter()
+                .any(|entry| entry.id() == Some(&tail)),
+            "continued branch includes the aborted turn"
+        );
+    }
 }
 
 /// Upstream #9124 (`9124-runtime-dispose-tool-settlement.test.ts`
