@@ -262,6 +262,26 @@ pub enum PromptError {
 }
 
 #[derive(Default)]
+enum Admission {
+    #[default]
+    Open,
+    Importing,
+    Closed,
+}
+
+/// A failed or cancelled live import must not strand its writer or reopen a closed session.
+struct ImportPause<'a>(&'a Shared);
+
+impl Drop for ImportPause<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        if matches!(state.admission, Admission::Importing) {
+            state.admission = Admission::Open;
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct MutableState {
     active_sender: Option<Route>,
     active: bool,
@@ -278,7 +298,7 @@ pub(crate) struct MutableState {
     branch_summary_token: Option<CancellationToken>,
     prompt_preflight: u32,
     preflight_token: CancellationToken,
-    closing: bool,
+    admission: Admission,
     manual_compaction_sender: Option<Route>,
     navigation_sender: Option<Route>,
     subscribers: Vec<Route>,
@@ -428,12 +448,16 @@ pub(crate) struct Shared {
 }
 
 impl MutableState {
+    const fn closing(&self) -> bool {
+        !matches!(self.admission, Admission::Open)
+    }
+
     fn check_prompt(
         &self,
         token: &CancellationToken,
         writer: &SessionWriter,
     ) -> Result<(), PromptError> {
-        if self.closing {
+        if self.closing() {
             return Err(PromptError::Persist(crate::writer::WriteError::Closed));
         }
         if token.is_cancelled() {
@@ -2517,6 +2541,17 @@ impl AgentSession {
         }
     }
 
+    /// Block new runs between settling the current turn and publishing a live import.
+    pub(crate) fn pause_for_import(&self) -> Result<impl Drop + '_, crate::writer::WriteError> {
+        let mut state = self.shared.lock();
+        if state.closing() {
+            return Err(crate::writer::WriteError::Closed);
+        }
+        state.admission = Admission::Importing;
+        drop(state);
+        Ok(ImportPause(&self.shared))
+    }
+
     /// Reject new prompts, compactions and [tree navigation](Self::navigate_tree).
     /// Cancel active runs and shell commands, then flush and join the writer.
     /// The runtime must not be used after this call.
@@ -2532,7 +2567,7 @@ impl AgentSession {
     pub(crate) async fn close_with_manager(&self) -> Option<SessionManager> {
         let settled = {
             let mut state = self.shared.lock();
-            state.closing = true;
+            state.admission = Admission::Closed;
             state.abort(&self.agent)
         };
         self.abort_bash();
@@ -2555,7 +2590,7 @@ async fn claim_compaction(
         let activity = session.activity_lock.read().await;
         let prior = {
             let mut state = session.shared.lock();
-            if state.closing {
+            if state.closing() {
                 return Err(CompactError::Persist(crate::writer::WriteError::Closed));
             }
             let Some(prior) = state.abort(&session.agent) else {

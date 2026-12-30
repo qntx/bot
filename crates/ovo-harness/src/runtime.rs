@@ -171,7 +171,47 @@ pub enum RuntimeError {
 struct OutgoingSession {
     persisted: bool,
     custom_session_dir: Option<PathBuf>,
-    session_dir: Option<PathBuf>,
+}
+
+enum ImportPlan {
+    Stored(PathBuf),
+    Copy {
+        source: PathBuf,
+        path: PathBuf,
+        live: bool,
+    },
+}
+
+impl ImportPlan {
+    fn prepare(source: PathBuf, manager: &SessionManager) -> Result<Self, RuntimeError> {
+        if !source.try_exists()? {
+            return Err(RuntimeError::ImportFileNotFound(source));
+        }
+        let dir = manager.session_dir().ok_or(RuntimeError::InMemoryImport)?;
+        let (parent, basename) = source
+            .parent()
+            .zip(source.file_name())
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        std::fs::create_dir_all(dir)?;
+        let mut path = dir.join(basename);
+        if paths_equal(parent, dir) || paths_equal(&parent.canonicalize()?, &dir.canonicalize()?) {
+            return Ok(Self::Stored(path));
+        }
+        let stem = source.file_stem().unwrap_or(basename);
+        let mut suffix = 1_u64;
+        while path.try_exists()? {
+            let mut name = stem.to_owned();
+            name.push(format!("-{suffix}"));
+            if let Some(extension) = source.extension() {
+                name.push(".");
+                name.push(extension);
+            }
+            path = dir.join(name);
+            suffix += 1;
+        }
+        let live = manager.shares_file(&source)?;
+        Ok(Self::Copy { source, path, live })
+    }
 }
 
 /// A file to open, optionally awaiting publication from a validated copy.
@@ -185,39 +225,37 @@ impl SessionFile {
         Self { path, staged: None }
     }
 
-    fn import(
-        source: PathBuf,
-        session_dir: Option<PathBuf>,
+    fn open(
+        self,
+        store: &SessionStore,
+        mut options: OpenOptions,
+        fallback: &Path,
+    ) -> Result<SessionManager, RuntimeError> {
+        let Self { path, staged } = self;
+        if let Some(staged) = staged {
+            staged
+                .persist_noclobber(&path)
+                .map_err(std::io::Error::from)?;
+        } else if options.cwd.is_none() && !path.try_exists()? {
+            options.cwd = Some(fallback.to_string_lossy().into_owned());
+        }
+        let manager = store.open(&path, options)?;
+        assert_session_cwd_exists(&manager, &fallback.to_string_lossy())?;
+        Ok(manager)
+    }
+
+    fn stage(
+        source: &Path,
+        path: PathBuf,
         store: &SessionStore,
         options: OpenOptions,
         fallback: &Path,
     ) -> Result<Self, RuntimeError> {
-        if !source.try_exists()? {
-            return Err(RuntimeError::ImportFileNotFound(source));
-        }
-        let dir = session_dir.ok_or(RuntimeError::InMemoryImport)?;
-        let (parent, basename) = source
+        let dir = path
             .parent()
-            .zip(source.file_name().and_then(|name| name.to_str()))
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-        std::fs::create_dir_all(&dir)?;
-        let mut path = dir.join(basename);
-        if paths_equal(parent, &dir) || paths_equal(&parent.canonicalize()?, &dir.canonicalize()?) {
-            return Ok(Self::stored(path));
-        }
-        let stem = source
-            .file_stem()
-            .map_or_default(|name| name.to_string_lossy());
-        let extension = source
-            .extension()
-            .map_or_default(|name| format!(".{}", name.to_string_lossy()));
-        let mut suffix = 1_u64;
-        while path.try_exists()? {
-            path = dir.join(format!("{stem}-{suffix}{extension}"));
-            suffix += 1;
-        }
-        let mut input = std::fs::File::open(&source)?;
-        let mut staged = NamedTempFile::new_in(&dir)?;
+        let mut input = std::fs::File::open(source)?;
+        let mut staged = NamedTempFile::new_in(dir)?;
         std::io::copy(&mut input, &mut staged)?;
         let manager = store.open(staged.path(), options)?;
         assert_session_cwd_exists(&manager, &fallback.to_string_lossy()).map_err(|mut error| {
@@ -360,7 +398,6 @@ impl AgentSessionRuntime {
             .read_session(|manager| OutgoingSession {
                 persisted: manager.is_persisted(),
                 custom_session_dir: manager.custom_session_dir().map(Path::to_path_buf),
-                session_dir: manager.session_dir().map(Path::to_path_buf),
             })
             .await
             .map_err(RuntimeError::Write)
@@ -454,49 +491,36 @@ impl AgentSessionRuntime {
             .await
     }
 
-    async fn open_file(
-        &self,
-        file: SessionFile,
-        mut options: OpenOptions,
-    ) -> Result<SessionManager, RuntimeError> {
-        let store = self.store.clone();
-        let fallback = self.cwd.clone();
-        tokio::task::spawn_blocking(move || {
-            let SessionFile { path, staged } = file;
-            if let Some(staged) = staged {
-                staged
-                    .persist_noclobber(&path)
-                    .map_err(std::io::Error::from)?;
-            } else if options.cwd.is_none() && !path.try_exists()? {
-                options.cwd = Some(fallback.to_string_lossy().into_owned());
-            }
-            let manager = store.open(&path, options)?;
-            assert_session_cwd_exists(&manager, &fallback.to_string_lossy())?;
-            Ok(manager)
-        })
-        .await
-        .map_err(std::io::Error::other)?
-    }
-
     async fn switch_file(
         &mut self,
         file: SessionFile,
         options: OpenOptions,
     ) -> Result<(), RuntimeError> {
-        // Reject invalid targets before aborting. A hard link can hide a
-        // shared file, so also refresh stored sessions with the same header
-        // ID. A privately published copy cannot share the outgoing writer.
-        let stored = file.staged.is_none();
-        let mut manager = self.open_file(file, options.clone()).await?;
-        let current = self.session.session_file();
+        // Serialize preflight with appends: opening a stored alias can repair a partial line.
+        let store = self.store.clone();
+        let fallback = self.cwd.clone();
+        let (mut manager, refresh) = self
+            .session
+            .read_session(move |current| {
+                let stored = file.staged.is_none();
+                let manager = file.open(&store, options.clone(), &fallback)?;
+                let refresh = if stored
+                    && let Some(path) = manager.session_file()
+                    && current.shares_file(path)?
+                {
+                    let target = SessionFile::stored(path.to_owned());
+                    Some(move || target.open(&store, options, &fallback))
+                } else {
+                    None
+                };
+                Ok::<_, RuntimeError>((manager, refresh))
+            })
+            .await??;
         Self::teardown(&self.session).await;
-        if let (Some(current), Some(target)) = (current, manager.session_file())
-            && (paths_equal(&current, target)
-                || (stored && self.session.session_id() == manager.session().session_id()))
-        {
-            manager = self
-                .open_file(SessionFile::stored(target.to_path_buf()), options)
-                .await?;
+        if let Some(reopen) = refresh {
+            manager = tokio::task::spawn_blocking(reopen)
+                .await
+                .map_err(std::io::Error::other)??;
         }
         let factory_cwd = PathBuf::from(manager.session().cwd());
         self.apply(factory_cwd, manager).await
@@ -611,6 +635,35 @@ impl AgentSessionRuntime {
         Ok(selected_text)
     }
 
+    async fn plan_import(
+        &self,
+        input: &Path,
+        cwd_override: Option<&Path>,
+    ) -> Result<(ImportPlan, OpenOptions), RuntimeError> {
+        let input_path = self.cwd.join(input);
+        let store = self.store.clone();
+        let fallback = self.cwd.clone();
+        let requested_cwd = cwd_override.map(Path::to_path_buf);
+        self.session
+            .read_session(move |manager| {
+                let options = open_options(
+                    manager.custom_session_dir().map(Path::to_path_buf),
+                    requested_cwd.as_deref(),
+                );
+                let plan = ImportPlan::prepare(input_path, manager)?;
+                if let ImportPlan::Copy {
+                    source, live: true, ..
+                } = &plan
+                {
+                    // Preflight in the writer FIFO so open cannot repair a partially written line.
+                    let current = store.open(source, options.clone())?;
+                    assert_session_cwd_exists(&current, &fallback.to_string_lossy())?;
+                }
+                Ok((plan, options))
+            })
+            .await?
+    }
+
     /// Import a session JSONL file and switch to it (`importFromJsonl`).
     ///
     /// Deviation: a relative `input` is resolved against the runtime cwd;
@@ -619,7 +672,9 @@ impl AgentSessionRuntime {
     /// files are copied and validated privately before publication without
     /// replacement. Cancelling during staging discards the copy; once
     /// publication starts, the validated file can outlive the switch.
-    /// Already-stored files are switched to in place.
+    /// Already-stored files are switched to in place. A live file outside
+    /// the session directory is copied only after its active run settles;
+    /// a failed copy leaves the original writer usable.
     ///
     /// # Errors
     /// Returns [`RuntimeError::ImportFileNotFound`] for a missing source,
@@ -630,17 +685,29 @@ impl AgentSessionRuntime {
         input: &Path,
         cwd_override: Option<&Path>,
     ) -> Result<(), RuntimeError> {
-        let outgoing = self.outgoing().await?;
-        let options = open_options(outgoing.custom_session_dir, cwd_override);
-        let source = self.cwd.join(input);
+        let (plan, options) = self.plan_import(input, cwd_override).await?;
+        let (source, path, live) = match plan {
+            ImportPlan::Stored(path) => {
+                return self.switch_file(SessionFile::stored(path), options).await;
+            }
+            ImportPlan::Copy { source, path, live } => (source, path, live),
+        };
+        let session = Arc::clone(&self.session);
         let store = self.store.clone();
         let fallback = self.cwd.clone();
         let validation = options.clone();
-        let file = tokio::task::spawn_blocking(move || {
-            SessionFile::import(source, outgoing.session_dir, &store, validation, &fallback)
-        })
-        .await
-        .map_err(std::io::Error::other)??;
+        let stage = move || SessionFile::stage(&source, path, &store, validation, &fallback);
+        let (file, _pause) = if live {
+            // Settle first, but keep the writer usable if copying or publication fails.
+            let pause = session.pause_for_import()?;
+            session.abort().await;
+            (session.read_session(move |_| stage()).await??, Some(pause))
+        } else {
+            let file = tokio::task::spawn_blocking(stage)
+                .await
+                .map_err(std::io::Error::other)??;
+            (file, None)
+        };
         self.switch_file(file, options).await
     }
 

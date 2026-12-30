@@ -549,7 +549,7 @@ impl AgentSession {
         let token = CancellationToken::new();
         {
             let mut state = self.shared.lock();
-            if state.closing {
+            if state.closing() {
                 return NavigationRun::finished(Err(NavigateTreeError::Persist(
                     WriteError::Closed,
                 )));
@@ -580,7 +580,7 @@ impl AgentSession {
                 (old_leaf, entry)
             })
             .await;
-        let Some((old_leaf, target_entry)) = read.filter(|_| !self.shared.lock().closing) else {
+        let Some((old_leaf, target_entry)) = read.filter(|_| !self.shared.lock().closing()) else {
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
         if token.is_cancelled() {
@@ -619,7 +619,7 @@ impl AgentSession {
                 .0
             })
             .await;
-        let Some(entries) = entries.filter(|_| !self.shared.lock().closing) else {
+        let Some(entries) = entries.filter(|_| !self.shared.lock().closing()) else {
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
 

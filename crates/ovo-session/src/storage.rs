@@ -1082,6 +1082,24 @@ impl SessionManager {
         self.file.as_ref().map(|file| file.file.as_path())
     }
 
+    /// Does this path refer to the file this manager appends to, including hard links?
+    /// An unflushed session has no other file names yet. Blocking.
+    ///
+    /// # Errors
+    /// Returns metadata errors when an existing file's identity cannot be checked.
+    pub fn shares_file(&self, path: &Path) -> std::io::Result<bool> {
+        let Some(file) = &self.file else {
+            return Ok(false);
+        };
+        if file.file == path {
+            return Ok(true);
+        }
+        if !file.flushed || !file.file.try_exists()? || !path.try_exists()? {
+            return Ok(false);
+        }
+        is_same_file(&file.file, path)
+    }
+
     /// The directory new session files go into.
     #[must_use]
     pub fn session_dir(&self) -> Option<&Path> {

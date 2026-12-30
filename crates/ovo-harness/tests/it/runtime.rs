@@ -404,7 +404,14 @@ async fn replacement_settles_active_response() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn switch_current_file_includes_aborted_tail() {
-    for (import, alias) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (import, alias, outside) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
         let temp = tempfile::tempdir().expect("tempdir");
         let cwd = temp.path();
         let custom = cwd.join("sessions");
@@ -420,6 +427,12 @@ async fn switch_current_file_includes_aborted_tail() {
             .expect("session");
         let factory = TestFactory::plain(&faux, cwd);
         let mut runtime = start_runtime(store.clone(), factory, manager, cwd).await;
+        if outside {
+            runtime
+                .switch_session(&cwd.join("run.jsonl"), None)
+                .await
+                .expect("outside file with retained custom directory");
+        }
         let outgoing = Arc::clone(runtime.session());
         let file = outgoing.session_file().expect("file");
         let mut run =
@@ -430,15 +443,24 @@ async fn switch_current_file_includes_aborted_tail() {
         ) {}
 
         let path = if alias {
-            let link = custom.join("../sessions/alias.jsonl");
+            let link = if outside {
+                cwd.join("alias.jsonl")
+            } else {
+                custom.join("../sessions/alias.jsonl")
+            };
             std::fs::hard_link(&file, &link).expect("second name for current file");
             link
         } else {
             file.clone()
         };
+        let installed = custom.join(path.file_name().expect("name"));
+        if outside {
+            assert!(!installed.exists());
+        }
         for target in [cwd.join("missing"), next.clone()] {
             let result = if import {
-                runtime.import_from_jsonl(&path, Some(&target)).await
+                let override_cwd = (!outside || target != next).then_some(target.as_path());
+                runtime.import_from_jsonl(&path, override_cwd).await
             } else {
                 runtime.switch_session(&path, Some(&target)).await
             };
@@ -449,7 +471,8 @@ async fn switch_current_file_includes_aborted_tail() {
                 assert!(outgoing.is_streaming(), "failed preflight must not abort");
             }
         }
-        assert_eq!(runtime.cwd(), next);
+        assert_eq!(runtime.cwd(), if outside { cwd } else { &next });
+        assert_eq!(runtime.session().session_file().as_ref(), Some(&installed));
         let tail = runtime
             .session()
             .read_session(move |manager| {
@@ -474,7 +497,13 @@ async fn switch_current_file_includes_aborted_tail() {
         faux.set_responses(vec![text_message("done")]);
         prompt_to_end(runtime.session(), "continue").await;
         runtime.dispose().await;
-        let saved = store.open(&file, OpenOptions::default()).expect("saved");
+        let saved = store
+            .open(&installed, OpenOptions::default())
+            .expect("saved");
+        if outside {
+            let source = store.open(&file, OpenOptions::default()).expect("source");
+            assert_eq!(source.session().leaf_id(), Some(tail.as_str()));
+        }
         let mut entries = saved.session().entries();
         entries
             .find(|entry| entry.id() == Some(&tail))
@@ -619,6 +648,46 @@ async fn in_memory_fork_during_tool_excludes_aborted_turn() {
     runtime.dispose().await;
 }
 
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[tokio::test]
+async fn native_import_names_survive_collisions() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path();
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let dir = manager.session_dir().expect("dir").to_owned();
+    let raw = OsStr::from_bytes(b"run-\xff.jsonl");
+    let input = cwd.join(raw);
+    let bytes = manager.session().to_jsonl().expect("header");
+    std::fs::write(&input, &bytes).expect("input");
+    let faux = provider();
+    let mut runtime = start_runtime(store, TestFactory::plain(&faux, cwd), manager, cwd).await;
+    for name in [raw, OsStr::from_bytes(b"run-\xff-1.jsonl")] {
+        runtime
+            .import_from_jsonl(&input, None)
+            .await
+            .expect("import");
+        assert_eq!(runtime.session().session_file(), Some(dir.join(name)));
+        runtime
+            .session()
+            .set_session_name("native")
+            .await
+            .expect("append");
+        assert!(
+            std::fs::read_to_string(dir.join(name))
+                .expect("saved")
+                .contains("native")
+        );
+    }
+    assert_eq!(std::fs::read_to_string(input).expect("unchanged"), bytes);
+    runtime.dispose().await;
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn copy_error_does_not_consume_import_name() {
@@ -633,7 +702,20 @@ async fn copy_error_does_not_consume_import_name() {
     // Limit writes only in a child, after creating an input larger than
     // the limit. Ignore SIGXFSZ so the copy gets a real short write and EFBIG.
     let Some(large) = std::env::var_os("OVO_OVERSIZED_IMPORT") else {
-        std::fs::write(&source, header + &"\n".repeat(32_768)).expect("large input");
+        // Seed the saved selection so opening the large file needs no startup writes.
+        let mut manager = manager;
+        manager
+            .append(ovo_session::NewEntry::ThinkingLevelChange {
+                thinking_level: "off".to_owned(),
+            })
+            .expect("thinking");
+        manager
+            .append(ovo_session::NewEntry::Message(super::user_message(
+                "seed", 1,
+            )))
+            .expect("seed");
+        let saved = manager.session().to_jsonl().expect("history");
+        std::fs::write(&source, saved + &"\n".repeat(32_768)).expect("large input");
         // Pipe both streams: an inherited log file may already exceed the limit.
         let output = std::process::Command::new("sh")
             .args(["-ec", "trap '' XFSZ; ulimit -f 8; exec \"$@\"", "sh"])
@@ -673,6 +755,25 @@ async fn copy_error_does_not_consume_import_name() {
         .read_session(|_| ())
         .await
         .expect("writer still usable");
+    runtime
+        .switch_session(Path::new(&large), Some(cwd))
+        .await
+        .expect("open external file");
+    let error = runtime
+        .import_from_jsonl(Path::new(&large), Some(cwd))
+        .await
+        .expect_err("live copy limit");
+    assert!(
+        matches!(error, RuntimeError::Io(error) if error.kind() == std::io::ErrorKind::FileTooLarge)
+    );
+    assert_eq!(std::fs::read_dir(&dir).expect("session dir").count(), 0);
+    assert!(
+        matches!(
+            runtime.session().compact(None).await.outcome().await,
+            Err(ovo_harness::CompactError::NothingToCompact)
+        ),
+        "failed live import must release admission"
+    );
     std::fs::write(&source, &header).expect("short input");
     let missing = cwd.join("gone");
     assert!(
