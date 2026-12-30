@@ -10,12 +10,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::FutureExt as _;
 use ovo_ai::auth::env::Env;
 use ovo_config::AgentDir;
 use ovo_config::mcp::McpServer;
 use ovo_tools::Executor;
 use rmcp::model::{
-    CallToolRequest, CallToolRequestParams, CallToolResult, ListToolsRequest, ListToolsResult,
+    CallToolRequest, CallToolRequestParams, CallToolResult, ListToolsRequest,
     PaginatedRequestParams, Tool,
 };
 use serde_json::{Map, Value};
@@ -117,7 +118,7 @@ impl std::fmt::Debug for McpConnection {
 
 enum Access {
     Join(Opening),
-    Reaping(CancellationToken),
+    Reaping(stdio::Cleanup),
 }
 
 impl McpConnection {
@@ -157,14 +158,14 @@ impl McpConnection {
         if self.closed.is_cancelled() {
             return Err(McpError::Closed);
         }
-        if let Some(current) = slot.as_ref()
-            && !current.done.is_cancelled()
-        {
-            return Ok(if current.stop.is_cancelled() {
-                Access::Reaping(current.done.clone())
-            } else {
-                Access::Join(current.opening())
-            });
+        if let Some(current) = slot.as_ref() {
+            match current.done.clone().now_or_never() {
+                Some(cleanup) => cleanup?,
+                None if current.stop.is_cancelled() => {
+                    return Ok(Access::Reaping(current.done.clone()));
+                }
+                None => return Ok(Access::Join(current.opening())),
+            }
         }
         let opening = Generation::start(Arc::clone(&self.program), self.closed.clone());
         *slot = Some(Arc::clone(&opening.generation));
@@ -190,7 +191,7 @@ impl McpConnection {
                 () = self.closed.cancelled() => return Err(McpError::Closed),
                 () = signal.cancelled() => return Err(McpError::Cancelled),
                 () = tokio::time::sleep_until(until) => return Err(McpError::Timeout),
-                () = done.cancelled() => {}
+                cleanup = done => cleanup?,
             }
         }
     }
@@ -233,20 +234,15 @@ impl McpConnection {
         let mut remaining = LIMIT;
         loop {
             let params = PaginatedRequestParams::default().with_cursor(cursor);
-            let result = generation
+            let (page, size) = generation
                 .request(
                     ListToolsRequest::with_param(params).into(),
                     &signal,
                     until,
-                    Ok,
+                    stdio::tools_page,
                 )
                 .await?;
-            let size = ovo_ai::json::to_vec(&result)
-                .map_err(|_| McpError::Protocol)?
-                .len();
             remaining = remaining.checked_sub(size).ok_or(McpError::Protocol)?;
-            let page: ListToolsResult =
-                serde_json::from_value(result).map_err(|_| McpError::Protocol)?;
             tools.extend(page.tools);
             let Some(next) = page.next_cursor else {
                 return Ok(tools);
@@ -276,7 +272,7 @@ impl McpConnection {
                 CallToolRequest::new(params).into(),
                 &signal,
                 until,
-                serde_json::from_value,
+                stdio::tool_result,
             )
             .await
     }
@@ -284,7 +280,7 @@ impl McpConnection {
     /// Cancel all requests and wait for process cleanup. Safe to call repeatedly.
     ///
     /// # Errors
-    /// Returns a transport failure if shutdown fails.
+    /// All waiters receive the same transport failure if cleanup could not be confirmed.
     pub async fn close(&self) -> Result<(), McpError> {
         self.closed.cancel();
         let current = self
@@ -293,7 +289,7 @@ impl McpConnection {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if let Some(generation) = current {
-            generation.done.cancelled().await;
+            return generation.done.clone().await;
         }
         Ok(())
     }

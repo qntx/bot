@@ -3,12 +3,13 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use ovo_config::mcp::McpServer;
 use ovo_mcp::{ConnectionState, McpConnection, McpError};
 use ovo_tools::{ExecError, ExecEvent, ExecRequest, ExecRun, Executor, StdioRun};
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Duration, advance};
 
 use super::{Fixture, token};
@@ -18,6 +19,7 @@ struct Backend(mpsc::Sender<Peer>);
 struct Peer {
     input: mpsc::Receiver<Bytes>,
     output: mpsc::Sender<ExecEvent>,
+    shutdown: oneshot::Sender<ExecError>,
 }
 
 impl Executor for Backend {
@@ -30,19 +32,22 @@ impl Executor for Backend {
         Box::pin(async move {
             let (stdin, input) = mpsc::channel(1);
             let (output, events) = mpsc::channel(32);
+            let (shutdown, mut failure) = oneshot::channel();
             sessions
-                .send(Peer { input, output })
+                .send(Peer {
+                    input,
+                    output,
+                    shutdown,
+                })
                 .await
                 .map_err(|_| ExecError::Aborted)?;
-            let stream = futures::stream::unfold(
-                (events, request.signal),
-                |(mut events, stop)| async move {
-                    tokio::select! {
-                        () = stop.cancelled() => None,
-                        event = events.recv() => event.map(|item|(item,(events,stop))),
-                    }
-                },
-            );
+            let stream = futures::stream::unfold(events, |mut events| async move {
+                events.recv().await.map(|item| (item, events))
+            })
+            .take_until(request.signal.cancelled_owned())
+            .chain(futures::stream::once(async move {
+                ExecEvent::Exit(Err(failure.try_recv().unwrap_or(ExecError::Aborted)))
+            }));
             Ok(StdioRun {
                 stdin,
                 output: Box::pin(stream),
@@ -117,6 +122,112 @@ async fn connected() -> (Arc<McpConnection>, Peer) {
     let (client, mut sessions) = connection();
     let peer = open(&client, &mut sessions).await;
     (client, peer)
+}
+
+#[tokio::test(start_paused = true)]
+async fn process_lifecycle_cleanup_failure() {
+    for during_close in [true, false] {
+        let (client, mut sessions) = connection();
+        let mut peer = open(&client, &mut sessions).await;
+        let call = client.call_tool("effect", Map::new(), token());
+        tokio::pin!(call);
+        assert!(futures::poll!(&mut call).is_pending());
+        peer.receive().await;
+        let failure = ExecError::Backend("wait failed".into());
+        if during_close {
+            peer.shutdown.send(failure).expect("inject wait failure");
+        } else {
+            peer.output
+                .send(ExecEvent::Exit(Err(failure)))
+                .await
+                .expect("exit");
+            peer.output.closed().await;
+            assert_eq!(client.connect(token()).await, Err(McpError::Transport));
+            assert!(
+                sessions.try_recv().is_err(),
+                "no replacement after failed cleanup"
+            );
+        }
+        let (first, second) = tokio::join!(client.close(), client.close());
+        for result in [first, second, client.close().await] {
+            assert_eq!(result, Err(McpError::Transport), "shared cleanup failure");
+        }
+        assert_eq!(
+            call.await.expect_err("unacknowledged"),
+            McpError::OutcomeUnknown { request_id: 2 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn process_lifecycle_handshake_shape() {
+    let info = json!({"name":"check","version":"1"});
+    for result in [
+        json!(["2025-11-25", {}, info, null, null]),
+        json!({"protocolVersion":"2025-11-25","capabilities":[],"serverInfo":info}),
+        json!({"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":["name",null,"1",null,null,null]}),
+    ] {
+        let (client, mut sessions) = connection();
+        let opening = client.connect(token());
+        tokio::pin!(opening);
+        assert!(futures::poll!(&mut opening).is_pending());
+        let mut peer = sessions.recv().await.expect("opening");
+        let request = peer.receive().await;
+        peer.send(json!({"jsonrpc":"2.0","id":request.get("id"),"result":result}))
+            .await;
+        assert_eq!(
+            opening.await,
+            Err(McpError::Protocol),
+            "invalid handshake: {result}"
+        );
+        client.close().await.expect("reap");
+    }
+}
+
+#[tokio::test]
+async fn process_lifecycle_list_shape() {
+    for result in [
+        json!([null, null, null, null, null, []]),
+        json!({"tools":[],"nextCursor":null}),
+        json!({"tools":[["name",null,null,{"type":"object"},null,null,null,null]]}),
+    ] {
+        let (client, mut peer) = connected().await;
+        let list = client.list_tools(token());
+        tokio::pin!(list);
+        assert!(futures::poll!(&mut list).is_pending());
+        let request = peer.receive().await;
+        peer.send(json!({"jsonrpc":"2.0","id":request.get("id"),"result":result}))
+            .await;
+        assert_eq!(list.await.expect_err("invalid page"), McpError::Protocol);
+        client.close().await.expect("reap");
+    }
+}
+
+#[tokio::test]
+async fn process_lifecycle_tool_shape() {
+    for (field, result) in [
+        ("result", json!({"content":null,"isError":false})),
+        ("result", json!([null, [], null, false, null])),
+        ("result", json!({"isError":true})),
+        ("result", json!({"content":[],"isError":null})),
+        ("result", json!({"content":[],"structuredContent":[]})),
+        ("result", json!({"content":[],"_meta":null})),
+        ("error", json!([-32602, "rejected", null])),
+    ] {
+        let (client, mut peer) = connected().await;
+        let call = client.call_tool("effect", Map::new(), token());
+        tokio::pin!(call);
+        assert!(futures::poll!(&mut call).is_pending());
+        let request = peer.receive().await;
+        peer.send(json!({"jsonrpc":"2.0","id":request.get("id"),(field):result}))
+            .await;
+        assert_eq!(
+            call.await.expect_err("invalid acknowledgement"),
+            McpError::OutcomeUnknown { request_id: 2 }
+        );
+        assert_eq!(client.state(), ConnectionState::Disconnected);
+        client.close().await.expect("reap");
+    }
 }
 
 pub(super) async fn interleavings() {

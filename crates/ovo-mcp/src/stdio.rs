@@ -14,16 +14,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use futures::StreamExt as _;
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, Shared};
+use futures::{FutureExt as _, StreamExt as _};
 use ovo_ai::auth::config_value::{CommandCache, CommandRunner, resolve_config_value};
 use ovo_config::mcp::{McpProtocol, McpServer, McpTransport};
-use ovo_tools::{ExecCommand, ExecEvent, ExecPolicy, ExecRequest, ExecRun, StdioRun};
+use ovo_tools::{ExecCommand, ExecError, ExecEvent, ExecPolicy, ExecRequest, ExecRun, StdioRun};
 use rmcp::model::{
-    ClientCapabilities, ClientJsonRpcMessage, ClientRequest, ClientResult, ErrorCode, ErrorData,
-    GetMeta as _, Implementation, InitializeRequest, InitializeRequestParams, InitializeResult,
-    InitializedNotification, JsonRpcMessage, ListRootsResult, ProgressToken, ProtocolVersion,
-    RequestId, Root, ServerNotification, ServerRequest,
+    CallToolResult, ClientCapabilities, ClientJsonRpcMessage, ClientRequest, ClientResult,
+    ErrorCode, ErrorData, GetMeta as _, Implementation, InitializeRequest, InitializeRequestParams,
+    InitializeResult, InitializedNotification, JsonObject, JsonRpcMessage, ListRootsResult,
+    ListToolsResult, ProgressToken, ProtocolVersion, RequestId, Root, ServerNotification,
+    ServerRequest,
 };
 use rmcp::transport::async_rw::{DEFAULT_MAX_LINE_LENGTH, JsonRpcMessageCodec};
 use serde_json::Value;
@@ -37,7 +38,36 @@ use super::{ConnectionState, McpError, McpHost, deadline};
 
 pub(super) const LIMIT: usize = DEFAULT_MAX_LINE_LENGTH;
 type Writer = mpsc::Sender<Bytes>;
-type Message = JsonRpcMessage<ServerRequest, Value, ServerNotification>;
+type Message = JsonRpcMessage<ServerRequest, JsonObject, ServerNotification>;
+
+// Serde permits positional structs and rmcp accepts omitted content for
+// compatibility. Stateful replies require objects and an explicit content array.
+fn initialize_result(fields: JsonObject) -> Option<InitializeResult> {
+    fields.get("serverInfo")?.as_object()?;
+    serde_json::from_value(Value::Object(fields)).ok()
+}
+
+pub(super) fn tools_page(fields: JsonObject) -> Option<(ListToolsResult, usize)> {
+    let tools = fields.get("tools")?.as_array()?;
+    if !tools.iter().all(Value::is_object) || fields.get("nextCursor").is_some_and(Value::is_null) {
+        return None;
+    }
+    let size = ovo_ai::json::to_vec(&fields).ok()?.len();
+    let page = serde_json::from_value(Value::Object(fields)).ok()?;
+    Some((page, size))
+}
+
+pub(super) fn tool_result(fields: JsonObject) -> Option<CallToolResult> {
+    fields.get("content")?.as_array()?;
+    if fields.get("isError").is_some_and(Value::is_null)
+        || fields
+            .get("structuredContent")
+            .is_some_and(|value| !value.is_object())
+    {
+        return None;
+    }
+    serde_json::from_value(Value::Object(fields)).ok()
+}
 
 pub(super) struct Program {
     host: Arc<McpHost>,
@@ -218,7 +248,7 @@ fn local_id(id: &RequestId) -> Option<i64> {
 }
 
 struct Pending {
-    reply: oneshot::Sender<Result<Value, McpError>>,
+    reply: oneshot::Sender<Result<JsonObject, McpError>>,
     expires: watch::Sender<Instant>,
     until: Instant,
 }
@@ -244,18 +274,20 @@ impl Opening {
                 biased;
                 _ = self.phase.changed() => {},
                 () = signal.cancelled() => return Err(McpError::Cancelled),
-                () = self.generation.done.cancelled() => return Err(McpError::Transport),
+                _ = self.generation.done.clone() => return Err(McpError::Transport),
                 () = sleep_until(until) => return Err(McpError::Timeout),
             }
         }
     }
 }
 
+pub(super) type Cleanup = Shared<BoxFuture<'static, Result<(), McpError>>>;
+
 pub(super) struct Generation {
     phase: watch::Sender<Phase>,
     closed: CancellationToken,
     pub(super) stop: CancellationToken,
-    pub(super) done: CancellationToken,
+    pub(super) done: Cleanup,
     next: AtomicI64,
     pending: Mutex<HashMap<i64, Pending>>,
     interval: Duration,
@@ -270,23 +302,30 @@ impl Generation {
     }
 
     pub(super) fn start(program: Arc<Program>, closed: CancellationToken) -> Opening {
+        let (complete, receiver) = oneshot::channel();
         let generation = Arc::new(Self {
             phase: watch::Sender::new(Phase::Opening),
             stop: closed.child_token(),
             closed,
-            done: CancellationToken::new(),
+            done: receiver
+                .map(|result| result.unwrap_or(Err(McpError::Transport)))
+                .boxed()
+                .shared(),
             next: AtomicI64::new(1),
             pending: Mutex::default(),
             interval: program.interval,
         });
         let opening = generation.opening();
-        let done = generation.done.clone().drop_guard();
         let runtime = program.host.runtime.clone();
         runtime.spawn(async move {
-            let _done = done;
-            if let Err(error) = generation.run(&program).await {
-                generation.fail(error);
-            }
+            let cleanup = match generation.open(&program).await {
+                Ok((output, until)) => generation.run(output, &program.root, until).await,
+                Err(error) => {
+                    generation.fail(error);
+                    Ok(())
+                }
+            };
+            let _sent = complete.send(cleanup);
         });
         opening
     }
@@ -326,10 +365,10 @@ impl Generation {
         }
     }
 
-    async fn run(&self, program: &Program) -> Result<(), McpError> {
+    async fn open(&self, program: &Program) -> Result<(ExecRun, Instant), McpError> {
         let until = program.deadline()?;
         let idle = deadline(self.interval)?;
-        let mut run = tokio::select! {
+        let run = tokio::select! {
             biased;
             () = self.stop.cancelled() => return Err(McpError::Closed),
             () = self.phase.closed() => return Err(McpError::Cancelled),
@@ -337,23 +376,34 @@ impl Generation {
             result = program.open(&self.stop) => result?,
         };
         self.phase.send_replace(Phase::Initializing(run.stdin));
+        Ok((run.output, until))
+    }
+
+    async fn run(&self, mut output: ExecRun, root: &Root, until: Instant) -> Result<(), McpError> {
         let result = tokio::select! {
             biased;
             () = self.stop.cancelled() => Err(self.interruption()),
-            result = self.serve(&mut run.output,&program.root,until) => result,
+            result = self.serve(&mut output, root, until) => result,
         };
-        // A successful read loop already consumed the terminal event. Only
-        // interrupted reads need draining while the executor reaps the child.
-        let Err(error) = result else {
-            return Err(McpError::Transport);
-        };
-        self.fail(error);
-        while let Some(event) = run.output.next().await {
-            if matches!(event, ExecEvent::Exit(_)) {
-                break;
+        // Retire pending requests before waiting for cleanup. Only an
+        // interrupted reader still owes us the executor's terminal event.
+        let terminal = match result {
+            Ok(exit) => {
+                self.fail(McpError::Transport);
+                exit
             }
+            Err(error) => {
+                self.fail(error);
+                output
+                    .filter(|event| std::future::ready(matches!(event, ExecEvent::Exit(_))))
+                    .next()
+                    .await
+            }
+        };
+        match terminal {
+            Some(ExecEvent::Exit(Ok(_) | Err(ExecError::Aborted))) => Ok(()),
+            _ => Err(McpError::Transport),
         }
-        Ok(())
     }
 
     async fn serve(
@@ -361,7 +411,7 @@ impl Generation {
         output: &mut ExecRun,
         root: &Root,
         until: Instant,
-    ) -> Result<(), McpError> {
+    ) -> Result<Option<ExecEvent>, McpError> {
         let read = self.read(output, root);
         tokio::pin!(read);
         // Before `initialized`, the last waiting caller owns cancellation.
@@ -387,7 +437,7 @@ impl Generation {
                 InitializeRequest::new(params).into(),
                 &self.stop,
                 until,
-                serde_json::from_value,
+                initialize_result,
             )
             .await?;
         if ![
@@ -408,7 +458,7 @@ impl Generation {
         Ok(())
     }
 
-    async fn read(&self, output: &mut ExecRun, root: &Root) -> Result<(), McpError> {
+    async fn read(&self, output: &mut ExecRun, root: &Root) -> Result<Option<ExecEvent>, McpError> {
         // rmcp's compatibility decoder logs the raw line on parse errors.
         // Frame first, then decode the typed envelope without logging input.
         let mut codec = LinesCodec::new_with_max_length(LIMIT);
@@ -417,13 +467,13 @@ impl Generation {
             match event {
                 ExecEvent::Output(chunk) => buffer.extend_from_slice(&chunk),
                 ExecEvent::Stderr(_) => continue,
-                _ => break,
+                terminal => return Ok(Some(terminal)),
             }
             while let Some(line) = codec.decode(&mut buffer).map_err(|_| McpError::Protocol)? {
                 self.route(&line, root)?;
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn route(&self, line: &str, root: &Root) -> Result<(), McpError> {
@@ -456,10 +506,18 @@ impl Generation {
                 }
             }
             Message::Response(response) => self.reply(&response.id, Ok(response.result)),
-            Message::Error(error) => self.reply(
-                &error.id.ok_or(McpError::Protocol)?,
-                Err(McpError::Protocol),
-            ),
+            Message::Error(error) => {
+                // rmcp fixes the error type to ErrorData, which also accepts
+                // arrays. Only a wire object is a conclusive RPC rejection.
+                let raw: Value = serde_json::from_str(line).map_err(|_| McpError::Protocol)?;
+                if !raw.get("error").is_some_and(Value::is_object) {
+                    return Err(McpError::Protocol);
+                }
+                self.reply(
+                    &error.id.ok_or(McpError::Protocol)?,
+                    Err(McpError::Protocol),
+                );
+            }
         }
         Ok(())
     }
@@ -487,7 +545,7 @@ impl Generation {
         drop(pending);
     }
 
-    fn reply(&self, id: &RequestId, result: Result<Value, McpError>) {
+    fn reply(&self, id: &RequestId, result: Result<JsonObject, McpError>) {
         let Some(number) = local_id(id) else {
             return;
         };
@@ -504,7 +562,7 @@ impl Generation {
         mut request: ClientRequest,
         signal: &CancellationToken,
         until: Instant,
-        decode: fn(Value) -> serde_json::Result<T>,
+        decode: fn(JsonObject) -> Option<T>,
     ) -> Result<T, McpError> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let id = RequestId::Number(number);
@@ -563,7 +621,10 @@ impl Generation {
                 biased;
                 result = &mut response => match result {
                     Ok(Ok(value)) => {
-                        let Ok(decoded) = decode(value) else { break McpError::Protocol };
+                        if value.get("_meta").is_some_and(|meta| !meta.is_object()) {
+                            break McpError::Protocol;
+                        }
+                        let Some(decoded) = decode(value) else { break McpError::Protocol };
                         retire.disarm();
                         return Ok(decoded);
                     }
