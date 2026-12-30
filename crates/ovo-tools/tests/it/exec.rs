@@ -41,6 +41,144 @@ fn request(
     )
 }
 
+/// parity: MCP-TRANSPORT
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_stdio_policy() {
+    let temp = tempfile::tempdir().expect("cwd");
+    let executor = LocalExecutor::new();
+    let mut policy = ExecPolicy::new(temp.path().to_owned());
+    policy.env.set.push(("LABEL".into(), "echo".into()));
+    let mut req = ExecRequest::new(
+        ExecCommand::Program {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "read line; echo $LABEL:$line; echo err >&2; touch ready; cat".into(),
+            ],
+        },
+        policy,
+        CancellationToken::new(),
+    );
+    let mut run = executor.open_stdio(req.clone()).await.expect("launch");
+    run.stdin.send("one\n".into()).await.expect("write");
+    drop(run.stdin);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    loop {
+        match tokio::time::timeout(EVENT_TIMEOUT, run.output.next())
+            .await
+            .expect("shutdown")
+        {
+            Some(ExecEvent::Output(bytes)) => stdout.extend(bytes),
+            Some(ExecEvent::Stderr(bytes)) => stderr.extend(bytes),
+            Some(ExecEvent::Exit(Ok(status))) => {
+                assert_eq!(status.code, Some(0));
+                break;
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(stdout, b"echo:one\n");
+    assert_eq!(stderr, b"err\n");
+    assert!(temp.path().join("ready").exists());
+    req.policy.sandbox = Some(ovo_tools::SandboxPolicy {
+        writable_roots: vec!["/".into()],
+        allow_network: false,
+    });
+    assert!(matches!(
+        executor.open_stdio(req.clone()).await,
+        Err(ExecError::SandboxUnavailable)
+    ));
+    req.policy.sandbox = None;
+    req.command = ExecCommand::Program {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "trap 'echo term > terminated' TERM; echo $$ > parent; read line || touch eof; sleep 30 & echo $! > descendant; wait; while :; do sleep 30; done".into()],
+    };
+    let run = executor
+        .open_stdio(req.clone())
+        .await
+        .expect("stubborn program");
+    let parent = wait_for_file_pid(&temp.path().join("parent")).await;
+    drop(run.stdin);
+    let descendant = wait_for_file_pid(&temp.path().join("descendant")).await;
+    let status = tokio::time::timeout(EVENT_TIMEOUT, drain(run.output))
+        .await
+        .expect("force cleanup")
+        .expect("status");
+    assert_eq!(status.code, Some(137));
+    assert!(temp.path().join("eof").exists());
+    assert!(temp.path().join("terminated").exists());
+    assert!(!pid_alive(parent));
+    wait_pid_gone(descendant).await;
+    req.command = ExecCommand::Program {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "echo $$ > owned; cat".into()],
+    };
+    let run = executor.open_stdio(req.clone()).await.expect("owned");
+    let owned = wait_for_file_pid(&temp.path().join("owned")).await;
+    let retained = run.stdin.clone();
+    drop(run);
+    wait_pid_gone(owned).await;
+    assert!(retained.is_closed());
+    let cancelled = req.signal.child_token();
+    let mut abort = req.clone();
+    abort.signal = cancelled.clone();
+    let run = executor.open_stdio(abort).await.expect("cancel");
+    cancelled.cancel();
+    assert!(matches!(drain(run.output).await, Err(ExecError::Aborted)));
+    req.command = ExecCommand::Program {
+        program: "touch unexpected".into(),
+        args: vec![],
+    };
+    assert!(matches!(
+        executor.open_stdio(req).await,
+        Err(ExecError::Spawn { .. })
+    ));
+    assert!(!temp.path().join("unexpected").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_stdio_after_eof() {
+    let mut results = Vec::new();
+    let timeout = Duration::from_millis(500);
+    for cancel in [false, true] {
+        let temp = tempfile::tempdir().expect("cwd");
+        let signal = CancellationToken::new();
+        let mut policy = ExecPolicy::new(temp.path().to_owned());
+        policy.timeout = Some(timeout);
+        let command = ExecCommand::Program {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "read x || echo eof; while [ ! -f release ]; do sleep 0.01; done".into(),
+            ],
+        };
+        let mut run = LocalExecutor::new()
+            .open_stdio(ExecRequest::new(command, policy, signal.clone()))
+            .await
+            .expect("launch");
+        drop(run.stdin);
+        assert!(
+            matches!(run.output.next().await, Some(ExecEvent::Output(bytes)) if bytes == "eof\n")
+        );
+        if cancel {
+            signal.cancel();
+        } else {
+            tokio::time::pause();
+            tokio::time::advance(timeout + Duration::from_millis(1)).await;
+            tokio::time::resume();
+        }
+        std::fs::write(temp.path().join("release"), "").expect("release");
+        results.push(drain(run.output).await);
+    }
+    assert!(
+        matches!(results.as_slice(), [Err(ExecError::TimedOut { timeout: duration, .. }), Err(ExecError::Aborted)] if *duration == timeout),
+        "{results:?}"
+    );
+}
+
 #[tokio::test]
 async fn sandbox_unavailable() {
     let temp = tempfile::tempdir().expect("tempdir");

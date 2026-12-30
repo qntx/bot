@@ -283,6 +283,11 @@ crates/ovo-host/src/settings.rs	packages/coding-agent/src/main.ts
 crates/ovo-host/src/start.rs	packages/coding-agent/src/core/http-dispatcher.ts
 crates/ovo-host/src/start.rs	packages/coding-agent/src/core/sdk.ts
 crates/ovo-host/src/start.rs	packages/coding-agent/src/main.ts
+crates/ovo-mcp/src/lib.rs	packages/coding-agent/src/extensions/mcp/runtime.ts
+crates/ovo-mcp/src/lib.rs	packages/mcp/src/client.ts
+crates/ovo-mcp/src/stdio.rs	packages/coding-agent/src/extensions/mcp/runtime.ts
+crates/ovo-mcp/src/stdio.rs	packages/mcp/src/client.ts
+crates/ovo-mcp/src/stdio.rs	packages/mcp/src/transports/stdio.ts
 crates/ovo-rpc/src/event_json.rs	packages/coding-agent/src/modes/json-event.ts
 crates/ovo-rpc/src/jsonl.rs	packages/coding-agent/src/modes/rpc/jsonl.ts
 crates/ovo-rpc/src/print.rs	packages/coding-agent/src/modes/print-mode.ts
