@@ -553,11 +553,7 @@ async fn launch(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .current_dir(&request.policy.cwd);
-    // Even inherited environments are complete snapshots with removals applied.
-    process.env_clear();
-    for (key, value) in request.policy.env.build() {
-        process.env(key, value);
-    }
+    request.policy.env.apply(process.as_std_mut());
     if config.transport == CommandTransport::Env {
         process.env(crate::exec::shell::SHELL_COMMAND_ENV_VAR, &command);
     }
