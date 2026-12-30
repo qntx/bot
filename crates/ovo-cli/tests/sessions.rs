@@ -549,6 +549,53 @@ fn delete_by_full_id_prefix_and_path() {
 
 #[test]
 /// parity: CLI-SESSIONS
+fn delete_resolves_other_project_sessions_by_id_prefix_and_path() {
+    // The shared custom session directory holds one local-cwd and one
+    // foreign-cwd session; delete resolves the foreign one cross-project.
+    for selector in ["id", "prefix", "path"] {
+        let root = Root::new();
+        let work = root.root.join("work");
+        let other = root.root.join("other");
+        let shared = root.root.join("shared");
+        write_session(
+            &shared,
+            "aaaa1111aaaa",
+            &work.to_string_lossy(),
+            1_767_323_045_000,
+            "local",
+        );
+        let path = write_session(
+            &shared,
+            "eeee6666aaaa",
+            &other.to_string_lossy(),
+            1_767_323_045_000,
+            "cross project",
+        );
+        let arg = match selector {
+            "id" => "eeee6666aaaa".to_owned(),
+            "prefix" => "eeee6666".to_owned(),
+            _ => path.to_string_lossy().into_owned(),
+        };
+        let bin = no_trash_bin(&root);
+        let flag = shared.to_string_lossy().into_owned();
+        let mut command = root.command(
+            &["sessions", "delete", &arg, "--session-dir", &flag],
+            "work",
+        );
+        command.env("PATH", &bin);
+        let output = command.output().expect("run");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "Session deleted\n",
+            "{selector}: stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!path.exists(), "{selector}: file gone");
+    }
+}
+
+#[test]
+/// parity: CLI-SESSIONS
 fn delete_not_found_is_exit_one() {
     let root = Root::new();
     let bin = no_trash_bin(&root);
