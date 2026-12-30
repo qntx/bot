@@ -209,6 +209,7 @@ pub(super) async fn header_callbacks(
     header: &str,
     key: &str,
     reply: &[u8],
+    markers: &[&str],
 ) -> (Vec<Value>, AssistantMessage) {
     use tokio::io::{AsyncBufReadExt as _, BufReader};
 
@@ -257,7 +258,12 @@ pub(super) async fn header_callbacks(
             .write_all(reply)
             .await
             .unwrap_or_else(|e| panic!("write: {e}"));
-        private_result(stream, &[key], &callbacks).await
+        reader
+            .get_mut()
+            .shutdown()
+            .await
+            .unwrap_or_else(|e| panic!("close response: {e}"));
+        private_result(stream, markers, &callbacks).await
     })
     .await
     .unwrap_or_else(|_| panic!("header callback stalled"));
@@ -266,6 +272,86 @@ pub(super) async fn header_callbacks(
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     (calls, result)
+}
+
+/// parity: AI-API-ANTHROPIC
+/// parity: AI-API-GOOGLE
+pub(super) async fn numeric_echoes(exact: u64, rounded: u64, credential: u64) {
+    use ovo_ai::api::anthropic_messages::AnthropicMessagesApi;
+    use ovo_ai::api::google_generative_ai::GoogleGenerativeAiApi;
+    use ovo_ai::http::client::HttpClient;
+    use ovo_testkit::support::vector;
+
+    let http = Arc::new(HttpClient::default());
+    let anthropic: &dyn ChatApi = &AnthropicMessagesApi::new(Arc::clone(&http));
+    let google: &dyn ChatApi = &GoogleGenerativeAiApi::new(http);
+    let key = credential.to_string();
+    let markers = [exact.to_string(), rounded.to_string()];
+    let body = format!(r#"{{"error":{{"code":429,"message":{exact},"detail":42}}}}"#);
+    let limited = ResponseTemplate::new(429)
+        .insert_header("retry-after", "61")
+        .set_body_raw(body.clone(), "application/json");
+    let sse = ResponseTemplate::new(200)
+        .set_body_raw(format!("data: {body}\r\n\r\n"), "text/event-stream");
+    let display = r#"{"error":{"code":429,"message":"<redacted>","detail":42}}"#;
+    let google_vectors = vector("vectors/ai/google-stream.json");
+    for (api, vectors, header, response, attempts, prefix) in [
+        (
+            anthropic,
+            &vector("vectors/ai/anthropic-stream.json"),
+            "x-api-key",
+            limited.clone(),
+            1,
+            "Server requested 61s retry delay (max: 60s). 429 ",
+        ),
+        (google, &google_vectors, "x-goog-api-key", limited, 2, ""),
+        (
+            google,
+            &google_vectors,
+            "x-goog-api-key",
+            sse,
+            1,
+            "got status: undefined. ",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        let (mut model, context) = fixture(vectors);
+        model.base_url = server.uri();
+        let mut options = StreamOptions::default();
+        options.api_key = Some("synthetic-base".into());
+        options.headers = Some(serde_json::Map::from_iter([(
+            header.into(),
+            Value::from(key.as_str()),
+        )]));
+        options.max_retries = Some(1);
+        let calls = capture_callbacks(&mut options);
+        let stream = api.stream(&model, normalize_context(&context), options);
+        let message = private_result(stream, &[&markers[0], &markers[1]], &calls).await;
+        let requests = server
+            .received_requests()
+            .await
+            .unwrap_or_else(|| panic!("request recording disabled"));
+        assert_eq!(requests.len(), attempts, "{} retry count", model.api);
+        assert!(
+            requests.iter().all(|r| r.headers[header] == key),
+            "unexpected effective {header}"
+        );
+        assert_eq!(
+            calls.lock().unwrap_or_else(PoisonError::into_inner).len(),
+            attempts,
+            "{} response count",
+            model.api
+        );
+        assert!(
+            message.error_message == Some(format!("{prefix}{display}")),
+            "wrong {} diagnostic",
+            model.api
+        );
+    }
 }
 
 /// Slide the HTTP body limit across every byte of each encoded credential suffix.

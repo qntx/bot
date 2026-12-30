@@ -910,7 +910,12 @@ impl HttpClient {
         if let Some(mime) = &mut content_type {
             redactor.redact_field(mime);
         }
-        let body = display_body(redactor, &display).unwrap_or_else(|error| error.to_string());
+        // A JSON string is a quoted SDK message, not a plain transport body.
+        let body = match &protocol_body {
+            ProtocolBody::Json(Ok(_)) => redactor.display_json(&display),
+            _ => display_body(redactor, &display),
+        }
+        .unwrap_or_else(|error| error.to_string());
         let fields = serde_json::json!({"status":status,"body":body});
         let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
         Err(SendError::Provider(HttpError {

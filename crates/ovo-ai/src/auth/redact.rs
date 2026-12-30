@@ -339,14 +339,18 @@ impl CredentialRedactor {
         self.redact_strings(value, Self::redact_field);
     }
 
-    /// A field that needs no edit stays intact until the JSON display is
-    /// rendered. A literal in that display can still be replaced in place.
-    pub(crate) fn prepare_display(&self, value: &mut Value) {
-        self.redact_strings(value, |redactor, text| {
+    /// Inspect exact integers before the JS writer can round away a match.
+    /// Keep the original value intact for protocol and recovery decisions.
+    pub(crate) fn display_json(&self, value: &Value) -> Result<String, crate::json::JsonError> {
+        let mut masked = value.clone();
+        self.redact_strings(&mut masked, |redactor, text| {
             if text.contains('\\') || redactor.contains_form(text) {
                 redactor.redact_field(text);
             }
         });
+        let mut rendered = crate::json::to_string(&masked)?;
+        self.redact_field(&mut rendered);
+        Ok(rendered)
     }
 
     fn redact_strings(&self, value: &mut Value, redact: fn(&Self, &mut String)) {

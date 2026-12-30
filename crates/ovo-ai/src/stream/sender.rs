@@ -299,6 +299,16 @@ impl AssistantStreamSender {
         self.terminal_class = Some(classify(original));
     }
 
+    /// Only a changed diagnostic needs a separate recovery classification.
+    /// Call after any provider-specific retry or downgrade has been ruled out.
+    #[cfg(feature = "http")]
+    pub(crate) fn terminal_diagnostic(&mut self, original: &str, display: String) -> String {
+        if original != display {
+            self.classify_terminal(original);
+        }
+        display
+    }
+
     async fn emit(&mut self, event: AssistantMessageEvent) -> Result<(), StreamClosed> {
         let class = if matches!(event, AssistantMessageEvent::Error { .. }) {
             self.terminal_class.take()

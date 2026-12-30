@@ -185,6 +185,7 @@ async fn anthropic_retry_error_redacts_effective_key_in_header_names() {
             "x-api-key",
             &key,
             reply.as_bytes(),
+            &[&key],
         )
         .await;
         assert_eq!(calls.len(), 1);
@@ -210,7 +211,8 @@ async fn anthropic_retry_error_redacts_effective_key_in_fetch_bytes() {
     reply.extend_from_slice(format!("X-Wire: {key}\r\nX-Latin: {marker}").as_bytes());
     reply.extend_from_slice(b"\xe9\r\nContent-Length: 0\r\n\r\n");
     let (calls, _) =
-        super::provider_retry::header_callbacks(&api, &vectors, "x-api-key", &key, &reply).await;
+        super::provider_retry::header_callbacks(&api, &vectors, "x-api-key", &key, &reply, &[&key])
+            .await;
     let headers = &calls[0]["headers"];
     assert_eq!(headers["x-detail"], "café");
     assert!(
@@ -306,6 +308,60 @@ async fn anthropic_retry_error_redacts_effective_key_in_stream() {
         result.error_message.as_deref(),
         Some("Unhandled stop reason: <redacted>")
     );
+}
+
+async fn closed_event(record: &str, marker: &str) -> ovo_ai::types::message::AssistantMessage {
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{record}"
+    );
+    let (_, message) = super::provider_retry::header_callbacks(
+        &api,
+        &vector("vectors/ai/anthropic-stream.json"),
+        "x-api-key",
+        &format!("{marker}+suffix"),
+        response.as_bytes(),
+        &[marker],
+    )
+    .await;
+    message
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_at_sse_eof() {
+    let marker = format!("synthetic-close-{}", std::process::id());
+    for cut in 0.."+suffix".len() {
+        let data = format!("event: error\ndata: busy {marker}{}", &"+suffix"[..cut]);
+        let result = closed_event(&data, &marker).await;
+        assert_eq!(result.error_message.as_deref(), Some("<truncated>"));
+    }
+    let complete = closed_event("event: error\ndata: busy\n\n", &marker).await;
+    assert_eq!(complete.error_message.as_deref(), Some("busy"));
+    let tail = r#"{"type":"error","message":"busy"}"#;
+    let result = closed_event(&format!("event: error\ndata: {tail}"), &marker).await;
+    assert_eq!(result.error_message.as_deref(), Some(tail));
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_at_malformed_sse_eof() {
+    let marker = format!("synthetic-parse-{}", std::process::id());
+    let prefix = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"";
+    let result = closed_event(&format!("{prefix}{marker}"), &marker).await;
+    let error = result
+        .error_message
+        .unwrap_or_else(|| panic!("missing parse error"));
+    assert!(error.starts_with("Could not parse Anthropic SSE event message_start:"));
+    assert!(!error.contains("data=") && !error.contains("raw="));
+    let complete = closed_event(&format!("{prefix}clean\n\n"), &marker).await;
+    let control = complete
+        .error_message
+        .unwrap_or_else(|| panic!("missing control error"));
+    assert!(control.contains("data=") && control.contains("raw=") && control.contains("clean"));
+    let valid = closed_event(
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}",
+        &marker,
+    ).await;
+    assert_eq!(valid.stop_reason, ovo_ai::types::content::StopReason::Stop);
 }
 
 #[tokio::test]

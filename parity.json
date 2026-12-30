@@ -314,6 +314,7 @@
       "rust": [
         "crates/ovo-ai/tests/it/anthropic.rs",
         "crates/ovo-ai/tests/it/anthropic_stream.rs",
+        "crates/ovo-ai/tests/it/provider_retry.rs",
         "crates/ovo-ai/tests/it/redaction.rs"
       ],
       "classes": [
@@ -712,7 +713,11 @@
         "packages/ai/src/api/google-shared.ts"
       ],
       "vectors": ["vectors/ai/google-request.json", "vectors/ai/google-stream.json"],
-      "rust": ["crates/ovo-ai/tests/it/google.rs", "crates/ovo-ai/tests/it/google_stream.rs"],
+      "rust": [
+        "crates/ovo-ai/tests/it/google.rs",
+        "crates/ovo-ai/tests/it/google_stream.rs",
+        "crates/ovo-ai/tests/it/provider_retry.rs"
+      ],
       "classes": [
         "sdk-headers",
         "engine-error-text",

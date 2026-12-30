@@ -15,23 +15,19 @@ pub(crate) fn display_body(
     redactor: &CredentialRedactor,
     body: &Value,
 ) -> Result<String, crate::json::JsonError> {
-    let mut text = if let Value::String(text) = body {
-        let mut rendered = text.clone();
-        if text.contains('\\')
-            && let Ok(parsed) = crate::json::from_str::<Value>(text)
-        {
-            let mut masked = parsed.clone();
-            redactor.redact_json(&mut masked);
-            if masked != parsed {
-                rendered = crate::json::to_string(&masked)?;
-            }
-        }
-        rendered
-    } else {
-        let mut masked = body.clone();
-        redactor.prepare_display(&mut masked);
-        crate::json::to_string(&masked)?
+    let Value::String(text) = body else {
+        return redactor.display_json(body);
     };
+    let mut text = text.clone();
+    if text.contains('\\')
+        && let Ok(parsed) = crate::json::from_str::<Value>(&text)
+    {
+        let mut masked = parsed.clone();
+        redactor.redact_json(&mut masked);
+        if masked != parsed {
+            text = crate::json::to_string(&masked)?;
+        }
+    }
     // JSON or Debug escaping can restore a credential even in plain text.
     redactor.redact_field(&mut text);
     Ok(text)

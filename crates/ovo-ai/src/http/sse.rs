@@ -364,6 +364,14 @@ where
     S: Stream<Item = Result<bytes::Bytes, E>> + Unpin,
     E: std::fmt::Debug,
 {
+    /// Whether the last successful item was dispatched by EOF rather than a
+    /// blank line. `poll_next` drains all terminated records before polling
+    /// the source again, so only a flushed record can be yielded after EOF.
+    #[cfg(feature = "http")]
+    pub(crate) const fn flushed_at_eof(&self) -> bool {
+        self.done
+    }
+
     /// Wrap a reqwest-style `bytes` stream under `policy`.
     pub fn new(inner: S, policy: EndOfStream) -> Self {
         Self {

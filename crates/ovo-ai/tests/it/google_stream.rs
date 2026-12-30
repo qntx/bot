@@ -500,9 +500,15 @@ async fn google_retry_error_redacts_effective_key_in_header_names() {
         b"X-Detail: caf\xe9\r\nSet-Cookie: a\r\nSet-Cookie: b\r\nX-Repeat: a\r\nX-Repeat: b\r\n",
     );
     reply.extend_from_slice(format!("Content-Length: {}\r\n\r\n{sse}", sse.len()).as_bytes());
-    let (calls, _) =
-        super::provider_retry::header_callbacks(&api, &vectors, "x-goog-api-key", &key, &reply)
-            .await;
+    let (calls, _) = super::provider_retry::header_callbacks(
+        &api,
+        &vectors,
+        "x-goog-api-key",
+        &key,
+        &reply,
+        &[&key],
+    )
+    .await;
     assert_eq!(calls.len(), 2);
     let sdk = &calls[1]["sdkHttpResponse"]["headers"];
     assert_eq!(sdk["x-repeat"], "a, b");
@@ -533,6 +539,7 @@ async fn google_retry_error_redacts_effective_key_in_reason_phrase() {
         "x-goog-api-key",
         &key,
         reply.as_bytes(),
+        &[&key],
     )
     .await;
     assert_eq!(

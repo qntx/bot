@@ -76,6 +76,10 @@ impl AnthropicMessagesApi {
 
 impl AnthropicMessagesApi {
     /// `stream` with the Anthropic-specific options.
+    ///
+    /// Valid trailing events are folded at EOF. Without a blank-line terminator,
+    /// only a complete error object is shown; raw parse excerpts are withheld
+    /// because a disconnect can cut through an echoed credential.
     #[must_use]
     pub fn stream_with(
         &self,
@@ -184,10 +188,12 @@ async fn run(
             Ok(response) => break response,
             // `retryProviderRequest` replaces any failure of an aborted request.
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
-            Err(SendError::Provider(error)) => match rejection(&error) {
-                Rejection::StrictLimit(message)
-                    if request.has_preferred_strict_tools && !disable_preferred_strict_tools =>
-                {
+            Err(SendError::Provider(error)) => match rejection(
+                &error,
+                request.has_preferred_strict_tools && !disable_preferred_strict_tools,
+                sender,
+            ) {
+                Rejection::StrictLimit(message) => {
                     disable_preferred_strict_tools = true;
                     send(
                         sender,
@@ -195,9 +201,7 @@ async fn run(
                     )
                     .await?;
                 }
-                Rejection::StrictLimit(message) | Rejection::Terminal(message) => {
-                    return Err(message);
-                }
+                Rejection::Terminal(message) => return Err(message),
             },
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
@@ -218,7 +222,7 @@ async fn run(
         };
         let Some(next) = next else { break };
         let sse = next.map_err(|error| error.to_string())?;
-        if let Some(event) = gate.admit(&sse)? {
+        if let Some(event) = gate.admit(&sse, events.flushed_at_eof())? {
             notify_sdk_event(base, &event, model, sender).await;
             state.apply(&event, sender).await?;
         }
@@ -240,42 +244,59 @@ enum Rejection {
 }
 
 /// pi replaces a capped SDK error with a plain error before strict-tool fallback.
-fn rejection(error: &HttpError) -> Rejection {
+fn rejection(
+    error: &HttpError,
+    can_downgrade: bool,
+    sender: &mut AssistantStreamSender,
+) -> Rejection {
     let Some(body) = error.protocol_body() else {
         return Rejection::Terminal(error.message.clone());
     };
     let parsed = crate::json::from_str::<Value>(body).ok();
+    let render = |detail: &str| {
+        let message = match (error.status, detail.is_empty()) {
+            (Some(status), false) => format!("{status} {detail}"),
+            (Some(status), true) => format!("{status} status code (no body)"),
+            (None, _) => detail.to_owned(),
+        };
+        crate::http::client::retry_delay_cap_error_message(error, &message).unwrap_or(message)
+    };
     // SDK `makeMessage` uses the truthy message, then the truthy JSON body,
     // and preserves the original text for falsy or non-JSON responses.
-    let detail = match &parsed {
+    let (original, display) = match &parsed {
         Some(value) if crate::json::is_truthy(value) => {
             match value.get("message").filter(|v| crate::json::is_truthy(v)) {
-                Some(Value::String(text)) => text.clone(),
-                other => crate::json::to_string(other.unwrap_or(value)).unwrap_or_default(),
+                Some(Value::String(text)) => (render(text), None),
+                other => {
+                    let json = other.unwrap_or(value);
+                    let original =
+                        crate::json::to_string(json).unwrap_or_else(|err| err.to_string());
+                    let display = sender
+                        .redactor()
+                        .display_json(json)
+                        .unwrap_or_else(|err| err.to_string());
+                    (render(&original), Some(render(&display)))
+                }
             }
         }
-        _ => body.to_owned(),
+        _ => (render(body), None),
     };
-    let message = match (error.status, detail.is_empty()) {
-        (Some(status), false) => format!("{status} {detail}"),
-        (Some(status), true) => format!("{status} status code (no body)"),
-        (None, _) => detail,
-    };
-    if let Some(capped) = crate::http::client::retry_delay_cap_error_message(error, &message) {
-        return Rejection::Terminal(capped);
-    }
-    if error.status == Some(400)
+    if can_downgrade
+        && error.retry_delay_cap.is_none()
+        && error.status == Some(400)
         && parsed
             .as_ref()
             .and_then(|v| v.pointer("/error/type"))
             .and_then(Value::as_str)
             == Some("invalid_request_error")
-        && is_strict_tool_limit_error_message(&message)
+        && is_strict_tool_limit_error_message(&original)
     {
-        Rejection::StrictLimit(message)
-    } else {
-        Rejection::Terminal(message)
+        return Rejection::StrictLimit(display.unwrap_or(original));
     }
+    Rejection::Terminal(match display {
+        Some(message) => sender.terminal_diagnostic(&original, message),
+        None => original,
+    })
 }
 
 /// `hasRequestAuth`: an API key or an auth header pi accepts.
@@ -326,20 +347,28 @@ struct Gate {
 
 impl Gate {
     /// The parsed event for an admitted record, `None` for skipped ones.
-    fn admit(&mut self, sse: &SseEvent) -> Result<Option<Value>, String> {
+    fn admit(&mut self, sse: &SseEvent, flushed_at_eof: bool) -> Result<Option<Value>, String> {
         let name = sse.event.as_deref().unwrap_or_default();
         if name == "error" {
+            // EOF can cut through an echo. Only a complete error object
+            // confirms the payload in the absence of a record terminator.
+            if flushed_at_eof
+                && !crate::json::from_str::<Value>(&sse.data).is_ok_and(|v| v.is_object())
+            {
+                return Err(String::from("<truncated>"));
+            }
             return Err(sse.data.clone());
         }
         if !ANTHROPIC_MESSAGE_EVENTS.contains(&name) {
             return Ok(None);
         }
         let event = parse_json_with_repair(&sse.data).map_err(|error| {
-            format!(
-                "Could not parse Anthropic SSE event {name}: {error}; data={}; raw={}",
-                sse.data,
-                sse.raw.join("\\n"),
-            )
+            let reason = format!("Could not parse Anthropic SSE event {name}: {error}");
+            if flushed_at_eof {
+                reason
+            } else {
+                format!("{reason}; data={}; raw={}", sse.data, sse.raw.join("\\n"))
+            }
         })?;
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => self.saw_start = true,

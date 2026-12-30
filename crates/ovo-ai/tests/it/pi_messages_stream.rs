@@ -1186,6 +1186,7 @@ proptest! {
             let diagnostic = &json!(message)["diagnostics"][0]["details"];
             prop_assert_eq!(&diagnostic["error"]["details"], &json!(["<redacted>", 42, false]));
             prop_assert_eq!(&diagnostic["status"], 401);
+            runtime.block_on(super::provider_retry::numeric_echoes(exact, wire, marker));
         }
     }
 

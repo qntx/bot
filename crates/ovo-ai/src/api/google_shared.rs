@@ -2032,7 +2032,7 @@ pub(crate) mod stream {
                 return Err(String::from("Request aborted"));
             }
             Err(crate::http::client::SendError::Provider(error)) => {
-                return Err(sdk_error_message(&error));
+                return Err(sdk_error_message(error, sender));
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         };
@@ -2211,8 +2211,14 @@ pub(crate) mod stream {
                     .get("status")
                     .and_then(Value::as_str)
                     .unwrap_or("undefined");
-                let reserialized = crate::json::to_string(&parsed).unwrap_or_default();
-                return Err(format!("got status: {status}. {reserialized}"));
+                let render = |body: &str| format!("got status: {status}. {body}");
+                let original =
+                    crate::json::to_string(&parsed).map_err(|error| error.to_string())?;
+                let display = sender
+                    .redactor()
+                    .display_json(&parsed)
+                    .map_err(|error| error.to_string())?;
+                return Err(sender.terminal_diagnostic(&render(&original), render(&display)));
             }
         }
         let mut converted = convert_response(&parsed, variant);
@@ -2230,11 +2236,19 @@ pub(crate) mod stream {
     /// surfaces the message unchanged. A JSON parse failure inside
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
-    fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
+    fn sdk_error_message(
+        error: crate::http::client::HttpError,
+        sender: &mut AssistantStreamSender,
+    ) -> String {
         use secrecy::ExposeSecret as _;
 
         let (body, status_text) = match error.protocol_body.as_ref() {
-            ProtocolBody::Json(Ok(message)) => return message.expose_secret().to_owned(),
+            ProtocolBody::Json(Ok(message)) => {
+                return sender.terminal_diagnostic(
+                    message.expose_secret(),
+                    error.body.unwrap_or(error.message),
+                );
+            }
             ProtocolBody::Json(Err(error)) => return error.to_string(),
             ProtocolBody::Text { text, status_text } => {
                 (text.expose_secret(), status_text.expose_secret())
