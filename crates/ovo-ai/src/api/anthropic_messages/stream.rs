@@ -19,12 +19,11 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    publish_effort, request_policy, send,
+    PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, post_json,
+    publish_effort, publish_response, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
-use crate::http::client::{HttpClient, HttpError, SendError};
-use crate::http::retry::jitter;
+use crate::http::client::{HttpClient, HttpError, PostRequest, SendError, StatusHeaders};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -156,7 +155,10 @@ async fn run(
             return Err(String::from("This operation was aborted"));
         }
         let request = build_request(model, context, options, disable_preferred_strict_tools)?;
-        sender.set_provider_headers(&request.headers);
+        let post = http
+            .prepare_post(&request.url, &header_pairs(&request.headers))
+            .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
+        sender.set_provider_headers(&request.headers, post.proxy());
         publish_effort(sender, request.provider_thinking_level).await?;
         // `onPayload` runs per attempt; a replacement is spread and
         // `stream` forced on like `{ ...nextParams, stream: true }`.
@@ -169,20 +171,20 @@ async fn run(
             request.thread.as_ref().map(|thread| ("thread", thread)),
         )
         .await?;
-        let sent = http
-            .post_json_inner(
-                &request.url,
-                &Bytes::from(body),
-                crate::http::client::PostHeaders {
-                    pairs: &header_pairs(&request.headers),
-                    redactor: Some(sender.redactor_mut()),
-                },
-                &request_policy(base),
-                signal,
-                &jitter,
-                None,
-            )
-            .await;
+        let sent = post_json(
+            http,
+            &request.url,
+            &Bytes::from(body),
+            PostRequest::Published {
+                post,
+                publication: sender.publication(),
+                status_headers: StatusHeaders::Fetch,
+            },
+            base,
+            signal,
+            model,
+        )
+        .await;
         match sent {
             Ok(response) => break response,
             // `retryProviderRequest` replaces any failure of an aborted request.
@@ -207,7 +209,7 @@ async fn run(
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }
     };
-    notify_response(base, &response, model).await;
+    publish_response(sender, base, &response, model).await;
     sender.start().await.map_err(|_| closed())?;
 
     let tools = get_current_tools(context.messages());

@@ -222,6 +222,77 @@ pub(super) async fn exchange(
     (result, observed)
 }
 
+pub(super) fn marker() -> String {
+    format!("MiXeD{}", uuid::Uuid::new_v4().simple())
+}
+
+pub(super) async fn header_names(api: Api) {
+    let key = marker();
+    let lower = key.to_ascii_lowercase();
+    let echo = format!("X-{key}: unrelated\r\nX-Control: {lower}\r\n");
+    let observed = header_projection(api, &key, &echo, &[&key]).await;
+    assert!(observed.keys().all(|name| !name.contains(&lower)));
+    assert_eq!(observed["x-control"], lower, "values are case sensitive");
+}
+
+pub(super) async fn fetch_bytes(api: Api) {
+    let key = format!("{}é", marker());
+    let projected = format!("{}Ã©", key.trim_end_matches('é'));
+    let echo = format!("X-Echo: before {key}\r\nX-Control: café\r\n");
+    let observed = header_projection(api, &key, &echo, &[&key, &projected]).await;
+    assert_eq!(observed["x-echo"], "before <redacted>");
+    assert_eq!(observed["x-control"], "cafÃ©");
+}
+
+async fn header_projection(
+    api: Api,
+    key: &str,
+    echo: &str,
+    forbidden: &[&str],
+) -> serde_json::Map<String, Value> {
+    let headers = format!(
+        "{echo}X-Repeat: first\r\nX-Repeat: second\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n"
+    );
+    let error = Reply {
+        status: "429 Busy",
+        headers: &headers,
+        body: "overloaded",
+    };
+    let (_, mut observed) = exchange(api, key, error, forbidden).await;
+    assert_eq!(observed.responses.len(), 1);
+    let response = observed.responses.pop().expect("error response");
+    assert_eq!(response.status, 429);
+    if api != Api::Anthropic {
+        assert!(response.headers.is_empty());
+    }
+    let body = if api == Api::Anthropic {
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n"
+    } else {
+        "data: {\"responseId\":\"ok\"}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n"
+    };
+    let success = Reply {
+        headers: &headers,
+        ..Reply::sse(body)
+    };
+    let (_, observed) = exchange(api, key, success, forbidden).await;
+    assert_eq!(observed.responses.len(), 1);
+    let headers = &observed.responses[0].headers;
+    assert_eq!(headers["x-repeat"], "first, second");
+    assert_eq!(headers["set-cookie"], "b=2");
+    if api == Api::Anthropic {
+        assert_eq!(response.headers, *headers);
+    } else {
+        assert_eq!(observed.events.len(), 2);
+        for event in observed.events {
+            assert_eq!(
+                event["sdkHttpResponse"]["headers"].as_object(),
+                Some(headers)
+            );
+        }
+    }
+    headers.clone()
+}
+
 #[tokio::test]
 async fn numeric_echoes_crossing_u64_stay_private() {
     let mut cases = vec![

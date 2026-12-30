@@ -19,6 +19,18 @@ use serde_json::Value;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::provider_retry::{self, Api::Anthropic};
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_header_names() {
+    provider_retry::header_names(Anthropic).await;
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_fetch_bytes() {
+    provider_retry::fetch_bytes(Anthropic).await;
+}
+
 /// An event as the generator records it: terminal events keep type and reason.
 fn recorded(
     event: &AssistantMessageEvent,

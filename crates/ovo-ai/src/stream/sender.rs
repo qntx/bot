@@ -170,12 +170,17 @@ impl AssistantStreamSender {
 
     #[cfg(feature = "http")]
     pub(crate) fn set_request_headers(&mut self, headers: &crate::http::headers::ProviderHeaders) {
+        self.publication = CredentialPublication::offline();
         self.publication.matcher = headers.into();
     }
 
     #[cfg(feature = "http")]
-    pub(crate) fn set_provider_headers(&mut self, headers: &crate::http::headers::ProviderHeaders) {
-        self.publication = CredentialPublication::provider(headers);
+    pub(crate) fn set_provider_headers(
+        &mut self,
+        headers: &crate::http::headers::ProviderHeaders,
+        proxy: Option<&url::Url>,
+    ) {
+        self.publication = CredentialPublication::provider(headers, proxy);
     }
 
     #[cfg(feature = "http")]

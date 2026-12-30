@@ -20,6 +20,7 @@ use crate::http::error_body::{display_body, format_provider_error, normalize_pro
 use crate::http::headers::HeaderRecord;
 use crate::http::proxy::resolve_http_proxy_url_for_target;
 use crate::http::retry::{RetryDecision, provider_retry_decision};
+use crate::stream::publication::CredentialPublication;
 
 /// Transport settings shared by every request.
 #[derive(Clone)]
@@ -104,6 +105,32 @@ struct Route {
 pub(crate) struct PostHeaders<'a> {
     pub pairs: &'a [(&'a str, &'a str)],
     pub redactor: Option<&'a mut CredentialRedactor>,
+}
+
+pub(crate) struct PreparedPost {
+    route: Route,
+    headers: HeaderMap,
+}
+
+impl PreparedPost {
+    pub(crate) fn proxy(&self) -> Option<&url::Url> {
+        self.route.proxy.as_ref()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StatusHeaders {
+    Fetch,
+    Empty,
+}
+
+pub(crate) enum PostRequest<'a> {
+    Standard(PostHeaders<'a>),
+    Published {
+        post: PreparedPost,
+        publication: &'a CredentialPublication,
+        status_headers: StatusHeaders,
+    },
 }
 
 /// A server-requested retry delay rejected by `maxRetryDelayMs`.
@@ -328,10 +355,10 @@ impl HttpClient {
         self.post_json_inner(
             url,
             body,
-            PostHeaders {
+            PostRequest::Standard(PostHeaders {
                 pairs: headers,
                 redactor: None,
-            },
+            }),
             policy,
             token,
             rand,
@@ -362,10 +389,10 @@ impl HttpClient {
         self.post_json_inner(
             url,
             body,
-            PostHeaders {
+            PostRequest::Standard(PostHeaders {
                 pairs: headers,
                 redactor: None,
-            },
+            }),
             policy,
             token,
             rand,
@@ -382,31 +409,34 @@ impl HttpClient {
         &self,
         url: &str,
         body: &Bytes,
-        request: PostHeaders<'_>,
+        request: PostRequest<'_>,
         policy: &RequestPolicy,
         token: &CancellationToken,
         rand: &(dyn Fn() -> f64 + Send + Sync),
         error_observer: Option<&ErrorResponseObserver>,
     ) -> Result<reqwest::Response, SendError> {
-        // Credentialed key requests use `redirect: manual`: a redirect must
-        // never forward the key. Cloudflare AI Gateway's bearer is such a key.
-        let disable_redirects = request.pairs.iter().any(|(name, _)| {
-            name.eq_ignore_ascii_case("api-key")
-                || name.eq_ignore_ascii_case("cf-aig-authorization")
-        });
-        let route = self.client_for(url, disable_redirects)?;
-        let headers = request_headers(request.pairs)?;
-        if let Some(redactor) = request.redactor {
-            redactor.add_proxy(route.proxy.as_ref());
-        }
+        let (post, published) = match request {
+            PostRequest::Standard(request) => {
+                let post = self.prepare_post(url, request.pairs)?;
+                if let Some(redactor) = request.redactor {
+                    redactor.add_proxy(post.proxy());
+                }
+                (post, None)
+            }
+            PostRequest::Published {
+                post,
+                publication,
+                status_headers,
+            } => (post, Some((publication, status_headers))),
+        };
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
             let sent = send_once(
-                &route.client,
+                &post.route.client,
                 url,
                 body,
-                headers.clone(),
+                post.headers.clone(),
                 Some(policy.timeout),
                 token,
             )
@@ -421,8 +451,15 @@ impl HttpClient {
                 }
                 _ => return sent,
             };
-            if let (Some(status), Some(observer)) = (status, error_observer) {
-                observer(status, response_headers.clone()).await;
+            if let (Ok(response), Some(observer)) = (&sent, error_observer) {
+                let observed = match published {
+                    None => response_headers.clone(),
+                    Some((publication, StatusHeaders::Fetch)) => {
+                        HeaderRecord::from_record(&publication.response(response).headers)
+                    }
+                    Some((_, StatusHeaders::Empty)) => HeaderRecord::default(),
+                };
+                observer(response.status().as_u16(), observed).await;
             }
             let outcome = decide(
                 status.map(u32::from),
@@ -437,8 +474,8 @@ impl HttpClient {
                     let error = self
                         .finish_error(
                             sent?,
-                            &headers,
-                            route.proxy.as_ref(),
+                            &post,
+                            published.map(|(publication, _)| publication),
                             token,
                             retry_delay_cap,
                         )
@@ -453,6 +490,23 @@ impl HttpClient {
             }
             attempt += 1;
         }
+    }
+
+    pub(crate) fn prepare_post(
+        &self,
+        url: &str,
+        pairs: &[(&str, &str)],
+    ) -> Result<PreparedPost, SendError> {
+        // Credentialed key requests use `redirect: manual`: a redirect must
+        // never forward the key. Cloudflare AI Gateway's bearer is such a key.
+        let disable_redirects = pairs.iter().any(|(name, _)| {
+            name.eq_ignore_ascii_case("api-key")
+                || name.eq_ignore_ascii_case("cf-aig-authorization")
+        });
+        Ok(PreparedPost {
+            route: self.client_for(url, disable_redirects)?,
+            headers: request_headers(pairs)?,
+        })
     }
 
     /// The pooled client for `url`'s proxy decision and redirect mode,
@@ -664,8 +718,8 @@ impl HttpClient {
     async fn finish_error(
         &self,
         mut response: reqwest::Response,
-        headers: &HeaderMap,
-        proxy: Option<&url::Url>,
+        post: &PreparedPost,
+        publication: Option<&CredentialPublication>,
         token: &CancellationToken,
         retry_delay_cap: Option<RetryDelayCap>,
     ) -> Result<HttpError, SendError> {
@@ -676,20 +730,24 @@ impl HttpClient {
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let mut redactor = CredentialRedactor::from_headers(
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
-        );
-        redactor.add_proxy(proxy);
         let json_content = content_type
             .as_ref()
             .is_some_and(|mime| mime.contains("application/json"));
-        if let Some(mime) = &mut content_type {
-            redactor.redact_field(mime);
-        }
-        let body = display_body(&redactor, &Value::String(wire.clone()))
-            .unwrap_or_else(|error| error.to_string());
+        let body = if let Some(publication) = publication {
+            content_type = content_type.map(|text| publication.text(text));
+            publication.http_body(&wire)
+        } else {
+            let mut redactor =
+                CredentialRedactor::from_headers(post.headers.iter().map(|(name, value)| {
+                    (name.as_str(), String::from_utf8_lossy(value.as_bytes()))
+                }));
+            redactor.add_proxy(post.proxy());
+            if let Some(mime) = &mut content_type {
+                redactor.redact_field(mime);
+            }
+            display_body(&redactor, &Value::String(wire.clone()))
+                .unwrap_or_else(|error| error.to_string())
+        };
         let fields = serde_json::json!({"status":status,"body":body});
         let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
         Ok(HttpError {

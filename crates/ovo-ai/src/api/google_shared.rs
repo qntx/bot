@@ -1874,11 +1874,10 @@ pub(crate) mod stream {
         format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
     };
     use crate::api::stream_support::{
-        closed, header_pairs, notify_response, on_provider_stream_event, request_policy,
+        closed, header_pairs, on_provider_stream_event, post_json, publish_response,
     };
     use crate::cost::calculate_cost;
-    use crate::http::client::HttpClient;
-    use crate::http::retry::jitter;
+    use crate::http::client::{HttpClient, PostRequest, StatusHeaders};
     use crate::options::StreamOptions;
     use crate::stream::publication::{CredentialPublication, TerminalDiagnostic};
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
@@ -2013,21 +2012,24 @@ pub(crate) mod stream {
             variant,
             tool_counter,
         } = input;
-        sender.set_provider_headers(headers);
-        let sent = http
-            .post_json_inner(
-                url,
-                &Bytes::from(body),
-                crate::http::client::PostHeaders {
-                    pairs: &header_pairs(headers),
-                    redactor: Some(sender.redactor_mut()),
-                },
-                &request_policy(base),
-                signal,
-                &jitter,
-                None,
-            )
-            .await;
+        let post = http
+            .prepare_post(url, &header_pairs(headers))
+            .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
+        sender.set_provider_headers(headers, post.proxy());
+        let sent = post_json(
+            http,
+            url,
+            &Bytes::from(body),
+            PostRequest::Published {
+                post,
+                publication: sender.publication(),
+                status_headers: StatusHeaders::Empty,
+            },
+            base,
+            signal,
+            model,
+        )
+        .await;
         let response = match sent {
             Ok(response) => response,
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
@@ -2040,26 +2042,9 @@ pub(crate) mod stream {
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         };
-        notify_response(base, &response, model).await;
+        let header_map = publish_response(sender, base, &response, model).await;
         sender.start().await.map_err(|_| closed())?;
 
-        // The SDK attaches the response headers to every chunk it yields
-        // (`sdkHttpResponse` in `generateContentStreamInternal`): a plain
-        // object of the lowercase names in server order, multiples
-        // combined comma-space like fetch's `Headers`.
-        let mut header_map = serde_json::Map::new();
-        for (name, value) in response.headers() {
-            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            match header_map.get_mut(name.as_str()) {
-                Some(Value::String(existing)) => {
-                    existing.push_str(", ");
-                    existing.push_str(&text);
-                }
-                _ => {
-                    header_map.insert(name.as_str().to_owned(), Value::from(text));
-                }
-            }
-        }
         let mut sdk_http_response = serde_json::Map::new();
         sdk_http_response.insert("headers".into(), Value::Object(header_map));
         let sdk_http_response = Value::Object(sdk_http_response);

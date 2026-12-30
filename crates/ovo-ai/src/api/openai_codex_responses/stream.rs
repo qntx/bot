@@ -22,8 +22,9 @@ use crate::api::stream_support::{
 };
 use crate::http::client::{HttpClient, SendError, now_ms};
 use crate::http::error_body::with_cause_detail;
+use crate::http::headers::fetch_metadata;
 use crate::http::retry::{DEFAULT_MAX_RETRY_DELAY_MS, codex_retry_after_delay_ms};
-use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions, Transport};
+use crate::options::{SimpleStreamOptions, StreamOptions, Transport};
 use crate::provider::ChatApi;
 use crate::retry::{compile_patterns, matches};
 use crate::stream::accumulator::wall_ms;
@@ -614,31 +615,6 @@ fn fetch_text(body: &str) -> &str {
     body.strip_prefix("\u{feff}\u{feff}")
         .or_else(|| body.strip_prefix('\u{feff}'))
         .unwrap_or(body)
-}
-
-/// The callback and the retry decision see the same Fetch header values.
-fn fetch_metadata(response: &reqwest::Response) -> ResponseMetadata {
-    let headers = response.headers();
-    let mut metadata = ResponseMetadata {
-        status: response.status().as_u16(),
-        ..ResponseMetadata::default()
-    };
-    for name in headers.keys() {
-        let mut value = String::new();
-        for (index, part) in headers.get_all(name).iter().enumerate() {
-            // Headers.entries exposes Set-Cookie separately; the last record wins.
-            if name == reqwest::header::SET_COOKIE {
-                value.clear();
-            } else if index != 0 {
-                value.push_str(", ");
-            }
-            value.extend(part.as_bytes().iter().copied().map(char::from));
-        }
-        metadata
-            .headers
-            .insert(name.as_str().into(), Value::String(value));
-    }
-    metadata
 }
 
 fn header_timeout(timeout_ms: Option<u64>) -> Option<Duration> {

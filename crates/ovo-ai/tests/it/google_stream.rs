@@ -20,6 +20,22 @@ use serde_json::Value;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::provider_retry::{self, GOOGLE};
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_header_names() {
+    for api in GOOGLE {
+        provider_retry::header_names(api).await;
+    }
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_fetch_bytes() {
+    for api in GOOGLE {
+        provider_retry::fetch_bytes(api).await;
+    }
+}
+
 /// An event as the generator records it: terminal events keep type and reason.
 fn recorded(
     event: &AssistantMessageEvent,

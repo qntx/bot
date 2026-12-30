@@ -12,6 +12,7 @@ use crate::types::message::{AssistantMessage, ErrorClassification};
 #[derive(Debug)]
 pub(crate) struct CredentialPublication {
     pub(super) matcher: CredentialRedactor,
+    header_names: CredentialRedactor,
 }
 
 /// Classification follows the SDK rendering, even when the display must
@@ -53,11 +54,16 @@ impl CredentialPublication {
     pub(super) const fn offline() -> Self {
         Self {
             matcher: CredentialRedactor::unconfigured(),
+            header_names: CredentialRedactor::unconfigured(),
         }
     }
 
-    pub(super) fn provider(headers: &ProviderHeaders) -> Self {
+    pub(super) fn provider(headers: &ProviderHeaders, proxy: Option<&url::Url>) -> Self {
         let mut matcher = CredentialRedactor::from(headers);
+        matcher.add_proxy(proxy);
+        let bytes = matcher
+            .project(|text| (!text.is_ascii()).then(|| text.bytes().map(char::from).collect()));
+        matcher.merge(bytes);
         let numbers = matcher.project(|text| {
             if text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
@@ -68,7 +74,38 @@ impl CredentialPublication {
                 .then(|| crate::text::js_number_to_string(number))
         });
         matcher.merge(numbers);
-        Self { matcher }
+        let header_names = matcher.project(|text| Some(text.to_ascii_lowercase()));
+        Self {
+            matcher,
+            header_names,
+        }
+    }
+
+    pub(crate) fn response(
+        &self,
+        response: &reqwest::Response,
+    ) -> crate::options::ResponseMetadata {
+        let mut metadata = crate::http::headers::fetch_metadata(response);
+        metadata.headers = metadata
+            .headers
+            .into_iter()
+            .map(|(mut name, mut value)| {
+                self.header_names.redact_field(&mut name);
+                self.matcher.redact_json(&mut value);
+                (name, value)
+            })
+            .collect();
+        metadata
+    }
+
+    pub(crate) fn http_body(&self, text: &str) -> String {
+        crate::http::error_body::display_body(&self.matcher, &Value::from(text))
+            .unwrap_or_else(|error| error.to_string())
+    }
+
+    pub(crate) fn text(&self, mut text: String) -> String {
+        self.matcher.redact_field(&mut text);
+        text
     }
 
     /// Render the SDK value for classification and scrub a separate JSON

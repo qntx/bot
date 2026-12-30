@@ -8,7 +8,7 @@ use futures::{Stream, StreamExt, TryStreamExt};
 use serde_json::{Map, Value};
 
 use crate::http::client::{
-    ErrorResponseObserver, HttpClient, PostHeaders, RequestPolicy, SendError,
+    ErrorResponseObserver, HttpClient, PostHeaders, PostRequest, RequestPolicy, SendError,
 };
 use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
@@ -127,6 +127,20 @@ pub(super) async fn notify_response(
     }
 }
 
+/// Google's SDK attaches the very same projected headers to every chunk.
+pub(super) async fn publish_response(
+    sender: &AssistantStreamSender,
+    options: &StreamOptions,
+    response: &reqwest::Response,
+    model: &Model,
+) -> Map<String, Value> {
+    let metadata = sender.publication().response(response);
+    if let Some(hook) = &options.on_response {
+        hook(&metadata, model).await;
+    }
+    metadata.headers
+}
+
 /// The retry-loop error-response observer that forwards upstream's
 /// `onErrorResponse` notifications to `options.onResponse`.
 pub(super) fn error_response_observer(
@@ -151,14 +165,20 @@ pub(super) fn error_response_observer(
     }))
 }
 
+impl<'a> From<PostHeaders<'a>> for PostRequest<'a> {
+    fn from(headers: PostHeaders<'a>) -> Self {
+        Self::Standard(headers)
+    }
+}
+
 /// POST one JSON body through the shared retrying client, notifying
 /// `onResponse` for error responses inside the retry loop as well as for
 /// the successful response the caller reports after this returns.
-pub(super) async fn post_json(
+pub(super) async fn post_json<'a>(
     http: &HttpClient,
     url: &str,
     body: &bytes::Bytes,
-    headers: PostHeaders<'_>,
+    headers: impl Into<PostRequest<'a>>,
     options: &StreamOptions,
     signal: &tokio_util::sync::CancellationToken,
     model: &Model,
@@ -167,7 +187,7 @@ pub(super) async fn post_json(
     http.post_json_inner(
         url,
         body,
-        headers,
+        headers.into(),
         &request_policy(options),
         signal,
         &jitter,
