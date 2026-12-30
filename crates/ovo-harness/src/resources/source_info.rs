@@ -135,15 +135,12 @@ pub(crate) fn is_under_path(target: &Path, root: &Path) -> bool {
     target.starts_with(root)
 }
 
-/// The parent directory of a file path, or the directory itself when it
-/// is one — the explicit-path baseDir rule
-/// (`statSync(resolvedPath).isDirectory() ? resolvedPath : dirname(resolvedPath)`).
+/// The parent directory of a template file — the explicit-path baseDir
+/// rule `dirname(resolvedPath)`. Upstream's stat-backed `isDirectory()`
+/// branch can never fire here: only regular files load as templates, so
+/// probing the filesystem again would stat what the walk already knows.
 #[must_use]
 pub(crate) fn explicit_base_dir(path: &Path) -> PathBuf {
-    if path.is_dir() {
-        path.to_path_buf()
-    } else {
-        path.parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-    }
+    path.parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }

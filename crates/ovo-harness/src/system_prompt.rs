@@ -178,15 +178,22 @@ pub fn build_system_prompt_sections(options: &SystemPromptOptions) -> Vec<(Strin
             "preamble".to_owned(),
             "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.".to_owned(),
         ));
-        let visible_tools: Vec<&str> = options
+        // One scan of the snippets: selected tools resolve their snippet
+        // through the name map, first occurrence winning like `find` did.
+        let snippet_by_name: std::collections::HashMap<&str, &str> = {
+            let mut by_name = std::collections::HashMap::new();
+            for (name, snippet) in &options.tool_snippets {
+                by_name.entry(name.as_str()).or_insert(snippet.as_str());
+            }
+            by_name
+        };
+        let visible_tools: Vec<(&str, &str)> = options
             .selected_tools
             .iter()
             .filter_map(|name| {
-                options
-                    .tool_snippets
-                    .iter()
-                    .find(|(tool, _)| tool == name)
-                    .map(|_| name.as_str())
+                snippet_by_name
+                    .get(name.as_str())
+                    .map(|snippet| (name.as_str(), *snippet))
             })
             .collect();
         let tools = if visible_tools.is_empty() {
@@ -194,14 +201,7 @@ pub fn build_system_prompt_sections(options: &SystemPromptOptions) -> Vec<(Strin
         } else {
             visible_tools
                 .iter()
-                .map(|name| {
-                    let snippet = options
-                        .tool_snippets
-                        .iter()
-                        .find(|(tool, _)| tool == name)
-                        .map_or("", |(_, snippet)| snippet.as_str());
-                    format!("- {name}: {snippet}")
-                })
+                .map(|(name, snippet)| format!("- {name}: {snippet}"))
                 .collect::<Vec<_>>()
                 .join("\n")
         };

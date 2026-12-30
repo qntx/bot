@@ -181,7 +181,7 @@ pub enum CreateError {
     ToolContext(#[from] ovo_tools::ToolContextError),
     /// Tool selection failed.
     #[error("{0}")]
-    Tools(#[from] crate::tools::ToolsError),
+    Tools(#[from] crate::tools::ToolListError),
     /// Writer thread creation failed.
     #[error("failed to spawn session writer: {0}")]
     WriterSpawn(#[source] std::io::Error),
@@ -1606,20 +1606,20 @@ fn build_agent(
 }
 
 /// Build the base `SystemPromptOptions` from the working directory, package
-/// directory, and the active tool registry's snippets and guidelines.
+/// directory, the active tool registry's snippets and guidelines, and the
+/// loaded resources — the one builder shared by construction and reload.
 fn build_system_prompt_base(
-    options: &AgentSessionOptions,
-    registry: &Arc<ToolRegistry>,
+    cwd: &std::path::Path,
+    package_dir: &std::path::Path,
+    registry: &ToolRegistry,
     active_names: Vec<String>,
+    resources: &crate::resources::Resources,
 ) -> SystemPromptOptions {
-    let mut prompt_options = SystemPromptOptions::new(
-        options.cwd.to_string_lossy().into_owned(),
-        options.package_dir.clone(),
-    );
+    let mut prompt_options =
+        SystemPromptOptions::new(cwd.to_string_lossy().into_owned(), package_dir.to_path_buf());
     prompt_options.selected_tools = active_names;
     prompt_options.tool_snippets = registry.snippets().to_vec();
     prompt_options.tool_guidelines = registry.guidelines().to_vec();
-    let resources = options.resource_loader.resources();
     prompt_options
         .custom_prompt
         .clone_from(&resources.custom_prompt);
@@ -1695,7 +1695,13 @@ impl AgentSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&agent));
         agent.set_tools(active_tools_vec);
 
-        let prompt_options = build_system_prompt_base(&options, &registry, active_names);
+        let prompt_options = build_system_prompt_base(
+            &options.cwd,
+            &options.package_dir,
+            &registry,
+            active_names,
+            options.resource_loader.resources(),
+        );
 
         Ok(Self {
             agent,
