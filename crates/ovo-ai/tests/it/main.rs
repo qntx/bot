@@ -39,6 +39,8 @@ mod catalog;
 #[cfg(feature = "http")]
 mod codex;
 #[cfg(feature = "http")]
+mod codex_sessions;
+#[cfg(feature = "http")]
 mod codex_stream;
 #[cfg(feature = "http")]
 mod codex_websocket;

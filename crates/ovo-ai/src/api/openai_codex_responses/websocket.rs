@@ -4,9 +4,11 @@
 //! helpers: its framing layer logs payloads and close reasons before redaction.
 //! `tokio-websockets` takes over the upgraded connection without logging frames.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use futures::{FutureExt, SinkExt, StreamExt};
+use serde_json::Value;
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_util::sync::CancellationToken;
@@ -14,13 +16,20 @@ use tokio_websockets::{
     ClientBuilder, CloseCode, Error as FrameError, Limits, Message, WebSocketStream,
 };
 
-use super::{ABORTED, node_timeout};
+use super::{
+    ABORTED, OPENAI_TOOL_CALL_PROVIDERS, OpenAiResponsesCompat, conversion, node_timeout,
+    prepare_responses_prompt,
+};
 use crate::api::stream_support::response_too_large;
 use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{HttpClient, SendError};
 use crate::http::error_body::with_cause_detail;
 use crate::http::sse::MAX_SSE_EVENT_BYTES;
+use crate::transcript::normalize_context;
+use crate::types::context::Context;
 use crate::types::diagnostic::DiagnosticCode;
+use crate::types::message::{AssistantMessage, Message as TranscriptMessage};
+use crate::types::model::Model;
 
 /// pi's default `websocketConnectTimeoutMs`.
 pub(crate) const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS: u64 = 15_000;
@@ -30,6 +39,132 @@ pub(crate) const OPENAI_BETA_RESPONSES_WEBSOCKETS: &str = "responses_websockets=
 const ABNORMAL_CLOSE: u16 = 1006;
 
 pub(crate) type Socket = WebSocketStream<reqwest::Upgraded>;
+
+pub(super) struct Connection {
+    pub socket: Socket,
+    pub opened: tokio::time::Instant,
+    pub url: String,
+    // A reused server can echo the original handshake, even after token rotation.
+    pub handshake: CredentialRedactor,
+    pub continuation: Option<Continuation>,
+}
+
+impl Connection {
+    /// The peer can close or leave unsolicited data queued between turns.
+    /// Never attribute such a message to the next request.
+    pub(super) fn reusable(&mut self, url: &str) -> bool {
+        self.url == url && self.socket.next().now_or_never().is_none()
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        close(&mut self.socket, "done");
+    }
+}
+
+pub(super) struct Continuation {
+    full: Value,
+    id: String,
+    items: Vec<Value>,
+}
+
+impl Continuation {
+    pub(super) fn new(
+        model: &Model,
+        grammar: &BTreeMap<String, String>,
+        full: Value,
+        mut reply: AssistantMessage,
+    ) -> Result<Option<Self>, WsError> {
+        let Some(id) = reply
+            .response_id
+            .take()
+            .filter(|id| !id.contains("<redacted>"))
+        else {
+            return Ok(None);
+        };
+        let context = normalize_context(&Context {
+            messages: vec![TranscriptMessage::Assistant(Box::new(reply))],
+            ..Context::default()
+        });
+        let compat = OpenAiResponsesCompat::with_strict_default(model, true);
+        let mut items = prepare_responses_prompt(
+            model,
+            &context,
+            &OPENAI_TOOL_CALL_PROVIDERS,
+            &conversion(&compat, grammar, None),
+        )
+        .map_err(WsError::Protocol)?
+        .input;
+        items.retain(|item| {
+            !matches!(
+                item.get("type").and_then(Value::as_str),
+                Some("function_call_output" | "custom_tool_call_output")
+            )
+        });
+        Ok(Some(Self { full, id, items }))
+    }
+
+    /// Compare serialized objects rather than Value equality: the order of
+    /// non-index keys matters, while JS-equivalent numbers compare equal.
+    pub(super) fn delta(self, body: &Value) -> Result<Option<Value>, WsError> {
+        let (Value::Object(mut old), Value::Object(next)) = (self.full, body) else {
+            return Ok(None);
+        };
+        if !same_json(&settings(&old), &settings(next))? {
+            return Ok(None);
+        }
+        let mut baseline = match old.shift_remove("input") {
+            Some(Value::Array(items)) => items,
+            None | Some(Value::Null) => Vec::new(),
+            _ => return Ok(None),
+        };
+        let input = match next.get("input") {
+            Some(Value::Array(items)) => items.as_slice(),
+            None | Some(Value::Null) => &[],
+            _ => return Ok(None),
+        };
+        baseline.extend(self.items);
+        let Some((prefix, remaining)) = input.split_at_checked(baseline.len()) else {
+            return Ok(None);
+        };
+        if !same_json(prefix, &baseline)? {
+            return Ok(None);
+        }
+        let mut next: serde_json::Map<_, _> = next
+            .iter()
+            .map(|(key, value)| {
+                let value = if key == "input" {
+                    Value::Null
+                } else {
+                    value.clone()
+                };
+                (key.clone(), value)
+            })
+            .collect();
+        next.insert("previous_response_id".into(), Value::String(self.id));
+        next.insert("input".into(), Value::Array(remaining.to_vec()));
+        Ok(Some(Value::Object(next)))
+    }
+}
+
+fn settings(body: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    body.iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "input" | "previous_response_id" | "max_output_tokens"
+            )
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+fn same_json<T: serde::Serialize + ?Sized>(left: &T, right: &T) -> Result<bool, WsError> {
+    let encode =
+        |value: &T| crate::json::to_vec(value).map_err(|e| WsError::Protocol(e.to_string()));
+    Ok(encode(left)? == encode(right)?)
+}
 
 /// pi's `WebSocketCloseError` payload.
 pub(super) struct Closed {
@@ -362,8 +497,7 @@ pub(super) fn close(socket: &mut Socket, reason: &str) {
 /// Object spread keeps the `type` key first and lets a body key of the same
 /// name replace its value; arrays spread by index, strings by UTF-16 code
 /// unit, and every other value contributes no properties.
-pub(crate) fn response_create_frame(body: &serde_json::Value) -> Result<Vec<u8>, String> {
-    use serde_json::Value;
+pub(crate) fn response_create_frame(body: &Value) -> Result<Vec<u8>, String> {
     const KIND: &str = "response.create";
     let mut frame = serde_json::Map::new();
     frame.insert(String::from("type"), Value::from(KIND));
