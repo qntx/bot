@@ -4105,17 +4105,19 @@ async fn check_auth_uses_the_check_hook_and_propagates_its_errors() {
     assert!(text.contains("probe boom"), "{text}");
 }
 
-/// B3 — a credential-store read failure surfaces `Auth` from
-/// `check_auth`.
-#[tokio::test]
+/// B3 — a failed credential read surfaces `Auth` even while other providers wait.
+#[tokio::test(start_paused = true)]
 async fn credential_read_failure_surfaces_in_check_auth() {
     struct FailingStore;
     impl CredentialStore for FailingStore {
         fn read<'a>(
             &'a self,
-            _provider_id: &'a str,
+            provider_id: &'a str,
         ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>
         {
+            if provider_id != "p1" {
+                return Box::pin(std::future::pending());
+            }
             Box::pin(async { Err(AuthError::Io(std::io::Error::other("boom"))) })
         }
         fn list(
@@ -4144,6 +4146,9 @@ async fn credential_read_failure_surfaces_in_check_auth() {
         value.credentials = Some(Arc::new(FailingStore));
         value
     });
+    for index in 0..40 {
+        models.set_provider(Arc::new(TestProvider::new(&format!("waiting-{index}"))));
+    }
     models.set_provider(Arc::new(TestProvider::new("p1")));
     let error = models
         .check_auth("p1")
@@ -4156,6 +4161,15 @@ async fn credential_read_failure_surfaces_in_check_auth() {
             .contains("Credential store read failed for p1"),
         "{error}"
     );
+    let listing = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        models.get_available(None),
+    )
+    .await
+    .expect("a failed scan must not wait for other readers")
+    .expect_err("the scan must report the store failure");
+    assert_eq!(listing.code, error.code);
+    assert_eq!(listing.to_string(), error.to_string());
 }
 
 /// Cancelling the caller mid-refresh resolves `aborted`, records no

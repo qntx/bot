@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use futures::TryStreamExt as _;
 use tokio_util::sync::CancellationToken;
 
 use super::dispatch::model_base_url;
@@ -474,24 +475,21 @@ impl Models {
             || self.get_providers(),
             |id| self.get_provider(id).into_iter().collect(),
         );
-        // Credential read + auth check run concurrently per
-        // provider; `join_all` keeps provider order (upstream
-        // `getAuthenticatedProviders`).
-        let checks = providers.into_iter().map(|provider| async move {
-            let credential = self.read_credential(provider.as_ref()).await?;
-            let check = self
-                .check_provider_auth(provider.as_ref(), credential.as_ref())
-                .await?;
-            Ok::<_, ModelsError>((provider, check.is_some().then_some(credential)))
-        });
-        let mut out = Vec::new();
-        for result in futures::future::join_all(checks).await {
-            let (provider, credential) = result?;
-            if let Some(credential) = credential {
-                out.push((provider, credential));
-            }
-        }
-        Ok(out)
+        // Like pi's Promise.all, preserve registry order on success but report a
+        // failed read immediately rather than waiting out every queued lock deadline.
+        let mut available = vec![None; providers.len()];
+        let probes = providers.into_iter().zip(&mut available).map(Ok);
+        futures::stream::iter(probes)
+            .try_for_each_concurrent(None, |(provider, slot)| async move {
+                let credential = self.read_credential(provider.as_ref()).await?;
+                let check = self
+                    .check_provider_auth(provider.as_ref(), credential.as_ref())
+                    .await?;
+                *slot = check.map(|_| (provider, credential));
+                Ok::<_, ModelsError>(())
+            })
+            .await?;
+        Ok(available.into_iter().flatten().collect())
     }
     pub(super) async fn check_provider_auth(
         &self,

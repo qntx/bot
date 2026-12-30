@@ -224,6 +224,53 @@ fn race_models(
     race_models_with(credentials, endpoint_refresh(token_url))
 }
 
+#[test]
+fn oauth_model_listing_leaves_a_worker_for_the_lock_holder() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (credentials, store) = file_credentials(temp.path());
+    store
+        .set(RACE_PROVIDER, race_seed_credential(0.0))
+        .expect("seed expired OAuth");
+    let credentials = Arc::new(RuntimeCredentials::new(Box::new(credentials)));
+    let models = race_models_with(
+        credentials.clone(),
+        Arc::new(|_, _| panic!("listing must not refresh")),
+    );
+    let faux = ovo_testkit::faux::faux_provider(FauxOptions::default()).expect("ambient");
+    models.set_provider(faux.provider);
+    let lock = temp.path().join("auth.json.lock");
+    std::fs::create_dir(&lock).expect("hold auth lock");
+
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            let listing = async { tokio::join!(models.get_available(None), credentials.list()) };
+            tokio::pin!(listing);
+            assert!(futures::poll!(&mut listing).is_pending());
+            // An exchange holding the file lock can itself need blocking work (e.g. DNS).
+            let progress = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                tokio::task::spawn_blocking(|| ()),
+            )
+            .await;
+            std::fs::remove_dir(lock).expect("release auth lock");
+            progress
+                .expect("readers exhausted the worker pool")
+                .expect("worker");
+            let (available, stored) = listing.await;
+            assert_eq!(stored.expect("metadata").len(), 1);
+            let providers: Vec<_> = available
+                .expect("available")
+                .into_iter()
+                .map(|model| model.provider.to_string())
+                .collect();
+            assert_eq!(providers, [RACE_PROVIDER, "faux"]);
+        });
+}
+
 /// Pause after the optimistic read so both processes see the same
 /// generation, or so the parent can delete before the locked recheck.
 struct BeforeRecheck {
