@@ -37,9 +37,9 @@
     "@taplo/cli": "0.7.0",
     "@types/node": "26.6.12",
     "bumpp": "12.3.0",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
-    "vite-plus": "1.11.0"
+    "vite-plus": "1.11.1"
   },
   "overrides": {
     "semver@7.8.5": "7.8.6",
