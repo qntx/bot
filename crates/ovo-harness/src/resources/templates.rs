@@ -366,13 +366,8 @@ fn load_templates_from_dir(dir: &Path, roots: &TemplateRoots<'_>) -> TemplatesLo
     };
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
-        let Ok(file_type) = entry.file_type() else {
+        let Some((_, is_file)) = super::skills::entry_kind(&entry) else {
             continue;
-        };
-        let is_file = if file_type.is_symlink() {
-            std::fs::metadata(entry.path()).is_ok_and(|metadata| metadata.is_file())
-        } else {
-            file_type.is_file()
         };
         let name = entry.file_name();
         if !is_file || !name.to_string_lossy().ends_with(".md") {
