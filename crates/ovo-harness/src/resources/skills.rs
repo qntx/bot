@@ -768,6 +768,48 @@ mod tests {
     }
 
     #[test]
+    fn nested_ignore_rules_apply_after_the_walk_descends() {
+        // The matcher accumulates as the walk descends (upstream's shared
+        // mutable `ignore()`): a nested directory's rules must reach the
+        // entries queried after its ignore file was read, two levels deep,
+        // and never the entries of sibling trees.
+        let root = tempfile::tempdir().expect("tempdir");
+        write_tree(
+            root.path(),
+            &[
+                ("agent/skills/parent/.ignore", b"hidden/\n"),
+                (
+                    "agent/skills/parent/hidden/SKILL.md",
+                    b"---\nname: hidden\ndescription: H.\n---\nB\n",
+                ),
+                (
+                    "agent/skills/parent/deep/.gitignore",
+                    b"deepsecret/\n",
+                ),
+                (
+                    "agent/skills/parent/deep/deepsecret/SKILL.md",
+                    b"---\nname: deepsecret\ndescription: D.\n---\nB\n",
+                ),
+                (
+                    "agent/skills/parent/visible/SKILL.md",
+                    b"---\nname: visible\ndescription: V.\n---\nB\n",
+                ),
+                (
+                    "agent/skills/zsibling/hidden/SKILL.md",
+                    b"---\nname: sibling\ndescription: S.\n---\nB\n",
+                ),
+            ],
+        );
+        let loaded = load(root.path());
+        let names: Vec<&str> = loaded
+            .skills
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect();
+        assert_eq!(names, ["visible", "sibling"]);
+    }
+
+    #[test]
     fn unreadable_skill_file_is_a_warning_and_does_not_hang() {
         let root = tempfile::tempdir().expect("tempdir");
         write_tree(

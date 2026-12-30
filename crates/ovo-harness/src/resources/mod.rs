@@ -894,6 +894,63 @@ mod tests {
     }
 
     #[test]
+    fn prompt_name_collision_keeps_the_first_template() {
+        // `dedupePrompts` at the orchestration boundary: the first loaded
+        // template of a name survives, the later one reports a collision
+        // naming both paths, and unrelated templates load either side.
+        let root = tempfile::tempdir().expect("tempdir");
+        for (path, body) in [
+            ("agent/prompts/aaa.md", "A body"),
+            ("agent/prompts/dup.md", "User body"),
+            ("work/.ovo/prompts/dup.md", "Project body"),
+            ("work/.ovo/prompts/zzz.md", "Z body"),
+        ] {
+            let target = root.path().join(path);
+            std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&target, body).expect("write");
+        }
+        let options = ResourceOptions::new(
+            &root.path().join("work"),
+            &root.path().join("agent"),
+            root.path(),
+            true,
+        );
+        let resources = load_resources(&options);
+        let names: Vec<&str> = resources
+            .templates
+            .iter()
+            .map(|template| template.name.as_str())
+            .collect();
+        assert_eq!(names, ["dup", "zzz", "aaa"]);
+        assert_eq!(
+            resources
+                .templates
+                .first()
+                .map(|template| template.content.as_str()),
+            Some("Project body")
+        );
+        assert_eq!(resources.prompt_diagnostics.len(), 1);
+        let collision = resources
+            .prompt_diagnostics
+            .first()
+            .and_then(|diagnostic| diagnostic.collision.as_ref())
+            .expect("collision record");
+        assert_eq!(collision.name, "dup");
+        assert!(
+            collision
+                .winner_path
+                .ends_with("work/.ovo/prompts/dup.md"),
+            "{}",
+            collision.winner_path.display()
+        );
+        assert!(
+            collision.loser_path.ends_with("agent/prompts/dup.md"),
+            "{}",
+            collision.loser_path.display()
+        );
+    }
+
+    #[test]
     fn prompt_input_resolves_relative_paths_against_the_process_cwd() {
         // Upstream `resolvePromptInput` probes the raw input; a relative
         // path resolves against the process cwd (the crate root under
