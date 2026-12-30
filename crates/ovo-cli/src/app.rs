@@ -57,8 +57,8 @@ pub(crate) async fn run() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let (argv, agent_dir_flag) = match crate::args::take_agent_dir_arg(&argv) {
         AgentDirArg::Ok { args, agent_dir } => (args, agent_dir),
-        AgentDirArg::Error => {
-            stderr_line("Error: --agent-dir requires a directory");
+        AgentDirArg::Error(message) => {
+            stderr_line(&format!("Error: {message}"));
             return ExitCode::from(1);
         }
     };
@@ -327,7 +327,8 @@ async fn prepare_prompts(
     stdin_is_terminal: bool,
     cwd: &Path,
 ) -> Result<Vec<ovo_rpc::PrintPrompt>, RunError> {
-    let stdin_content = read_piped_stdin(stdin_is_terminal);
+    let stdin_content = read_piped_stdin(stdin_is_terminal)
+        .map_err(|error| fatal(format!("Could not read stdin: {error}")))?;
     let processed = process_file_arguments(&args.file_args, cwd)
         .await
         .map_err(|e| fatal(e.to_string()))?;

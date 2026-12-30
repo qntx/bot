@@ -1,14 +1,16 @@
 //! `ovo import-pi` — one-way import of a pi agent directory (CLI-IMPORT-PI).
-//! Never overwrites: existing destination files are skipped. Not imported
+//! Publishes complete files without overwriting existing destinations. Not imported
 //! (by design, the walk covers only the five entries below): `auth.json`
 //! (log in again), `trust.json`, extensions and packages, themes, and
 //! project `.pi/` directories.
 
-use std::path::{Path, PathBuf};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf, StripPrefixError};
 use std::process::ExitCode;
 
 use ovo_host::home_dir;
 use serde_json::Value;
+use tempfile::NamedTempFile;
 
 use crate::app::{stderr_line, stdout_write};
 
@@ -17,7 +19,7 @@ use crate::app::{stderr_line, stdout_write};
 pub(crate) fn run(argv: &[String], agent: &ovo_config::AgentDir) -> ExitCode {
     if let Some(arg) = argv.first() {
         if arg.starts_with('-') {
-            stderr_line(&format!("Unknown option: {arg}"));
+            stderr_line(&crate::args::unknown_option(arg));
         } else {
             stderr_line("Usage: ovo import-pi");
         }
@@ -72,12 +74,18 @@ impl ImportOutcome {
 
 /// Walk one entry; directories recurse with entries sorted by name.
 fn walk(path: &Path, source: &Path, destination: &Path, outcome: &mut ImportOutcome) {
-    let relative = relative_path(path, source);
+    let (target, relative) = match import_paths(path, source, destination) {
+        Ok(paths) => paths,
+        Err(error) => {
+            outcome.report_failure(&path.to_string_lossy(), &error);
+            return;
+        }
+    };
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         // A missing entry (above all the missing top-level entries of a
         // fresh pi directory) is not a failure; any other error is.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
         Err(error) => {
             outcome.report_failure(&relative, &error);
             return;
@@ -105,27 +113,30 @@ fn walk(path: &Path, source: &Path, destination: &Path, outcome: &mut ImportOutc
     if !meta.is_file() {
         return;
     }
-    import_file(path, &relative, source, destination, outcome);
+    import_file(path, &target, &relative, source, destination, outcome);
 }
 
-/// The `/`-separated path relative to the source root.
-fn relative_path(path: &Path, source: &Path) -> String {
-    path.strip_prefix(source)
-        .unwrap_or(path)
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
+/// The native target and the slash-separated name for CLI output.
+fn import_paths(
+    path: &Path,
+    source: &Path,
+    destination: &Path,
+) -> Result<(PathBuf, String), StripPrefixError> {
+    let relative = path.strip_prefix(source)?;
+    let label = relative
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    Ok((destination.join(relative), label))
 }
 
 fn import_file(
     path: &Path,
+    target: &Path,
     relative: &str,
     source: &Path,
     destination: &Path,
     outcome: &mut ImportOutcome,
 ) {
-    let target = destination.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
     if target.exists() {
         outcome.push(format!("Skipped {relative} (already exists)\n"));
         return;
@@ -133,29 +144,29 @@ fn import_file(
     let Some(bytes) = import_bytes(path, relative, source, destination, outcome) else {
         return;
     };
-    let write = (|| -> std::io::Result<()> {
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        // create-new: an existing destination is never overwritten even
-        // when it appears after the existence check.
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)?;
-        std::io::Write::write_all(&mut file, &bytes)?;
-        Ok(())
-    })();
-    match write {
-        Ok(()) => outcome.push(format!("Imported {relative}\n")),
+    let staged = match stage_file(target, &bytes) {
+        Ok(file) => file,
         Err(error) => {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                outcome.push(format!("Skipped {relative} (already exists)\n"));
-            } else {
-                outcome.report_failure(relative, &error);
-            }
+            outcome.report_failure(relative, &error);
+            return;
         }
+    };
+    match staged.persist_noclobber(target) {
+        Ok(_) => outcome.push(format!("Imported {relative}\n")),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            outcome.push(format!("Skipped {relative} (already exists)\n"));
+        }
+        Err(error) => outcome.report_failure(relative, &error.error),
     }
+}
+
+fn stage_file(target: &Path, bytes: &[u8]) -> io::Result<NamedTempFile> {
+    let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(parent)?;
+    let mut file = NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    Ok(file)
 }
 
 /// The bytes to write for one source file; `None` skips the file (the
@@ -222,6 +233,28 @@ fn settings_bytes(path: &Path, relative: &str, outcome: &mut ImportOutcome) -> O
         Err(error) => {
             outcome.report_failure(relative, &error);
             None
+        }
+    }
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use super::*;
+
+    #[test]
+    fn relative_names_round_trip_every_high_byte() {
+        let source = Path::new("source");
+        let destination = Path::new("dest");
+        for byte in 128..=255 {
+            let name = [byte];
+            let raw = OsStr::from_bytes(&name);
+            let path = source.join("prompts").join(raw);
+            let (target, _) = import_paths(&path, source, destination).expect("relative");
+            assert_eq!(target, destination.join("prompts").join(raw));
         }
     }
 }

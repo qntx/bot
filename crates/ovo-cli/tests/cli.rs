@@ -6,7 +6,6 @@
     clippy::indexing_slicing,
     clippy::tests_outside_test_module,
     clippy::shadow_unrelated,
-    clippy::option_if_let_else,
     clippy::disallowed_methods,
     clippy::panic,
     clippy::items_after_statements,
@@ -110,43 +109,27 @@ impl Root {
         &self,
         argv: &[&str],
         script_content: Option<&str>,
-        stdin_text: &str,
+        stdin: impl AsRef<[u8]>,
     ) -> (String, String, i32) {
+        let mut command = self.command(argv);
         if let Some(content) = script_content {
-            let script = self.write_script(content);
-            let log = self.path().join("requests.jsonl");
-            let mut command = self.command(argv);
             command
-                .env("OVO_TEST_FAUX_SCRIPT", &script)
-                .env("OVO_TEST_FAUX_LOG", &log);
-            let mut child = command.spawn().expect("spawn");
-            child
-                .stdin
-                .take()
-                .expect("stdin")
-                .write_all(stdin_text.as_bytes())
-                .expect("stdin write");
-            let output = child.wait_with_output().expect("wait");
-            (
-                String::from_utf8_lossy(&output.stdout).into_owned(),
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-                output.status.code().unwrap_or(-1),
-            )
-        } else {
-            let mut child = self.command(argv).spawn().expect("spawn");
-            child
-                .stdin
-                .take()
-                .expect("stdin")
-                .write_all(stdin_text.as_bytes())
-                .expect("stdin write");
-            let output = child.wait_with_output().expect("wait");
-            (
-                String::from_utf8_lossy(&output.stdout).into_owned(),
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-                output.status.code().unwrap_or(-1),
-            )
+                .env("OVO_TEST_FAUX_SCRIPT", self.write_script(content))
+                .env("OVO_TEST_FAUX_LOG", self.path().join("requests.jsonl"));
         }
+        let mut child = command.spawn().expect("spawn");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(stdin.as_ref())
+            .expect("stdin write");
+        let output = child.wait_with_output().expect("wait");
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            output.status.code().unwrap_or(-1),
+        )
     }
 
     fn run_at(
@@ -194,6 +177,69 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
                 out.push(path);
             }
         }
+    }
+}
+
+#[test]
+fn invalid_stdin_stops_before_session() {
+    let root = Root::new();
+    let faux = script("unexpected");
+    for args in [
+        &["--model", "faux/faux-1", "-p", "prompt"][..],
+        &["--mode", "json", "prompt", "@missing"],
+    ] {
+        for bytes in [&b"\xff"[..], b"prefix\xffsuffix", b"incomplete\xc2"] {
+            let (stdout, stderr, code) = root.run(args, Some(&faux), bytes);
+            assert!(!root.path().join("requests.jsonl").exists(), "sent prompt");
+            assert!(root.session_files().is_empty(), "created a session");
+            assert_eq!(code, 1);
+            assert_eq!(stdout, "");
+            assert!(
+                stderr.starts_with("Error: Could not read stdin"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_key_option_omits_value() {
+    let root = Root::new();
+    let marker = format!("marker-{}", std::process::id());
+    let faux = script("unexpected");
+    let check = |prefix: &[&str], token: &str, expected: &str| {
+        let mut argv = prefix.to_vec();
+        argv.push(token);
+        let (stdout, stderr, code) = root.run(&argv, Some(&faux), "");
+        assert_eq!(code, 1);
+        assert!(
+            !stdout.contains(&marker) && !stderr.contains(&marker),
+            "marker leaked for {prefix:?}"
+        );
+        assert_eq!(stdout, "");
+        let label = if prefix[0] == "-p" { "Error: " } else { "" };
+        assert_eq!(stderr, format!("{label}Unknown option: {expected}\n"));
+        assert!(root.session_files().is_empty(), "unexpected session");
+        assert!(!root.path().join("requests.jsonl").exists());
+    };
+    let token = format!("--api-key={marker}=tail==");
+    for prefix in [
+        &["-p", "q", "--model", "faux/faux-1"][..],
+        &["sessions", "list"],
+        &["sessions", "delete"],
+        &["import-pi"],
+    ] {
+        check(prefix, &format!("--api-key={marker}"), "--api-key");
+        check(prefix, &token, "--api-key");
+        check(prefix, "--model=test", "--model=test");
+    }
+    for prefix in [
+        &["-p", "q", "--thinking"][..],
+        &["-p", "q", "--agent-dir"],
+        &["sessions", "list", "--session-dir"],
+        &["sessions", "delete", "id", "--session-dir"],
+    ] {
+        check(prefix, &token, "--api-key");
     }
 }
 

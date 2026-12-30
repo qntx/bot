@@ -3,7 +3,7 @@
 //! `ca/cli/file-processor.ts` + `ca/cli/initial-message.ts` — `@file`
 //! arguments, piped stdin, and the initial-message composition.
 
-use std::io::Read;
+use std::io;
 use std::path::PathBuf;
 
 use ovo_ai::types::content::ImageContent;
@@ -95,22 +95,14 @@ pub(crate) async fn process_file_arguments(
 }
 
 /// `readPipedStdin` — read stdin fully; `None` when a terminal or empty after
-/// trimming.
-#[must_use]
-pub(crate) fn read_piped_stdin(stdin_is_terminal: bool) -> Option<String> {
+/// trimming. Read errors and invalid UTF-8 abort prompt preparation.
+pub(crate) fn read_piped_stdin(stdin_is_terminal: bool) -> io::Result<Option<String>> {
     if stdin_is_terminal {
-        return None;
+        return Ok(None);
     }
-    let mut buffer = String::new();
-    if std::io::stdin().read_to_string(&mut buffer).is_err() {
-        return None;
-    }
+    let buffer = io::read_to_string(io::stdin())?;
     let trimmed = buffer.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
-    }
+    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
 /// `buildInitialMessage` — `[stdin, fileText, messages[0]]` joined with `""`.

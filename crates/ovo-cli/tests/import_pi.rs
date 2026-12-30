@@ -39,10 +39,9 @@ impl Root {
         self.root.join("agent")
     }
 
-    fn command(&self, argv: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ovo"));
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
         command
-            .args(argv)
             .current_dir(self.root.join("work"))
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -59,7 +58,11 @@ impl Root {
     }
 
     fn run(&self, argv: &[&str]) -> (String, String, i32) {
-        let output = self.command(argv).output().expect("run ovo");
+        let output = self
+            .command(env!("CARGO_BIN_EXE_ovo"))
+            .args(argv)
+            .output()
+            .expect("run ovo");
         (
             String::from_utf8_lossy(&output.stdout).into_owned(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -168,6 +171,102 @@ fn write_pi_tree(root: &Root) -> (PathBuf, PathBuf) {
     std::os::unix::fs::symlink(pi.join("skills/reno/SKILL.md"), pi.join("skills/link.md"))
         .expect("symlink");
     (parent_file, child_file)
+}
+
+// Apple filesystems reject non-UTF-8 directory entries with EILSEQ.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[test]
+fn import_preserves_distinct_native_names() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let root = Root::new();
+    let prompts = root.pi().join("prompts");
+    std::fs::create_dir(&prompts).expect("prompts");
+    let raw = OsStr::from_bytes(b"name-\xff.md");
+    let literal = "name-\u{fffd}.md";
+    std::fs::write(prompts.join(raw), "raw").expect("native");
+    std::fs::write(prompts.join(literal), "literal").expect("literal");
+    let (_, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 0, "{stderr}");
+    let target = root.ovo().join("prompts");
+    assert_eq!(std::fs::read(target.join(raw)).expect("native"), b"raw");
+    assert_eq!(
+        std::fs::read(target.join(literal)).expect("literal"),
+        b"literal"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn partial_write_is_retryable() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = Root::new();
+    let bytes = vec![b'x'; 8192];
+    std::fs::write(root.pi().join("models.json"), &bytes).expect("source");
+    // Ignore SIGXFSZ so the second write returns EFBIG instead of killing ovo.
+    let output = root
+        .command("/bin/sh")
+        .args([
+            "-c",
+            "trap '' XFSZ && ulimit -f 1 && exec \"$@\"",
+            "sh",
+            env!("CARGO_BIN_EXE_ovo"),
+            "import-pi",
+        ])
+        .output()
+        .expect("limited import");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Failed: models.json:"));
+    let target = root.ovo().join("models.json");
+    assert!(!target.exists(), "partial destination left behind");
+    assert_eq!(std::fs::read_dir(root.ovo()).expect("agent").count(), 0);
+    let (_, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(std::fs::read(&target).expect("imported"), bytes);
+    assert_eq!(
+        target.metadata().expect("metadata").permissions().mode() & 0o077,
+        0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn import_skips_existing_entries_before_read_and_at_publish() {
+    let root = Root::new();
+    std::fs::write(root.pi().join("settings.json"), "not JSON").expect("source");
+    std::fs::write(root.ovo().join("settings.json"), "mine").expect("existing");
+    std::fs::write(root.pi().join("models.json"), "{}").expect("models");
+    // A dangling link is invisible to exists(), but occupies the name at publish.
+    let link = root.ovo().join("models.json");
+    std::os::unix::fs::symlink("missing", &link).expect("link");
+    let (stdout, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        "Skipped settings.json (already exists)\nSkipped models.json (already exists)\n"
+    );
+    assert_eq!(
+        std::fs::read(root.ovo().join("settings.json")).expect("unchanged"),
+        b"mine"
+    );
+    assert_eq!(link.read_link().expect("unchanged"), Path::new("missing"));
+    assert_eq!(std::fs::read_dir(root.ovo()).expect("agent").count(), 2);
+}
+
+#[test]
+fn blocked_parent_is_failure() {
+    let root = Root::new();
+    std::fs::create_dir(root.pi().join("prompts")).expect("prompts");
+    std::fs::write(root.pi().join("prompts/test.md"), "test").expect("prompt");
+    let blocker = root.ovo().join("prompts");
+    std::fs::write(&blocker, "mine").expect("blocker");
+    let (stdout, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!stdout.contains("Skipped"));
+    assert!(stderr.starts_with("Failed: prompts/test.md:"), "{stderr}");
+    assert_eq!(std::fs::read(blocker).expect("blocker"), b"mine");
 }
 
 #[test]
@@ -314,8 +413,9 @@ fn imported_session_is_listed_and_continues() {
     let script = root.root.join("script.json");
     std::fs::write(&script, faux_script("continued answer")).expect("script");
     let log = root.root.join("requests.jsonl");
-    let mut command = root.command(&["-p", "--continue", "follow up"]);
+    let mut command = root.command(env!("CARGO_BIN_EXE_ovo"));
     command
+        .args(["-p", "--continue", "follow up"])
         .env("OVO_TEST_FAUX_SCRIPT", &script)
         .env("OVO_TEST_FAUX_LOG", &log)
         .env("OVO_TEST_CLOCK_MS", "1767323045678");
