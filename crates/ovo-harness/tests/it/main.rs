@@ -58,18 +58,7 @@ use ovo_testkit::faux::{
     faux_provider, faux_text,
 };
 use ovo_tools::LocalExecutor;
-
-struct TokioSpawn;
-
-impl ovo_agent::Spawn for TokioSpawn {
-    fn spawn(&self, task: futures::future::BoxFuture<'static, ()>) {
-        tokio::spawn(task);
-    }
-}
-
-fn provider() -> FauxProvider {
-    faux_provider(FauxOptions::default()).expect("faux provider")
-}
+pub(crate) use support::{TokioSpawn, provider, system_sources as sources, text_message};
 
 #[tokio::test]
 async fn harness_provider_composition_forwards_deferred_requests() {
@@ -118,21 +107,10 @@ async fn harness_provider_composition_forwards_deferred_requests() {
     );
 }
 
-fn text_message(text: &str) -> FauxResponseStep {
-    FauxResponseStep::Message(Box::new(faux_assistant_message_with(
-        vec![faux_text(text)],
-        &FauxMessageOptions::default(),
-    )))
-}
-
 fn models_with(faux: &FauxProvider) -> Arc<ovo_ai::models::Models> {
     let models = create_models(CreateModelsOptions::default());
     models.set_provider(Arc::clone(&faux.provider));
     models
-}
-
-fn sources() -> Arc<dyn ovo_session::Sources> {
-    Arc::new(SystemSources)
 }
 
 async fn runtime_for(
@@ -422,18 +400,45 @@ async fn runtime_abort_mid_tool_settles_aborted() {
     let runtime = Arc::new(runtime(temp.path(), &faux).await);
     let mut run = support::prompt_run(&runtime, "run sleep".to_owned(), Vec::new()).await;
     let mut abort = None;
+    let mut settled_aborted = false;
     while let Some(event) = run.next().await {
         if matches!(event, SessionEvent::ToolExecutionStart { .. }) && abort.is_none() {
             let aborting = Arc::clone(&runtime);
             abort = Some(tokio::spawn(async move { aborting.abort().await }));
         }
         if matches!(event, SessionEvent::AgentSettled { aborted: true }) {
+            settled_aborted = true;
             break;
         }
     }
+    assert!(
+        settled_aborted,
+        "the run settles with an explicit AgentSettled {{ aborted: true }}"
+    );
     abort.expect("abort task").await.expect("abort task");
+    run.outcome().await.expect("aborted run outcome");
     let last = runtime.messages().last().map(message_json);
     assert!(last.is_some());
+    let lines = session_lines(temp.path());
+    let tool_result = lines
+        .iter()
+        .find(|line| line.pointer("/message/role").and_then(Value::as_str) == Some("toolResult"))
+        .expect("persisted toolResult");
+    assert_eq!(
+        tool_result.pointer("/message/toolCallId"),
+        Some(&json!("bash-1")),
+        "the aborted tool result carries the tool call's id"
+    );
+    let aborted_assistant = lines
+        .iter()
+        .rev()
+        .find(|line| line.pointer("/message/role").and_then(Value::as_str) == Some("assistant"))
+        .expect("persisted assistant");
+    assert_eq!(
+        aborted_assistant.pointer("/message/stopReason"),
+        Some(&json!("aborted")),
+        "the persisted assistant message is aborted"
+    );
     runtime.close().await;
 }
 

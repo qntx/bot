@@ -24,28 +24,14 @@ use ovo_session::{
     CreateOptions, NewSessionOptions, OpenOptions, SessionManager, SessionStore, SystemSources,
 };
 use ovo_testkit::faux::{
-    FauxMessageOptions, FauxOptions, FauxProvider, FauxResponseStep, faux_assistant_message_with,
-    faux_provider, faux_text, faux_tool_call,
+    FauxMessageOptions, FauxProvider, FauxResponseStep, faux_assistant_message_with, faux_tool_call,
 };
 use ovo_tools::LocalExecutor;
 use serde_json::{Map, Value, json};
 
-use super::support::TokioSpawn;
-
-fn sources() -> Arc<dyn ovo_session::Sources> {
-    Arc::new(SystemSources)
-}
-
-fn provider() -> FauxProvider {
-    faux_provider(FauxOptions::default()).expect("faux provider")
-}
-
-fn text_message(text: &str) -> FauxResponseStep {
-    FauxResponseStep::Message(Box::new(faux_assistant_message_with(
-        vec![faux_text(text)],
-        &FauxMessageOptions::default(),
-    )))
-}
+use super::support::{
+    TokioSpawn, prompt_to_end, provider, system_sources as sources, text_message,
+};
 
 fn sleep_tool_call(seconds: u64) -> FauxResponseStep {
     let mut args = Map::<String, Value>::new();
@@ -141,9 +127,44 @@ fn open_file_entries(path: &Path) -> Vec<String> {
     message_roles(&manager)
 }
 
-async fn prompt_to_end(session: &Arc<AgentSession>, text: &str) {
-    let mut run = super::support::prompt_run(session, text.to_owned(), Vec::new()).await;
-    while run.next().await.is_some() {}
+/// The persisted tail of a settled aborted tool turn: role, stopReason and
+/// toolCallId of the last two message lines.
+fn aborted_turn_tail(path: &Path) -> Vec<Value> {
+    let lines: Vec<Value> = std::fs::read_to_string(path)
+        .expect("session file")
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str(line).expect("line json"))
+        .collect();
+    let messages = lines
+        .iter()
+        .filter(|line| line.get("type").and_then(Value::as_str) == Some("message"))
+        .collect::<Vec<_>>();
+    messages[messages.len().saturating_sub(2)..]
+        .iter()
+        .map(|line| {
+            let message = line.get("message").cloned().unwrap_or(Value::Null);
+            json!({
+                "role": message.get("role").cloned().unwrap_or(Value::Null),
+                "stopReason": message.get("stopReason").cloned().unwrap_or(Value::Null),
+                "toolCallId": message.get("toolCallId").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect()
+}
+
+/// The aborted tool turn persists the tool result against its call id and
+/// the assistant with `stopReason` `aborted`.
+fn assert_persisted_aborted_turn(path: &Path) {
+    assert_eq!(
+        aborted_turn_tail(path),
+        vec![
+            json!({"role": "toolResult", "stopReason": Value::Null, "toolCallId": "bash-1"}),
+            json!({"role": "assistant", "stopReason": "aborted", "toolCallId": Value::Null}),
+        ],
+        "persisted tail of {}",
+        path.display()
+    );
 }
 
 /// parity: RUNTIME-LIFECYCLE
@@ -399,6 +420,7 @@ async fn replacement_settles_active_response() {
         vec!["system", "user", "assistant", "toolResult", "assistant"],
         "the outgoing session settled before replacement"
     );
+    assert_persisted_aborted_turn(&outgoing_file);
     runtime.dispose().await;
 }
 
@@ -441,6 +463,7 @@ async fn dispose_during_running_tool_persists_aborted_turn() {
         vec!["system", "user", "assistant", "toolResult", "assistant"],
         "disposal settles the aborted tool turn"
     );
+    assert_persisted_aborted_turn(&file);
 }
 
 /// Upstream #8724 (`8724-in-memory-fork-active-tool.test.ts` "does not

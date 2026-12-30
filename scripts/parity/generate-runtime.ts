@@ -870,8 +870,12 @@ function lifecycleScenarios(): Scenario[] {
     {
       name: "switch-session/cross-cwd",
       upstreamTests: [RUNTIME_SUITE],
+      // `dirs` declares the directory instead of hiding it in the `files`
+      // side effect: the vector input is the replay's complete scenario
+      // setup, and a directory that exists only in the generator cannot
+      // be reproduced from it.
+      dirs: ["$ROOT/elsewhere"],
       files: (root, refs) => {
-        mkdirSync(join(root, "elsewhere"));
         sessionFileAt(
           refs,
           "elsewhere",
@@ -1137,19 +1141,31 @@ function encodedRoot(root: string): string {
   return root.replace(/^[/\\]/, "").replaceAll(/[/\\:]/g, "-");
 }
 
-function normalize(value: Json, root: string): Json {
+function normalize(value: Json, root: string, parentKey?: string, inToolArgs = false): Json {
   if (typeof value === "string") {
     return value.replaceAll(root, "$ROOT").replaceAll(encodedRoot(root), "$ENCODED_ROOT");
   }
   if (Array.isArray(value)) {
-    return value.map((item) => normalize(item, root));
+    return value.map((item) => normalize(item, root, parentKey, inToolArgs));
   }
   if (isObject(value)) {
+    const role = typeof value["role"] === "string" ? value["role"] : undefined;
+    const type = typeof value["type"] === "string" ? value["type"] : undefined;
+    const durationOwner =
+      !inToolArgs &&
+      (role === "assistant" || role === "toolResult" || type === "tool_execution_end");
+    const wallTimeOwner = !inToolArgs && parentKey === "structuredContent";
     const out: JsonObject = {};
     for (const [key, item] of Object.entries(value)) {
       const name = key.replaceAll(root, "$ROOT").replaceAll(encodedRoot(root), "$ENCODED_ROOT");
-      const wallClock = key === "durationMs" || key === "wall_time_seconds";
-      out[name] = wallClock && typeof item === "number" ? 0 : normalize(item, root);
+      const childInToolArgs =
+        inToolArgs ||
+        (type === "toolCall" && key === "arguments") ||
+        (type === "tool_execution_start" && key === "args");
+      const wallClock =
+        (durationOwner && key === "durationMs") || (wallTimeOwner && key === "wall_time_seconds");
+      out[name] =
+        wallClock && typeof item === "number" ? 0 : normalize(item, root, key, childInToolArgs);
     }
     return out;
   }

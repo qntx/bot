@@ -67,24 +67,31 @@ async fn bash_state_accessors_track_pending_and_running() {
     assert!(runtime.has_pending_bash_messages());
     release.notify_one();
     while run.next().await.is_some() {}
+    run.outcome().await.expect("prompt outcome");
     assert!(!runtime.has_pending_bash_messages());
 
     assert!(!runtime.is_bash_running());
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let started_tx = std::sync::Mutex::new(Some(started_tx));
     let bash_runtime = std::sync::Arc::clone(&runtime);
     let running = tokio::spawn(async move {
         bash_runtime
-            .execute_bash(
-                "sleep 5".to_owned(),
+            .execute_bash_with_callback(
+                "echo started; sleep 5".to_owned(),
                 ovo_harness::BashExecutionOptions::default(),
+                move |_chunk| {
+                    let tx = started_tx.lock().expect("started signal").take();
+                    if let Some(tx) = tx {
+                        let _dropped = tx.send(());
+                    }
+                },
             )
             .await
     });
-    for _ in 0..100 {
-        if runtime.is_bash_running() {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), started_rx)
+        .await
+        .expect("first shell chunk arrives before timeout")
+        .expect("shell emitted first chunk");
     assert!(runtime.is_bash_running());
     runtime.abort_bash();
     let result = running
@@ -161,4 +168,139 @@ async fn execute_bash_callback_and_public_record_match_upstream_surface() {
     assert!(records.iter().any(|(command, exclude)| {
         command == "external-record" && exclude.as_ref() == Some(&serde_json::json!(false))
     }));
+}
+
+struct ChunkedExecutor(usize);
+
+impl ovo_tools::Executor for ChunkedExecutor {
+    fn exec(&self, _request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
+        let count = self.0;
+        let items = (0..count)
+            .map(|index| ovo_tools::ExecEvent::Output(format!("c{index}\n").into()))
+            .chain(std::iter::once(ovo_tools::ExecEvent::Exit(Ok(
+                ovo_tools::ExecExit::new(Some(0)),
+            ))));
+        Box::pin(futures::stream::iter(items))
+    }
+}
+
+/// An idle shell action producing >256 output chunks must never deadlock the
+/// replay against the 256-event subscription channel: `run_idle_actions`
+/// drains the subscription concurrently while `run_after_idle` executes.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn idle_shell_pressure() {
+    use std::sync::Arc;
+
+    const CHUNKS: usize = 300;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = crate::provider();
+    let sources = crate::sources();
+    let store = ovo_session::SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let session = store
+        .create(
+            &temp.path().to_string_lossy(),
+            ovo_session::CreateOptions::default(),
+        )
+        .expect("session");
+    let options = ovo_harness::AgentSessionOptions::new(
+        temp.path().to_path_buf(),
+        crate::models_with(&faux),
+        ovo_config::SettingsManager::in_memory(serde_json::Map::new()),
+        Arc::new(ChunkedExecutor(CHUNKS)),
+        Arc::new(crate::TokioSpawn),
+        sources,
+        temp.path().to_path_buf(),
+    );
+    let runtime = Arc::new(
+        ovo_harness::AgentSession::new(options, session)
+            .await
+            .expect("runtime"),
+    );
+    let mut subscription = runtime.subscribe();
+    let driver = super::session_vectors::ActionDriver::new(
+        Arc::clone(&runtime),
+        Vec::new(),
+        temp.path().to_path_buf(),
+    );
+    let after_idle = vec![serde_json::json!({
+        "op": {"type": "executeBash", "command": "emit-300"}
+    })];
+    let prompt_input = serde_json::json!({});
+    let mut events = Vec::new();
+    super::support::bounded(
+        &runtime,
+        super::session_vectors::run_idle_actions(
+            &runtime,
+            &prompt_input,
+            &mut subscription,
+            &driver,
+            &after_idle,
+            &mut events,
+        ),
+    )
+    .await;
+
+    let chunk_events = events
+        .iter()
+        .filter(|event| event.get("type").and_then(Value::as_str) == Some("bash_execution_update"))
+        .count();
+    assert_eq!(
+        chunk_events, CHUNKS,
+        "every chunk beyond the 256-event channel bound is drained concurrently"
+    );
+    let results = driver.results();
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0].pointer("/result/exitCode"),
+        Some(&serde_json::json!(0))
+    );
+    runtime.close().await;
+}
+
+/// Spill verification enumerates the scenario temp directory rather than
+/// trusting result bookkeeping: an unreferenced `pi-bash-*.log` file is
+/// reported, multiple spill files never silently collapse onto one key, and
+/// `lifecycle_vectors::session_files_under` fails on `read_dir` errors.
+#[test]
+fn spill_inventory() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    assert_eq!(
+        super::session_vectors::spill_files_json(temp.path()),
+        None,
+        "empty tmp dir reports no spill files"
+    );
+
+    std::fs::write(temp.path().join("unrelated.txt"), "ignore").expect("unrelated");
+    std::fs::write(
+        temp.path().join("pi-bash-0123456789abcdef.log"),
+        "orphan spill",
+    )
+    .expect("orphan spill");
+    assert_eq!(
+        super::session_vectors::spill_files_json(temp.path()),
+        Some(serde_json::json!({"pi-bash-$HEX.log": "orphan spill"})),
+        "unreferenced spill file in tmp is discovered by directory enumeration"
+    );
+
+    std::fs::write(
+        temp.path().join("pi-bash-fedcba9876543210.log"),
+        "second spill",
+    )
+    .expect("second spill");
+    let two = super::session_vectors::spill_files_json(temp.path())
+        .expect("two spill files")
+        .as_object()
+        .expect("object")
+        .len();
+    assert_eq!(
+        two, 2,
+        "a second spill file keeps its own entry instead of overwriting the first"
+    );
+
+    let missing = temp.path().join("does-not-exist");
+    assert!(
+        std::panic::catch_unwind(|| super::lifecycle_vectors::session_files_under(&missing))
+            .is_err(),
+        "session_files_under must fail on read_dir errors instead of returning a partial list"
+    );
 }
