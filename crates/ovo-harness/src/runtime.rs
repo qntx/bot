@@ -70,7 +70,7 @@ pub struct CreatedSession {
     /// The credential overlay this session writes through, when the
     /// factory backs credentials with a persistent store.
     ///
-    /// [`AgentSessionRuntime::dispose`] drains its pending mutations
+    /// Session replacement and [`AgentSessionRuntime::dispose`] drain pending mutations
     /// after the session teardown: an OAuth refresh may already have
     /// spent the single-use refresh token, so exiting before the result
     /// is written would leave only the spent token in `auth.json`
@@ -203,8 +203,7 @@ pub struct AgentSessionRuntime {
     factory: Arc<dyn SessionFactory>,
     cwd: PathBuf,
     diagnostics: Vec<Diagnostic>,
-    /// The credential overlay of the current session, drained at
-    /// [`AgentSessionRuntime::dispose`].
+    /// The current session owns this overlay until replacement or exit.
     credentials: Option<Arc<ovo_ai::auth::store::RuntimeCredentials>>,
     /// `kind\0message` of every diagnostic `take_unreported_diagnostics`
     /// returned so far.
@@ -318,11 +317,20 @@ impl AgentSessionRuntime {
         session.close_with_manager().await
     }
 
+    async fn settle_credentials(&self) {
+        if let Some(credentials) = &self.credentials {
+            drop(credentials.settled().await);
+        }
+    }
+
     async fn apply(
         &mut self,
         request_cwd: PathBuf,
         manager: SessionManager,
     ) -> Result<(), RuntimeError> {
+        // The new factory may open the same auth file via a different
+        // overlay. Drain the outgoing one before losing its owner.
+        self.settle_credentials().await;
         let created = self
             .factory
             .create(SessionRequest {
@@ -624,8 +632,6 @@ impl AgentSessionRuntime {
     /// token in `auth.json` (upstream `settleCredentialWrites`).
     pub async fn dispose(self) {
         Self::teardown(&self.session).await;
-        if let Some(credentials) = &self.credentials {
-            drop(credentials.settled().await);
-        }
+        self.settle_credentials().await;
     }
 }

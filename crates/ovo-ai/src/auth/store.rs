@@ -5,7 +5,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio_util::task::TaskTracker;
 
 use crate::auth::types::{AuthError, Credential, CredentialInfo};
 use crate::provider::BoxFuture;
@@ -58,12 +59,12 @@ pub trait CredentialStore: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>>;
 }
 
-/// `InMemoryCredentialStore`: upstream default — a map with a
-/// per-provider async mutex serializing `modify`/`delete`.
+/// `InMemoryCredentialStore`: one FIFO mutation queue per provider.
+/// Reads see the last committed value even during a refresh.
 #[derive(Default)]
 pub struct InMemoryCredentialStore {
     credentials: Mutex<HashMap<String, Credential>>,
-    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    writers: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
 
 impl std::fmt::Debug for InMemoryCredentialStore {
@@ -80,14 +81,18 @@ impl InMemoryCredentialStore {
         Self::default()
     }
 
-    async fn provider_lock(&self, provider_id: &str) -> Arc<Mutex<()>> {
-        Arc::clone(
-            self.locks
+    async fn write_turn(&self, provider_id: &str) -> Result<OwnedSemaphorePermit, AuthError> {
+        let queue = Arc::clone(
+            self.writers
                 .lock()
                 .await
                 .entry(provider_id.to_owned())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
+                .or_insert_with(|| Arc::new(Semaphore::new(1))),
+        );
+        queue
+            .acquire_owned()
+            .await
+            .map_err(|_| AuthError::Io(std::io::Error::other("credential queue closed")))
     }
 }
 
@@ -122,8 +127,7 @@ impl CredentialStore for InMemoryCredentialStore {
         f: ModifyFn<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async move {
-            let lock = self.provider_lock(provider_id).await;
-            let _guard = lock.lock().await;
+            let _turn = self.write_turn(provider_id).await?;
             let current = self.credentials.lock().await.get(provider_id).cloned();
             let next = f(current.clone()).await?;
             match next {
@@ -144,49 +148,10 @@ impl CredentialStore for InMemoryCredentialStore {
         provider_id: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
         Box::pin(async move {
-            let lock = self.provider_lock(provider_id).await;
-            let _guard = lock.lock().await;
+            let _turn = self.write_turn(provider_id).await?;
             self.credentials.lock().await.remove(provider_id);
             Ok(())
         })
-    }
-}
-
-/// Counts modifications whose writes are still outstanding. The
-/// count drops when the guard drops; the notify wakes `settled`.
-struct Pending {
-    count: std::sync::Mutex<usize>,
-    empty: Notify,
-}
-
-impl Pending {
-    fn begin(self: &Arc<Self>) -> PendingGuard {
-        *self
-            .count
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
-        PendingGuard {
-            pending: Arc::clone(self),
-        }
-    }
-}
-
-struct PendingGuard {
-    pending: Arc<Pending>,
-}
-
-impl Drop for PendingGuard {
-    fn drop(&mut self) {
-        let mut count = self
-            .pending
-            .count
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *count = count.saturating_sub(1);
-        if *count == 0 {
-            drop(count);
-            self.pending.empty.notify_waiters();
-        }
     }
 }
 
@@ -195,7 +160,7 @@ impl Drop for PendingGuard {
 pub struct RuntimeCredentials {
     store: Box<dyn CredentialStore>,
     overrides: Mutex<HashMap<String, String>>,
-    pending: Arc<Pending>,
+    pending: TaskTracker,
 }
 
 impl std::fmt::Debug for RuntimeCredentials {
@@ -211,10 +176,7 @@ impl RuntimeCredentials {
         Self {
             store,
             overrides: Mutex::new(HashMap::new()),
-            pending: Arc::new(Pending {
-                count: std::sync::Mutex::new(0),
-                empty: Notify::new(),
-            }),
+            pending: TaskTracker::new(),
         }
     }
 
@@ -251,21 +213,10 @@ impl RuntimeCredentials {
     /// Never fails; the `Result` reserves the failure channel for
     /// callers that must distinguish drain errors.
     pub async fn settled(&self) -> Result<(), AuthError> {
-        loop {
-            let notified = self.pending.empty.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if *self
-                .pending
-                .count
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                == 0
-            {
-                return Ok(());
-            }
-            notified.await;
-        }
+        // Closing enables wait without preventing later registrations.
+        self.pending.close();
+        self.pending.wait().await;
+        Ok(())
     }
 }
 
@@ -318,7 +269,7 @@ impl CredentialStore for RuntimeCredentials {
         f: ModifyFn<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async move {
-            let _pending = self.pending.begin();
+            let _pending = self.pending.token();
             self.store.modify(provider_id, f).await
         })
     }
@@ -328,6 +279,7 @@ impl CredentialStore for RuntimeCredentials {
         provider_id: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
         Box::pin(async move {
+            let _pending = self.pending.token();
             self.store.delete(provider_id).await?;
             self.overrides.lock().await.remove(provider_id);
             Ok(())

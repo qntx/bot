@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
+use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore, RuntimeCredentials};
 use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_ai::types::content::StopReason;
 use ovo_config::SettingsManager;
@@ -58,16 +59,23 @@ fn sleep_tool_call(seconds: u64) -> FauxResponseStep {
 
 struct TestFactory {
     models: Arc<ovo_ai::models::Models>,
+    credentials: Arc<RuntimeCredentials>,
     package_dir: PathBuf,
     diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
 }
 
 impl TestFactory {
     fn plain(faux: &FauxProvider, package_dir: &Path) -> Arc<Self> {
-        let models = create_models(CreateModelsOptions::default());
+        let credentials = Arc::new(RuntimeCredentials::new(Box::new(
+            InMemoryCredentialStore::new(),
+        )));
+        let mut options = CreateModelsOptions::default();
+        options.credentials = Some(credentials.clone());
+        let models = create_models(options);
         models.set_provider(Arc::clone(&faux.provider));
         Arc::new(Self {
             models,
+            credentials,
             package_dir: package_dir.to_path_buf(),
             diagnostics: Arc::new(Mutex::new(Vec::new())),
         })
@@ -91,7 +99,8 @@ impl SessionFactory for TestFactory {
             );
             let diagnostics = self.diagnostics.lock().expect("diagnostics").clone();
             match AgentSession::new(options, request.manager).await {
-                Ok(session) => Ok(CreatedSession::new(session, diagnostics)),
+                Ok(session) => Ok(CreatedSession::new(session, diagnostics)
+                    .with_credentials(Arc::clone(&self.credentials))),
                 Err(error) => {
                     let boxed: FactoryError = Box::new(error);
                     Err(boxed)
@@ -114,6 +123,42 @@ async fn start_runtime(
     )
     .await
     .expect("runtime start")
+}
+
+/// parity: AI-AUTH-OAUTH
+#[tokio::test]
+async fn oauth_dispose_drains_after_the_writer_closes() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path();
+    let factory = TestFactory::plain(&provider(), cwd);
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let runtime = start_runtime(store, Arc::clone(&factory), manager, cwd).await;
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let mut mutation = factory.credentials.modify(
+        "faux",
+        Box::new(move |_| {
+            Box::pin(async move {
+                gate.await.expect("release");
+                Ok(None)
+            })
+        }),
+    );
+    assert!(futures::poll!(&mut mutation).is_pending());
+    // Remove the writer as a source of pending work: only the credential
+    // mutation can keep disposal from completing now.
+    runtime.session().close().await;
+    let dispose = runtime.dispose();
+    tokio::pin!(dispose);
+    assert!(
+        futures::poll!(&mut dispose).is_pending(),
+        "exit abandoned a pending credential mutation"
+    );
+    release.send(()).expect("release mutation");
+    mutation.await.expect("modified");
+    dispose.await;
 }
 
 fn message_roles(manager: &SessionManager) -> Vec<String> {

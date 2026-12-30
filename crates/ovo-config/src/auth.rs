@@ -93,9 +93,11 @@ pub enum AuthStoreError {
 }
 
 /// Blocking `auth.json` store. Values are returned unresolved.
+#[derive(Clone)]
 pub struct AuthStore {
     path: PathBuf,
     lock_options: LockOptions,
+    writes: Create,
 }
 
 impl std::fmt::Debug for AuthStore {
@@ -226,14 +228,21 @@ impl AuthStore {
         Self {
             path: path.to_path_buf(),
             lock_options: auth_lock_options(),
+            writes: Create::Private,
         }
+    }
+
+    /// Restrict replacements to the owner before writing runtime secrets.
+    /// The default config editor preserves existing file modes like pi.
+    pub const fn restrict_writes_to_owner(&mut self) {
+        self.writes = Create::OwnerOnly;
     }
 
     #[cfg(test)]
     pub(crate) fn with_lock_options(path: &Path, lock_options: LockOptions) -> Self {
         Self {
-            path: path.to_path_buf(),
             lock_options,
+            ..Self::new(path)
         }
     }
 
@@ -285,7 +294,7 @@ impl AuthStore {
             path: self.path.clone(),
             source,
         })?;
-        write_atomic(&self.path, &text, Create::OwnerOnly).map_err(|source| self.io(source))
+        write_atomic(&self.path, &text, self.writes).map_err(|source| self.io(source))
     }
 
     /// Reads one unresolved credential.
@@ -885,9 +894,9 @@ mod tests {
         let path = temp.path().join("auth.json");
         std::fs::write(&path, "{}").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        AuthStore::new(&path)
-            .set("p", Credential::OAuth(oauth(42.0)))
-            .unwrap();
+        let mut store = AuthStore::new(&path);
+        store.restrict_writes_to_owner();
+        store.set("p", Credential::OAuth(oauth(42.0))).unwrap();
         assert_eq!(
             std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
             0o600
