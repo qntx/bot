@@ -634,15 +634,16 @@ async fn copy_error_does_not_consume_import_name() {
     // the limit. Ignore SIGXFSZ so the copy gets a real short write and EFBIG.
     let Some(large) = std::env::var_os("OVO_OVERSIZED_IMPORT") else {
         std::fs::write(&source, header + &"\n".repeat(32_768)).expect("large input");
-        let status = std::process::Command::new("sh")
+        // Pipe both streams: an inherited log file may already exceed the limit.
+        let output = std::process::Command::new("sh")
             .args(["-ec", "trap '' XFSZ; ulimit -f 8; exec \"$@\"", "sh"])
             .arg(std::env::current_exe().expect("test executable"))
             .arg("--exact")
             .arg("runtime::copy_error_does_not_consume_import_name")
             .env("OVO_OVERSIZED_IMPORT", &source)
-            .status()
+            .output()
             .expect("run limited child");
-        assert!(status.success());
+        assert!(output.status.success(), "{output:?}");
         return;
     };
     let dir = manager
