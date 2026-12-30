@@ -9,11 +9,11 @@ pub(crate) use non_unix::{access_exists, access_read, access_read_write};
 
 #[cfg(any(not(unix), test))]
 mod non_unix {
-    use super::io;
-
     // The read-only attribute restricts writes, not reads. The actual open
     // enforces ACLs that metadata alone cannot check.
     pub(crate) use access_exists as access_read;
+
+    use super::io;
 
     pub(crate) async fn access_exists(path: &str) -> io::Result<()> {
         tokio::fs::metadata(path).await.map(|_| ())
