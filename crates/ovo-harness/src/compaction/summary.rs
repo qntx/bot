@@ -293,10 +293,14 @@ pub(crate) fn turn_prefix_prompt(
     prompt
 }
 
-/// The failure text for an error, truncated or aborted response.
+/// Provider failure text. Cancellation has no diagnostic; it must stop
+/// generation independently of this display-only projection.
 #[must_use]
 pub fn summarization_failure(response: &AssistantMessage, label: &str) -> Option<String> {
-    response_failure(response, label).map(|failure| failure.to_string())
+    match response_failure(response, label)? {
+        SummarizationError::Cancelled => None,
+        failure => Some(failure.to_string()),
+    }
 }
 
 pub(super) fn response_failure(
@@ -524,7 +528,7 @@ mod tests {
             summarization_failure(&response, "Branch summarization"),
             Some("Branch summarization failed: boom".to_owned())
         );
-        response.stop_reason = ovo_ai::types::content::StopReason::Length;
+        response.stop_reason = StopReason::Length;
         assert_eq!(
             summarization_failure(&response, "Turn prefix summarization"),
             Some("Turn prefix summarization failed: generation hit the token cap and the summary is incomplete".to_owned())

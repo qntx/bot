@@ -452,7 +452,6 @@ mod tests {
         use std::sync::atomic::{AtomicI64, Ordering};
 
         use proptest::prelude::*;
-        use proptest::test_runner::TestCaseError;
 
         use super::super::*;
 
@@ -603,12 +602,12 @@ mod tests {
                                     .expect("append");
                                 acked.push(Value::Object(receipt));
                             }
-                            Result::<Vec<Value>, TestCaseError>::Ok(acked)
+                            acked
                         }));
                     }
                     let mut per_task = Vec::new();
                     for handle in handles {
-                        per_task.push(handle.await.expect("join")?);
+                        per_task.push(handle.await.expect("join"));
                     }
                     writer.close().await;
 
@@ -619,34 +618,17 @@ mod tests {
                         .filter(|line| !line.is_empty())
                         .map(|line| serde_json::from_str(line).expect("line json"))
                         .collect();
-                    let mut ids = std::collections::HashSet::new();
+                    let mut ids = Vec::new();
                     let mut next = vec![0; tasks.len()];
                     for line in lines.iter().filter(|line| line["type"] == "message") {
                         let (task, seq) = message_tag(line).expect("task and sequence");
                         prop_assert_eq!(next[task], seq);
                         prop_assert_eq!(&per_task[task][seq], line);
-                        prop_assert!(ids.insert(line["id"].as_str().expect("id")));
+                        ids.push(line["id"].as_str().expect("id"));
                         next[task] += 1;
                     }
                     prop_assert_eq!(next, tasks);
-                    // The file's user-message order is the writer's
-                    // acknowledgement order: sorted by id (assigned by the
-                    // writer in write order) it reproduces the file exactly.
-                    let message_entries: Vec<(usize, &str)> = lines
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, line)| message_tag(line).is_some())
-                        .map(|(position, line)| {
-                            (position, line["id"].as_str().expect("id"))
-                        })
-                        .collect();
-                    let mut by_id = message_entries.clone();
-                    by_id.sort_by_key(|(_, id)| (*id).to_owned());
-                    prop_assert_eq!(
-                        message_entries.iter().map(|(_, id)| *id).collect::<Vec<_>>(),
-                        by_id.iter().map(|(_, id)| *id).collect::<Vec<_>>(),
-                        "file order is the writer's acknowledgement order"
-                    );
+                    prop_assert!(ids.is_sorted_by(|a, b| a < b), "ids must be unique and in writer order");
                     Ok(())
                 })?;
             }

@@ -339,7 +339,7 @@ async fn execute_auto_compaction(
     let result = summarize_with_retry_events(preparation, request, None, shared, reason).await?;
     persist_compaction_result(shared, agent, token, result, AppendSource::Prompt)
         .await?
-        .ok_or(SummarizationError::Cancelled.into())
+        .ok_or_else(|| SummarizationError::Cancelled.into())
 }
 
 fn finish_auto_compaction(
