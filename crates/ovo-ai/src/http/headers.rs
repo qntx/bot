@@ -20,10 +20,9 @@ impl HeaderRecord {
     /// `headers.get(name)` — case-insensitive.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&str> {
-        let needle = name.to_lowercase();
         self.entries
             .iter()
-            .find(|(k, _)| *k == needle)
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
 
@@ -42,6 +41,17 @@ impl HeaderRecord {
             }
         }
         Self { entries }
+    }
+
+    /// `(name, value)` pairs in order, keeping the original casing.
+    #[must_use]
+    pub fn from_pairs<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        Self {
+            entries: pairs
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+        }
     }
 }
 
