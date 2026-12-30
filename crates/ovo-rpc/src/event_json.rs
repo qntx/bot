@@ -4,7 +4,7 @@
 
 use ovo_ai::stream::{AssistantMessageEvent, DoneReason, ErrorReason};
 use ovo_ai::types::content::{AssistantContentBlock, ToolCall};
-use ovo_ai::types::message::AssistantMessage;
+use ovo_ai::types::message::{AssistantMessage, Message};
 use ovo_ai::types::usage::Usage;
 use ovo_harness::SessionEvent;
 use serde::Serialize;
@@ -29,21 +29,43 @@ pub enum JsonEventError {
 
 /// An assistant snapshot embedded in a terminal assistant stream event.
 ///
-/// The newtype serializes through the `Message` union so the embedded object
-/// carries `role: "assistant"` exactly like upstream, while the type cannot
-/// hold another role.
+/// The `Message` union is constructed once at projection so the embedded
+/// object carries `role: "assistant"` exactly like upstream, while the
+/// constructor cannot build another role. Serialization passes the stored
+/// union through by reference.
 #[derive(Clone, Debug, PartialEq)]
-struct JsonAssistantSnapshot(AssistantMessage);
+struct JsonAssistantSnapshot(Message);
 
 impl JsonAssistantSnapshot {
-    const fn new(message: AssistantMessage) -> Self {
-        Self(message)
+    fn new(message: AssistantMessage) -> Self {
+        Self(Message::Assistant(Box::new(message)))
     }
 }
 
 impl Serialize for JsonAssistantSnapshot {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        ovo_ai::types::message::Message::Assistant(Box::new(self.0.clone())).serialize(serializer)
+        self.0.serialize(serializer)
+    }
+}
+
+/// A complete tool call embedded in a `toolcall_end` wire event.
+///
+/// The `AssistantContentBlock` union is constructed once at projection so the
+/// embedded object carries `type: "toolCall"` exactly like upstream, while the
+/// constructor cannot build another block kind. Serialization passes the
+/// stored union through by reference.
+#[derive(Clone, Debug, PartialEq)]
+struct JsonToolCallBlock(AssistantContentBlock);
+
+impl JsonToolCallBlock {
+    const fn new(call: ToolCall) -> Self {
+        Self(AssistantContentBlock::ToolCall(call))
+    }
+}
+
+impl Serialize for JsonToolCallBlock {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
     }
 }
 
@@ -135,8 +157,8 @@ enum JsonAssistantMessageEvent {
         #[serde(rename = "contentIndex")]
         content_index: usize,
         /// The complete tool call.
-        #[serde(rename = "toolCall", serialize_with = "serialize_tool_call")]
-        tool_call: ToolCall,
+        #[serde(rename = "toolCall")]
+        tool_call: JsonToolCallBlock,
     },
     /// The response finished normally.
     #[serde(rename = "done")]
@@ -263,7 +285,7 @@ fn assistant_event(
             tool_call,
         } => JsonAssistantMessageEvent::ToolcallEnd {
             content_index: *content_index,
-            tool_call: tool_call.clone(),
+            tool_call: JsonToolCallBlock::new(tool_call.clone()),
         },
         AssistantMessageEvent::Done { reason } => JsonAssistantMessageEvent::Done {
             reason: *reason,
@@ -305,14 +327,6 @@ pub fn to_json_event(event: &SessionEvent) -> Result<JsonSessionEvent, JsonEvent
     Ok(JsonSessionEvent(JsonSessionEventKind::Preserved(Box::new(
         event.clone(),
     ))))
-}
-
-/// Wire shape: `toolCall` is a content block and carries its `type` tag.
-fn serialize_tool_call<S: serde::Serializer>(
-    call: &ToolCall,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    AssistantContentBlock::ToolCall(call.clone()).serialize(serializer)
 }
 
 #[cfg(test)]
