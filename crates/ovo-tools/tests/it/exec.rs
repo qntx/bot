@@ -344,19 +344,55 @@ async fn sandbox_tree_cleanup() {
     }
 }
 
-#[cfg(any(
-    target_os = "macos",
-    all(
-        target_os = "linux",
-        target_endian = "little",
-        target_pointer_width = "64",
-        any(
-            target_arch = "x86_64",
-            target_arch = "aarch64",
-            target_arch = "riscv64"
-        )
-    )
-))]
+#[tokio::test]
+async fn inherit_env_respects_remove() {
+    const REMOVED: &str = "OVO_TEST_REMOVED_VAR";
+    // Seed a private parent environment without mutating parallel tests.
+    if std::env::var("OVO_TEST_KEPT_VAR").as_deref() != Ok("kept") {
+        let status = tokio::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "exec::inherit_env_respects_remove"])
+            .env_clear()
+            .env(REMOVED, "stale")
+            .env("OVO_TEST_KEPT_VAR", "kept")
+            .env("PATH", "/bin:/usr/bin")
+            .status()
+            .await
+            .expect("isolated test");
+        assert!(status.success());
+        return;
+    }
+
+    for remove in [false, true] {
+        for override_values in [false, true] {
+            let mut req = request(
+                r#"printf '%s|%s|%s' "${OVO_TEST_REMOVED_VAR-unset}" "$OVO_TEST_KEPT_VAR" "$PATH""#,
+                std::env::temp_dir(),
+                CancellationToken::new(),
+                Some(EVENT_TIMEOUT),
+            );
+            let env = &mut req.policy.env;
+            env.path_prepend = Some("/first".into());
+            if remove {
+                env.remove.push(REMOVED.into());
+            }
+            if override_values {
+                env.set = vec![
+                    (REMOVED.into(), "new".into()),
+                    ("PATH".into(), "/last".into()),
+                ];
+            }
+            let (code, out, err) = capture(req).await;
+            assert_eq!(code, 0, "{err}");
+            let expected = match (remove, override_values) {
+                (_, true) => "new|kept|/last",
+                (true, false) => "unset|kept|/first:/bin:/usr/bin",
+                (false, false) => "stale|kept|/first:/bin:/usr/bin",
+            };
+            assert_eq!(out, expected);
+        }
+    }
+}
+
 async fn capture(req: ExecRequest) -> (i32, String, String) {
     let mut run = LocalExecutor::new().exec(req);
     let mut out = Vec::new();
