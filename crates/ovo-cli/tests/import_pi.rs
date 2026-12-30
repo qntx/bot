@@ -197,6 +197,72 @@ fn import_preserves_distinct_native_names() {
     );
 }
 
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[test]
+fn native_sessions_list_open_and_continue_by_identity() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use ovo_session::{NewEntry, OpenOptions, SessionStore, SystemSources};
+
+    let root = Root::new();
+    let cwd = root.root.join("work").to_string_lossy().into_owned();
+    let source = root.pi().join("sessions/shared");
+    let dir = root.ovo().join("sessions/shared");
+    std::fs::create_dir_all(&source).expect("sessions");
+    let store = SessionStore::new(root.ovo(), std::sync::Arc::new(SystemSources));
+    let files = [
+        (OsStr::from_bytes(b"run-\xff.jsonl"), "aaaa"),
+        (OsStr::new("run-\u{fffd}.jsonl"), "bbbb"),
+    ];
+    for (index, (name, id)) in files.iter().enumerate() {
+        std::fs::write(source.join(name), session_lines(id, &cwd, id, None)).expect("input");
+        let (_, stderr, code) = root.run(&["import-pi"]);
+        assert_eq!(code, 0, "{stderr}");
+        let (list, stderr, code) = root.run(&[
+            "sessions",
+            "list",
+            "--session-dir",
+            dir.to_str().expect("dir"),
+        ]);
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(list.lines().count(), index + 1);
+        for (file, expected) in &files[..=index] {
+            assert_eq!(
+                list.lines()
+                    .filter(|line| line.ends_with(*expected))
+                    .count(),
+                1
+            );
+            let resolved =
+                ovo_host::resolve_session_arg(&store, &cwd, Some(&dir), expected).expect("resolve");
+            let opened = store
+                .open(&resolved.path, OpenOptions::default())
+                .expect("open");
+            let target = dir.join(file);
+            assert_eq!(opened.session().session_id(), *expected);
+            assert_eq!(opened.session_file(), Some(target.as_path()));
+            // Make each candidate the most recent without depending on clock granularity.
+            std::fs::File::open(&target)
+                .expect("candidate")
+                .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+                .expect("mtime");
+            let mut recent = store.continue_recent(&cwd, Some(&dir)).expect("continue");
+            assert_eq!(recent.session().session_id(), *expected);
+            assert_eq!(recent.session_file(), Some(target.as_path()));
+            let name = format!("saved-{index}-{expected}");
+            recent
+                .append(NewEntry::SessionInfo { name: name.clone() })
+                .expect("append");
+            assert!(
+                std::fs::read_to_string(target)
+                    .expect("target")
+                    .contains(&name)
+            );
+        }
+    }
+}
+
 #[test]
 fn import_settings_preserves_exact_integers() {
     let root = Root::new();

@@ -383,16 +383,12 @@ impl SessionStore {
         reason = "options are owned by the call per the public API"
     )]
     pub fn open(&self, path: &Path, options: OpenOptions) -> Result<SessionManager, OpenError> {
-        if !path.is_absolute() {
-            return Err(OpenError::RelativePath(path.to_string_lossy().into_owned()));
-        }
+        let path = paths::resolve(path).map_err(|error| OpenError::RelativePath(error.0))?;
         if let Some(cwd) = &options.cwd {
             if paths::resolve(cwd).is_err() {
                 return Err(OpenError::RelativePath(cwd.clone()));
             }
         }
-        let path = paths::resolve(&path.to_string_lossy())
-            .map_err(|_| OpenError::RelativePath(path.to_string_lossy().into_owned()))?;
         if path.exists() {
             let bytes = fs::read(&path).map_err(|source| OpenError::Read {
                 path: path.clone(),
@@ -532,7 +528,7 @@ impl SessionStore {
                     break;
                 };
                 let name = entry.file_name();
-                if !name.to_string_lossy().ends_with(".jsonl") {
+                if !paths::is_jsonl(&name) {
                     continue;
                 }
                 // `statSync` follows symlinks: stat the path, not the dirent.
@@ -601,13 +597,7 @@ impl SessionStore {
         target_cwd: &str,
         options: ForkOptions,
     ) -> Result<SessionManager, ForkError> {
-        if !source.is_absolute() {
-            return Err(ForkError::RelativePath(
-                source.to_string_lossy().into_owned(),
-            ));
-        }
-        let source = paths::resolve(&source.to_string_lossy())
-            .map_err(|_| ForkError::RelativePath(source.to_string_lossy().into_owned()))?;
+        let source = paths::resolve(source).map_err(|error| ForkError::RelativePath(error.0))?;
         let resolved_target = paths::resolve(target_cwd)
             .map_err(|_| ForkError::RelativePath(target_cwd.to_owned()))?;
         // A missing source file reads as empty upstream (`loadEntriesFromFile`
@@ -725,7 +715,7 @@ impl SessionStore {
             let Ok(entry) = entry else {
                 return None;
             };
-            if !entry.file_name().to_string_lossy().ends_with(".jsonl") {
+            if !paths::is_jsonl(&entry.file_name()) {
                 continue;
             }
             let Some(header) = read_session_header(&entry.path()) else {

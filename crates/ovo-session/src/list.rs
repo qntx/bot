@@ -376,15 +376,6 @@ const fn truncf(value: f64) -> i64 {
     value.trunc() as i64
 }
 
-/// Case-sensitive on purpose: upstream uses `endsWith(".jsonl")`.
-#[expect(
-    clippy::case_sensitive_file_extension_comparisons,
-    reason = "upstream compares extensions case-sensitively"
-)]
-fn is_jsonl(name: &str) -> bool {
-    name.ends_with(".jsonl")
-}
-
 fn sort_by_modified_desc(sessions: &mut [SessionInfo]) {
     sessions.sort_by_key(|info| std::cmp::Reverse(info.modified));
 }
@@ -424,13 +415,13 @@ pub(crate) fn list_sessions(
     let Ok(read_dir) = fs::read_dir(dir) else {
         return Ok(Vec::new());
     };
-    let mut names: Vec<String> = Vec::new();
+    let mut names = Vec::new();
     for entry in read_dir {
         let Ok(entry) = entry else {
             return Ok(Vec::new());
         };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if is_jsonl(&name) {
+        let name = entry.file_name();
+        if paths::is_jsonl(&name) {
             names.push(name);
         }
     }
@@ -511,7 +502,7 @@ pub(crate) fn list_all_sessions(
             let Ok(file) = file else {
                 continue;
             };
-            if !is_jsonl(&file.file_name().to_string_lossy()) {
+            if !paths::is_jsonl(&file.file_name()) {
                 continue;
             }
             let path = file.path();
@@ -529,15 +520,7 @@ pub(crate) fn list_all_sessions(
             (false, true) => std::cmp::Ordering::Less,
             _ => match (b.1, a.1) {
                 (Some(bm), Some(am)) if bm != am => bm.cmp(&am),
-                _ => {
-                    let name_a =
-                        a.0.file_name()
-                            .map_or_default(|n| n.to_string_lossy().into_owned());
-                    let name_b =
-                        b.0.file_name()
-                            .map_or_default(|n| n.to_string_lossy().into_owned());
-                    name_b.cmp(&name_a)
-                }
+                _ => b.0.file_name().cmp(&a.0.file_name()),
             },
         }
     });

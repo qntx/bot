@@ -261,6 +261,35 @@ mod open {
         assert!(result.is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn opening_native_path_never_selects_lossy_sibling() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let literal = temp.path().join("run-\u{fffd}.jsonl");
+        fs::write(&literal, "not a session").unwrap();
+        for byte in 128..=255 {
+            let mut name = b"run-".to_vec();
+            name.push(byte);
+            name.extend_from_slice(b".jsonl");
+            let path = temp.path().join(OsStr::from_bytes(&name));
+            let manager = store
+                .open(
+                    &path,
+                    OpenOptions {
+                        cwd: Some("/repo".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(manager.session_file(), Some(path.as_path()));
+        }
+        assert_eq!(fs::read_to_string(literal).unwrap(), "not a session");
+    }
+
     #[test]
     fn missing_file_creates_unwritten_session() {
         let temp = tempfile::tempdir().unwrap();
