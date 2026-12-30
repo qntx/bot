@@ -558,21 +558,21 @@ async fn start_inner(
         &options.working_dir,
     )
     .or_else(|| store.default_session_dir(&cwd_string).ok());
-    let selected = crate::sessions::select_session(
+    let manager = crate::sessions::select_session(
         &options.session,
         &store,
         &cwd_string,
         session_dir.as_deref(),
         &options.sources,
     )?;
-    let session_cwd = selected.manager.session().cwd();
+    let session_cwd = manager.session().cwd();
     let cwd = if session_cwd == cwd_string {
         options.working_dir.clone()
     } else {
         PathBuf::from(session_cwd)
     };
 
-    if let Err(missing) = ovo_session::assert_session_cwd_exists(&selected.manager, &cwd_string) {
+    if let Err(missing) = ovo_session::assert_session_cwd_exists(&manager, &cwd_string) {
         return Err(missing.into());
     }
 
@@ -584,7 +584,7 @@ async fn start_inner(
         report: Arc::clone(&report),
         reported_catalog: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
     });
-    let request = SessionRequest::new(cwd, selected.manager);
+    let request = SessionRequest::new(cwd, manager);
     let mut runtime = AgentSessionRuntime::start(store, factory, request)
         .await
         .map_err(runtime_start_error)?;
