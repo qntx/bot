@@ -1,3 +1,7 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/mcp-servers.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/sdk.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/index.ts (MIT).
 //! Built-in tool registry, selection, modifiers, and transcript restore.
 
 use std::sync::Arc;

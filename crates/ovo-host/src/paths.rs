@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/cli/agent-dir-arg.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/config.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/agent-dir-arg.test.ts (MIT).
 //! Host path rules: home, agent directory, package directory, and custom
 //! session directory resolution.
 

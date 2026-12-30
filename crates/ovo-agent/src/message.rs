@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/agent/src/types.ts (MIT).
 //! Agent transcript messages, including raw application-defined roles.
 
 use ovo_ai::types::message::{

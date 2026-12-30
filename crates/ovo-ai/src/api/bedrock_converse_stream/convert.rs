@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/bedrock-converse-stream.ts (MIT).
 //! Message conversion and schema-ordered wire serialization for Bedrock.
 
 use std::fmt::Write as _;

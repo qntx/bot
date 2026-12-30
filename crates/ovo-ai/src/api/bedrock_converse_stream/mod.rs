@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/bedrock-converse-stream.ts (MIT).
 //! The `bedrock-converse-stream` request-preparation and bearer-streaming adapter.
 //!
 //! This module prepares the exact `ConverseStream` path and body bytes.

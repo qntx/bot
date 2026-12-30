@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/headers.ts (MIT).
 //! What every HTTP adapter's `stream` shares: the initial `output`
 //! message, the request policy, the `onResponse` call and the terminal
 //! event.

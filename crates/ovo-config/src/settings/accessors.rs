@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/http-dispatcher.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/settings-defaults.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/settings-manager.ts (MIT).
 //! Typed settings accessors.
 
 use std::path::Path;

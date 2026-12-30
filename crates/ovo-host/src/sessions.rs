@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/sdk.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/main.ts (MIT).
 //! Session path/id resolution and initial session selection.
 
 use std::path::{Path, PathBuf};

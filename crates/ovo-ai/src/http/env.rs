@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/provider-env.ts (MIT).
 //! `provider-env.ts`: `getProviderEnvValue` against the injected
 //! `ProviderEnv` snapshot. The process-env fallback lives with the
 //! caller (library code does not read `std::env`).

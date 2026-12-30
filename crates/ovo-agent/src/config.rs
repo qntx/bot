@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/agent/src/types.ts (MIT).
 //! Loop configuration and extension hooks.
 
 use std::fmt;

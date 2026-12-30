@@ -1,8 +1,8 @@
+// Ported from earendil-works/pi packages/ai/src/api/constrained-sampling.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/api/strict-tool-limits.ts (MIT).
 //! JSON-schema constrained sampling for tool declarations: whether a tool is
-//! sent in a provider's strict mode and the strict subset of its schema.
-//!
-//! Ported from earendil-works/pi packages/ai/src/api/constrained-sampling.ts
-//! (MIT), including the `OpenAI` grammar tool variants.
+//! sent in a provider's strict mode and the strict subset of its schema,
+//! including the `OpenAI` grammar tool variants.
 
 use serde_json::{Map, Value, json};
 

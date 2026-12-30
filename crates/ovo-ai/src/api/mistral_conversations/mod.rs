@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/mistral-conversations.ts (MIT).
 //! `mistral-conversations` — Mistral Chat Completions requests and streaming.
 //!
 //! This module prepares the request exactly as upstream `stream` and

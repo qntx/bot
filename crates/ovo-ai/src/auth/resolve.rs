@@ -1,3 +1,7 @@
+// Ported from earendil-works/pi packages/ai/src/auth/helpers.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/auth/resolve.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/auth/types.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/env-api-keys.ts (MIT).
 //! API key and stored OAuth resolution.
 
 #[cfg(all(unix, feature = "host"))]

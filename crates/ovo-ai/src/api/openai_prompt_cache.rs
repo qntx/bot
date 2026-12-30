@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-prompt-cache.ts (MIT).
 //! The `OpenAI` prompt cache key limit (upstream `api/openai-prompt-cache.ts`).
 
 /// `OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH`.

@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/agent/test/agent-loop.test.ts (MIT).
+// Ported from earendil-works/pi packages/agent/test/agent.test.ts (MIT).
 /// <reference types="node" />
 /* oxlint-disable no-await-in-loop -- scenarios, actions and tool steps run strictly in order */
 /* oxlint-disable require-await -- upstream hooks return promises; scripted hooks answer at once */

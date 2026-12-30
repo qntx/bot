@@ -1,3 +1,10 @@
+// Ported from earendil-works/pi packages/coding-agent/test/find-abort-before-spawn.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/powershell-tool.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/12066-find-ancestor-glob.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/3302-find-path-glob.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/3303-find-nested-gitignore.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/tool-system-prompt-contributions.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/tools.test.ts (MIT).
 /// <reference types="node" />
 /* oxlint-disable no-await-in-loop -- scenarios run strictly in order, each in its own directory */
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null */

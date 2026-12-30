@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/output-accumulator.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/utils/output-files.ts (MIT).
 //! Bounded streaming-output accumulation and full-output spill files.
 
 use std::path::{Path, PathBuf};

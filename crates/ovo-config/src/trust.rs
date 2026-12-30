@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/project-trust.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/trust-manager.ts (MIT).
 //! Blocking project-trust storage and decision resolution.
 
 use std::path::{Path, PathBuf};

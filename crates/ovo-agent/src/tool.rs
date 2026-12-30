@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/agent/src/types.ts (MIT).
 //! Executable agent tools and their streaming results.
 
 use futures::stream::BoxStream;

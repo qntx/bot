@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/agent/src/types.ts (MIT).
 //! Agent lifecycle events and their upstream JSON shape.
 
 use ovo_ai::stream::AssistantMessageEvent;

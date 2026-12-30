@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/messages.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/sdk.ts (MIT).
 //! Conversion of session messages to model-facing messages (`core/messages.ts`).
 
 use ovo_agent::AgentMessage;

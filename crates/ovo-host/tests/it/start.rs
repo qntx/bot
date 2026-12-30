@@ -693,11 +693,25 @@ impl ovo_tools::Executor for Recorder {
         self.accepts
     }
 
-    fn exec(&self, request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
+    fn open_stdio(
+        &self,
+        request: ovo_tools::ExecRequest,
+    ) -> futures::future::BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>>
+    {
         self.requests.lock().expect("requests").push(request);
-        Box::pin(futures::stream::iter([ovo_tools::ExecEvent::Exit(Ok(
-            ovo_tools::ExecExit::new(Some(0)),
-        ))]))
+        Box::pin(async { Err(ovo_tools::ExecError::Aborted) })
+    }
+
+    fn exec(&self, request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
+        let mut events = Vec::new();
+        if matches!(request.command, ovo_tools::ExecCommand::Program { .. }) {
+            events.push(ovo_tools::ExecEvent::Output("resolved\n".into()));
+        }
+        self.requests.lock().expect("requests").push(request);
+        events.push(ovo_tools::ExecEvent::Exit(Ok(ovo_tools::ExecExit::new(
+            Some(0),
+        ))));
+        Box::pin(futures::stream::iter(events))
     }
 }
 
@@ -717,6 +731,85 @@ impl Recorder {
             .expect("requests")
             .pop()
             .expect("dispatch")
+    }
+}
+
+/// parity: MCP-TRANSPORT
+#[tokio::test]
+async fn mcp_stdio_sandbox() {
+    let (_temp, work, agent) = fixture();
+    for (accepts, policy) in [
+        (false, "true"),
+        (true, "null"),
+        (true, "true"),
+        (false, "false"),
+    ] {
+        std::fs::write(
+            agent.join("settings.json"),
+            format!(r#"{{"processSandbox":{policy}}}"#),
+        )
+        .expect("settings");
+        let executor = Arc::new(Recorder {
+            accepts,
+            ..Recorder::default()
+        });
+        let runtime = start(
+            faux_options(work.clone(), agent.clone()),
+            Arc::<Recorder>::clone(&executor),
+            |_| {},
+        )
+        .await
+        .expect("session");
+        let host = Arc::new(ovo_mcp::McpHost {
+            executor: Arc::clone(runtime.session().session_executor()),
+            cwd: work.clone(),
+            home: work.clone(),
+            agent: ovo_config::AgentDir::new(agent.clone()),
+            env: Arc::new(ovo_ai::auth::env::MapEnv::new([])),
+            runtime: tokio::runtime::Handle::current(),
+            trusted: false,
+        });
+        let mut server = ovo_config::mcp::McpServer::stdio("local", "server");
+        let refused = policy == "null" || (policy == "true" && !accepts);
+        if refused {
+            let direct =
+                ovo_mcp::McpConnection::new(Arc::clone(&host), server.clone()).expect("direct");
+            assert_eq!(
+                direct
+                    .connect(tokio_util::sync::CancellationToken::new())
+                    .await,
+                Err(ovo_mcp::McpError::Transport)
+            );
+        }
+        if let ovo_config::mcp::McpTransport::Stdio { env, .. } = &mut server.transport {
+            env.insert("LABEL".into(), serde_json::json!("!echo resolved"));
+        }
+        server.project = true;
+        assert!(matches!(
+            ovo_mcp::McpConnection::new(Arc::clone(&host), server.clone()),
+            Err(ovo_mcp::McpError::Config)
+        ));
+        assert!(executor.requests.lock().expect("requests").is_empty());
+        server.project = false;
+        let client = ovo_mcp::McpConnection::new(host, server).expect("configured");
+        let opened = client
+            .connect(tokio_util::sync::CancellationToken::new())
+            .await;
+        if refused {
+            assert_eq!(opened, Err(ovo_mcp::McpError::Config));
+            assert!(executor.requests.lock().expect("requests").is_empty());
+        } else {
+            assert_eq!(opened, Err(ovo_mcp::McpError::Transport));
+            let program = executor.take_request();
+            let expression = executor.take_request();
+            assert_eq!(
+                program.policy.env.set,
+                [("LABEL".into(), "resolved".into())]
+            );
+            assert_eq!(program.policy.sandbox.is_some(), policy == "true");
+            assert_eq!(program.policy.sandbox, expression.policy.sandbox);
+        }
+        runtime.dispose().await;
     }
 }
 

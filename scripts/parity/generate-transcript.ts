@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/test/identity.test.ts (MIT).
 /// <reference types="node" />
 import { writeFileSync } from "node:fs";
 

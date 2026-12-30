@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/models-store.ts (MIT).
 //! Blocking `models-store.json` provider-catalog storage.
 
 use std::collections::HashMap;

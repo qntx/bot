@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/modes/rpc/jsonl.ts (MIT).
 /**
  * Strict JSON Lines framing for the ovo RPC stream.
  *

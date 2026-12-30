@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/modes/interactive/components/session-selector.ts (MIT).
 //! `ovo sessions list|delete` — session file management (CLI-SESSIONS).
 //! Upstream pi has no such subcommand; the delete semantics follow the
 //! interactive selector's `deleteSessionFile` (session-selector.ts

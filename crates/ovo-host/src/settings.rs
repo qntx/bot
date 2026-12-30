@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/cli/project-trust.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/main.ts (MIT).
 //! Startup settings and project trust.
 
 /// Startup settings for one working directory.

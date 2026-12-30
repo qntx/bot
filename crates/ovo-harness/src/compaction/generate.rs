@@ -1,3 +1,7 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/compaction/branch-summarization.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/compaction/compaction.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/branch-summarization.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/compaction-summary-reasoning.test.ts (MIT).
 //! Model-driven compaction generation.
 
 use std::sync::Arc;

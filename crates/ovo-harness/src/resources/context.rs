@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/footer-data-provider.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/resource-loader.ts (MIT).
 //! Project context files (resource-loader.ts `loadContextFileFromDir`,
 //! `findShadowedContextFile`, `loadProjectContextFiles`; the git metadata
 //! walk of footer-data-provider.ts `findGitPaths`).

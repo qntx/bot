@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/bash-executor.ts (MIT).
 //! User shell execution with streaming output and cancellation
 //! (`core/bash-executor.ts` `executeBashWithOperations`).
 //!

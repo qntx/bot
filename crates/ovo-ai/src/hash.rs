@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/hash.ts (MIT).
 //! `utils/hash.ts` — the deterministic cyrb53-style `shortHash`.
 //!
 //! The hash iterates **UTF-16 code units** (JS `charCodeAt`), so non-BMP

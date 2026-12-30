@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/src/models-store.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/models.ts (MIT).
 //! `Models` registry core — providers, stores, queries.
 
 use std::collections::HashMap;

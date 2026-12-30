@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/utils/ansi.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/utils/shell.ts (MIT).
 //! ANSI escape sequence stripping (`utils/ansi.ts`) and binary-output
 //! sanitization (`utils/shell.ts` `sanitizeBinaryOutput`).
 //!

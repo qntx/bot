@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/settings-manager.ts (MIT).
 //! Settings manager and persistence state machine.
 //!
 //! Values whose JSON type does not match the typed accessor are treated as

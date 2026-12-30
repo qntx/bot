@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/config.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/migrations.ts (MIT).
 //! Agent-directory locations and legacy pi layout detection.
 
 use std::ffi::OsStr;

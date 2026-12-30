@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/ai/src/api/google-generative-ai.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/api/google-shared.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/api/google-vertex.ts (MIT).
 //! Shared helpers of the `google-generative-ai` and `google-vertex`
 //! adapters (upstream `api/google-shared.ts`).
 //!

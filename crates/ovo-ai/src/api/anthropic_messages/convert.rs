@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/anthropic-messages.ts (MIT).
 //! `anthropic-messages` conversion.
 //!
 //! Upstream `convertMessages`/`convertTools`/`convertToolResult`/

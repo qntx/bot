@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/session-manager.ts (MIT).
 //! Typed views over session header and entry objects, kept as raw JSON.
 
 use ovo_agent::AgentMessage;

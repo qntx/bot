@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
 //! User shell execution session surface (`agent-session.ts` L4091-L4184).
 
 use std::path::PathBuf;

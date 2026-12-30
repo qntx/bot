@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/auth-storage.ts (MIT).
 //! Blocking auth.json storage and API-key resolution.
 
 use std::path::{Path, PathBuf};
