@@ -99,6 +99,26 @@ describe("check-version", () => {
     expect(errors[0]).toContain("ovo-core");
   });
 
+  test.each([
+    [undefined, 1],
+    ["1.8.0", 1],
+    ["=1.7.0", 1],
+    ["=1.8.0", 0],
+  ])("checks member dependency pin %s", (version, failures) => {
+    for (const section of ["dependencies", "dev-dependencies"]) {
+      const crates = [
+        {
+          path: "crates/ovo-host/Cargo.toml",
+          manifest: {
+            package: { version: { workspace: true } },
+            [section]: { "ovo-mcp": { path: "../ovo-mcp", version } },
+          },
+        },
+      ];
+      expect(checkVersion(PACKAGES, PARSED, CARGO_TOML, crates)).toHaveLength(failures);
+    }
+  });
+
   test("rejects a third-party dep equal to the current version", () => {
     const toml = CARGO_TOML.replace('serde = "1"', 'serde = "1.8.0"');
     const parsed = structuredClone(PARSED);
