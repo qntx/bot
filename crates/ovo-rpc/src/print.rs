@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/modes/print-mode.ts (MIT).
 //! `/// parity: JSON-MODE` — text and JSON print modes.
 
 use std::io::Write;

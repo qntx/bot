@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/types.ts (MIT).
 //! Structured classifier context and result types.
 
 use serde::{Deserialize, Serialize};

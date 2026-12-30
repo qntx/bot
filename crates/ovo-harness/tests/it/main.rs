@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-compaction.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/request-size-overflow.test.ts (MIT).
 //! Harness integration tests.
 
 #![expect(

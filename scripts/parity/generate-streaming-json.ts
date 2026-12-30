@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/ai/test/json-parse.test.ts (MIT).
+// Ported from earendil-works/pi packages/ai/test/streaming-json.test.ts (MIT).
 /// <reference types="node" />
 import { writeFileSync } from "node:fs";
 

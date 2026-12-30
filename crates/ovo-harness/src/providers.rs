@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/model-runtime.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/provider-composer.ts (MIT).
 //! models.json provider composition.
 //!
 //! `provider-composer.ts` `composeApiKeyAuth`/`composeModelProvider` and
@@ -533,6 +535,25 @@ impl Provider for AuthComposedProvider {
     ) -> Option<ovo_ai::provider::BoxFuture<'static, Result<(), ovo_ai::models_error::ModelsError>>>
     {
         self.base.cancel_deferred(model, handle, options)
+    }
+
+    fn generate_images(
+        &self,
+        model: &ovo_ai::types::model::ImageModel,
+        context: ovo_ai::types::images::ImagesContext,
+        options: ovo_ai::options::ImagesOptions,
+    ) -> Option<ovo_ai::provider::BoxFuture<'static, ovo_ai::types::images::AssistantImages>> {
+        self.base.generate_images(model, context, options)
+    }
+
+    fn classify(
+        &self,
+        model: &ovo_ai::types::model::ClassifierModel,
+        context: ovo_ai::types::classifier::ClassifierContext,
+        options: ovo_ai::options::ClassifierOptions,
+    ) -> Option<ovo_ai::provider::BoxFuture<'static, ovo_ai::types::classifier::ClassifierResult>>
+    {
+        self.base.classify(model, context, options)
     }
 }
 

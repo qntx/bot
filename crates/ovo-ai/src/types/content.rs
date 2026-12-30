@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/types.ts (MIT).
 //! Content blocks carried by messages and tool calls.
 
 use serde::{Deserialize, Serialize};

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/types.ts (MIT).
 //! Open string sets for APIs and providers.
 //!
 //! Dispatch upstream is by string, so these are newtypes over

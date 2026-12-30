@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/models.ts (MIT).
 //! `Models` refresh — publication chains and scheduling.
 
 use std::collections::HashMap;

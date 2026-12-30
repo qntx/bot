@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
 //! Runtime event union (`AgentSessionEvent`).
 
 use ovo_agent::{AgentEvent, AgentMessage, AgentToolResult};

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-codex-responses.ts (MIT).
 //! Codex Responses request preparation and its two transports.
 //!
 //! The default auto mode opens a WebSocket first and falls back to compressed

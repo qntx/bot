@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-codex-responses.ts (MIT).
 //! Codex Responses WebSocket transport.
 //!
 //! The shared HTTP/1.1 pool owns the upgrade. Only use tungstenite's handshake

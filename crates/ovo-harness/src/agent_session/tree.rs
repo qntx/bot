@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
 //! Tree navigation, session names, fork messages, and retry cancellation.
 
 use std::pin::Pin;

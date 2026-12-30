@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/utils/shell.ts (MIT).
 //! Process execution interfaces used by shell tools.
 
 use std::ffi::OsString;
@@ -6,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use tokio_util::sync::CancellationToken;
 
@@ -33,6 +35,21 @@ pub use shell::{CommandTransport, ShellConfig, resolve_shell_config};
 /// A running process as a stream of output and one terminal exit item.
 pub type ExecRun = BoxStream<'static, ExecEvent>;
 
+/// Duplex program execution. Drop stdin to request EOF and drain output
+/// through `Exit` to wait for cleanup. Dropping output cancels the run.
+pub struct StdioRun {
+    /// Bounded queue serviced independently of output.
+    pub stdin: tokio::sync::mpsc::Sender<Bytes>,
+    /// Separate stdout and stderr events, followed by the exit status.
+    pub output: ExecRun,
+}
+
+impl std::fmt::Debug for StdioRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StdioRun").finish_non_exhaustive()
+    }
+}
+
 /// Process executor backend.
 pub trait Executor: Send + Sync + 'static {
     /// Opt in only if the backend enforces requested sandbox policies or refuses execution.
@@ -42,6 +59,9 @@ pub trait Executor: Send + Sync + 'static {
 
     /// Start one command execution.
     fn exec(&self, request: ExecRequest) -> ExecRun;
+
+    /// Launch a direct program with writable stdin under the same policy as `exec`.
+    fn open_stdio(&self, request: ExecRequest) -> BoxFuture<'static, Result<StdioRun, ExecError>>;
 }
 
 /// One execution stream item. Items after `Exit` are never polled; dropping
@@ -55,6 +75,24 @@ pub enum ExecEvent {
     Stderr(Bytes),
     /// Terminal process status or execution failure.
     Exit(Result<ExecExit, ExecError>),
+}
+
+impl ExecEvent {
+    /// Whether this event from a [`StdioRun`] confirms process cleanup.
+    /// A failed wait must be reported as [`ExecError::Backend`] even when
+    /// cancellation, timeout or a write error initiated shutdown.
+    #[must_use]
+    pub const fn confirms_stdio_cleanup(&self) -> bool {
+        matches!(
+            self,
+            Self::Exit(
+                Ok(_)
+                    | Err(ExecError::Aborted
+                        | ExecError::TimedOut { .. }
+                        | ExecError::StdinWrite(_))
+            )
+        )
+    }
 }
 
 /// The command an executor runs.
@@ -138,7 +176,8 @@ pub struct ExecPolicy {
     /// detached descendant still holds the pipes open. Re-armed on every
     /// chunk, so an actively writing descendant keeps the run alive while a
     /// quiet inherited handle still releases it (upstream
-    /// `EXIT_STDIO_GRACE_MS` in `utils/child-process.ts`).
+    /// `EXIT_STDIO_GRACE_MS` in `utils/child-process.ts`). Duplex runs use
+    /// one fixed drain window after reap so inherited pipes cannot stall shutdown.
     pub exit_stdio_grace: Duration,
     /// Consumer-side output retention policy.
     pub output: OutputPolicy,
@@ -336,6 +375,9 @@ pub enum ExecError {
         /// Operating-system error.
         source: io::Error,
     },
+    /// Delivery to stdin failed, but the process was reaped. Some bytes may have been delivered.
+    #[error("stdin write failed: {0}")]
+    StdinWrite(io::ErrorKind),
     /// Backend-specific failure text.
     #[error("{0}")]
     Backend(String),

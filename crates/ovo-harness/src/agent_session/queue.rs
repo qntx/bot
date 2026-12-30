@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
 //! Steering/follow-up queue surface (`agent-session.ts` L2412-L2502,
 //! L2656-L2684, L1778-L1784, L2938-L2957).
 

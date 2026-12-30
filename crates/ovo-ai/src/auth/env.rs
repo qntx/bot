@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/auth/resolve.ts (MIT).
 //! `Env`: injected environment access (`AuthContext.env` in upstream
 //! terms). The host can inject [`ProcessEnv`] or a [`MapEnv`] snapshot.
 

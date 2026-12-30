@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/test/azure-openai-base-url.test.ts (MIT).
 /**
  * `generate-azure.ts` — vectors for Azure OpenAI request shape. Each case drives the real dist
  * provider's `stream`/`streamSimple` with a recording `fetch`; Responses cases exercise the raw

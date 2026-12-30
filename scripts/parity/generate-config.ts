@@ -1,3 +1,15 @@
+// Ported from earendil-works/pi packages/coding-agent/test/auth-storage.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/config-schemas.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/keybindings-migration.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/keybindings.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/mcp-extension.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/paths.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/project-trust-saved-decision.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/settings-diagnostics.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/settings-manager-bug.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/settings-manager-compaction.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/settings-manager.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/trust-manager.test.ts (MIT).
 /// <reference types="node" />
 /* oxlint-disable no-await-in-loop -- scenarios and their steps run strictly in order */
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null and "absent" */

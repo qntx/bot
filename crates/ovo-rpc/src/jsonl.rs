@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/modes/rpc/jsonl.ts (MIT).
 //! LF-only JSON records shared by RPC and event output.
 
 /// Buffers incomplete records, including partial UTF-8 code points.

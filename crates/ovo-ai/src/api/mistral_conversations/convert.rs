@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/mistral-conversations.ts (MIT).
 //! Request conversion for `mistral-conversations`: upstream `toChatMessages`,
 //! `buildToolResultText`, `toFunctionTools`, `buildChatPayload` and
 //! `toMistralWirePayload`.

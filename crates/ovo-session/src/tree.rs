@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/session-manager.ts (MIT).
 //! `getTree`: the session entries as a forest, with resolved labels
 //! (`sm.ts` L1532–1574). Flat arena, no recursion.
 

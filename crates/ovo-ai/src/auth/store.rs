@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/ai/src/auth/credential-store.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/auth/types.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/runtime-credentials.ts (MIT).
 //! `CredentialStore` + `InMemoryCredentialStore` + `RuntimeCredentials`.
 
 use std::collections::HashMap;

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/types.ts (MIT).
 //! Token usage and cost accounting attached to assistant messages.
 
 use serde::{Deserialize, Serialize};

@@ -993,6 +993,26 @@
       }
     },
     {
+      "id": "MCP-TRANSPORT",
+      "upstream": [
+        "packages/coding-agent/src/extensions/mcp/runtime.ts",
+        "packages/mcp/src/client.ts",
+        "packages/mcp/src/transports/stdio.ts"
+      ],
+      "vectors": [],
+      "rust": [
+        "crates/ovo-mcp/tests/stdio.rs",
+        "crates/ovo-tools/tests/it/exec.rs",
+        "crates/ovo-host/tests/it/start.rs"
+      ],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [294]
+      }
+    },
+    {
       "id": "CONFIG-INTEROP",
       "upstream": [
         "packages/coding-agent/src/core/settings-manager.ts",

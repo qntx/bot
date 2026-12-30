@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/main.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/modes/rpc/rpc-mode.ts (MIT).
 //! LF-delimited RPC over a single session and pair of byte streams.
 
 use std::collections::HashSet;

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/edit-diff.ts (MIT).
 //! Exact-edit matching, line-ending preservation, and edit-scoped diffs.
 
 use ovo_ai::text::{js_len, js_trim_end};

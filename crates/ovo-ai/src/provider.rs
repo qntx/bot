@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/models.ts (MIT).
 //! `Provider`/`ChatApi`/`ProviderSpec`/`create_provider` — `models.ts`.
 //!
 //! A provider is the runtime unit: metadata, auth, model lists, and

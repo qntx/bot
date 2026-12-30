@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/google-generative-ai.ts (MIT).
 //! The `google-generative-ai` adapter (upstream `api/google-generative-ai.ts`).
 //!
 //! [`build_request`](crate::api::google_generative_ai::build_request) ports

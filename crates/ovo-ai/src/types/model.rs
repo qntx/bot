@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/ai/src/models-store.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/model-schema.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/types.ts (MIT).
 //! Catalog model types from `providers/model-schema.ts` and `types.ts`.
 
 use serde::{Deserialize, Serialize};

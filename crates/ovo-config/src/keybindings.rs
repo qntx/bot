@@ -1,3 +1,7 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/key-id-schema.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/keybindings-schema.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/keybindings.ts (MIT).
+// Ported from earendil-works/pi packages/tui/src/keybindings.ts (MIT).
 //! Keybinding defaults, key identifiers, and keybindings.json data loading.
 
 use std::path::{Path, PathBuf};

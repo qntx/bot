@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/system-prompt.ts (MIT).
 //! Structured system-prompt construction (`core/system-prompt.ts`).
 
 use std::path::PathBuf;

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/messages.ts (MIT).
 //! Typed views over `AgentMessage::Other` for the four session message
 //! roles of pi's `core/messages.ts`.
 

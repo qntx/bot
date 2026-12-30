@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/test/rpc-jsonl.test.ts (MIT).
 import { describe, expect, test, vi } from "vite-plus/test";
 
 import { JsonlDecoder, JsonlError, JsonlLimitError, encodeJsonl } from "../src/index.ts";
