@@ -7,6 +7,17 @@ mod fetch;
 pub(crate) use fetch::FetchHeaders;
 use serde_json::{Map, Value};
 
+/// Fetch's HTTP/1 status text preserves one Unicode character per byte.
+#[cfg(feature = "http")]
+pub(crate) fn response_status_text(response: &reqwest::Response) -> String {
+    response
+        .extensions()
+        .get::<hyper::ext::ReasonPhrase>()
+        .map(|phrase| phrase.as_bytes().iter().copied().map(char::from).collect())
+        .or_else(|| response.status().canonical_reason().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 /// Fetch's byte-string response projection, before adapter-specific masking.
 #[cfg(feature = "http")]
 pub(crate) fn fetch_metadata(response: &reqwest::Response) -> crate::options::ResponseMetadata {

@@ -23,6 +23,44 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::provider_retry::{self, GOOGLE};
 
 #[tokio::test]
+async fn google_retry_error_redacts_effective_key() {
+    for api in GOOGLE {
+        provider_retry::http_error(api).await;
+    }
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_stream() {
+    for api in GOOGLE {
+        provider_retry::stream_metadata(api).await;
+    }
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_sse_error() {
+    for api in GOOGLE {
+        provider_retry::stream_error(api).await;
+    }
+}
+
+#[tokio::test]
+async fn google_retry_error_redacts_effective_key_in_reason_phrase() {
+    for api in GOOGLE {
+        let key = provider_retry::marker();
+        let status = format!("429 busy {key}");
+        let reply = provider_retry::Reply {
+            status: &status,
+            headers: "",
+            ..provider_retry::Reply::json("denied")
+        };
+        let (message, _) = provider_retry::exchange(api, &key, reply, &[&key]).await;
+        let error: Value =
+            ovo_ai::json::from_str(&message.error_message.expect("error")).expect("synthetic");
+        assert_eq!(error["error"]["status"], "busy <redacted>");
+    }
+}
+
+#[tokio::test]
 async fn google_retry_error_redacts_effective_key_after_disconnect() {
     for api in GOOGLE {
         provider_retry::cuts(api, true).await;

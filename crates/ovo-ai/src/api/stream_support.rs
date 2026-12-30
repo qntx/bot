@@ -62,15 +62,7 @@ pub(super) fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Ve
         .collect()
 }
 
-/// Fetch's HTTP/1 status text preserves one Unicode character per byte.
-pub(super) fn response_status_text(response: &reqwest::Response) -> String {
-    response
-        .extensions()
-        .get::<hyper::ext::ReasonPhrase>()
-        .map(|phrase| phrase.as_bytes().iter().copied().map(char::from).collect())
-        .or_else(|| response.status().canonical_reason().map(str::to_owned))
-        .unwrap_or_default()
-}
+pub(super) use crate::http::headers::response_status_text;
 
 #[derive(Debug)]
 enum BodyError {
@@ -302,6 +294,18 @@ pub(super) async fn on_payload_body(
         map.insert(String::from(name), field.clone());
     }
     crate::json::to_vec(&value).map_err(|error| error.to_string())
+}
+
+/// The callback receives a display copy. Only the original enters the fold.
+pub(super) async fn publish_provider_event(
+    sender: &AssistantStreamSender,
+    base: &StreamOptions,
+    event: &Value,
+    model: &Model,
+) {
+    if let Some(hook) = &base.on_provider_stream_event {
+        hook(&sender.publication().provider_event(event), model).await;
+    }
 }
 
 /// `onProviderStreamEvent` at upstream's call site: awaited for every

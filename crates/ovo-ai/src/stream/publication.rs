@@ -16,6 +16,39 @@ pub(crate) struct CredentialPublication {
     header_names: CredentialRedactor,
 }
 
+/// Only protocol locations that carry generated content bypass matching.
+#[derive(Clone, Copy)]
+enum EventPart {
+    Envelope,
+    Message,
+    Block,
+    Candidate,
+    Content,
+    SdkResponse,
+    Headers,
+    Metadata,
+}
+
+impl EventPart {
+    fn child(self, name: &str) -> Option<Self> {
+        match (self, name) {
+            (Self::Envelope, "message") => Some(Self::Message),
+            (Self::Envelope, "delta" | "content_block") => Some(Self::Block),
+            (Self::Envelope, "candidates") => Some(Self::Candidate),
+            (Self::Candidate, "content") => Some(Self::Content),
+            (Self::Content, "parts") | (Self::Message, "content") => Some(Self::Block),
+            (
+                Self::Block,
+                "text" | "thinking" | "signature" | "data" | "input" | "partial_json"
+                | "thoughtSignature" | "functionCall",
+            ) => None,
+            (_, "sdkHttpResponse") => Some(Self::SdkResponse),
+            (Self::SdkResponse, "headers") => Some(Self::Headers),
+            _ => Some(Self::Metadata),
+        }
+    }
+}
+
 /// Classification follows the SDK rendering, even when the display must
 /// replace a number with a string or withhold an entire field.
 pub(crate) struct TerminalDiagnostic {
@@ -97,6 +130,56 @@ impl CredentialPublication {
             })
             .collect();
         metadata
+    }
+
+    pub(crate) fn provider_event(&self, event: &Value) -> Value {
+        let mut copy = event.clone();
+        self.event_part(&mut copy, EventPart::Envelope);
+        copy
+    }
+
+    fn event_part(&self, value: &mut Value, part: EventPart) {
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    self.event_part(item, part);
+                }
+            }
+            Value::Object(fields) => {
+                for (mut key, mut entry) in std::mem::take(fields) {
+                    if let Some(child) = part.child(&key) {
+                        self.event_part(&mut entry, child);
+                        if matches!(part, EventPart::Headers) {
+                            self.header_names.redact_field(&mut key);
+                        }
+                        if matches!(child, EventPart::Metadata)
+                            && !matches!(
+                                (part, key.as_str()),
+                                (
+                                    EventPart::Envelope,
+                                    "type"
+                                        | "index"
+                                        | "responseId"
+                                        | "modelVersion"
+                                        | "promptFeedback"
+                                        | "usageMetadata"
+                                        | "usage"
+                                        | "input_transformations"
+                                ) | (
+                                    EventPart::Message,
+                                    "id" | "model" | "usage" | "input_transformations"
+                                ) | (EventPart::Block, "type" | "stop_reason" | "stop_details")
+                                    | (EventPart::Candidate, "finishReason")
+                            )
+                        {
+                            self.matcher.redact_field(&mut key);
+                        }
+                    }
+                    fields.insert(key, entry);
+                }
+            }
+            _ => self.matcher.redact_json(value),
+        }
     }
 
     pub(crate) fn http_body(&self, text: &str) -> String {

@@ -228,9 +228,7 @@ async fn run(
             .admit(&sse, end, sender.publication())
             .map_err(|error| sender.terminal(error))?
         {
-            if let Some(hook) = &base.on_provider_stream_event {
-                hook(&event, model).await;
-            }
+            crate::api::stream_support::publish_provider_event(sender, base, &event, model).await;
             state.apply(&event, sender).await?;
         }
     }

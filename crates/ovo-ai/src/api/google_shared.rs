@@ -1874,7 +1874,7 @@ pub(crate) mod stream {
         format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
     };
     use crate::api::stream_support::{
-        closed, header_pairs, on_provider_stream_event, post_json, publish_response,
+        closed, header_pairs, post_json, publish_provider_event, publish_response,
     };
     use crate::cost::calculate_cost;
     use crate::http::client::{HttpClient, PostRequest, StatusHeaders};
@@ -2228,7 +2228,7 @@ pub(crate) mod stream {
         if let Some(object) = converted.as_object_mut() {
             object.insert("sdkHttpResponse".into(), sdk_http_response.clone());
         }
-        on_provider_stream_event(base, &converted, model).await;
+        publish_provider_event(sender, base, &converted, model).await;
         state.apply(&converted, model, sender).await
     }
 
@@ -2254,9 +2254,10 @@ pub(crate) mod stream {
         let mut inner = serde_json::Map::new();
         inner.insert("message".into(), Value::from(body));
         inner.insert("code".into(), error.status.map_or(Value::Null, Value::from));
-        // `response.statusText` — reqwest drops the reason phrase; empty
-        // (HTTP/2 has none either, the common case upstream).
-        inner.insert("status".into(), Value::from(""));
+        inner.insert(
+            "status".into(),
+            Value::from(secrecy::ExposeSecret::expose_secret(&error.status_text)),
+        );
         synthetic.insert("error".into(), Value::Object(inner));
         publication.json_diagnostic(Value::Object(synthetic), crate::json::to_string)
     }

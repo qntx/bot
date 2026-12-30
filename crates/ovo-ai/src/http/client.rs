@@ -155,6 +155,7 @@ pub struct HttpError {
     /// Protocol selection must not depend on the redacted display text.
     protocol_body: Option<secrecy::SecretString>,
     pub(crate) json_content: bool,
+    pub(crate) status_text: secrecy::SecretString,
     /// Set when this response failed because its requested retry delay
     /// exceeded the cap; adapters render the plain upstream failover error.
     pub retry_delay_cap: Option<RetryDelayCap>,
@@ -781,6 +782,7 @@ impl HttpClient {
         retry_delay_cap: Option<RetryDelayCap>,
     ) -> Result<HttpError, SendError> {
         let status = response.status().as_u16();
+        let status_text = crate::http::headers::response_status_text(&response).into();
         let wire = completion.into_text(&mut response)?;
         let mut content_type = response
             .headers()
@@ -812,6 +814,7 @@ impl HttpClient {
             status: Some(status),
             body: Some(body),
             protocol_body: Some(wire.into()),
+            status_text,
             json_content,
             content_type,
             retry_delay_cap,

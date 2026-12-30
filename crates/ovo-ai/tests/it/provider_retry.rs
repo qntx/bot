@@ -110,7 +110,10 @@ fn private(text: &str, forbidden: &[&str]) {
     );
 }
 
-async fn private_result(mut stream: AssistantStream, forbidden: &[&str]) -> AssistantMessage {
+pub(super) async fn private_result(
+    mut stream: AssistantStream,
+    forbidden: &[&str],
+) -> AssistantMessage {
     let check = |message: &AssistantMessage| {
         private(&format!("{message:?}"), forbidden);
         let transcript = Message::Assistant(Box::new(message.clone()));
@@ -154,7 +157,10 @@ pub(super) async fn exchange(
     options.headers = Some(
         [
             (api.key_header().to_owned(), json!(key)),
-            ("authorization".into(), json!(format!("Bearer token-{key}"))),
+            (
+                "authorization".into(),
+                json!(format!("Bearer {}", bearer(key))),
+            ),
         ]
         .into_iter()
         .collect(),
@@ -190,6 +196,11 @@ pub(super) async fn exchange(
             headers
                 .lines()
                 .any(|line| line == format!("{}: {key}", api.key_header()))
+        );
+        assert!(
+            headers
+                .lines()
+                .any(|line| line == format!("authorization: Bearer {}", bearer(key)))
         );
         let length: usize = headers
             .lines()
@@ -235,6 +246,128 @@ pub(super) async fn exchange(
         forbidden,
     );
     (result, observed)
+}
+
+fn bearer(key: &str) -> String {
+    format!("Other{}", key.chars().rev().collect::<String>())
+}
+
+pub(super) async fn http_error(api: Api) {
+    let key = marker();
+    let token = bearer(&key);
+    let body =
+        json!({"error":{"message":format!("overloaded {key} {token}"),"detail":42}}).to_string();
+    let headers = format!("Content-Type: application/json; echo={token}\r\nX-Trace: {key}\r\n");
+    let (result, observed) = exchange(
+        api,
+        &key,
+        Reply {
+            headers: &headers,
+            ..Reply::json(&body)
+        },
+        &[&key, &token],
+    )
+    .await;
+    assert!(is_retryable_assistant_error(&result));
+    assert!(
+        result
+            .error_message
+            .expect("SDK error")
+            .contains("overloaded <redacted> <redacted>")
+    );
+    assert_eq!(observed.responses.len(), 1);
+    if api == Api::Anthropic {
+        assert_eq!(
+            observed.responses[0].headers["content-type"],
+            "application/json; echo=<redacted>"
+        );
+    } else {
+        assert!(observed.responses[0].headers.is_empty());
+        let (_, observed) = exchange(
+            api,
+            &key,
+            Reply {
+                headers: &headers,
+                ..Reply::json("not JSON")
+            },
+            &[&key, &token],
+        )
+        .await;
+        assert_eq!(observed.responses[0].headers["x-trace"], "<redacted>");
+    }
+}
+
+pub(super) async fn stream_error(api: Api) {
+    for key in [marker(), "overloaded".to_owned()] {
+        let token = bearer(&key);
+        let body = if api == Api::Anthropic {
+            format!("event: error\ndata: busy {key} {token}\n\n")
+        } else {
+            format!(
+                "data: {}\n\n",
+                json!({"error":{"code":400, "status":key, "message":token}})
+            )
+        };
+        let (result, _) = exchange(api, &key, Reply::sse(&body), &[&key, &token]).await;
+        if key == "overloaded" {
+            assert!(is_retryable_assistant_error(&result));
+        }
+        assert!(
+            result
+                .error_message
+                .expect("SSE error")
+                .contains("<redacted>")
+        );
+    }
+}
+
+pub(super) async fn stream_metadata(api: Api) {
+    let key = marker();
+    let token = bearer(&key);
+    let stop = format!("unknown-{key}");
+    let body = if api == Api::Anthropic {
+        let start = json!({"type":"message_start","message":{"id":key,"model":token,"extra":{(key.as_str()):token,"clean":42}}});
+        let delta = json!({"type":"message_delta","delta":{"stop_reason":stop}});
+        format!("event: message_start\ndata: {start}\n\nevent: message_delta\ndata: {delta}\n\n")
+    } else {
+        let first = json!({"responseId":key,"modelVersion":token,"promptFeedback":{"clean":42,(key.as_str()):token,"sdkHttpResponse":{"headers":{(key.to_ascii_lowercase()):key}}}});
+        let last = json!({"candidates":[{"finishReason":stop}]});
+        format!("data: {first}\n\ndata: {last}\n\n")
+    };
+    let lower = key.to_ascii_lowercase();
+    let (result, observed) = exchange(api, &key, Reply::sse(&body), &[&key, &token, &lower]).await;
+    assert_eq!(result.response_id.as_deref(), Some("<redacted>"));
+    assert_eq!(
+        result.raw_stop_reason.as_deref(),
+        Some("unknown-<redacted>")
+    );
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Unhandled stop reason: unknown-<redacted>")
+    );
+    assert_eq!(observed.events.len(), 2);
+    let first = &observed.events[0];
+    if api == Api::Anthropic {
+        assert_eq!(result.response_model.as_deref(), Some("<redacted>"));
+        assert_eq!(first["message"]["extra"]["clean"], 42);
+    } else {
+        assert_eq!(first["modelVersion"], "<redacted>");
+        assert_eq!(first["promptFeedback"]["clean"], 42);
+    }
+    let body = if api == Api::Anthropic {
+        let block = json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":key}});
+        format!(
+            "event: content_block_start\ndata: {block}\n\nevent: content_block_stop\ndata: {{\"type\":\"content_block_stop\"}}\n\nevent: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}}}}\n\n"
+        )
+    } else {
+        format!(
+            "data: {}\n\n",
+            json!({"candidates":[{"content":{"parts":[{"text":key}]},"finishReason":"STOP"}]})
+        )
+    };
+    let (result, observed) = exchange(api, &key, Reply::sse(&body), &[]).await;
+    assert_eq!(json!(result)["content"][0]["text"], key);
+    assert!(observed.events[0].to_string().contains(&key));
 }
 
 pub(super) fn marker() -> String {
