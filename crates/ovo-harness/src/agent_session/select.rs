@@ -169,14 +169,17 @@ impl AgentSession {
     }
 
     /// Select an exact provider/id, recording even an explicit reselection.
+    /// Only the requested provider is probed, with a fresh auth check after lookup.
     ///
     /// # Errors
     /// Unknown models and failed authentication leave the selection intact.
     /// Persistence failures are reported after applying the live change.
     pub async fn set_model(&self, provider: &str, id: &str) -> Result<Model, ModelSelectError> {
         let model = self
-            .available_models()
-            .await?
+            .models
+            .get_available(Some(provider))
+            .await
+            .map_err(|_| ModelSelectError::Availability)?
             .into_iter()
             .find(|model| model.provider.as_str() == provider && model.id == id)
             .ok_or_else(|| ModelSelectError::NotFound(provider.into(), id.into()))?;

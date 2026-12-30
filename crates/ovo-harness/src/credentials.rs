@@ -85,23 +85,24 @@ impl AuthStoreCredentials {
     /// `env` overlay over the ambient environment, commands through the
     /// cache. An unresolvable value reads as keyless, so resolution falls
     /// through to the environment exactly like upstream.
-    async fn resolve_stored(&self, credential: Credential) -> Credential {
-        let Credential::ApiKey(api_key) = &credential else {
+    async fn resolve_stored(&self, mut credential: Credential) -> Credential {
+        let Credential::ApiKey(api_key) = &mut credential else {
             return credential;
         };
         let Some(key) = api_key.key.as_ref() else {
             return credential;
         };
-        let raw = key.expose_secret().to_owned();
-        let overlay = api_key.env.clone().unwrap_or_default();
-        let scoped = OverlayEnv::new(&overlay, self.env.as_ref());
-        let resolved =
-            resolve_config_value(&raw, &scoped, self.runner.as_ref(), self.cache.as_ref()).await;
-        let mut out = credential.clone();
-        if let Credential::ApiKey(out_key) = &mut out {
-            out_key.key = resolved.map(SecretString::from);
-        }
-        out
+        let empty = serde_json::Map::new();
+        let scoped = OverlayEnv::new(api_key.env.as_ref().unwrap_or(&empty), self.env.as_ref());
+        let resolved = resolve_config_value(
+            key.expose_secret(),
+            &scoped,
+            self.runner.as_ref(),
+            self.cache.as_ref(),
+        )
+        .await;
+        api_key.key = resolved.map(SecretString::from);
+        credential
     }
 }
 
