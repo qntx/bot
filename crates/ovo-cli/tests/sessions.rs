@@ -433,6 +433,24 @@ fn delete_metadata_failure_is_not_success() {
 
 #[cfg(unix)]
 #[test]
+fn delete_requires_selected_header_id() {
+    let root = Root::new();
+    let work = root.root.join("work");
+    let path = work.join("test.jsonl");
+    let header = |id: &str| serde_json::json!({"type":"session", "version":3, "id":id, "cwd":work});
+    // The listing splits on CR, but the session loader skips the malformed LF record.
+    for actual in ["bbbb", "aaab"] {
+        let text = format!("{}\r{{}}\n{}\n", header("aaaa"), header(actual));
+        std::fs::write(&path, &text).expect("mixed lines");
+        for selector in ["aaaa", "aaa"] {
+            reject_delete(&root, &[selector, "--session-dir", "."]);
+            assert_eq!(std::fs::read_to_string(&path).expect("retained"), text);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn delete_rejects_non_session() {
     let root = Root::new();
     let work = root.root.join("work");

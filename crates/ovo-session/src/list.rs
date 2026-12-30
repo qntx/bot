@@ -29,13 +29,12 @@ use std::io::Read;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use ovo_ai::json;
 use ovo_ai::text::js_trim;
 use serde_json::Value;
 
 use crate::entry::SessionHeader;
 use crate::js::date_value;
-use crate::lines::is_header;
+use crate::lines::{is_header, parse_line};
 use crate::paths;
 use crate::storage::ListError;
 
@@ -179,15 +178,9 @@ fn scan_text(text: &str, final_line: bool) -> Option<Candidate> {
 
 /// Classify one line: blank and unparsable lines are skipped.
 fn header_candidate(line: &str) -> Candidate {
-    if js_trim(line).is_empty() {
-        return Candidate::Skip;
-    }
-    let Ok(value) = json::from_str::<Value>(line) else {
+    let Some(value) = parse_line(line) else {
         return Candidate::Skip;
     };
-    if !json::is_truthy(&value) {
-        return Candidate::Skip;
-    }
     if is_header(&value) {
         if let Value::Object(map) = value {
             return Candidate::Header(SessionHeader::from_map_unchecked(map));
@@ -244,22 +237,11 @@ pub(crate) fn build_session_info(path: &Path, stats: Option<&fs::Metadata>) -> O
     let mut last_activity: Option<i64> = None;
 
     for line in split_readline(&text) {
-        if js_trim(line).is_empty() {
-            continue;
-        }
-        let Ok(value) = json::from_str::<Value>(line) else {
+        let Some(value) = parse_line(line) else {
             continue;
         };
-        if !json::is_truthy(&value) {
-            continue;
-        }
         if header.is_none() {
-            // The first parsed value must be an object of type "session"
-            // with a string id (the id check is a deviation).
-            if value.get("type").and_then(Value::as_str) != Some("session") {
-                return None;
-            }
-            if !value.get("id").is_some_and(Value::is_string) {
+            if !is_header(&value) {
                 return None;
             }
             header = Some(value);

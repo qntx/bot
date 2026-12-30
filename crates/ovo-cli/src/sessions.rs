@@ -198,7 +198,7 @@ fn delete(argv: &[String], agent: &ovo_config::AgentDir, cwd: &Path) -> ExitCode
                 return ExitCode::from(1);
             }
         };
-    match delete_file(&resolved.path) {
+    match delete_file(&resolved) {
         Ok(message) => {
             stdout_write(message);
             ExitCode::SUCCESS
@@ -210,18 +210,21 @@ fn delete(argv: &[String], agent: &ovo_config::AgentDir, cwd: &Path) -> ExitCode
     }
 }
 
-fn delete_file(path: &Path) -> Result<&'static str, String> {
+fn delete_file(resolved: &ovo_host::ResolvedSession) -> Result<&'static str, String> {
+    let path = &resolved.path;
     let metadata = match path.symlink_metadata() {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok("Session already absent\n"),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    if !metadata.is_file()
-        || !ovo_session::has_session_header(path)
-            .map_err(|error| format!("{}: {error}", path.display()))?
-    {
-        return Err(format!("Not a session file: {}", path.display()));
+    let not_session = || format!("Not a session file: {}", path.display());
+    if !metadata.is_file() {
+        return Err(not_session());
     }
+    let id = ovo_session::session_header_id(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .ok_or_else(not_session)?;
+    resolved.verify_id(&id).map_err(|error| error.to_string())?;
     let mut command = Command::new("trash");
     if path.as_os_str().as_encoded_bytes().starts_with(b"-") {
         command.arg("--");

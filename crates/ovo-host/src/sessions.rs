@@ -29,6 +29,27 @@ pub struct ResolvedSession {
     /// when the session was only found among another project's sessions
     /// (empty for old sessions without one).
     pub other_cwd: Option<String>,
+    selected_id: Option<String>,
+}
+
+impl ResolvedSession {
+    /// A direct path selects the file itself. An ID or prefix selects the
+    /// full ID observed during discovery, not another match for that prefix.
+    ///
+    /// # Errors
+    /// Returns a selection error when the actual header disagrees with discovery.
+    pub fn verify_id(&self, id: &str) -> Result<(), HostError> {
+        if self
+            .selected_id
+            .as_deref()
+            .is_some_and(|selected| selected != id)
+        {
+            return Err(HostError::SessionSelection(
+                "Session ID does not match the selected session".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// `<path|id>` resolution shared by session opening and deletion: a path
@@ -47,24 +68,26 @@ pub fn resolve_session_arg(
         return Ok(ResolvedSession {
             path: ovo_config::paths::resolve(session_arg, Path::new(cwd), &home_dir()),
             other_cwd: None,
+            selected_id: None,
         });
     }
     if let Some(path) = store.find_by_id(cwd, session_arg, session_dir) {
         return Ok(ResolvedSession {
             path,
             other_cwd: None,
+            selected_id: Some(session_arg.to_owned()),
         });
     }
     let prefix_match = store
         .list(cwd, session_dir, None)
         .unwrap_or_default()
         .into_iter()
-        .find(|entry| entry.id.starts_with(session_arg))
-        .map(|entry| entry.path);
-    if let Some(path) = prefix_match {
+        .find(|entry| entry.id.starts_with(session_arg));
+    if let Some(entry) = prefix_match {
         return Ok(ResolvedSession {
-            path,
+            path: entry.path,
             other_cwd: None,
+            selected_id: Some(entry.id),
         });
     }
     let all = store.list_all(session_dir, None).unwrap_or_default();
@@ -76,6 +99,7 @@ pub fn resolve_session_arg(
         return Ok(ResolvedSession {
             path: entry.path.clone(),
             other_cwd: Some(entry.cwd.clone()),
+            selected_id: Some(entry.id.clone()),
         });
     }
     Err(format!("No session found matching '{session_arg}'"))
@@ -96,7 +120,9 @@ fn open_session_arg(
     }
     let mut options = OpenOptions::default();
     options.session_dir = session_dir.map(Path::to_path_buf);
-    Ok(store.open(&resolved.path, options)?)
+    let manager = store.open(&resolved.path, options)?;
+    resolved.verify_id(manager.session().session_id())?;
+    Ok(manager)
 }
 
 pub(crate) fn select_session(
