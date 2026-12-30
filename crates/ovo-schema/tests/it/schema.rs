@@ -142,6 +142,37 @@ fn validation_message_uses_js_json_formatting() {
     );
 }
 
+// A `$ref` that names nothing reports `unresolved reference`, while a
+// `$ref` to a literal `false` sub-schema is an ordinary false-schema
+// error — the distinction upstream's `unresolvedRefs: "reject"` makes.
+#[test]
+fn ref_errors_distinguish_unresolved_from_false() {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "missing": {"$ref": "#/$defs/absent"},
+            "denied": {"$ref": "#/$defs/f"}
+        },
+        "$defs": {"f": false}
+    });
+    let validator = ovo_schema::ToolSchemaValidator::compile(&schema)
+        .unwrap_or_else(|e| panic!("compile: {e}"));
+    let errors = validator.errors(&serde_json::json!({"missing": 1, "denied": 1}));
+    let at = |path: &str| {
+        errors
+            .iter()
+            .find(|error| error.path == path)
+            .unwrap_or_else(|| panic!("missing error at {path}: {errors:?}"))
+    };
+    assert_eq!(at("/missing").keyword, "$ref");
+    assert_eq!(
+        at("/missing").message,
+        "unresolved reference #/$defs/absent"
+    );
+    assert_eq!(at("/denied").keyword, "false");
+    assert_eq!(at("/denied").message, "no value is allowed here");
+}
+
 #[test]
 fn validation_errors_expose_typebox_params() {
     let schema = serde_json::json!({

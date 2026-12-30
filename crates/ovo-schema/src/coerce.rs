@@ -208,7 +208,7 @@ impl<'v> Coercer<'v> {
         }
         let b = self.base_of(node, base);
         if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
-            let Ok(resolved) = self.validator.resolve(reference, &b) else {
+            let Some(resolved) = self.validator.resolve(reference, &b) else {
                 return Cow::Borrowed(value);
             };
             return if is_schema_object(resolved.node) {

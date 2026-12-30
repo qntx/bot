@@ -188,39 +188,28 @@ impl<'v> Explainer<'v> {
         path: &str,
         out: &mut Vec<ValidationError>,
     ) {
-        match self.validator.resolve(reference, base) {
-            Err(()) => {
-                out.push(err(
-                    path,
-                    "$ref",
-                    format!("unresolved reference {reference}"),
-                ));
-            }
-            Ok(resolved) => {
-                let target = resolved.node;
-                if target == &Value::Bool(false) && self.validator.is_unresolved(reference, base) {
-                    out.push(err(
-                        path,
-                        "$ref",
-                        format!("unresolved reference {reference}"),
-                    ));
-                    return;
-                }
-                if !is_schema_object(target) || !(v.is_object() || v.is_array()) {
-                    self.walk(target, &resolved.base, v, path, out);
-                    return;
-                }
-                let key = (std::ptr::from_ref(target) as usize, path.to_owned());
-                if let Some(errors) = self.memo.get(&key) {
-                    out.extend(errors.iter().cloned());
-                    return;
-                }
-                let mut errors = Vec::new();
-                self.walk(target, &resolved.base, v, path, &mut errors);
-                self.memo.insert(key, errors.clone());
-                out.extend(errors);
-            }
+        let Some(resolved) = self.validator.resolve(reference, base) else {
+            out.push(err(
+                path,
+                "$ref",
+                format!("unresolved reference {reference}"),
+            ));
+            return;
+        };
+        let target = resolved.node;
+        if !is_schema_object(target) || !(v.is_object() || v.is_array()) {
+            self.walk(target, &resolved.base, v, path, out);
+            return;
         }
+        let key = (std::ptr::from_ref(target) as usize, path.to_owned());
+        if let Some(errors) = self.memo.get(&key) {
+            out.extend(errors.iter().cloned());
+            return;
+        }
+        let mut errors = Vec::new();
+        self.walk(target, &resolved.base, v, path, &mut errors);
+        self.memo.insert(key, errors.clone());
+        out.extend(errors);
     }
 
     fn walk_string(
@@ -626,7 +615,7 @@ impl<'v> Explainer<'v> {
     /// `declaredKeys` share.
     fn with_branch<R>(&self, s: &Value, b: &str, f: impl FnOnce(&Value) -> R) -> R {
         if let Some(reference) = s.get("$ref").and_then(Value::as_str)
-            && let Ok(resolved) = self.validator.resolve(reference, b)
+            && let Some(resolved) = self.validator.resolve(reference, b)
         {
             return f(resolved.node);
         }
@@ -714,7 +703,6 @@ impl<'v> Explainer<'v> {
             r.as_str().and_then(|reference| {
                 self.validator
                     .resolve(reference, b.as_str())
-                    .ok()
                     .map(|res| res.node)
             })
         };

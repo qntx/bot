@@ -31,9 +31,8 @@ pub mod coerce;
 pub mod formats;
 pub mod validate;
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use ovo_ai::types::content::ToolCall;
 use ovo_ai::types::tool::Tool;
@@ -152,9 +151,10 @@ pub(crate) struct Resolved<'v> {
 
 /// `Resolver`: upstream `resolver.ts` for the root schema only —
 /// indexes `$id`, `$anchor`, `$dynamicAnchor`, every sub-schema's base
-/// and document pointer; resolves references; tracks which refs were
-/// unresolved under `unresolvedRefs: "reject"`. External `schemas`
-/// documents are not supported (tool validation registers none).
+/// and document pointer; resolves references. Under
+/// `unresolvedRefs: "reject"` a reference that names nothing counts as
+/// `false`; `None` marks it. External `schemas` documents are not
+/// supported (tool validation registers none).
 #[derive(Default)]
 pub(crate) struct Resolver {
     /// Node identity to its indexed base URI.
@@ -165,8 +165,6 @@ pub(crate) struct Resolver {
     anchors: HashMap<String, String>,
     /// Document URI to the node pointer of that resource's root.
     resources: HashMap<String, String>,
-    /// Absolute URIs of refs that resolved to `false`.
-    unresolved: HashSet<String>,
 }
 
 impl Resolver {
@@ -243,28 +241,15 @@ impl Resolver {
         }
     }
 
-    /// `resolve`: the node and base `ref` names under `base` —
-    /// `Err(())` when it names nothing (rejected refs resolve to
-    /// `false`). `root` is the schema document the pointers index.
+    /// `resolve`: the node and base `ref` names under `base` — `None`
+    /// when it names nothing (rejected refs resolve to `false`).
+    /// `root` is the schema document the pointers index.
     pub(crate) fn resolve<'v>(
-        &mut self,
+        &self,
         root: &'v Value,
         reference: &str,
         base: &str,
-    ) -> Result<Resolved<'v>, ()> {
-        if let Some(resolved) = self.find(root, reference, base) {
-            return Ok(resolved);
-        }
-        self.unresolved.insert(resolve_uri(reference, base));
-        Err(())
-    }
-
-    /// `isUnresolved`: whether `ref` from `base` resolved to `false`.
-    pub(crate) fn is_unresolved(&self, reference: &str, base: &str) -> bool {
-        self.unresolved.contains(&resolve_uri(reference, base))
-    }
-
-    fn find<'v>(&self, root: &'v Value, reference: &str, base: &str) -> Option<Resolved<'v>> {
+    ) -> Option<Resolved<'v>> {
         let uri = resolve_uri(reference, base);
         let doc = document_of(&uri);
         let fragment = if uri.len() > doc.len() {
@@ -383,11 +368,10 @@ pub struct ToolSchemaValidator {
     /// Compiled `{"$ref": "<root>#<ptr>"}` validators by pointer.
     compiled: Mutex<HashMap<String, jsonschema::Validator>>,
     /// The lazily built `referencing` registry for sub-schema compiles.
-    registry_cache: RefCell<Option<referencing::Registry<'static>>>,
-    /// Node identity to document pointer (for `ok(node, v)` and
-    /// `passes(node, v)`); `RefCell` because `resolve` records
-    /// unresolved refs.
-    resolver: RefCell<Resolver>,
+    registry_cache: OnceLock<Option<referencing::Registry<'static>>>,
+    /// The resolver's immutable tables: node identity to document
+    /// pointer and base, anchors and resources.
+    resolver: Resolver,
     /// The base URI `ptr_of` paths hang under (`$id` of the root, else
     /// [`DEFAULT_BASE`]).
     root_base: String,
@@ -419,7 +403,7 @@ impl ToolSchemaValidator {
         resolver.index(&original, &root_base);
         let mut preprocessed = (*original).clone();
         mark_unresolved(
-            &mut resolver,
+            &resolver,
             &original,
             &original,
             &mut preprocessed,
@@ -431,8 +415,8 @@ impl ToolSchemaValidator {
             preprocessed,
             check,
             compiled: Mutex::new(HashMap::new()),
-            registry_cache: RefCell::new(None),
-            resolver: RefCell::new(resolver),
+            registry_cache: OnceLock::new(),
+            resolver,
             root_base,
         })
     }
@@ -484,45 +468,36 @@ impl ToolSchemaValidator {
 
     /// `baseOf`/`baseFor` of a schema node through the resolver.
     pub(crate) fn base_of(&self, node: &Value, base: &str) -> String {
-        self.resolver.borrow().base_for(node, base)
+        self.resolver.base_for(node, base)
     }
 
-    /// `resolve` through the resolver — `Err(())` when `ref` names
+    /// `resolve` through the resolver — `None` when `ref` names
     /// nothing (it then counts as `false` upstream).
-    pub(crate) fn resolve(&self, reference: &str, base: &str) -> Result<Resolved<'_>, ()> {
-        self.resolver
-            .borrow_mut()
-            .resolve(&self.original, reference, base)
-    }
-
-    /// `isUnresolved` through the resolver.
-    pub(crate) fn is_unresolved(&self, reference: &str, base: &str) -> bool {
-        self.resolver.borrow().is_unresolved(reference, base)
+    pub(crate) fn resolve(&self, reference: &str, base: &str) -> Option<Resolved<'_>> {
+        self.resolver.resolve(&self.original, reference, base)
     }
 
     /// The document-pointer of a schema node (identity by address), if
     /// it is a node of this schema.
     pub(crate) fn ptr_of(&self, node: &Value) -> Option<String> {
-        self.resolver.borrow().ptr_of.get(&node_key(node)).cloned()
+        self.resolver.ptr_of.get(&node_key(node)).cloned()
     }
 
     /// The registry carrying the preprocessed root under `root_base`.
-    fn registry(&self) -> Result<referencing::Registry<'static>, ()> {
-        let mut cache = self.registry_cache.borrow_mut();
-        if let Some(registry) = &*cache {
-            return Ok(registry.clone());
-        }
-        let registry = referencing::Registry::new()
-            .draft(referencing::Draft::Draft202012)
-            .add(
-                self.root_base.clone(),
-                referencing::Resource::from_contents(self.preprocessed.clone()),
-            )
-            .map_err(|_| ())?
-            .prepare()
-            .map_err(|_| ())?;
-        *cache = Some(registry.clone());
-        Ok(registry)
+    fn registry(&self) -> Option<&referencing::Registry<'static>> {
+        self.registry_cache
+            .get_or_init(|| {
+                referencing::Registry::new()
+                    .draft(referencing::Draft::Draft202012)
+                    .add(
+                        self.root_base.clone(),
+                        referencing::Resource::from_contents(self.preprocessed.clone()),
+                    )
+                    .ok()?
+                    .prepare()
+                    .ok()
+            })
+            .as_ref()
     }
 
     /// `ok(node, v)` / `passes(node, v)`: the compiled check of a
@@ -553,11 +528,11 @@ impl ToolSchemaValidator {
             return Ok(validator.is_valid(value));
         }
         let wrapper = serde_json::json!({ "$ref": key });
-        let registry = self.registry()?;
+        let registry = self.registry().ok_or(())?;
         let validator = jsonschema::Validator::options()
             .with_draft(jsonschema::Draft::Draft202012)
             .should_validate_formats(true)
-            .with_registry(&registry)
+            .with_registry(registry)
             .build(&wrapper)
             .map_err(|_| ())?;
         let valid = validator.is_valid(value);
@@ -582,7 +557,7 @@ fn compile_root(schema: &Value) -> Result<jsonschema::Validator, SchemaError> {
 /// Replaces each schema node whose `$ref` resolves to nothing with
 /// `false` (upstream compiles it so with `unresolvedRefs: "reject"`).
 fn mark_unresolved(
-    resolver: &mut Resolver,
+    resolver: &Resolver,
     root: &Value,
     original: &Value,
     preprocessed: &mut Value,
@@ -593,7 +568,7 @@ fn mark_unresolved(
     }
     if let Some(reference) = preprocessed.get("$ref").and_then(Value::as_str) {
         let base = resolver.base_for(original, root_base);
-        if resolver.resolve(root, reference, &base).is_err() {
+        if resolver.resolve(root, reference, &base).is_none() {
             *preprocessed = Value::Bool(false);
             return;
         }
@@ -844,6 +819,14 @@ mod tests {
             cached(&explainer),
             "union blame must compile branches through the pointer cache, got {errors:?}"
         );
+    }
+
+    /// SCHEMA-03: callers cache one compiled validator per tool and
+    /// share it across worker threads.
+    #[test]
+    fn validator_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ToolSchemaValidator>();
     }
 
     /// SCHEMA-02: an `$anchor`/`$dynamicAnchor` on a nested sub-schema
