@@ -92,10 +92,13 @@ pub enum PathError {
     Relative(String),
 }
 
-/// Why [`SessionStore::create`] failed.
+/// Why [`SessionStore::create`] or [`SessionManager::new_session`] failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CreateError {
+    /// The current manager cannot switch sessions after a partial append.
+    #[error("partial session write; reopen the session before writing again")]
+    ReopenRequired,
     /// The explicit session id is invalid.
     #[error(
         "Session id must be non-empty, contain only alphanumeric characters, '-', '_', and '.', and start and end with an alphanumeric character"
@@ -276,13 +279,49 @@ fn matches_project(cwd: Option<&Value>, project: &Path) -> bool {
         .is_some_and(|resolved| paths::paths_equal(&resolved, project))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileStatus {
+    Pending,
+    Flushed,
+    Poisoned,
+}
+
 /// The on-disk state of a persisted session.
 #[derive(Debug)]
 struct FileState {
     file: PathBuf,
     session_dir: PathBuf,
     custom_session_dir: Option<PathBuf>,
-    flushed: bool,
+    status: FileStatus,
+}
+
+impl FileState {
+    fn ensure_writable(&self) -> std::io::Result<()> {
+        if self.status == FileStatus::Poisoned {
+            return Err(std::io::Error::other(CreateError::ReopenRequired));
+        }
+        Ok(())
+    }
+
+    fn persist_append(&mut self, session: &Session) -> std::io::Result<()> {
+        if self.status == FileStatus::Pending {
+            self.status = first_flush(&self.file, session)?;
+            return Ok(());
+        }
+        self.ensure_writable()?;
+        let entry = session
+            .leaf_entry()
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        let mut line = ovo_ai::json::to_string(entry.as_map()).map_err(invalid_data)?;
+        line.push('\n');
+        append_bytes(&self.file, line.as_bytes()).map_err(|(written, error)| {
+            if written != 0 {
+                // Truncating to undo the prefix could discard another writer's bytes.
+                self.status = FileStatus::Poisoned;
+            }
+            error
+        })
+    }
 }
 
 /// Factory and discovery entry point for persisted sessions.
@@ -357,17 +396,23 @@ impl SessionStore {
     ///
     /// # Errors
     /// Returns [`CreateError`] when the cwd is relative or the id invalid.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "options are owned by the call per the public API"
-    )]
     pub fn create(&self, cwd: &str, options: CreateOptions) -> Result<SessionManager, CreateError> {
         let session_options = NewSessionOptions {
-            id: options.id.clone(),
-            parent_session: options.parent_session.clone(),
+            id: options.id,
+            parent_session: options.parent_session,
         };
-        let session = Session::new(cwd, session_options, Arc::clone(&self.sources))?;
-        let (custom, dir) = self.dirs(session.cwd(), options.session_dir.as_deref());
+        self.fresh(cwd, session_options, options.session_dir.as_deref())
+            .map_err(CreateError::from)
+    }
+
+    fn fresh(
+        &self,
+        cwd: &str,
+        options: NewSessionOptions,
+        session_dir: Option<&Path>,
+    ) -> Result<SessionManager, NewSessionError> {
+        let session = Session::new(cwd, options, Arc::clone(&self.sources))?;
+        let (custom, dir) = self.dirs(session.cwd(), session_dir);
         let timestamp = session.header().timestamp().unwrap_or_default();
         let file = dir.join(paths::file_name(timestamp, session.session_id()));
         Ok(SessionManager {
@@ -376,7 +421,7 @@ impl SessionStore {
                 file,
                 session_dir: dir,
                 custom_session_dir: custom,
-                flushed: false,
+                status: FileStatus::Pending,
             }),
         })
     }
@@ -451,12 +496,12 @@ impl SessionStore {
                 source,
             })?;
             if !text.ends_with('\n') {
-                append_bytes(&path, b"\n").map_err(|source| OpenError::Write {
+                append_bytes(&path, b"\n").map_err(|(_, source)| OpenError::Write {
                     path: path.clone(),
                     source,
                 })?;
             }
-            return Ok(self.persisted(session, &path, session_dir, true));
+            return Ok(self.persisted(session, &path, session_dir, FileStatus::Flushed));
         }
         let OpenTarget::Explicit(cwd) = target else {
             return Err(OpenError::NotASession { path });
@@ -467,17 +512,20 @@ impl SessionStore {
                 NewSessionError::RelativeCwd(cwd) => OpenError::RelativePath(cwd),
                 NewSessionError::InvalidSessionId => OpenError::MissingCwd { path: path.clone() },
             })?;
-        if bytes.is_some() {
+        let status = if bytes.is_some() {
             let jsonl = session.to_jsonl().map_err(|source| OpenError::Write {
                 path: path.clone(),
-                source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
+                source: invalid_data(source),
             })?;
-            write_truncated(&path, jsonl.as_bytes()).map_err(|source| OpenError::Write {
+            append_bytes(&path, jsonl.as_bytes()).map_err(|(_, source)| OpenError::Write {
                 path: path.clone(),
                 source,
             })?;
-        }
-        Ok(self.persisted(session, &path, session_dir, bytes.is_some()))
+            FileStatus::Flushed
+        } else {
+            FileStatus::Pending
+        };
+        Ok(self.persisted(session, &path, session_dir, status))
     }
 
     fn persisted(
@@ -485,7 +533,7 @@ impl SessionStore {
         session: Session,
         file: &Path,
         session_dir: Option<&Path>,
-        flushed: bool,
+        status: FileStatus,
     ) -> SessionManager {
         let (custom, dir) = self.dirs(session.cwd(), session_dir);
         SessionManager {
@@ -494,7 +542,7 @@ impl SessionStore {
                 file: file.to_path_buf(),
                 session_dir: dir,
                 custom_session_dir: custom,
-                flushed,
+                status,
             }),
         }
     }
@@ -561,18 +609,11 @@ impl SessionStore {
                 return result;
             }
         }
-        self.create(
-            cwd,
-            CreateOptions {
-                session_dir: session_dir.map(Path::to_path_buf),
-                id: None,
-                parent_session: None,
-            },
-        )
-        .map_err(|error| match error {
-            CreateError::InvalidSessionId => OpenError::MissingCwd { path: dir },
-            CreateError::RelativePath(cwd) => OpenError::RelativePath(cwd),
-        })
+        self.fresh(cwd, NewSessionOptions::default(), session_dir)
+            .map_err(|error| match error {
+                NewSessionError::InvalidSessionId => OpenError::MissingCwd { path: dir },
+                NewSessionError::RelativeCwd(cwd) => OpenError::RelativePath(cwd),
+            })
     }
 
     /// Fork a session from another project into `target_cwd`: a new file
@@ -625,7 +666,7 @@ impl SessionStore {
             }
         })?;
         if !text.ends_with('\n') {
-            append_bytes(&source, b"\n").map_err(|source_error| ForkError::Write {
+            append_bytes(&source, b"\n").map_err(|(_, source_error)| ForkError::Write {
                 path: source.clone(),
                 source: source_error,
             })?;
@@ -753,32 +794,62 @@ impl SessionStore {
     }
 }
 
-fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    let mut file = fs::OpenOptions::new().append(true).open(path)?;
-    file.write_all(bytes)
+fn invalid_data(error: ovo_ai::json::JsonError) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, error)
 }
 
-fn write_truncated(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+// `write_all` discards the progress needed to distinguish refusal from a torn record.
+fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), (usize, std::io::Error)> {
+    use std::io::ErrorKind;
     let mut file = fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .create(true)
-        .open(path)?;
-    file.write_all(bytes)
+        .append(true)
+        .open(path)
+        .map_err(|error| (0, error))?;
+    #[cfg(test)]
+    let mut file = crate::storage_tests::fault_writer(&mut file);
+    let mut written = 0;
+    while let Some(rest) = bytes.get(written..).filter(|rest| !rest.is_empty()) {
+        match file.write(rest) {
+            Ok(0) => return Err((written, ErrorKind::WriteZero.into())),
+            Ok(count) => written += count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err((written, error)),
+        }
+    }
+    Ok(())
 }
 
-fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+fn first_flush(path: &Path, session: &Session) -> std::io::Result<FileStatus> {
+    if !session.has_conversation() {
+        return Ok(FileStatus::Pending);
     }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
-    file.write_all(bytes)
+    let jsonl = session.to_jsonl().map_err(invalid_data)?;
+    write_new_file(path, jsonl.as_bytes())?;
+    Ok(FileStatus::Flushed)
+}
+
+fn write_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    let temporary = stage(parent, bytes)?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn stage(directory: &Path, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+    #[cfg(windows)]
+    let mut temporary =
+        tempfile::Builder::new().make_in(directory, clack_private_fs::create_new_file)?;
+    #[cfg(not(windows))]
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    #[cfg(test)]
+    crate::storage_tests::fault_writer(temporary.as_file_mut()).write_all(bytes)?;
+    #[cfg(not(test))]
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    Ok(temporary)
 }
 
 fn export_io(path: &Path, source: std::io::Error) -> BranchExportError {
@@ -885,7 +956,8 @@ impl<'a> ExportDestination<'a> {
         match fs::metadata(&source.file) {
             Ok(meta) if meta.is_file() => drop(fs::File::open(&source.file)?),
             Ok(_) => return Err(ErrorKind::InvalidInput.into()),
-            Err(error) if !source.flushed && error.kind() == ErrorKind::NotFound => {}
+            Err(error)
+                if source.status == FileStatus::Pending && error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
 
@@ -977,14 +1049,7 @@ fn publish_export(
     }
     fs::create_dir_all(parent).map_err(fail)?;
     let directory = fs::canonicalize(parent).map_err(fail)?;
-    #[cfg(windows)]
-    let mut temporary = tempfile::Builder::new()
-        .make_in(&directory, clack_private_fs::create_new_file)
-        .map_err(fail)?;
-    #[cfg(not(windows))]
-    let mut temporary = tempfile::NamedTempFile::new_in(&directory).map_err(fail)?;
-    temporary.write_all(bytes).map_err(fail)?;
-    temporary.as_file().sync_all().map_err(fail)?;
+    let temporary = stage(&directory, bytes).map_err(fail)?;
     #[cfg(test)]
     crate::storage_tests::interrupt_export(output);
     temporary
@@ -1002,6 +1067,10 @@ fn default_export_file_name(timestamp: &str) -> String {
 }
 
 /// A session plus, when persisted, its file (upstream `SessionManager`).
+///
+/// After a partial append, this manager refuses further writes and session
+/// switches. Reopen the file with [`SessionStore::open`] to recover the
+/// actual on-disk history before deciding whether to retry.
 ///
 /// Blocking: every method performing I/O uses blocking `std::fs` calls on
 /// the calling thread.
@@ -1098,6 +1167,10 @@ impl SessionManager {
         output: Option<&Path>,
         trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
     ) -> Result<PathBuf, BranchExportError> {
+        if let Some(file) = &self.file {
+            file.ensure_writable()
+                .map_err(|source| export_io(&file.file, source))?;
+        }
         let serialization = self.session.serialize_branch_with_timestamp(trailing)?;
         let requested = output.map_or_else(
             || PathBuf::from(default_export_file_name(&serialization.timestamp)),
@@ -1125,44 +1198,12 @@ impl SessionManager {
         let Some(file) = &mut self.file else {
             return Ok(id);
         };
-        let write_result = if file.flushed {
-            let line = self
-                .session
-                .raw_lines()
-                .last()
-                .and_then(|map| ovo_ai::json::to_string(map).ok())
-                .map(|mut line| {
-                    line.push('\n');
-                    line.into_bytes()
-                });
-            match line {
-                Some(bytes) => append_bytes(&file.file, &bytes),
-                None => Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "entry serialization failed",
-                )),
-            }
-        } else if self.session.has_conversation() {
-            let jsonl = self
-                .session
-                .to_jsonl()
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error));
-            match jsonl {
-                Ok(jsonl) => write_new_file(&file.file, jsonl.as_bytes()),
-                Err(error) => Err(error),
-            }
-        } else {
-            Ok(())
-        };
-        if let Err(source) = write_result {
-            let path = self.file.as_ref().map_or_default(|file| file.file.clone());
+        if let Err(source) = file.persist_append(&self.session) {
             self.session.rollback_append(&id, previous_leaf, labels);
-            return Err(AppendError::Write { path, source });
-        }
-        if let Some(file) = &mut self.file {
-            if !file.flushed && self.session.has_conversation() {
-                file.flushed = true;
-            }
+            return Err(AppendError::Write {
+                path: file.file.clone(),
+                source,
+            });
         }
         Ok(id)
     }
@@ -1184,11 +1225,18 @@ impl SessionManager {
     /// file in the session directory.
     ///
     /// # Errors
-    /// Returns [`NewSessionError::InvalidSessionId`] for an invalid id.
+    /// Returns [`CreateError`] for an invalid id or after a partial write.
     pub fn new_session(
         &mut self,
         options: NewSessionOptions,
-    ) -> Result<Option<PathBuf>, NewSessionError> {
+    ) -> Result<Option<PathBuf>, CreateError> {
+        if self
+            .file
+            .as_ref()
+            .is_some_and(|file| file.status == FileStatus::Poisoned)
+        {
+            return Err(CreateError::ReopenRequired);
+        }
         self.session.new_session(options)?;
         if let Some(file) = &mut self.file {
             let timestamp = self.session.header().timestamp().unwrap_or_default();
@@ -1196,7 +1244,7 @@ impl SessionManager {
                 .session_dir
                 .join(paths::file_name(timestamp, self.session.session_id()));
             file.file = path.clone();
-            file.flushed = false;
+            file.status = FileStatus::Pending;
             return Ok(Some(path));
         }
         Ok(None)
@@ -1217,30 +1265,25 @@ impl SessionManager {
             self.session.create_branched_session(leaf_id)?;
             return Ok(None);
         };
+        file.ensure_writable()
+            .map_err(|source| CreateBranchedSessionError::Write {
+                path: file.file.clone(),
+                source,
+            })?;
         let parent = file.file.to_string_lossy().into_owned();
         let branch = self.session.branched_session(leaf_id, Some(parent))?;
         let timestamp = branch.header().timestamp().unwrap_or_default();
         let path = file
             .session_dir
             .join(paths::file_name(timestamp, branch.session_id()));
-        let flushed = branch.has_conversation();
-        if flushed {
-            let jsonl = branch
-                .to_jsonl()
-                .map_err(|error| CreateBranchedSessionError::Write {
-                    path: path.clone(),
-                    source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
-                })?;
-            write_new_file(&path, jsonl.as_bytes()).map_err(|source| {
-                CreateBranchedSessionError::Write {
-                    path: path.clone(),
-                    source,
-                }
+        let status =
+            first_flush(&path, &branch).map_err(|source| CreateBranchedSessionError::Write {
+                path: path.clone(),
+                source,
             })?;
-        }
         self.session = branch;
         file.file = path.clone();
-        file.flushed = flushed;
+        file.status = status;
         Ok(Some(path))
     }
 }

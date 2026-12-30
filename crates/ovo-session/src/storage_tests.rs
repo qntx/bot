@@ -175,6 +175,138 @@ fn removed_flushed_file_is_not_recreated() {
     assert_eq!(read_file(&path), manager.session().to_jsonl().unwrap());
 }
 
+thread_local! {
+    static FAIL_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn fault_writer(file: &mut fs::File) -> impl std::io::Write + '_ {
+    struct Limited<'a> {
+        file: &'a mut fs::File,
+        remaining: Option<usize>,
+    }
+    impl std::io::Write for Limited<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let Some(left) = &mut self.remaining else {
+                return self.file.write(bytes);
+            };
+            if *left == 0 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            let n = self.file.write(&bytes[..bytes.len().min(*left)])?;
+            *left -= n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.file.flush()
+        }
+    }
+    Limited {
+        file,
+        remaining: FAIL_AFTER.take(),
+    }
+}
+
+#[test]
+fn short_write_requires_reopen() {
+    let temp = tempfile::tempdir().unwrap();
+    let make = || {
+        let (store, _) = store(temp.path());
+        let mut manager = store.create("/repo", CreateOptions::default()).unwrap();
+        append_user(&mut manager, "first");
+        (store, manager)
+    };
+    let (_, mut control) = make();
+    let file = control.session_file().unwrap().to_path_buf();
+    let prefix = fs::read(&file).unwrap();
+    let leaf = control.session().leaf_id().unwrap().to_owned();
+    let attempted = control.append(NewEntry::Message(user("cut 🐈"))).unwrap();
+    let full = fs::read(&file).unwrap();
+    let record = &full[prefix.len()..];
+    for cut in 0..record.len() {
+        fs::remove_file(&file).unwrap();
+        let (store, mut manager) = make();
+        FAIL_AFTER.set(Some(cut));
+        assert!(
+            matches!(
+                manager.append(NewEntry::Message(user("cut 🐈"))),
+                Err(AppendError::Write { .. })
+            ),
+            "cut {cut}"
+        );
+        let partial = &full[..prefix.len() + cut];
+        assert_eq!(fs::read(&file).unwrap(), partial);
+        assert_eq!(manager.session().leaf_id(), Some(leaf.as_str()));
+        assert!(manager.session().entry(&attempted).is_none());
+        if cut == 0 {
+            append_user(&mut manager, "safe retry");
+            continue;
+        }
+        assert!(
+            matches!(
+                manager.append(NewEntry::Message(user("blocked"))),
+                Err(AppendError::Write { .. })
+            ),
+            "cut {cut}"
+        );
+        assert_eq!(fs::read(&file).unwrap(), partial);
+        assert!(manager.create_branched_session(&leaf).is_err());
+        assert!(
+            manager
+                .new_session(crate::session::NewSessionOptions::default())
+                .is_err()
+        );
+        assert!(
+            manager
+                .export_jsonl(temp.path(), temp.path(), None, |_, _| Vec::new())
+                .is_err()
+        );
+        let mut reopened = store.open(&file, OpenOptions::default()).unwrap();
+        let parent = if cut == record.len() - 1 {
+            &attempted
+        } else {
+            &leaf
+        };
+        assert_eq!(reopened.session().leaf_id(), Some(parent.as_str()));
+        let after = reopened.append(NewEntry::Message(user("after"))).unwrap();
+        let saved = store.open(&file, OpenOptions::default()).unwrap();
+        assert_eq!(
+            saved.session().entry(&after).unwrap().parent_id(),
+            Some(parent.as_str())
+        );
+        assert_eq!(fs::read(&file).unwrap()[partial.len()], b'\n');
+    }
+}
+
+#[test]
+fn failed_first_flush_never_publishes_prefix() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, _) = store(temp.path());
+    let mut manager = store.create("/repo", CreateOptions::default()).unwrap();
+    let file = manager.session_file().unwrap().to_path_buf();
+    manager
+        .append(NewEntry::SessionInfo {
+            name: "setup".to_owned(),
+        })
+        .unwrap();
+    let setup = manager.session().to_jsonl().unwrap();
+    for cut in [0, 1, setup.len() - 1, setup.len(), setup.len() + 1] {
+        FAIL_AFTER.set(Some(cut));
+        assert!(
+            matches!(manager.append(NewEntry::Message(user("first"))), Err(AppendError::Write { source, .. }) if source.kind() == std::io::ErrorKind::StorageFull)
+        );
+        assert!(!file.exists(), "published prefix at cut {cut}");
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 0);
+        assert_eq!(manager.session().to_jsonl().unwrap(), setup);
+    }
+    fs::write(&file, "occupied").unwrap();
+    assert!(manager.append(NewEntry::Message(user("first"))).is_err());
+    assert_eq!(read_file(&file), "occupied");
+    fs::remove_file(&file).unwrap();
+    append_user(&mut manager, "first");
+    assert_eq!(read_file(&file), manager.session().to_jsonl().unwrap());
+}
+
 mod flush {
     use super::*;
 

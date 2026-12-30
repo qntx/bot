@@ -1422,11 +1422,6 @@ impl Session {
             .collect()
     }
 
-    /// All raw lines in file order, for storage persistence.
-    pub(crate) fn raw_lines(&self) -> impl Iterator<Item = &Map<String, Value>> {
-        self.lines.iter().map(Entry::as_map)
-    }
-
     /// True when any line is a user or assistant message entry.
     pub(crate) fn has_conversation(&self) -> bool {
         self.lines.iter().any(|entry| {
