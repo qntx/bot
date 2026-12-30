@@ -929,4 +929,28 @@ mod tests {
             "anchors resolve to their sub-schemas: {got:?}"
         );
     }
+
+    /// SCHEMA-02: an anchor inside a nested `$id` resource resolves
+    /// through the resource's document URI.
+    #[test]
+    fn anchors_resolve_across_id_resources() {
+        let nested = json!({
+            "type": "object",
+            "properties": {"x": {"$ref": "inner.json#num"}},
+            "$defs": {
+                "inner": {
+                    "$id": "inner.json",
+                    "$defs": {"n": {"$anchor": "num", "type": "integer"}}
+                }
+            }
+        });
+        let validator = ToolSchemaValidator::compile(&nested).unwrap();
+        let got = validator
+            .parse(&json!({"x": "42"}))
+            .expect("the nested-resource anchor must resolve");
+        assert!(
+            ovo_testkit::support::js_value_eq(&got, &json!({"x": 42})),
+            "nested $id anchor: {got:?}"
+        );
+    }
 }
