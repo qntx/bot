@@ -1,19 +1,26 @@
 //! Reduce the complete non-success response before applying retry policy.
 //! Only the selected diagnostic, never quota fields or partial bytes, is public.
 
+mod deadline;
 mod json;
 mod message;
 
-use serde_json::{Map, Value};
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::Value;
 
 use self::message::{Limit, Message, Rate};
 use crate::http::client::now_ms;
 use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, display_body, truncate_error_text};
-use crate::http::retry::{RetryDecision, jitter, provider_retry_decision, retry_delay_cap_message};
+use crate::http::headers::HeaderRecord;
+use crate::http::retry::{
+    RetryDecision, jitter, provider_retry_with_delay, retry_delay_cap_message,
+};
 use crate::options::StreamOptions;
 use crate::stream::AssistantStreamSender;
 use crate::stream::recovery::Recovery;
-use crate::text::{js_number_from_str, js_number_to_string};
+use crate::text::{js_number_from_str, js_number_to_string, js_trim_start};
 
 #[derive(Clone, Copy, Default)]
 enum Reason {
@@ -60,9 +67,53 @@ impl Candidates {
     }
 }
 
+/// pi uses `parseFloat` here, not the whole-string `Number` used for quota.
+/// Only NaN falls through to `Date.parse`; infinity and overflow use backoff.
+fn server_delay_ms(headers: &HeaderRecord, prefix: &Regex) -> Option<f64> {
+    let number = |value: &str| {
+        prefix
+            .find(js_trim_start(value))
+            .map(|m| js_number_from_str(m.as_str()))
+    };
+    if let Some(ms) = headers
+        .get("retry-after-ms")
+        .and_then(number)
+        .filter(|ms| ms.is_finite())
+    {
+        return Some(ms);
+    }
+    let value = headers.get("retry-after")?;
+    let delay = match number(value) {
+        Some(seconds) => seconds * 1000.0,
+        None => deadline::parse(value)? as f64 - now_ms(),
+    };
+    delay.is_finite().then_some(delay)
+}
+
+fn retry_decision(
+    status: u16,
+    headers: &HeaderRecord,
+    base: &StreamOptions,
+    attempt: u32,
+) -> Result<RetryDecision, String> {
+    static FLOAT_PREFIX: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
+        Regex::new(r"^[+-]?(?:Infinity|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)")
+    });
+    let prefix = FLOAT_PREFIX.as_ref().map_err(ToString::to_string)?;
+    Ok(provider_retry_with_delay(
+        Some(u32::from(status)),
+        headers,
+        attempt,
+        base.max_retries.unwrap_or_default() - attempt,
+        base.max_retry_delay_ms,
+        || server_delay_ms(headers, prefix),
+        &jitter,
+    ))
+}
+
 pub(super) async fn retry_delay(
     response: reqwest::Response,
-    headers: Map<String, Value>,
+    headers: &HeaderRecord,
     model: &str,
     base: &StreamOptions,
     attempt: u32,
@@ -83,9 +134,8 @@ pub(super) async fn retry_delay(
     } = json::extract(response, seed).await?;
     let quota = quota?;
     let (facts, display, candidates) = message.finish();
-    let retry_after = headers.get("retry-after").and_then(Value::as_str);
     let hint = match status {
-        429 => rate_hint(&facts.rate, quota, retry_after, model),
+        429 => rate_hint(&facts.rate, quota, headers.get("retry-after"), model),
         400 if facts.unsupported => Some(not_on_plan(model)),
         401 => Some(SIGN_IN.to_owned()),
         403 if matches!(reason, Reason::Scopes) || facts.scopes => Some(SIGN_IN.to_owned()),
@@ -101,17 +151,7 @@ pub(super) async fn retry_delay(
     let decision = if status == 429 && hint.is_some() {
         RetryDecision::GiveUp
     } else {
-        let now = now_ms();
-        provider_retry_decision(
-            Some(u32::from(status)),
-            &super::retry_headers(headers, now)?,
-            attempt,
-            base.max_retries.unwrap_or_default() - attempt,
-            &[],
-            base.max_retry_delay_ms,
-            now,
-            &jitter,
-        )
+        retry_decision(status, headers, base, attempt)?
     };
     let (mut diagnostic, mut recovery) = match decision {
         RetryDecision::Retry { delay_ms } => return Ok(delay_ms),

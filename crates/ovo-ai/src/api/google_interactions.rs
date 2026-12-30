@@ -6,7 +6,8 @@
 //! same-origin redirects may receive the transcript or credentials.
 //!
 //! Error classification reads through EOF independently of display. Absolute
-//! retry deadlines are evaluated only after the body is complete. A selected
+//! retry deadlines are evaluated only after the body is complete. Offset-free
+//! dates use UTC, matching the pinned parity environment. A selected
 //! message or trimmed fallback above 65,536 UTF-8 bytes is withheld in full.
 //! Otherwise effective credentials are masked before the 4,000 UTF-16 unit
 //! display limit. The [sender](crate::stream::AssistantStreamSender) protects
@@ -269,124 +270,6 @@ fn response_headers(response: &reqwest::Response) -> Map<String, Value> {
         .collect()
 }
 
-/// Only the delay policy uses `parseFloat`. The hook and quota classifier
-/// must see the unmodified Fetch values, including comma-joined duplicates.
-fn retry_headers(mut headers: Map<String, Value>, now_ms: f64) -> Result<HeaderRecord, String> {
-    static DECIMAL: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
-        std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
-        });
-    let decimal = DECIMAL.as_ref().map_err(ToString::to_string)?;
-    let number = |value: &str| {
-        decimal
-            .find(crate::text::js_trim_start(value))
-            .map(|prefix| crate::text::js_number_from_str(prefix.as_str()))
-    };
-    let millis = headers.shift_remove("retry-after-ms");
-    let retry = headers.shift_remove("retry-after");
-    let delay = millis
-        .as_ref()
-        .and_then(Value::as_str)
-        .and_then(number)
-        .filter(|ms| ms.is_finite())
-        .or_else(|| {
-            let value = retry.as_ref()?.as_str()?;
-            match number(value) {
-                Some(seconds) => Some(seconds * 1000.0).filter(|ms| ms.is_finite()),
-                None => Some(http_date_ms(value)? - now_ms),
-            }
-        });
-    if let Some(ms) = delay {
-        headers.insert(
-            "retry-after-ms".into(),
-            Value::from(crate::text::js_number_to_string(ms)),
-        );
-    }
-    Ok(HeaderRecord::from_record(&headers))
-}
-
-/// V8 accepts case-insensitive months and explicit offsets. Parse the local
-/// clock with the shared GMT grammar, then translate the deadline to UTC.
-fn http_date_ms(value: &str) -> Option<f64> {
-    let (local, zone) = if let Some((weekday, rest)) = value.split_once(',') {
-        // Both IMF-fixdate and RFC 850 allow the same clock and zone in V8,
-        // including offsets attached directly to HH:MM:SS.
-        let colon = rest.find(':')?;
-        let (date, time) = rest.split_at_checked(colon.checked_sub(2)?)?;
-        let (clock, zone) = time.split_at_checked(8)?;
-        let date = date.trim();
-        let local = if let Some((day, month_year)) = date.split_once('-') {
-            let (month, year) = month_year.split_once('-')?;
-            if year.len() != 2 {
-                return None;
-            }
-            // V8 interprets years 00..49 in the 2000s and 50..99 in the 1900s.
-            let century = if year < "50" { 20 } else { 19 };
-            format!("{weekday}, {day} {month} {century}{year} {clock} GMT")
-        } else {
-            format!("{weekday}, {date} {clock} GMT")
-        };
-        (local, zone.trim())
-    } else {
-        let fields = value.split_ascii_whitespace().collect::<Vec<_>>();
-        let [weekday, month, day, clock, year] = fields.as_slice() else {
-            return None;
-        };
-        if weekday.len() != 3 {
-            return None;
-        }
-        (
-            format!("{weekday}, {day} {month} {year} {clock} GMT"),
-            "GMT",
-        )
-    };
-    let ms = crate::http::retry::httpdate_ms(&local, str::eq_ignore_ascii_case)?;
-    Some(f64::from(zone_minutes(zone)?).mul_add(-60_000.0, ms))
-}
-
-fn zone_minutes(zone: &str) -> Option<i32> {
-    match zone.to_ascii_uppercase().as_str() {
-        "GMT" | "UTC" | "UT" | "Z" => Some(0),
-        "EDT" => Some(-240),
-        "EST" | "CDT" => Some(-300),
-        "CST" | "MDT" => Some(-360),
-        "MST" | "PDT" => Some(-420),
-        "PST" => Some(-480),
-        numeric => {
-            let offset = numeric
-                .strip_prefix("GMT")
-                .or_else(|| numeric.strip_prefix("UTC"))
-                .unwrap_or(numeric);
-            let digits = offset.strip_prefix(['+', '-'])?;
-            let field = |s: &str| {
-                if s.len() > 2 || !s.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
-                }
-                s.parse::<i32>().ok()
-            };
-            let (hours, minutes) = match digits.split_once(':') {
-                Some((hours, minutes)) => {
-                    // V8 ignores an out-of-range colon minute but counts the
-                    // same digits in a compact offset: -00:60 differs from -0060.
-                    let minutes = field(minutes)?;
-                    (hours, if minutes < 60 { minutes } else { 0 })
-                }
-                None if digits.len() <= 2 => (digits, 0),
-                None => {
-                    let (hours, minutes) = digits.split_at_checked(digits.len() - 2)?;
-                    (hours, field(minutes)?)
-                }
-            };
-            let minutes = field(hours)? * 60 + minutes;
-            Some(if offset.starts_with('-') {
-                -minutes
-            } else {
-                minutes
-            })
-        }
-    }
-}
-
 async fn exchange(
     http: &HttpClient,
     model: &Model,
@@ -463,9 +346,9 @@ async fn exchange(
             sender.start().await.map_err(|_| closed())?;
             return Ok(response);
         }
+        let headers = HeaderRecord::from_record(&metadata.headers);
         let delay_ms =
-            error::retry_delay(response, metadata.headers, &model.id, base, attempt, sender)
-                .await?;
+            error::retry_delay(response, &headers, &model.id, base, attempt, sender).await?;
         backoff(delay_ms, signal)
             .await
             .map_err(|_| String::from("Request aborted"))?;

@@ -2632,19 +2632,41 @@ async fn assert_date_attempts(date: &str, expected: usize) {
     }
 }
 
-async fn assert_zone_deadline(zone: &str, deadline: u64) {
-    use std::time::{SystemTime, UNIX_EPOCH};
+#[tokio::test]
+async fn google_interactions_retry_dates_match_node() {
+    let dates = STREAMS["retryDates"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing Node deadlines"));
+    assert!(dates.len() >= 51, "Node deadline and invalid date cases");
+    for case in dates {
+        let date = case["header"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing header"));
+        if let Some(deadline) = case["deadlineMs"].as_u64().filter(|ms| *ms > epoch_ms()) {
+            assert_date_deadline(date, deadline).await;
+        } else {
+            assert_date_attempts(date, 2).await;
+        }
+    }
+}
 
-    let now = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-    };
-    let date = format!("Thu, 01 Jan 2099 00:00:00{zone}");
-    let before = now();
-    let (result, calls) = retry_after_failure(500, &date, "denied").await;
-    let after = now();
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_else(|e| panic!("clock: {e}"))
+        .as_millis()
+        .try_into()
+        .unwrap_or_else(|e| panic!("millis: {e}"))
+}
+
+async fn assert_zone_deadline(zone: &str, deadline: u64) {
+    assert_date_deadline(&format!("Thu, 01 Jan 2099 00:00:00{zone}"), deadline * 1000).await;
+}
+
+async fn assert_date_deadline(date: &str, deadline: u64) {
+    let before = epoch_ms();
+    let (result, calls) = retry_after_failure(500, date, "denied").await;
+    let after = epoch_ms();
     assert_eq!(calls, 1, "{date}");
     let delay = result
         .error_message
@@ -2654,8 +2676,8 @@ async fn assert_zone_deadline(zone: &str, deadline: u64) {
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or_else(|| panic!("missing delay cap for {date}"));
     assert!(
-        (deadline - after..=deadline - before).contains(&delay),
-        "{date}"
+        ((deadline - after).div_ceil(1000)..=(deadline - before).div_ceil(1000)).contains(&delay),
+        "{date}: requested {delay}s"
     );
 }
 
@@ -2801,7 +2823,7 @@ async fn google_interactions_replays_upstream_events() {
         .as_array()
         .unwrap_or_else(|| panic!("missing stream vectors"));
     assert!(
-        cases.len() >= 156,
+        cases.len() >= 165,
         "original, selection, grammar, delay, usage, partial and conversion cases"
     );
     for case in cases {

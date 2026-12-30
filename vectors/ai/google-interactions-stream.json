@@ -12250,6 +12250,1050 @@
         "stopReason": "stop",
         "rawStopReason": "completed"
       }
+    },
+    {
+      "name": "retry-delay-infinity-prefix",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "Infinity 01 Jan 2099 00:00 GMT"
+          },
+          "chunks": [
+            "62757379"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a227265636f7665726564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "maxRetryDelayMs": 1000,
+      "calls": 2,
+      "responseStatuses": [
+        429,
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "recovered"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "retry-delay-attached-zone",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "Thu, 01 Jan 2099 00:00:00GMT"
+          },
+          "chunks": [
+            "62757379"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a227265636f7665726564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "maxRetryDelayMs": 1000,
+      "calls": 2,
+      "responseStatuses": [
+        429,
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "recovered"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "retry-delay-invalid-clock",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "Thu, 01 Jan 2099 24:00:01 GMT"
+          },
+          "chunks": [
+            "62757379"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a227265636f7665726564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "maxRetryDelayMs": 1000,
+      "calls": 2,
+      "responseStatuses": [
+        429,
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "recovered"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "retry-delay-invalid-offset",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "Thu, 01 Jan 2099 00:00:00 +00000"
+          },
+          "chunks": [
+            "62757379"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a227265636f7665726564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "maxRetryDelayMs": 1000,
+      "calls": 2,
+      "responseStatuses": [
+        429,
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "recovered"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "retry-delay-numeric-first",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "2099-01-01T00:00:00Z"
+          },
+          "chunks": [
+            "62757379"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a227265636f7665726564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "maxRetryDelayMs": 1000,
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested 2099s retry delay (max: 1s). 429 busy"
+      }
+    },
+    {
+      "name": "retry-delay-prefer-ms",
+      "responses": [
+        {
+          "status": 500,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after-ms": "1ms",
+            "retry-after": "Thu, 1 Jan 2099 00:00 GMT"
+          },
+          "chunks": [
+            "62757379"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a227265636f7665726564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "maxRetryDelayMs": 1000,
+      "calls": 2,
+      "responseStatuses": [
+        500,
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "recovered"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "retry-delay-overflow-ms",
+      "responses": [
+        {
+          "status": 500,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after-ms": "1e999",
+            "retry-after": "12e1seconds"
+          },
+          "chunks": [
+            "62757379"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a227265636f7665726564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "maxRetryDelayMs": 1000,
+      "calls": 1,
+      "responseStatuses": [
+        500
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested 120s retry delay (max: 1s). 500 busy"
+      }
+    },
+    {
+      "name": "retry-delay-overflow-seconds",
+      "responses": [
+        {
+          "status": 500,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after-ms": "bad",
+            "retry-after": "1e308"
+          },
+          "chunks": [
+            "62757379"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a227265636f7665726564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "maxRetryDelayMs": 1000,
+      "calls": 2,
+      "responseStatuses": [
+        500,
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "recovered"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "retry-delay-incomplete-exponent",
+      "responses": [
+        {
+          "status": 500,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after-ms": "bad",
+            "retry-after": "61e+"
+          },
+          "chunks": [
+            "62757379"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a227265636f7665726564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "maxRetryDelayMs": 1000,
+      "calls": 1,
+      "responseStatuses": [
+        500
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested 61s retry delay (max: 1s). 500 busy"
+      }
+    }
+  ],
+  "retryDates": [
+    {
+      "header": "Thu, 01-Jan-2099 00:00:00 GMT",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thursday, 1 January 2099 0:0:0 UTC",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu Jan 01 2099 00:00:00 GMT+0530 (India Standard Time)",
+      "deadlineMs": 4070889000000
+    },
+    {
+      "header": "Thu, 1 Jan 2099 00:00 GMT",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 1 Jan 2099 24:00:00 GMT",
+      "deadlineMs": 4070995200000
+    },
+    {
+      "header": "Thu, 1 Jan 2099 5:30 PM GMT",
+      "deadlineMs": 4070971800000
+    },
+    {
+      "header": "Thu, 2099-01-01 00:00:00 GMT",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, Jan 1 49",
+      "deadlineMs": 2493072000000
+    },
+    {
+      "header": "Thu, 01 Jan 0099 00:00:00 GMT",
+      "deadlineMs": 915148800000
+    },
+    {
+      "header": "Thu, 31 Feb 2099 00:00:00 GMT",
+      "deadlineMs": 4076179200000
+    },
+    {
+      "header": "Jan 1, 2099 00:00:00 GMT",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thursday, 01 Jan 2099",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 1 Jan 2099 12::31 GMT",
+      "deadlineMs": 4070952031000
+    },
+    {
+      "header": "Thu, 1 Jan 2099 01:02:03:004 GMT",
+      "deadlineMs": 4070912523004
+    },
+    {
+      "header": "Thu, 1 Jan 2099 00:00:60 GMT",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 1 Jan 2099 00:00:00.0123456789 GMT",
+      "deadlineMs": 4070908800123
+    },
+    {
+      "header": "Thu, 1 Jan 2099 00:00:00 GMT-1200000:00",
+      "deadlineMs": 4095941504000
+    },
+    {
+      "header": "Thu, 1 Jan 2099 00:00:00 GMT-596524:00",
+      "deadlineMs": null
+    },
+    {
+      "header": "Thu, 2099/01/01 00:00:00 -00:60",
+      "deadlineMs": null
+    },
+    {
+      "header": "Thu, 2099/01/01 00:00:00 -0060",
+      "deadlineMs": 4070912400000
+    },
+    {
+      "header": "Thu, 1 Jan 2099 00:00:00 GMT, Thu, 1 Jan 2099 00:00:00 GMT",
+      "deadlineMs": null
+    },
+    {
+      "header": "Thu, 1 Jan 2099 00:00:00 GMT (unclosed",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 1 Jan 2099 00:00:00 GMT (unmatched))",
+      "deadlineMs": null
+    },
+    {
+      "header": "Thu, 01 Jan 999999999 12:00 GMT",
+      "deadlineMs": null
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00Z",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT (nested (comment))",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 +0100 PST",
+      "deadlineMs": 4070937600000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 -03:30 UTC",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT, 120",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00.125Z",
+      "deadlineMs": 4070908800125
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT+:30",
+      "deadlineMs": 4070907000000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT+3:",
+      "deadlineMs": 4070898000000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT+003:5",
+      "deadlineMs": 4070897700000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT+123:05",
+      "deadlineMs": 4070465700000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT+0:00059",
+      "deadlineMs": 4070905260000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT+00:060",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT+03:999",
+      "deadlineMs": 4070898000000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT+2400",
+      "deadlineMs": 4070822400000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT+000",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT+01: 30",
+      "deadlineMs": 4070903400000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT-:30",
+      "deadlineMs": 4070910600000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT-3:",
+      "deadlineMs": 4070919600000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT-003:5",
+      "deadlineMs": 4070919900000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT-123:05",
+      "deadlineMs": 4071351900000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT-0:00059",
+      "deadlineMs": 4070912340000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT-00:060",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT-03:999",
+      "deadlineMs": 4070919600000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT-2400",
+      "deadlineMs": 4070995200000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT-000",
+      "deadlineMs": 4070908800000
+    },
+    {
+      "header": "Thu, 01 Jan 2099 00:00:00 GMT-01: 30",
+      "deadlineMs": 4070914200000
     }
   ]
 }

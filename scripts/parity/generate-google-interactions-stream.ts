@@ -1259,17 +1259,23 @@ for (const [label, body] of Object.entries({
 }
 
 // Observe parseFloat via the delay cap, without timing a sleep or changing SDK policy.
-for (const [name, field, value] of [
-  ["millis", "retry-after-ms", "2500ms"],
-  ["seconds", "retry-after", "3 seconds"],
-  ["infinite", "retry-after", "Infinity"],
+for (const [name, status, headers] of [
+  ["millis", 429, { "retry-after-ms": "2500ms" }],
+  ["seconds", 429, { "retry-after": "3 seconds" }],
+  ["infinite", 429, { "retry-after": "Infinity" }],
+  ["infinity-prefix", 429, { "retry-after": "Infinity 01 Jan 2099 00:00 GMT" }],
+  ["attached-zone", 429, { "retry-after": "Thu, 01 Jan 2099 00:00:00GMT" }],
+  ["invalid-clock", 429, { "retry-after": "Thu, 01 Jan 2099 24:00:01 GMT" }],
+  ["invalid-offset", 429, { "retry-after": "Thu, 01 Jan 2099 00:00:00 +00000" }],
+  ["numeric-first", 429, { "retry-after": "2099-01-01T00:00:00Z" }],
+  ["prefer-ms", 500, { "retry-after-ms": "1ms", "retry-after": "Thu, 1 Jan 2099 00:00 GMT" }],
+  ["overflow-ms", 500, { "retry-after-ms": "1e999", "retry-after": "12e1seconds" }],
+  ["overflow-seconds", 500, { "retry-after-ms": "bad", "retry-after": "1e308" }],
+  ["incomplete-exponent", 500, { "retry-after-ms": "bad", "retry-after": "61e+" }],
 ] as const) {
   CASES.push({
     name: `retry-delay-${name}`,
-    responses: [
-      failure(429, "busy", { [field]: value }),
-      success(textFrames("recovered", "completed")),
-    ],
+    responses: [failure(status, "busy", headers), success(textFrames("recovered", "completed"))],
     maxRetries: 1,
     maxRetryDelayMs: 1000,
   });
@@ -1398,6 +1404,45 @@ for (const testCase of CASES) {
   });
 }
 
+// Date.parse is the fallback in pi's getRetryDelayMs. Record absolute
+// deadlines rather than baking the generation clock into cap diagnostics.
+process.env["TZ"] = "UTC";
+const clock = "Thu, 01 Jan 2099 00:00:00";
+const retryDates = [
+  "Thu, 01-Jan-2099 00:00:00 GMT",
+  "Thursday, 1 January 2099 0:0:0 UTC",
+  "Thu Jan 01 2099 00:00:00 GMT+0530 (India Standard Time)",
+  "Thu, 1 Jan 2099 00:00 GMT",
+  "Thu, 1 Jan 2099 24:00:00 GMT",
+  "Thu, 1 Jan 2099 5:30 PM GMT",
+  "Thu, 2099-01-01 00:00:00 GMT",
+  "Thu, Jan 1 49",
+  "Thu, 01 Jan 0099 00:00:00 GMT",
+  "Thu, 31 Feb 2099 00:00:00 GMT",
+  "Jan 1, 2099 00:00:00 GMT",
+  "Thursday, 01 Jan 2099",
+  "Thu, 1 Jan 2099 12::31 GMT",
+  "Thu, 1 Jan 2099 01:02:03:004 GMT",
+  "Thu, 1 Jan 2099 00:00:60 GMT",
+  "Thu, 1 Jan 2099 00:00:00.0123456789 GMT",
+  "Thu, 1 Jan 2099 00:00:00 GMT-1200000:00",
+  "Thu, 1 Jan 2099 00:00:00 GMT-596524:00",
+  "Thu, 2099/01/01 00:00:00 -00:60",
+  "Thu, 2099/01/01 00:00:00 -0060",
+  "Thu, 1 Jan 2099 00:00:00 GMT, Thu, 1 Jan 2099 00:00:00 GMT",
+  "Thu, 1 Jan 2099 00:00:00 GMT (unclosed",
+  "Thu, 1 Jan 2099 00:00:00 GMT (unmatched))",
+  "Thu, 01 Jan 999999999 12:00 GMT",
+  ...["", "Z", " GMT (nested (comment))", " +0100 PST", " -03:30 UTC", " GMT, 120", ".125Z"].map(
+    (zone) => clock + zone,
+  ),
+  ...["+", "-"].flatMap((sign) =>
+    [":30", "3:", "003:5", "123:05", "0:00059", "00:060", "03:999", "2400", "000", "01: 30"].map(
+      (zone) => `${clock} GMT${sign}${zone}`,
+    ),
+  ),
+].map((header) => ({ header, deadlineMs: Date.parse(header) }));
+
 const document = {
   generator: {
     script: "scripts/parity/generate-google-interactions-stream.ts",
@@ -1407,6 +1452,7 @@ const document = {
   model: MODEL,
   context: CONTEXT,
   cases: results,
+  retryDates,
 };
 writeFileSync(
   "vectors/ai/google-interactions-stream.json",

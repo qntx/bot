@@ -384,7 +384,7 @@ fn decimal_number(text: &str) -> Option<f64> {
 }
 
 /// Largest time value a JS `Date` can hold (`+275760-09-13T00:00:00.000Z`).
-const MAX_JS_TIME_MS: i64 = 8_640_000_000_000_000;
+pub(crate) const MAX_JS_TIME_MS: i64 = 8_640_000_000_000_000;
 const MS_PER_DAY: i64 = 86_400_000;
 
 fn take_two_digits(bytes: &[u8], pos: &mut usize) -> Option<i64> {
