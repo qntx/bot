@@ -415,6 +415,23 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
 
 const INLINE_KEY: &str = "--api-key=";
 
+/// Decode before subcommand dispatch without letting a conversion panic print argv.
+pub(crate) fn process_args() -> AgentDirArg {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string().map_err(|raw| {
+                if raw.as_encoded_bytes().starts_with(INLINE_KEY.as_bytes()) {
+                    unknown_option(INLINE_KEY)
+                } else {
+                    "Argument is not valid UTF-8".to_owned()
+                }
+            })
+        })
+        .collect::<Result<Vec<_>, _>>();
+    args.map_or_else(AgentDirArg::Error, |args| take_agent_dir_arg(&args))
+}
+
 /// Value flags normally consume even option-shaped tokens. Never let a
 /// misplaced inline key reach another flag's diagnostics or configuration.
 pub(crate) fn flag_value<'a>(flag: &str, next: Option<&'a String>) -> Result<&'a str, String> {

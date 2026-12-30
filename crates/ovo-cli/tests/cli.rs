@@ -202,6 +202,52 @@ fn invalid_stdin_stops_before_session() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn undecodable_arguments_never_echo_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let root = Root::new();
+    let marker = format!("check-{}", std::process::id());
+    for args in [
+        &["-p", "q"][..],
+        &["sessions", "delete"],
+        &["sessions", "list"],
+        &["import-pi"],
+    ] {
+        for (prefix, error) in [
+            ("--api-key=", "Unknown option: --api-key"),
+            ("", "Argument is not valid UTF-8"),
+        ] {
+            let mut raw = format!("{prefix}{marker}=").into_bytes();
+            raw.push(0xff);
+            let output = root
+                .command(args)
+                .arg(OsStr::from_bytes(&raw))
+                .env(
+                    "OVO_TEST_FAUX_SCRIPT",
+                    root.write_script(&script("unexpected")),
+                )
+                .env("OVO_TEST_FAUX_LOG", root.path().join("requests.jsonl"))
+                .output()
+                .expect("run");
+            assert!(
+                !String::from_utf8_lossy(&output.stderr).contains(&marker),
+                "argument leaked"
+            );
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(output.stdout.len(), 0);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!("Error: {error}\n")
+            );
+            assert_eq!(root.session_files().len(), 0);
+            assert!(!root.path().join("requests.jsonl").exists());
+        }
+    }
+}
+
 #[test]
 fn invalid_key_option_omits_value() {
     let root = Root::new();

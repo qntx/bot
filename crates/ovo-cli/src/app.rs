@@ -54,8 +54,7 @@ const INTERACTIVE_MESSAGE: &str =
 
 /// Run the process; the return value is the process exit code.
 pub(crate) async fn run() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let (argv, agent_dir_flag) = match crate::args::take_agent_dir_arg(&argv) {
+    let (argv, agent_dir_flag) = match crate::args::process_args() {
         AgentDirArg::Ok { args, agent_dir } => (args, agent_dir),
         AgentDirArg::Error(message) => {
             stderr_line(&format!("Error: {message}"));
