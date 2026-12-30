@@ -256,6 +256,24 @@ impl Drop for LiveGuard {
     }
 }
 
+/// Yields the pre-built items while holding the guard, so the tool counts as
+/// live for the stream's whole lifetime, not only until its first item.
+struct GuardedStream {
+    guard: LiveGuard,
+    items: stream::Iter<std::vec::IntoIter<ToolRunEvent>>,
+}
+
+impl stream::Stream for GuardedStream {
+    type Item = ToolRunEvent;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        stream::Stream::poll_next(std::pin::Pin::new(&mut self.get_mut().items), cx)
+    }
+}
+
 struct PropertyTool {
     declaration: Tool,
     spec: ToolSpec,
@@ -283,7 +301,6 @@ impl AgentTool for PropertyTool {
         let steering = Arc::clone(&self.injected_steering);
         let followups = Arc::clone(&self.injected_followups);
         stream::once(async move {
-            let _guard = guard;
             if spec.slow {
                 tokio::task::yield_now().await;
             }
@@ -312,7 +329,10 @@ impl AgentTool for PropertyTool {
                 result.terminate = spec.terminate.then_some(true);
                 Ok(result)
             }));
-            stream::iter(items)
+            GuardedStream {
+                guard,
+                items: stream::iter(items),
+            }
         })
         .flatten()
         .boxed()
@@ -431,6 +451,7 @@ fn assert_event_shape(
                 );
                 if message.role() == "assistant" {
                     let (calls, stop_reason) = assistant_tool_call_count(message);
+                    current_stop_reason = stop_reason;
                     expected_tool_calls =
                         if matches!(stop_reason, Some(StopReason::ToolUse | StopReason::Length)) {
                             calls
@@ -561,6 +582,12 @@ async fn run_case(spec: CaseSpec) -> Result<(), proptest::test_runner::TestCaseE
             ended_naturally = true;
             break;
         };
+        if matches!(event, AgentEvent::ToolExecutionUpdate { .. }) {
+            prop_assert!(
+                live.load(Ordering::SeqCst) >= 1,
+                "the emitting tool must still be live at its own update"
+            );
+        }
         let count = events.len() + 1;
         events.push(event);
         if spec.drop_after == Some(count) {
@@ -581,6 +608,12 @@ async fn run_case(spec: CaseSpec) -> Result<(), proptest::test_runner::TestCaseE
         prop_assert!(
             matches!(events.last(), Some(AgentEvent::AgentEnd { .. })),
             "cancelled or complete run must terminate with agent_end"
+        );
+    }
+    if matches!(terminal, TerminalSpec::Length) {
+        prop_assert!(
+            tool_signals.lock().expect("signals").is_empty(),
+            "length-truncated tool calls must never execute"
         );
     }
     if dropped {
