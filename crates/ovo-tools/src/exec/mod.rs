@@ -77,6 +77,24 @@ pub enum ExecEvent {
     Exit(Result<ExecExit, ExecError>),
 }
 
+impl ExecEvent {
+    /// Whether this event from a [`StdioRun`] confirms process cleanup.
+    /// A failed wait must be reported as [`ExecError::Backend`] even when
+    /// cancellation, timeout or a write error initiated shutdown.
+    #[must_use]
+    pub const fn confirms_stdio_cleanup(&self) -> bool {
+        matches!(
+            self,
+            Self::Exit(
+                Ok(_)
+                    | Err(ExecError::Aborted
+                        | ExecError::TimedOut { .. }
+                        | ExecError::StdinWrite(_))
+            )
+        )
+    }
+}
+
 /// The command an executor runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -357,6 +375,9 @@ pub enum ExecError {
         /// Operating-system error.
         source: io::Error,
     },
+    /// Delivery to stdin failed, but the process was reaped. Some bytes may have been delivered.
+    #[error("stdin write failed: {0}")]
+    StdinWrite(io::ErrorKind),
     /// Backend-specific failure text.
     #[error("{0}")]
     Backend(String),

@@ -388,7 +388,7 @@ async fn supervise(
         error = async {
             while let Some(bytes) = input.recv().await {
                 if let Err(error) = pipe.write_all(&bytes).await {
-                    return Some(ExecError::Backend(error.to_string()));
+                    return Some(ExecError::StdinWrite(error.kind()));
                 }
             }
             None

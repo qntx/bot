@@ -18,7 +18,7 @@ use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt as _, StreamExt as _};
 use ovo_ai::auth::config_value::{CommandCache, CommandRunner, resolve_config_value};
 use ovo_config::mcp::{McpProtocol, McpServer, McpTransport};
-use ovo_tools::{ExecCommand, ExecError, ExecEvent, ExecPolicy, ExecRequest, ExecRun, StdioRun};
+use ovo_tools::{ExecCommand, ExecEvent, ExecPolicy, ExecRequest, ExecRun, StdioRun};
 use rmcp::model::{
     CallToolResult, ClientCapabilities, ClientJsonRpcMessage, ClientRequest, ClientResult,
     ErrorCode, ErrorData, GetMeta as _, Implementation, InitializeRequest, InitializeRequestParams,
@@ -400,9 +400,13 @@ impl Generation {
                     .await
             }
         };
-        match terminal {
-            Some(ExecEvent::Exit(Ok(_) | Err(ExecError::Aborted))) => Ok(()),
-            _ => Err(McpError::Transport),
+        if terminal
+            .as_ref()
+            .is_some_and(ExecEvent::confirms_stdio_cleanup)
+        {
+            Ok(())
+        } else {
+            Err(McpError::Transport)
         }
     }
 

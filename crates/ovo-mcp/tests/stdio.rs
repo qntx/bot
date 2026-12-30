@@ -68,6 +68,11 @@ for line in sys.stdin:
     elif method == 'tools/list':
         assert ready
         if mode == 'stall': continue
+        if mode == 'closed-stdin':
+            import signal
+            os.close(0)
+            send(id=msg['id'], result={'tools':[]})
+            signal.pause()
         page = msg['params'].get('cursor', 'first')
         result = {'tools':[dict(name=page,inputSchema={'type':'object'})]}
         if page == 'first' or mode == 'repeat': result['nextCursor'] = 'second'
@@ -226,6 +231,44 @@ async fn process_lifecycle() {
     uncertain_effect().await;
     boundaries().await;
     controlled::interleavings().await;
+}
+
+#[tokio::test]
+async fn process_lifecycle_closed_stdin() {
+    for reconnect in [true, false] {
+        let fixture = Fixture::new("closed-stdin");
+        let client = fixture.connection();
+        let tools = client
+            .list_tools(token())
+            .await
+            .expect("list after stdin closed");
+        assert_eq!(tools, []);
+        let error = client
+            .call_tool("effect", Map::new(), token())
+            .await
+            .expect_err("lost dispatch");
+        assert_eq!(error, McpError::OutcomeUnknown { request_id: 3 });
+        assert_eq!(client.state(), ConnectionState::Disconnected);
+        if reconnect {
+            let first = client.connect(token()).await;
+            let second = client.connect(token()).await;
+            assert_eq!((first, second), (Ok(()), Ok(())), "one fresh generation");
+            let args = Map::from_iter([("test".into(), json!(42))]);
+            client
+                .call_tool("echo", args, token())
+                .await
+                .expect("usable replacement");
+        }
+        client.close().await.expect("confirmed cleanup");
+        fixture.assert_reaped();
+        let work = fixture.host.cwd.join("work");
+        assert!(
+            !work.join("effects").exists(),
+            "never replay the uncertain call"
+        );
+        let starts = fs::read_to_string(work.join("starts")).expect("starts");
+        assert_eq!(starts.lines().count(), 1 + usize::from(reconnect));
+    }
 }
 
 #[tokio::test]

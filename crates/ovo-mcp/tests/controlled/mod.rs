@@ -160,6 +160,27 @@ async fn process_lifecycle_cleanup_failure() {
 }
 
 #[tokio::test]
+async fn process_lifecycle_executor_timeout() {
+    let (client, mut peer) = connected().await;
+    let call = client.call_tool("effect", Map::new(), token());
+    tokio::pin!(call);
+    assert!(futures::poll!(&mut call).is_pending());
+    peer.receive().await;
+    peer.output
+        .send(ExecEvent::Exit(Err(ExecError::TimedOut {
+            timeout: Duration::from_secs(1),
+            shell_exit: None,
+        })))
+        .await
+        .expect("executor deadline");
+    assert_eq!(
+        call.await.expect_err("lost dispatch"),
+        McpError::OutcomeUnknown { request_id: 2 }
+    );
+    client.close().await.expect("executor finished cleanup");
+}
+
+#[tokio::test]
 async fn process_lifecycle_handshake_shape() {
     let info = json!({"name":"check","version":"1"});
     for result in [
