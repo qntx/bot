@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/event-stream.ts (MIT).
 //! Events and folding of one assistant response.
 //!
 //! Port of `AssistantMessageEventStream` / `EventStream` and the way the

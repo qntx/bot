@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/cache-stats.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/usage-totals.ts (MIT).
 //! `getSessionStats` and `getContextUsage` (agent-session.ts L4424-L4521)
 //! plus the `usage-totals.ts` accumulation rules.
 

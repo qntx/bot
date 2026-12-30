@@ -1,3 +1,7 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session-runtime.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/model-runtime.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/sdk.ts (MIT).
 //! Print-mode session runtime (`sdk.ts` + `AgentSession`).
 
 pub mod bash;

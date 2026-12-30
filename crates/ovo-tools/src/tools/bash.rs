@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/bash.ts (MIT).
 //! The `bash` shell execution tool.
 
 use std::path::PathBuf;

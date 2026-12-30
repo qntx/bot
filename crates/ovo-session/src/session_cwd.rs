@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/session-cwd.ts (MIT).
 //! `core/session-cwd.ts`: the missing-session-cwd check.
 
 use std::path::PathBuf;

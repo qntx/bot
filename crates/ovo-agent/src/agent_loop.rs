@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/agent/src/agent-loop.ts (MIT).
 //! The low-level tool-calling agent loop.
 //!
 //! Rendezvous between the loop future and [`AgentEventStream`]:

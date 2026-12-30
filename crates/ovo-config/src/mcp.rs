@@ -1,3 +1,7 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/mcp-config-schema.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/mcp-servers.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/extensions/mcp/config.ts (MIT).
+// Ported from earendil-works/pi packages/mcp/src/config.ts (MIT).
 //! MCP server configuration loading and validation.
 //!
 //! The module ports pi 1.10's `mcp.json` layering and validation. It reads

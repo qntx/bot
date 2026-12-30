@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/12576-tree-summary-selected-user-message.test.ts (MIT).
 //! Tree-navigation internals beyond the vector scenarios: summary attachment, nested
 //! summaries, and error paths.
 

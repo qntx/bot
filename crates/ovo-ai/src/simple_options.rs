@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/simple-options.ts (MIT).
 //! Shared simple-option resolution: upstream `api/simple-options.ts`.
 //!
 //! Ports `clampMaxTokensToContext`, `resolveSamplingParams`,

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/grep.ts (MIT).
 //! The `grep` search tool.
 
 #![expect(

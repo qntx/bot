@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/agent-session-runtime.ts (MIT).
 //! `AgentSessionRuntime` (core/agent-session-runtime.ts): owns the current
 //! session and the factory that builds its replacements.
 //!

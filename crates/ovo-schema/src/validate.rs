@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/schema/src/checks.ts (MIT).
+// Ported from earendil-works/pi packages/schema/src/explain.ts (MIT).
 //! Error explanations: upstream `schema/src/explain.ts` — a schema walk
 //! that reports each failing keyword at the value it failed on, with
 //! pi-schema's exact messages, ordering and union blame.

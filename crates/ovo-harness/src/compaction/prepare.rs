@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/compaction/compaction.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/compaction.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/session-context-edit.test.ts (MIT).
 //! Cut-point selection and compaction preparation (`compaction.ts`).
 
 use ovo_session::{

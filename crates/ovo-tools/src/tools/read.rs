@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/read.ts (MIT).
 //! The `read` tool.
 
 use ovo_agent::{AgentTool, AgentToolResult, ToolCallRequest, ToolRun};

@@ -1,3 +1,6 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/compaction/compaction.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/settings-manager.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/compaction.test.ts (MIT).
 //! Token accounting and threshold checks for compaction (`compaction.ts`).
 
 use ovo_ai::estimate::{ContextUsageEstimate, calculate_context_tokens};

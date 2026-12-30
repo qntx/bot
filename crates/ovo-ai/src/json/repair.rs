@@ -1,5 +1,5 @@
-//! Lenient JSON repair and finished-argument parsing, ported from
-//! `json-parse.ts` (`repairJson`, `parseJsonWithRepair`,
+// Ported from earendil-works/pi packages/ai/src/utils/json-parse.ts (MIT).
+//! Lenient JSON repair and finished-argument parsing (`repairJson`, `parseJsonWithRepair`,
 //! `parseToolCallArguments`; `parseStreamingJson` is unused upstream and
 //! not ported).
 

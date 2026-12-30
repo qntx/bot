@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/schema/src/annotations.ts (MIT).
 //! `annotations.ts`: evaluated-property/item tracking.
 //!
 //! Records which properties and items a schema evaluated (only when

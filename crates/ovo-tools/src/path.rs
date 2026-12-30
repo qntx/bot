@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/path-utils.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/utils/paths.ts (MIT).
 //! Path normalization and read-path fallback resolution.
 
 use std::path::Path;

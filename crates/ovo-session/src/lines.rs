@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/session-manager.ts (MIT).
 //! Session file line parsing: JS-truthy JSON values in file order.
 
 use ovo_ai::json;

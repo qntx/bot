@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/modes/json-event.ts (MIT).
 //! `/// parity: JSON-EVENTS` — JSON-mode event projection.
 //! (`modes/json-event.ts`).
 

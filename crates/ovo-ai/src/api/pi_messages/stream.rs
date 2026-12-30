@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/pi-messages.ts (MIT).
 //! pi-messages SSE transport and event conversion.
 
 use std::time::Duration;

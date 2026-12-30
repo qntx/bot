@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/settings-manager.ts (MIT).
 //! Settings document merge and diagnostic types.
 
 use std::io;

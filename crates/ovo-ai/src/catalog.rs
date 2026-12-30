@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/providers/all.ts (MIT).
 //! The built-in model catalog: the pinned pi-ai package's
 //! `dist/providers/data/<provider>.json` for every registered provider,
 //! embedded and parsed on first use.

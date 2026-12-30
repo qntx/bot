@@ -1,3 +1,40 @@
+// Ported from earendil-works/pi packages/coding-agent/test/agent-session-auto-compaction-queue.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/agent-session-compaction.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/agent-session-dynamic-tools.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/agent-session-retry.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/args.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/compaction-summary-reasoning.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/initial-message.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/models-json-error-diagnostic.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/package-manager.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/print-mode.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/prompt-templates.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/resource-loader.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/sdk-session-manager.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/settings-diagnostics.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/skills.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-bash-persistence.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-compaction-model-overrides.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-compaction.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-prompt.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-queue.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-retry-events.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-tool-orchestration.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/agent-session-tool-result-images.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/11227-recovery-omits-tool-results.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/5208-late-bash-output.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/5217-compaction-reason.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/5303-bash-output-truncation.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/6647-compaction-retries-transient-stream-drop.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/7048-compaction-truncated-summary.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/7253-manual-compact-during-response.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/7290-json-stream-linear.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/7911-json-stream-usage.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/9340-9777-auto-compaction-cancellation.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/pre-prompt-compaction-no-continue.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/suite/regressions/request-size-overflow.test.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/test/system-prompt.test.ts (MIT).
 import { execFileSync, spawn } from "node:child_process";
 /// <reference types="node" />
 /* oxlint-disable no-await-in-loop -- scenarios, phases and prompts run strictly in order */

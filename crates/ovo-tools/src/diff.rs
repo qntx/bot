@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/edit-diff.ts (MIT).
 //! Display diffs and unified patches.
 
 use crate::jsdiff::{Change, create_two_files_patch, diff_lines};

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/cache-warming.ts (MIT).
 //! Prompt-cache warming economics: upstream `cache-warming.ts`.
 //!
 //! The crate owns the deterministic retention, delay, replayability and

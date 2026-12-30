@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/pi-messages.ts (MIT).
 //! `pi-messages`, pi's own message protocol.
 //!
 //! The Radius gateway takes one POST of `{ model, context, options }` to

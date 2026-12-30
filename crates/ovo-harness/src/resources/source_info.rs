@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/prompt-templates.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/core/source-info.ts (MIT).
 //! `core/source-info.ts` — the provenance record of a loaded resource,
 //! limited to the file-backed shapes the ovo loader produces (no package
 //! or extension sources, which arrive with M5).

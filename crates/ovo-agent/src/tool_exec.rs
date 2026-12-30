@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/agent/src/agent-loop.ts (MIT).
+// Ported from earendil-works/pi packages/agent/src/types.ts (MIT).
 //! Shared tool-call preparation, execution, and result finalization.
 
 use std::sync::Arc;

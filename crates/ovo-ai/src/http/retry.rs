@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/provider-retry.ts (MIT).
 //! `provider-retry.ts` and the Stainless SDK retry policies the
 //! providers wrap (`@anthropic-ai/sdk`, `openai`). Pure decisions —
 //! `sleep` and the request loop live with the transport.

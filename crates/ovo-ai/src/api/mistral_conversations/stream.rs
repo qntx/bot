@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/mistral-conversations.ts (MIT).
 //! Native Mistral Chat Completions transport and stream fold.
 
 use std::collections::HashMap;

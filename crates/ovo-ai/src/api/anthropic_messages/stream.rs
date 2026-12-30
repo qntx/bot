@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/anthropic-messages.ts (MIT).
 //! Streaming side of the anthropic-messages adapter: pi's event gating
 //! (`iterateAnthropicEvents`) and the mapping of Anthropic stream events onto
 //! the assistant stream (`stream` in `anthropic-messages.ts`).

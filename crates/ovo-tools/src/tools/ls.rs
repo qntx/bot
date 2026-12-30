@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/tools/ls.ts (MIT).
 //! The `ls` directory-listing tool.
 
 use ovo_agent::{AgentTool, AgentToolResult, ToolCallRequest, ToolRun};

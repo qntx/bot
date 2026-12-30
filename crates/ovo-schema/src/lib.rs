@@ -1,3 +1,8 @@
+// Ported from earendil-works/pi packages/ai/src/utils/validation.ts (MIT).
+// Ported from earendil-works/pi packages/schema/src/compiler.ts (MIT).
+// Ported from earendil-works/pi packages/schema/src/resolver.ts (MIT).
+// Ported from earendil-works/pi packages/schema/src/shared.ts (MIT).
+// Ported from earendil-works/pi packages/schema/src/validator.ts (MIT).
 //! Tool-argument schema coercion and validation.
 //!
 //! Upstream `packages/schema` (`compile` with `coerce: true`,
@@ -18,6 +23,10 @@
     clippy::collapsible_if,
     reason = "the port follows upstream's keyword-dispatch structure"
 )]
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctest;
+
 pub mod annotations;
 pub mod coerce;
 pub mod formats;

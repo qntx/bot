@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/types.ts (MIT).
 //! Wire events of one assistant response and their serde shapes.
 //!
 //! `partial` and the terminal message payloads of the upstream events are

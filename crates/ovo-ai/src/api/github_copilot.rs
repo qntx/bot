@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/github-copilot-headers.ts (MIT).
 //! The per-request headers GitHub Copilot expects (upstream
 //! `github-copilot-headers.ts`).
 

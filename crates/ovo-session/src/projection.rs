@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/session-manager.ts (MIT).
 //! The compaction-aware projection of a session branch into model context,
 //! working on raw objects so unknown values pass through exactly
 //! (`sm.ts` L390–583).

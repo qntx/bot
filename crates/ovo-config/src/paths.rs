@@ -1,3 +1,5 @@
+// Ported from earendil-works/pi packages/coding-agent/src/core/source-info.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/utils/paths.ts (MIT).
 //! pi-compatible lexical paths and `fs.realpathSync` canonicalization.
 
 use std::ffi::OsString;

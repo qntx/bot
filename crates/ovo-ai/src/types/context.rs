@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/types.ts (MIT).
 //! Request context accepted by the public stream entry points.
 
 use serde::{Deserialize, Serialize};

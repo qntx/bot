@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/utils/uuid.ts (MIT).
 //! Design §4.6 — the compile-time-only scripted faux provider and frozen
 //! clock. This module exists solely behind the `test-faux` cargo feature;
 //! release builds never contain it, so no environment variable can select a

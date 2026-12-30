@@ -1,3 +1,7 @@
+// Ported from earendil-works/pi packages/coding-agent/src/utils/exif-orientation.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/utils/image-process.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/utils/image-resize-core.ts (MIT).
+// Ported from earendil-works/pi packages/coding-agent/src/utils/mime.ts (MIT).
 //! Image type sniffing, dimensions, and inline-size processing.
 
 use base64::Engine as _;

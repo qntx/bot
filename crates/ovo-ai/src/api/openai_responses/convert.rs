@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/openai-responses-shared.ts (MIT).
 //! Message and tool conversion for the Responses API (upstream
 //! `openai-responses-shared.ts`: `convertResponsesMessages`,
 //! `convertResponsesTools`, `getResponsesToolSupport`).
