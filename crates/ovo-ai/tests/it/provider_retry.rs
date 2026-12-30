@@ -353,11 +353,11 @@ pub(super) async fn stream_metadata(api: Api) {
     let stop = format!("unknown-{key}");
     let body = if api == Api::Anthropic {
         let start = json!({"type":"message_start","message":{"id":key,"model":token,"extra":{(key.as_str()):token,"clean":42}}});
-        let delta = json!({"type":"message_delta","delta":{"stop_reason":stop}});
+        let delta = json!({"type":"message_delta","delta":{"stop_reason":stop,"data":key}});
         format!("event: message_start\ndata: {start}\n\nevent: message_delta\ndata: {delta}\n\n")
     } else {
         let first = json!({"responseId":key,"modelVersion":token,"promptFeedback":{"clean":42,(key.as_str()):token,"sdkHttpResponse":{"headers":{(key.to_ascii_lowercase()):key}}}});
-        let last = json!({"candidates":[{"finishReason":stop}]});
+        let last = json!({"candidates":[{"finishReason":stop,"content":{"parts":[{"data":key}]}}]});
         format!("data: {first}\n\ndata: {last}\n\n")
     };
     let lower = key.to_ascii_lowercase();

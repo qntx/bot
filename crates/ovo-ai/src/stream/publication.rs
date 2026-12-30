@@ -23,6 +23,8 @@ enum EventPart {
     Block,
     Candidate,
     Content,
+    Part,
+    FunctionCall,
     SdkResponse,
     Headers,
     Field,
@@ -30,14 +32,29 @@ enum EventPart {
 }
 
 impl EventPart {
-    fn child(self, name: &str) -> Option<Self> {
+    fn generated(self, kind: Option<&str>) -> &'static [&'static str] {
+        match (self, kind) {
+            (Self::Block, Some("text" | "text_delta")) => &["text"],
+            (Self::Block, Some("thinking")) => &["thinking", "signature"],
+            (Self::Block, Some("thinking_delta")) => &["thinking"],
+            (Self::Block, Some("signature_delta")) => &["signature"],
+            (Self::Block, Some("redacted_thinking")) => &["data"],
+            (Self::Block, Some("tool_use")) => &["input"],
+            (Self::Block, Some("input_json_delta")) => &["partial_json"],
+            (Self::Part, _) => &["text", "thoughtSignature"],
+            (Self::FunctionCall, _) => &["args"],
+            _ => &[],
+        }
+    }
+
+    fn child(self, name: &str) -> Self {
         match (self, name) {
-            (Self::Envelope, "message") => Some(Self::Message),
-            (Self::Envelope, "delta" | "content_block")
-            | (Self::Content, "parts")
-            | (Self::Message, "content") => Some(Self::Block),
-            (Self::Envelope, "candidates") => Some(Self::Candidate),
-            (Self::Candidate, "content") => Some(Self::Content),
+            (Self::Envelope, "message") => Self::Message,
+            (Self::Envelope, "delta" | "content_block") | (Self::Message, "content") => Self::Block,
+            (Self::Envelope, "candidates") => Self::Candidate,
+            (Self::Candidate, "content") => Self::Content,
+            (Self::Content, "parts") => Self::Part,
+            (Self::Part, "functionCall") => Self::FunctionCall,
             (
                 Self::Envelope,
                 "type"
@@ -51,15 +68,10 @@ impl EventPart {
             )
             | (Self::Message, "id" | "model" | "usage" | "input_transformations")
             | (Self::Block, "type" | "stop_reason" | "stop_details")
-            | (Self::Candidate, "finishReason") => Some(Self::Field),
-            (
-                Self::Block,
-                "text" | "thinking" | "signature" | "data" | "input" | "partial_json"
-                | "thoughtSignature" | "functionCall",
-            ) => None,
-            (_, "sdkHttpResponse") => Some(Self::SdkResponse),
-            (Self::SdkResponse, "headers") => Some(Self::Headers),
-            _ => Some(Self::Metadata),
+            | (Self::Candidate, "finishReason") => Self::Field,
+            (_, "sdkHttpResponse") => Self::SdkResponse,
+            (Self::SdkResponse, "headers") => Self::Headers,
+            _ => Self::Metadata,
         }
     }
 }
@@ -159,8 +171,9 @@ impl CredentialPublication {
                 }
             }
             Value::Object(fields) => {
+                let generated = part.generated(fields.get("type").and_then(Value::as_str));
                 for (mut key, mut entry) in std::mem::take(fields) {
-                    self.event_field(part, &mut key, &mut entry);
+                    self.event_field(part, generated, &mut key, &mut entry);
                     fields.insert(key, entry);
                 }
             }
@@ -168,8 +181,17 @@ impl CredentialPublication {
         }
     }
 
-    fn event_field(&self, part: EventPart, key: &mut String, value: &mut Value) {
-        let Some(child) = part.child(key) else { return };
+    fn event_field(
+        &self,
+        part: EventPart,
+        generated: &[&str],
+        key: &mut String,
+        value: &mut Value,
+    ) {
+        if generated.contains(&key.as_str()) {
+            return;
+        }
+        let child = part.child(key);
         if matches!(part, EventPart::Headers) {
             self.header_names.redact_field(key);
         }
