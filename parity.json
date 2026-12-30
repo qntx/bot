@@ -1579,8 +1579,11 @@
         "packages/coding-agent/src/core/usage-totals.ts"
       ],
       "vectors": ["vectors/harness/compaction.json"],
-      "rust": ["crates/ovo-harness/tests/it/compaction_vectors.rs"],
-      "classes": [],
+      "rust": [
+        "crates/ovo-harness/tests/it/compaction_vectors.rs",
+        "crates/ovo-harness/tests/it/main.rs"
+      ],
+      "classes": ["aborted-compaction"],
       "audit": {
         "round": 1,
         "status": "proven",
@@ -1862,6 +1865,7 @@
     }
   ],
   "classes": {
+    "aborted-compaction": "HARNESS-12: In compact/aborted-response-text-kept, upstream returns the partial text. The harness cancels without writing a checkpoint to preserve prior context. Requests and callbacks must match upstream.",
     "lone-surrogates": "Lone surrogate escapes in parsed JSON become U+FFFD; upstream keeps them until sanitizeSurrogates.",
     "input-limits": "Numbers outside the f64 range and nesting deeper than 128 levels are rejected; JSON.parse accepts them.",
     "key-order": "Session, RPC and config data are compared by value; object key order may differ where upstream order depends on assignment order.",

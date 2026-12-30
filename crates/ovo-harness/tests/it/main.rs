@@ -1722,6 +1722,7 @@ fn aborted_summary() -> FauxResponseStep {
     )))
 }
 
+/// parity: HARNESS-COMPACTION
 #[tokio::test(start_paused = true)]
 async fn aborted_summary_never_checkpoints() {
     for (steps, calls, retried) in [

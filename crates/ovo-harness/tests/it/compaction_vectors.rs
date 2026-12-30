@@ -695,6 +695,7 @@ fn compaction_pure_vectors() {
 /// parity: SESSION-CONTEXT-EDIT
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn compaction_model_vectors() {
+    let mut aborted_cases = 0;
     for case in vector_cases("vectors/harness/compaction.json") {
         let op = case
             .get("input")
@@ -710,10 +711,39 @@ async fn compaction_model_vectors() {
         let actual = run_async_case(&case)
             .await
             .unwrap_or_else(|| panic!("unhandled op {op}"));
-        assert_json_equal(
-            case.get("name").and_then(Value::as_str).expect("name"),
-            &actual,
-            case.get("expected").expect("expected"),
-        );
+        let name = case.get("name").and_then(Value::as_str).expect("name");
+        let expected = case.get("expected").expect("expected");
+        if name == "compact/aborted-response-text-kept" {
+            // HARNESS-12: upstream kept partial text; returning it would let
+            // the session replace complete history with an aborted checkpoint.
+            aborted_cases += 1;
+            let response = &case["input"]["responses"][0];
+            assert_eq!(response["stopReason"], "aborted");
+            let partial = response["content"][0]["text"]
+                .as_str()
+                .expect("partial text");
+            assert_ne!(partial, "");
+            assert_eq!(expected["error"], Value::Null);
+            let summary = expected["result"]["summary"]
+                .as_str()
+                .expect("upstream summary");
+            assert_eq!(summary.lines().next(), Some(partial));
+            assert_json_equal(
+                name,
+                &actual,
+                &json!({
+                    "requests": expected["requests"],
+                    "callbacks": expected["callbacks"],
+                    "result": null,
+                    "error": "Compaction cancelled",
+                }),
+            );
+        } else {
+            assert_json_equal(name, &actual, expected);
+        }
     }
+    assert_eq!(
+        aborted_cases, 1,
+        "HARNESS-12 requires one frozen abort case"
+    );
 }
