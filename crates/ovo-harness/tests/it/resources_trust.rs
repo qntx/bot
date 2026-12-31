@@ -343,3 +343,30 @@ fn settings_patterns_enable_and_disable() {
     let names: Vec<&str> = resources.skills.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["alpha"], "the exclusion drops beta: {names:?}");
 }
+
+#[test]
+fn settings_patterns_are_case_sensitive_and_stars_do_not_cross_slashes() {
+    // minimatch's default: case-sensitive, and `*`/`?` never cross `/`, so
+    // `!ALPHA` must not exclude `alpha` and `!*sub*` must not reach the
+    // skill nested one directory deeper where "sub" sits behind a separator.
+    let tree = Tree::new();
+    write(
+        tree.path(),
+        "proj/.ovo/skills/alpha/SKILL.md",
+        &skill_md("alpha"),
+    );
+    write(
+        tree.path(),
+        "proj/.ovo/skills/group/sub/beta/SKILL.md",
+        &skill_md("beta"),
+    );
+    let mut options = tree.options(true);
+    options.project_skills = vec!["!ALPHA".to_owned(), "!*sub*".to_owned()];
+    let resources = resources::load_resources(&options);
+    let names: Vec<&str> = resources.skills.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["alpha", "beta"],
+        "case-sensitive and literal-separator exclusions must keep both: {names:?}"
+    );
+}

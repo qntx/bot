@@ -688,6 +688,8 @@ mod tests {
     #![expect(clippy::indexing_slicing, reason = "unit tests use fixed trees")]
     use std::os::unix::fs::PermissionsExt;
 
+    use proptest::prelude::*;
+
     use super::*;
     use crate::resources::MAX_RESOURCE_BYTES;
 
@@ -778,6 +780,45 @@ mod tests {
             .map(|skill| skill.name.as_str())
             .collect();
         assert_eq!(names, ["userkept", "projectskill"]);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 32,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn user_root_ignore_never_filters_project_skill_of_same_name(
+            ignore_file in prop_oneof![Just(".gitignore"), Just(".ignore"), Just(".fdignore")],
+            dir_name in "[a-z][a-z0-9]{0,12}",
+        ) {
+            let root = tempfile::tempdir().expect("tempdir");
+            let ignore_path = format!("agent/skills/{ignore_file}");
+            let ignore_line = format!("{dir_name}/\n");
+            let user_skill = format!("agent/skills/{dir_name}/SKILL.md");
+            let project_skill = format!("work/.ovo/skills/{dir_name}/SKILL.md");
+            let user_body = format!("---\nname: u-{dir_name}\ndescription: U.\n---\nB\n");
+            let project_body = format!("---\nname: p-{dir_name}\ndescription: P.\n---\nB\n");
+            write_tree(
+                root.path(),
+                &[
+                    (&ignore_path, ignore_line.as_bytes()),
+                    (&user_skill, user_body.as_bytes()),
+                    (&project_skill, project_body.as_bytes()),
+                ],
+            );
+            let loaded = load(root.path());
+            let names: Vec<&str> = loaded.skills.iter().map(|skill| skill.name.as_str()).collect();
+            prop_assert_eq!(
+                names,
+                vec![format!("p-{dir_name}")],
+                "user {} must not filter project skill {}",
+                ignore_file,
+                dir_name
+            );
+        }
     }
 
     #[test]
