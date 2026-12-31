@@ -771,10 +771,7 @@ fn cache_write_1h(usage: &Value) -> Option<u64> {
 
 /// A borrowed string field, `""` when absent (upstream's `?? ""`).
 fn str_field<'a>(value: &'a Value, name: &str) -> &'a str {
-    value
-        .get(name)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
+    value.get(name).and_then(Value::as_str).unwrap_or_default()
 }
 
 /// A string field, `""` when absent (upstream's `?? ""`).

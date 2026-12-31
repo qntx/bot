@@ -585,14 +585,17 @@ fn assemble_request(
         && resolve_cache_retention(base.cache_retention, base.env.as_ref())
             != CacheRetention::None)
         .then(|| json!({ "type": "create" }));
-    let body = if let Some(thread) = &thread {
-        let mut body_params = params.clone();
-        body_params.insert("thread".into(), thread.clone());
-        crate::json::to_vec(&body_params)
-    } else {
-        crate::json::to_vec(&params)
-    }
-    .map_err(|error| error.to_string())?;
+    let body = thread
+        .as_ref()
+        .map_or_else(
+            || crate::json::to_vec(&params),
+            |thread| {
+                let mut body_params = params.clone();
+                body_params.insert("thread".into(), thread.clone());
+                crate::json::to_vec(&body_params)
+            },
+        )
+        .map_err(|error| error.to_string())?;
     let url = format!(
         "{}/v1/messages?beta=true",
         model.base_url.trim_end_matches('/')

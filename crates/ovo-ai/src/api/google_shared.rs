@@ -515,7 +515,10 @@ fn push_tool_result(
     let key = if result.is_error { "error" } else { "output" };
     function_response.insert("response".into(), json!({ key: response_value }));
     if has_images && multimodal {
-        function_response.insert("parts".into(), Value::from(std::mem::take(&mut image_parts)));
+        function_response.insert(
+            "parts".into(),
+            Value::from(std::mem::take(&mut image_parts)),
+        );
     }
     if requires_id {
         function_response.insert("id".into(), Value::from(result.tool_call_id.clone()));

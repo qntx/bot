@@ -38,12 +38,12 @@ pub(crate) fn rfc3986_encode(value: &str) -> String {
     out
 }
 
-const fn hex_digit(nibble: u8) -> char {
-    if nibble < 10 {
-        (b'0' + nibble) as char
+fn hex_digit(nibble: u8) -> char {
+    char::from(if nibble < 10 {
+        b'0' + nibble
     } else {
-        (b'A' + (nibble - 10)) as char
-    }
+        b'A' + (nibble - 10)
+    })
 }
 
 #[cfg(feature = "http")]

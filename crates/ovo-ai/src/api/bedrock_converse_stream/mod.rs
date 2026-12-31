@@ -17,6 +17,7 @@ use crate::auth::env::{Env, env_value};
 use crate::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
 use crate::simple_options::{
     ThinkingBudgets, adjust_max_tokens_for_thinking, clamp_max_tokens_to_context,
+    thinking_budget_for_level,
 };
 use crate::transcript::TranscriptContext;
 use crate::types::model::{Model, ThinkingLevel, ThinkingLevelMapValue};
@@ -626,10 +627,7 @@ fn build_claude_additional_model_request_fields(
         }
         result
     } else {
-        let budget = crate::simple_options::thinking_budget_for_level(
-            reasoning,
-            options.thinking_budgets.as_ref(),
-        );
+        let budget = thinking_budget_for_level(reasoning, options.thinking_budgets.as_ref());
         let mut thinking = Map::new();
         thinking.insert("type".into(), Value::from("enabled"));
         thinking.insert("budget_tokens".into(), Value::from(budget));

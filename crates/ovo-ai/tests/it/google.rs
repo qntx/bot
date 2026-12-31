@@ -237,9 +237,13 @@ fn build_params_collapses_mid_convo_system_messages_directly() {
             .unwrap_or_else(|e| panic!("collapsed build_params: {e}"));
     assert_eq!(
         direct["config"]["systemInstruction"],
-        serde_json::json!("Base prompt\n\nMid-convo update")
+        serde_json::json!("Base prompt\n\nMid-convo update"),
+        "direct build_params should merge mid-convo system updates into systemInstruction"
     );
-    assert_eq!(direct, expected);
+    assert_eq!(
+        direct, expected,
+        "direct build_params should match pre-collapsed build_params"
+    );
 
     let mid_only: ovo_ai::types::context::Context = serde_json::from_value(serde_json::json!({
         "messages": [
@@ -255,6 +259,7 @@ fn build_params_collapses_mid_convo_system_messages_directly() {
             .unwrap_or_else(|e| panic!("mid-only build_params: {e}"));
     assert_eq!(
         mid_direct["config"]["systemInstruction"],
-        serde_json::json!("Late instruction")
+        serde_json::json!("Late instruction"),
+        "direct build_params should promote mid-convo system message when no leading prompt exists"
     );
 }

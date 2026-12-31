@@ -110,7 +110,9 @@ enum Slot {
         index: usize,
         thinking: String,
     },
-    Text { index: usize },
+    Text {
+        index: usize,
+    },
     ToolCall {
         index: usize,
         call: Box<ToolCall>,
