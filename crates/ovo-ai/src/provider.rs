@@ -292,7 +292,8 @@ impl ModelOverlay {
 
 struct OverlayProvider {
     base: Arc<dyn Provider>,
-    overlay: ModelOverlay,
+    name: Option<String>,
+    base_url: Option<String>,
     models: Arc<[Model]>,
     all_models: Arc<[AnyModel]>,
 }
@@ -313,10 +314,11 @@ pub fn overlay_models(base: Arc<dyn Provider>, overlay: ModelOverlay) -> Arc<dyn
             AnyModel::Image(_) | AnyModel::Classifier(_) => None,
         })
         .collect();
-    let all_models: Arc<[AnyModel]> = overlay.models.clone().into();
+    let all_models: Arc<[AnyModel]> = overlay.models.into();
     Arc::new(OverlayProvider {
         base,
-        overlay,
+        name: overlay.name,
+        base_url: overlay.base_url,
         models,
         all_models,
     })
@@ -328,15 +330,11 @@ impl Provider for OverlayProvider {
     }
 
     fn name(&self) -> &str {
-        self.overlay
-            .name
-            .as_deref()
-            .unwrap_or_else(|| self.base.name())
+        self.name.as_deref().unwrap_or_else(|| self.base.name())
     }
 
     fn base_url(&self) -> Option<&str> {
-        self.overlay
-            .base_url
+        self.base_url
             .as_deref()
             .or_else(|| self.base.base_url())
     }
@@ -544,10 +542,6 @@ impl ApiDispatch {
 pub type FetchModels =
     Arc<dyn for<'a> Fn(&'a RefreshModelsContext) -> BoxFuture<'a, Vec<AnyModel>> + Send + Sync>;
 
-/// `filterModels`/`filterAllModels` callbacks.
-pub type FilterModels =
-    Arc<dyn Fn(&[AnyModel], Option<&Credential>) -> Vec<AnyModel> + Send + Sync>;
-
 /// `ProviderSpec` (`CreateProviderOptions`).
 pub struct ProviderSpec {
     /// `id`.
@@ -570,11 +564,6 @@ pub struct ProviderSpec {
     pub classifiers: BTreeMap<String, Arc<dyn ClassifierApiImpl>>,
     /// `fetchModels` — dynamic overlay fetch.
     pub fetch_models: Option<FetchModels>,
-    /// `filterModels`/`filterAllModels` — credential-specific
-    /// availability over every type.
-    pub filter_models: Option<FilterModels>,
-    /// `filterAllModels` — override `filter_models`'s default.
-    pub filter_all_models: Option<FilterModels>,
 }
 
 impl std::fmt::Debug for ProviderSpec {

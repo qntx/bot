@@ -8,7 +8,7 @@
 //! port that mirrors JS string behavior goes through these helpers rather
 //! than Rust's `char`/`trim` semantics.
 
-use crate::types::content::{SystemContentBlock, TextContent, UserContentBlock};
+use crate::types::content::{SystemContentBlock, UserContentBlock};
 use crate::types::message::SystemMessage;
 
 /// The ECMAScript whitespace set.
@@ -134,18 +134,6 @@ pub fn replace_non_id_chars(id: &str) -> String {
 #[must_use]
 pub const fn sanitize_surrogates(text: &str) -> &str {
     text
-}
-
-/// Content which carries text among its blocks.
-pub trait HasTextBlocks {
-    /// The text blocks in order.
-    fn text_blocks(&self) -> Vec<&TextContent>;
-}
-
-impl HasTextBlocks for [TextContent] {
-    fn text_blocks(&self) -> Vec<&TextContent> {
-        self.iter().collect()
-    }
 }
 
 /// `contentText(content, separator)`: the text blocks joined.

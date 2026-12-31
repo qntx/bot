@@ -131,18 +131,7 @@ pub fn resolve_cache_retention(
     })
 }
 
-/// `CacheRetention`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[non_exhaustive]
-pub enum CacheRetention {
-    /// `none`.
-    None,
-    /// `short`.
-    Short,
-    /// `long`.
-    Long,
-}
+pub use crate::types::model::CacheRetention;
 
 /// `Transport` — the preferred transport for providers that support
 /// several. Providers that do not support it ignore the option.
@@ -250,8 +239,8 @@ pub fn build_base_options(
         api_key: api_key
             .filter(|key| !key.is_empty())
             .map(|key| secrecy::SecretString::from(key.to_owned()))
-            .or_else(|| base.api_key.clone()),
-        temperature: options.and_then(|o| o.base.temperature),
+            .or(base.api_key),
+        temperature: base.temperature,
         sampling_params,
         max_tokens: Some(max_tokens),
         env: base.env,
@@ -349,5 +338,22 @@ impl std::fmt::Debug for RequestOptions {
                 &self.session_id.as_ref().map(|_| "<redacted>"),
             )
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn assert_same_type<T>(_: T, _: T) {}
+
+    #[test]
+    fn canonical_wire_types_are_shared() {
+        assert_same_type(
+            crate::types::model::CacheRetention::Short,
+            crate::options::CacheRetention::Short,
+        );
+        assert_same_type(
+            crate::types::tool::ThinkingBudgets::default(),
+            crate::simple_options::ThinkingBudgets::default(),
+        );
     }
 }

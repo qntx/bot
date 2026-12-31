@@ -7,7 +7,6 @@
 //!
 //! `buildBaseOptions` lives in `crate::options`.
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::cost::clamp_thinking_level;
@@ -34,23 +33,7 @@ pub const MIN_ANSWER_TOKENS: u64 = 1024;
 /// `Record<string, unknown>`).
 pub type SamplingParams = Map<String, Value>;
 
-/// `ThinkingBudgets`: token budgets per thinking level; any absent field
-/// falls back to [`DEFAULT_THINKING_BUDGETS`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThinkingBudgets {
-    /// Budget for the `minimal` level.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub minimal: Option<u64>,
-    /// Budget for the `low` level.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub low: Option<u64>,
-    /// Budget for the `medium` level.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub medium: Option<u64>,
-    /// Budget for the `high` level.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub high: Option<u64>,
-}
+pub use crate::types::tool::ThinkingBudgets;
 
 /// `DEFAULT_THINKING_BUDGETS`.
 pub const DEFAULT_THINKING_BUDGETS: ThinkingBudgets = ThinkingBudgets {
