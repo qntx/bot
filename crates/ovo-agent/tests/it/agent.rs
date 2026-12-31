@@ -1298,3 +1298,220 @@ async fn empty_loadout_removes_previous_declaration() {
         vec![Vec::<String>::new(), Vec::<String>::new()]
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn listener_observes_each_partial_and_one_final() {
+    use std::sync::OnceLock;
+
+    fn assistant_text(message: &AgentMessage) -> String {
+        match message {
+            AgentMessage::Assistant(assistant) => {
+                ovo_ai::text::content_text_blocks(&assistant.content, "")
+            }
+            _ => String::new(),
+        }
+    }
+
+    struct PartialListener {
+        agent: Arc<OnceLock<Arc<Agent>>>,
+        abort_on_text: Option<&'static str>,
+        observed: Arc<Mutex<Vec<(String, String, Option<String>)>>>,
+    }
+
+    impl ovo_agent::AgentListener for PartialListener {
+        fn on_event<'a>(&'a self, event: &'a ovo_agent::AgentEvent) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let streaming_text = self
+                    .agent
+                    .get()
+                    .and_then(|agent| agent.state().streaming_message)
+                    .map(|msg| assistant_text(&msg));
+                let entry = match event {
+                    ovo_agent::AgentEvent::MessageStart { message }
+                        if matches!(message, AgentMessage::Assistant(_)) =>
+                    {
+                        Some(("start".to_owned(), assistant_text(message), streaming_text))
+                    }
+                    ovo_agent::AgentEvent::MessageUpdate { message, .. } => {
+                        let text = assistant_text(message);
+                        if self.abort_on_text == Some(text.as_str())
+                            && let Some(agent) = self.agent.get()
+                        {
+                            agent.abort();
+                        }
+                        Some(("update".to_owned(), text, streaming_text))
+                    }
+                    ovo_agent::AgentEvent::MessageEnd { message }
+                        if matches!(message, AgentMessage::Assistant(_)) =>
+                    {
+                        Some(("end".to_owned(), assistant_text(message), streaming_text))
+                    }
+                    _ => None,
+                };
+                if let Some(entry) = entry {
+                    self.observed.lock().expect("observed").push(entry);
+                }
+            })
+        }
+    }
+
+    struct CaptureContextHooks {
+        captured: Arc<Mutex<Option<Vec<AgentMessage>>>>,
+    }
+
+    impl AgentHooks for CaptureContextHooks {
+        fn finish_turn<'a>(
+            &'a self,
+            turn: ovo_agent::AgentTurnContext<'a>,
+            _signal: &'a CancellationToken,
+        ) -> BoxFuture<'a, Option<ovo_agent::AgentTurnDecision>> {
+            *self.captured.lock().expect("captured") = Some(turn.context.messages.clone());
+            Box::pin(async { None })
+        }
+    }
+
+    // Part 1: multi-delta stream.
+    let agent_slot = Arc::new(OnceLock::new());
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::new(Mutex::new(None));
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            let (mut sender, stream) = AssistantStream::channel(base_message(model), 16);
+            tokio::spawn(async move {
+                let _ = sender.start().await;
+                if let Ok(index) = sender.text_start().await {
+                    let _ = sender.text_delta(index, "hel").await;
+                    let _ = sender.text_delta(index, "lo").await;
+                    let _ = sender
+                        .text_end(
+                            index,
+                            ovo_ai::types::content::TextContent {
+                                text: "hello".to_owned(),
+                                text_signature: None,
+                            },
+                        )
+                        .await;
+                }
+                let _ = sender.done(DoneReason::Stop).await;
+            });
+            Ok(stream)
+        },
+    );
+    let mut options = AgentOptions::new(stream_fn);
+    options.initial_state.model = Some(model());
+    options.hooks = Arc::new(CaptureContextHooks {
+        captured: Arc::clone(&captured),
+    });
+    options.listener = Some(Arc::new(PartialListener {
+        agent: Arc::clone(&agent_slot),
+        abort_on_text: None,
+        observed: Arc::clone(&observed),
+    }));
+    let agent = Arc::new(Agent::new(
+        options,
+        Arc::new(|task| {
+            tokio::spawn(task);
+        }),
+    ));
+    let _ = agent_slot.set(Arc::clone(&agent));
+    agent.prompt(vec![user_text("go")]).expect("prompt").await;
+
+    let observed_rows = observed.lock().expect("observed").clone();
+    assert_eq!(
+        observed_rows,
+        vec![
+            ("start".to_owned(), String::new(), Some(String::new())),
+            ("update".to_owned(), String::new(), Some(String::new())),
+            ("update".to_owned(), "hel".to_owned(), Some("hel".to_owned())),
+            ("update".to_owned(), "hello".to_owned(), Some("hello".to_owned())),
+            ("update".to_owned(), "hello".to_owned(), Some("hello".to_owned())),
+            ("end".to_owned(), "hello".to_owned(), None),
+        ]
+    );
+    for messages in [
+        agent.messages(),
+        captured.lock().expect("captured").clone().expect("captured"),
+    ] {
+        let assistants = messages
+            .iter()
+            .filter(|msg| matches!(msg, AgentMessage::Assistant(_)))
+            .collect::<Vec<_>>();
+        assert_eq!(assistants.len(), 1, "expected one assistant: {messages:?}");
+        assert_eq!(assistant_text(assistants[0]), "hello");
+    }
+    let last = agent.last_message().expect("last message");
+    assert!(matches!(
+        &last,
+        AgentMessage::Assistant(a) if a.stop_reason == ovo_ai::types::content::StopReason::Stop
+    ));
+    assert_eq!(assistant_text(&last), "hello");
+
+    // Part 2: abort after partial.
+    let agent_slot = Arc::new(OnceLock::new());
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::new(Mutex::new(None));
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, options: SimpleStreamOptions| {
+            let (mut sender, stream) = AssistantStream::channel(base_message(model), 16);
+            let signal = options.base.signal.clone().expect("run signal");
+            tokio::spawn(async move {
+                let _ = sender.start().await;
+                if let Ok(index) = sender.text_start().await {
+                    let _ = sender.text_delta(index, "part").await;
+                }
+                signal.cancelled().await;
+                let _ = sender
+                    .error(
+                        ovo_ai::stream::ErrorReason::Aborted,
+                        "Operation aborted".to_owned(),
+                    )
+                    .await;
+            });
+            Ok(stream)
+        },
+    );
+    let mut options = AgentOptions::new(stream_fn);
+    options.initial_state.model = Some(model());
+    options.hooks = Arc::new(CaptureContextHooks {
+        captured: Arc::clone(&captured),
+    });
+    options.listener = Some(Arc::new(PartialListener {
+        agent: Arc::clone(&agent_slot),
+        abort_on_text: Some("part"),
+        observed: Arc::clone(&observed),
+    }));
+    let agent = Arc::new(Agent::new(
+        options,
+        Arc::new(|task| {
+            tokio::spawn(task);
+        }),
+    ));
+    let _ = agent_slot.set(Arc::clone(&agent));
+    agent.prompt(vec![user_text("go")]).expect("prompt").await;
+
+    let observed_rows = observed.lock().expect("observed").clone();
+    assert_eq!(
+        observed_rows,
+        vec![
+            ("start".to_owned(), String::new(), Some(String::new())),
+            ("update".to_owned(), String::new(), Some(String::new())),
+            ("update".to_owned(), "part".to_owned(), Some("part".to_owned())),
+            ("end".to_owned(), "part".to_owned(), None),
+        ]
+    );
+    for messages in [
+        agent.messages(),
+        captured.lock().expect("captured").clone().expect("captured"),
+    ] {
+        let assistants = messages
+            .iter()
+            .filter(|msg| matches!(msg, AgentMessage::Assistant(_)))
+            .collect::<Vec<_>>();
+        assert_eq!(assistants.len(), 1, "expected one aborted assistant: {messages:?}");
+        assert_eq!(assistant_text(assistants[0]), "part");
+        assert!(matches!(
+            assistants[0],
+            AgentMessage::Assistant(a) if a.stop_reason == ovo_ai::types::content::StopReason::Aborted
+        ));
+    }
+}

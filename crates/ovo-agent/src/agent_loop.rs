@@ -780,26 +780,19 @@ async fn stream_assistant_response_inner(
         ) {
             break;
         }
-        let partial = stream.partial().clone();
         match event {
             AssistantMessageEvent::Start => {
                 partial_seen = true;
-                context
-                    .messages
-                    .push(AgentMessage::Assistant(Box::new(partial.clone())));
                 emitter
                     .emit(AgentEvent::MessageStart {
-                        message: AgentMessage::Assistant(Box::new(partial)),
+                        message: AgentMessage::Assistant(Box::new(stream.partial().clone())),
                     })
                     .await;
             }
             _ if partial_seen => {
-                if let Some(last) = context.messages.last_mut() {
-                    *last = AgentMessage::Assistant(Box::new(partial.clone()));
-                }
                 emitter
                     .emit(AgentEvent::MessageUpdate {
-                        message: AgentMessage::Assistant(Box::new(partial)),
+                        message: AgentMessage::Assistant(Box::new(stream.partial().clone())),
                         assistant_message_event: event,
                     })
                     .await;
@@ -810,14 +803,10 @@ async fn stream_assistant_response_inner(
 
     let mut final_message = stream.result().await;
     final_message.thinking_level = Some(effective_thinking(config));
-    if partial_seen {
-        if let Some(last) = context.messages.last_mut() {
-            *last = AgentMessage::Assistant(Box::new(final_message.clone()));
-        }
-    } else {
-        context
-            .messages
-            .push(AgentMessage::Assistant(Box::new(final_message.clone())));
+    context
+        .messages
+        .push(AgentMessage::Assistant(Box::new(final_message.clone())));
+    if !partial_seen {
         emitter
             .emit(AgentEvent::MessageStart {
                 message: AgentMessage::Assistant(Box::new(final_message.clone())),
