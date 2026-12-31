@@ -1204,3 +1204,99 @@ fn list_progress_matches_unobserved() {
         assert_eq!(seen, break_at);
     }
 }
+
+#[test]
+fn failed_label_write_preserves_order_and_leaf() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, _) = store(temp.path());
+    let mut manager = store.create("/repo", CreateOptions::default()).unwrap();
+    let first = manager.append(NewEntry::Message(user("first"))).unwrap();
+    let second = manager.append(NewEntry::Message(user("second"))).unwrap();
+    manager
+        .append(NewEntry::Label {
+            target_id: first.clone(),
+            label: Some("alpha".to_owned()),
+        })
+        .unwrap();
+    let leaf_before = manager
+        .append(NewEntry::Label {
+            target_id: second.clone(),
+            label: Some("beta".to_owned()),
+        })
+        .unwrap();
+    let count_before = manager.session().entry_count();
+    let expected_order = vec![
+        (first.clone(), "alpha".to_owned()),
+        (second.clone(), "beta".to_owned()),
+    ];
+    let label_order = |session: &crate::session::Session, leaf: &str| {
+        let branched = session.branched_session(leaf, None).unwrap();
+        branched
+            .entries()
+            .filter(|entry| entry.entry_type() == Some("label"))
+            .map(|entry| {
+                (
+                    entry
+                        .as_map()
+                        .get("targetId")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap()
+                        .to_owned(),
+                    entry
+                        .as_map()
+                        .get("label")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap()
+                        .to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(label_order(manager.session(), &leaf_before), expected_order);
+
+    for failed in [
+        NewEntry::Label {
+            target_id: first.clone(),
+            label: None,
+        },
+        NewEntry::Label {
+            target_id: first.clone(),
+            label: Some("gamma".to_owned()),
+        },
+        NewEntry::Message(user("fail")),
+    ] {
+        FAIL_AFTER.set(Some(0));
+        assert!(matches!(
+            manager.append(failed),
+            Err(AppendError::Write { source, .. }) if source.kind() == std::io::ErrorKind::StorageFull
+        ));
+        assert_eq!(manager.session().leaf_id(), Some(leaf_before.as_str()));
+        assert_eq!(manager.session().entry_count(), count_before);
+        assert_eq!(manager.session().label(&first), Some("alpha"));
+        assert_eq!(manager.session().label(&second), Some("beta"));
+        assert_eq!(label_order(manager.session(), &leaf_before), expected_order);
+    }
+
+    let after = manager.append(NewEntry::Message(user("after"))).unwrap();
+    assert_eq!(
+        manager.session().entry(&after).unwrap().parent_id(),
+        Some(leaf_before.as_str())
+    );
+    assert_eq!(label_order(manager.session(), &after), expected_order);
+
+    let mem_session = crate::session::Session::new(
+        "/repo",
+        crate::session::NewSessionOptions::default(),
+        store.sources().clone(),
+    )
+    .unwrap();
+    let mut mem_manager = crate::storage::SessionManager::in_memory(mem_session);
+    let mem_target = mem_manager.append(NewEntry::Message(user("mem"))).unwrap();
+    mem_manager
+        .append(NewEntry::Label {
+            target_id: mem_target.clone(),
+            label: Some("tag".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(mem_manager.session().label(&mem_target), Some("tag"));
+}

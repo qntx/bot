@@ -371,6 +371,8 @@ impl From<NewSessionError> for LoadError {
     }
 }
 
+pub(crate) struct LabelsSnapshot(OrderedMap<(String, Option<String>)>);
+
 pub(crate) struct BranchSerialization {
     pub(crate) jsonl: String,
     pub(crate) timestamp: String,
@@ -1368,12 +1370,12 @@ impl Session {
 
     /// Roll back the append of `id` after a persistence failure: drop the
     /// line and index entry, restore the previous leaf, and restore the
-    /// label map snapshot (`sm.ts` `_appendEntry`, issue #10166).
+    /// label map snapshot when present (`sm.ts` `_appendEntry`, issue #10166).
     pub(crate) fn rollback_append(
         &mut self,
         id: &str,
         previous_leaf: Option<String>,
-        labels_snapshot: Vec<(String, String, Option<String>)>,
+        labels_snapshot: Option<LabelsSnapshot>,
     ) {
         if self.lines.last().and_then(Entry::id) == Some(id) {
             self.lines.pop();
@@ -1389,19 +1391,14 @@ impl Session {
             self.order.remove(position);
         }
         self.leaf = previous_leaf;
-        self.labels = OrderedMap::default();
-        for (target, label, timestamp) in labels_snapshot {
-            self.labels.set(&target, (label, timestamp));
+        if let Some(LabelsSnapshot(labels)) = labels_snapshot {
+            self.labels = labels;
         }
     }
 
     /// Snapshot of the ordered label map for rollback.
-    pub(crate) fn labels_snapshot(&self) -> Vec<(String, String, Option<String>)> {
-        self.labels
-            .entries
-            .iter()
-            .map(|(target, (label, timestamp))| (target.clone(), label.clone(), timestamp.clone()))
-            .collect()
+    pub(crate) fn labels_snapshot(&self) -> LabelsSnapshot {
+        LabelsSnapshot(self.labels.clone())
     }
 
     /// True when any line is a user or assistant message entry.
