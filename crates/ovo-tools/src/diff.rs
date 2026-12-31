@@ -13,12 +13,8 @@ pub struct DiffString {
     pub first_changed_line: Option<usize>,
 }
 
-fn count_lines(text: &str) -> usize {
-    count_line_feeds(text, 0, text.encode_utf16().count()) + 1
-}
-
-fn count_line_feeds(text: &str, _start: usize, _end: usize) -> usize {
-    text.matches('\n').count()
+pub(crate) fn count_lines(text: &str) -> usize {
+    text.matches('\n').count() + 1
 }
 
 fn pad_number(number: usize, width: usize) -> String {

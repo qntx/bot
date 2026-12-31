@@ -50,27 +50,7 @@ pub(crate) fn utf16_last_index_of(haystack: &str, needle: &str, position: usize)
         .map(|byte| byte_to_utf16_offset(haystack, byte))
 }
 
-/// `text.slice(start, end)` where both are UTF-16 offsets known to be scalar
-/// boundaries in this port's valid-Unicode input domain.
-pub(crate) fn utf16_slice(text: &str, start: usize, end: usize) -> String {
-    let len = js_len(text);
-    let start = start.min(len);
-    let end = end.min(len);
-    let Some(from) = utf16_to_byte_offset(text, start) else {
-        return String::new();
-    };
-    let Some(to) = utf16_to_byte_offset(text, end) else {
-        return String::new();
-    };
-    text.get(from.min(to)..to.max(from))
-        .unwrap_or_default()
-        .to_owned()
-}
-
-/// `text.split("\n")`.
-pub(crate) fn split_lf(text: &str) -> Vec<String> {
-    text.split('\n').map(str::to_owned).collect()
-}
+pub(crate) use ovo_ai::text::js_slice as utf16_slice;
 
 /// `Buffer.byteLength(text, "utf8")`.
 pub(crate) const fn utf8_len(text: &str) -> usize {
@@ -177,6 +157,41 @@ mod tests {
         assert_eq!(utf16_to_byte_offset(text, 2), None);
         assert_eq!(utf16_index_of(text, "b", 0), Some(3));
         assert_eq!(utf16_slice(text, 0, 3), "a😀");
+    }
+
+    #[test]
+    fn utf16_slice_handles_empty_and_surrogates() {
+        let cases: &[(&str, usize, usize, &str)] = &[
+            ("", 0, 0, ""),
+            ("", 0, 5, ""),
+            ("", 2, 1, ""),
+            ("abc", 0, 0, ""),
+            ("a😀b", 0, 0, ""),
+            ("abc", 2, 2, ""),
+            ("abc", 3, 1, ""),
+            ("a😀b", 3, 1, ""),
+            ("a😀b", 0, 100, "a😀b"),
+            ("a😀b", 4, 10, ""),
+            ("a😀b", 10, 20, ""),
+            ("a😀b", 0, 1, "a"),
+            ("a😀b", 0, 2, "a"),
+            ("a😀b", 0, 3, "a😀"),
+            ("a😀b", 1, 2, ""),
+            ("a😀b", 1, 3, "😀"),
+            ("a😀b", 2, 3, ""),
+            ("a😀b", 2, 4, "b"),
+            ("a😀b", 3, 4, "b"),
+            ("😀", 0, 1, ""),
+            ("😀", 1, 2, ""),
+            ("😀", 0, 2, "😀"),
+            ("é中😀", 1, 2, "中"),
+            ("é中😀", 1, 3, "中"),
+            ("é中😀", 1, 4, "中😀"),
+        ];
+        for &(text, start, end, expected) in cases {
+            let actual: &str = utf16_slice(text, start, end);
+            assert_eq!(actual, expected, "{text:?}[{start}..{end}]");
+        }
     }
 
     #[test]
