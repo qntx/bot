@@ -13,14 +13,16 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use secrecy::SecretString;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::redact::CredentialRedactor;
-use crate::http::error_body::{format_provider_error, normalize_provider_error};
-use crate::http::headers::HeaderRecord;
+use crate::http::error_body::{format_provider_error, normalize_provider_error, with_cause_detail};
+use crate::http::headers::{FetchResponseHeaders, HeaderRecord, response_status_text};
 use crate::http::proxy::resolve_http_proxy_url_for_target;
 use crate::http::retry::{RetryDecision, provider_retry_decision};
+use crate::options::ResponseMetadata;
 use crate::stream::publication::CredentialPublication;
 
 /// Transport settings shared by every request.
@@ -126,19 +128,123 @@ impl PreparedPost {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum StatusHeaders {
-    Fetch,
-    Sdk,
+/// Callback invoked for provider response metadata within the scoped retry loop.
+pub(crate) type ResponseCallback =
+    dyn Fn(ResponseMetadata) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync;
+
+/// Scoped provider protocol semantics for typed attempt construction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProviderProtocol {
+    Anthropic,
+    Google,
 }
 
-pub(crate) enum PostRequest<'a> {
-    Standard(PostHeaders<'a>),
-    Published {
-        post: PreparedPost,
-        publication: &'a CredentialPublication,
-        status_headers: StatusHeaders,
+/// JSON value whose `Debug` output never reveals raw wire bytes.
+pub(crate) struct SecretJsonValue(Value);
+
+impl SecretJsonValue {
+    pub(crate) const fn new(value: Value) -> Self {
+        Self(value)
+    }
+
+    pub(crate) fn into_inner(self) -> Value {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for SecretJsonValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// Raw SDK error payload carried on `ProviderAttemptOutcome::SdkError`.
+pub(crate) enum ProviderSdkBody {
+    AnthropicText(SecretString),
+    AnthropicTransport(String),
+    GoogleJson(SecretJsonValue),
+    GoogleText {
+        body: SecretString,
+        status_text: SecretString,
     },
+}
+
+impl std::fmt::Debug for ProviderSdkBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AnthropicText(_) => f.write_str("AnthropicText(<redacted>)"),
+            Self::AnthropicTransport(_) => f.write_str("AnthropicTransport(<redacted>)"),
+            Self::GoogleJson(_) => f.write_str("GoogleJson(<redacted>)"),
+            Self::GoogleText { .. } => f.write_str("GoogleText(<redacted>)"),
+        }
+    }
+}
+
+/// SDK-equivalent error constructed before the error callback or retry decision.
+pub(crate) struct ProviderSdkError {
+    pub(crate) status: Option<u16>,
+    retry_headers: Option<FetchResponseHeaders>,
+    callback_response: Option<ResponseMetadata>,
+    pub(crate) body: ProviderSdkBody,
+    pub(crate) retry_delay_cap: Option<RetryDelayCap>,
+}
+
+impl std::fmt::Debug for ProviderSdkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderSdkError")
+            .field("status", &self.status)
+            .field("retry_headers", &self.retry_headers)
+            .field("has_callback_response", &self.callback_response.is_some())
+            .field("body", &self.body)
+            .field("retry_delay_cap", &self.retry_delay_cap)
+            .finish()
+    }
+}
+
+/// Classification of a non-SDK failure that must never trigger a retry.
+#[derive(Debug)]
+pub(crate) enum StatuslessKind {
+    Parse(String),
+    Transport(String),
+    Unconfirmed(&'static str),
+}
+
+/// Statusless failure with optional HTTP status for transport observation only.
+#[derive(Debug)]
+pub(crate) struct ProviderStatuslessFailure {
+    pub(crate) transport_status: Option<u16>,
+    pub(crate) kind: StatuslessKind,
+}
+
+/// Single typed outcome produced per HTTP attempt for Anthropic and Google.
+enum ProviderAttemptOutcome {
+    Success(reqwest::Response),
+    SdkError(Box<ProviderSdkError>),
+    StatuslessFailure(ProviderStatuslessFailure),
+    LocalBodyLimit { status: u16, notice: &'static str },
+    Cancelled,
+}
+
+/// Terminal outcome returned from `HttpClient::post_provider_json`.
+pub(crate) enum ProviderPostOutcome {
+    Success(reqwest::Response),
+    SdkError(Box<ProviderSdkError>),
+    StatuslessFailure(ProviderStatuslessFailure),
+    LocalBodyLimit { status: u16, notice: &'static str },
+    Cancelled,
+}
+
+/// Inputs for one scoped provider POST with typed retry outcomes.
+pub(crate) struct ProviderPostRequest<'a> {
+    pub url: &'a str,
+    pub body: &'a Bytes,
+    pub post: PreparedPost,
+    pub publication: &'a CredentialPublication,
+    pub protocol: ProviderProtocol,
+    pub policy: RequestPolicy,
+    pub token: &'a CancellationToken,
+    pub rand: &'a (dyn Fn() -> f64 + Send + Sync),
+    pub on_response: Option<&'a ResponseCallback>,
 }
 
 /// A server-requested retry delay rejected by `maxRetryDelayMs`.
@@ -150,7 +256,7 @@ pub struct RetryDelayCap {
     pub max_ms: f64,
 }
 
-/// A normalized provider HTTP error.
+/// A normalized provider HTTP error (default-policy callers).
 pub struct HttpError {
     /// The model-facing message (`formatProviderError` output).
     pub message: String,
@@ -169,21 +275,16 @@ pub struct HttpError {
 
 /// Raw protocol inputs never participate in `HttpError`'s Debug rendering.
 pub(crate) enum ProtocolError {
-    Text {
-        body: secrecy::SecretString,
-        status: secrecy::SecretString,
-    },
+    Text { body: SecretString },
     Notice(&'static str),
-    SdkJson(Result<Value, crate::json::JsonError>),
 }
 
 impl HttpError {
     /// Bounded wire data for adapter classification only, never for display.
-    pub(crate) fn protocol_body(&self) -> Option<&str> {
+    pub(crate) fn protocol_body(&self) -> &str {
         match self.protocol.as_ref() {
-            ProtocolError::Text { body, .. } => Some(secrecy::ExposeSecret::expose_secret(body)),
-            ProtocolError::Notice(notice) => Some(notice),
-            ProtocolError::SdkJson(_) => None,
+            ProtocolError::Text { body } => secrecy::ExposeSecret::expose_secret(body),
+            ProtocolError::Notice(notice) => notice,
         }
     }
 }
@@ -262,17 +363,6 @@ pub enum SendError {
     /// The `CancellationToken` fired (in flight or during backoff).
     #[error("aborted")]
     Aborted,
-}
-
-/// What the retry loop does after a failed attempt.
-enum Outcome {
-    /// Give up or the cap was exceeded: normalize the response.
-    Error {
-        /// The rejected server-requested delay, when that caused the failure.
-        retry_delay_cap: Option<RetryDelayCap>,
-    },
-    /// Sleep this many milliseconds, then send the next attempt.
-    Wait(f64),
 }
 
 impl std::fmt::Debug for HttpClient {
@@ -374,10 +464,10 @@ impl HttpClient {
         self.post_json_inner(
             url,
             body,
-            PostRequest::Standard(PostHeaders {
+            PostHeaders {
                 pairs: headers,
                 redactor: None,
-            }),
+            },
             policy,
             token,
             rand,
@@ -408,10 +498,10 @@ impl HttpClient {
         self.post_json_inner(
             url,
             body,
-            PostRequest::Standard(PostHeaders {
+            PostHeaders {
                 pairs: headers,
                 redactor: None,
-            }),
+            },
             policy,
             token,
             rand,
@@ -428,32 +518,17 @@ impl HttpClient {
         &self,
         url: &str,
         body: &Bytes,
-        request: PostRequest<'_>,
+        request: PostHeaders<'_>,
         policy: &RequestPolicy,
         token: &CancellationToken,
         rand: &(dyn Fn() -> f64 + Send + Sync),
         error_observer: Option<&ErrorResponseObserver>,
     ) -> Result<reqwest::Response, SendError> {
-        let (post, published, cap) = match request {
-            PostRequest::Standard(request) => {
-                let post = self.prepare_post(url, request.pairs)?;
-                let cap = request.redactor.map_or(Cap::Probe, |redactor| {
-                    redactor.add_proxy(post.route.proxy.as_ref());
-                    self.adapter_cap()
-                });
-                (post, None, cap)
-            }
-            PostRequest::Published {
-                post,
-                publication,
-                status_headers,
-            } => (post, Some((publication, status_headers)), Cap::Probe),
-        };
-        let observation = Observation {
-            published,
-            hook: error_observer,
-            cap,
-        };
+        let post = self.prepare_post(url, request.pairs)?;
+        let cap = request.redactor.map_or(Cap::Probe, |redactor| {
+            redactor.add_proxy(post.route.proxy.as_ref());
+            self.adapter_cap()
+        });
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
@@ -476,36 +551,150 @@ impl HttpClient {
                 }
                 _ => return sent,
             };
-            if let Ok(response) = &sent {
-                observation.transport(response, &response_headers).await;
+            if let (Ok(response), Some(observer)) = (&sent, error_observer) {
+                observer(response.status().as_u16(), response_headers.clone()).await;
             }
-            let outcome = decide(
+            match provider_retry_decision(
                 status.map(u32::from),
                 &response_headers,
                 attempt,
                 retries_remaining,
-                policy,
+                &[],
+                policy.max_retry_delay_ms,
+                now_ms(),
                 rand,
-            );
-            if matches!(outcome, Outcome::Wait(_))
-                && let Ok(response) = &sent
-            {
-                observation.sdk(response, true).await;
-            }
-            match outcome {
-                Outcome::Error { retry_delay_cap } => {
-                    let error = observation
-                        .finish_error(sent?, token, &post, retry_delay_cap)
-                        .await?;
+            ) {
+                RetryDecision::GiveUp => {
+                    let error = finish_default_error(sent?, token, &post, cap, None).await?;
                     return Err(SendError::Provider(error));
                 }
-                Outcome::Wait(delay_ms) => {
+                RetryDecision::FailOverCap {
+                    requested_ms,
+                    max_ms,
+                } => {
+                    let retry_delay_cap = Some(RetryDelayCap {
+                        requested_ms,
+                        max_ms,
+                    });
+                    let error =
+                        finish_default_error(sent?, token, &post, cap, retry_delay_cap).await?;
+                    return Err(SendError::Provider(error));
+                }
+                RetryDecision::Retry { delay_ms } => {
                     drop(sent);
                     retries_remaining = retries_remaining.saturating_sub(1);
                     backoff(delay_ms, token).await?;
                 }
             }
             attempt += 1;
+        }
+    }
+
+    /// Execute a scoped Anthropic or Google POST request using a single typed
+    /// [`ProviderAttemptOutcome`] boundary: every non-2xx body settles and
+    /// converts to its SDK-equivalent error before any callback or retry check.
+    pub(crate) async fn post_provider_json(
+        &self,
+        request: ProviderPostRequest<'_>,
+    ) -> ProviderPostOutcome {
+        let mut retries_remaining = request.policy.max_retries;
+        let mut attempt = 0u32;
+        loop {
+            let error = match self.attempt_provider_once(&request).await {
+                ProviderAttemptOutcome::Success(response) => {
+                    return ProviderPostOutcome::Success(response);
+                }
+                ProviderAttemptOutcome::Cancelled => return ProviderPostOutcome::Cancelled,
+                ProviderAttemptOutcome::LocalBodyLimit { status, notice } => {
+                    return finish_local_body_limit(&request, status, notice).await;
+                }
+                ProviderAttemptOutcome::StatuslessFailure(failure) => {
+                    return finish_statusless_failure(&request, failure).await;
+                }
+                ProviderAttemptOutcome::SdkError(error) => error,
+            };
+            let delay_ms =
+                match settle_sdk_attempt(error, &request, attempt, retries_remaining).await {
+                    SdkAttemptStep::Retry(delay_ms) => delay_ms,
+                    SdkAttemptStep::Return(outcome) => return outcome,
+                };
+            retries_remaining = retries_remaining.saturating_sub(1);
+            attempt += 1;
+            if backoff(delay_ms, request.token).await.is_err() {
+                return ProviderPostOutcome::Cancelled;
+            }
+        }
+    }
+
+    async fn attempt_provider_once(
+        &self,
+        request: &ProviderPostRequest<'_>,
+    ) -> ProviderAttemptOutcome {
+        let sent = send_once(
+            &request.post.route.client,
+            request.url,
+            request.body,
+            request.post.headers.clone(),
+            Some(request.policy.timeout),
+            request.token,
+        )
+        .await;
+        match sent {
+            Ok(response) if response.status().is_success() => {
+                ProviderAttemptOutcome::Success(response)
+            }
+            Ok(response) => settle_provider_error_response(response, request).await,
+            Err(SendError::Aborted) => ProviderAttemptOutcome::Cancelled,
+            Err(SendError::Timeout { source }) => match request.protocol {
+                ProviderProtocol::Anthropic => {
+                    ProviderAttemptOutcome::SdkError(Box::new(ProviderSdkError {
+                        status: None,
+                        retry_headers: None,
+                        callback_response: None,
+                        body: ProviderSdkBody::AnthropicTransport(with_cause_detail(
+                            &SendError::Timeout { source },
+                        )),
+                        retry_delay_cap: None,
+                    }))
+                }
+                ProviderProtocol::Google => {
+                    ProviderAttemptOutcome::StatuslessFailure(ProviderStatuslessFailure {
+                        transport_status: None,
+                        kind: StatuslessKind::Transport(String::from("Request timed out.")),
+                    })
+                }
+            },
+            Err(SendError::Connect(error) | SendError::Request(error)) => {
+                let error = error.without_url();
+                let source: &(dyn std::error::Error + 'static) = &error;
+                match request.protocol {
+                    ProviderProtocol::Anthropic => {
+                        ProviderAttemptOutcome::SdkError(Box::new(ProviderSdkError {
+                            status: None,
+                            retry_headers: None,
+                            callback_response: None,
+                            body: ProviderSdkBody::AnthropicTransport(format_connection_error(
+                                "Connection error.",
+                                Some(source),
+                            )),
+                            retry_delay_cap: None,
+                        }))
+                    }
+                    ProviderProtocol::Google => {
+                        ProviderAttemptOutcome::StatuslessFailure(ProviderStatuslessFailure {
+                            transport_status: None,
+                            kind: StatuslessKind::Transport(format_connection_error(
+                                "fetch failed",
+                                Some(source),
+                            )),
+                        })
+                    }
+                }
+            }
+            Err(other) => ProviderAttemptOutcome::StatuslessFailure(ProviderStatuslessFailure {
+                transport_status: None,
+                kind: StatuslessKind::Transport(with_cause_detail(&other)),
+            }),
         }
     }
 
@@ -566,41 +755,6 @@ impl HttpClient {
     }
 }
 
-/// The provider retry decision for one failed attempt.
-fn decide(
-    status: Option<u32>,
-    headers: &HeaderRecord,
-    attempt: u32,
-    retries_remaining: u32,
-    policy: &RequestPolicy,
-    rand: &(dyn Fn() -> f64 + Send + Sync),
-) -> Outcome {
-    match provider_retry_decision(
-        status,
-        headers,
-        attempt,
-        retries_remaining,
-        &[],
-        policy.max_retry_delay_ms,
-        now_ms(),
-        rand,
-    ) {
-        RetryDecision::Retry { delay_ms } => Outcome::Wait(delay_ms),
-        RetryDecision::GiveUp => Outcome::Error {
-            retry_delay_cap: None,
-        },
-        RetryDecision::FailOverCap {
-            requested_ms,
-            max_ms,
-        } => Outcome::Error {
-            retry_delay_cap: Some(RetryDelayCap {
-                requested_ms,
-                max_ms,
-            }),
-        },
-    }
-}
-
 /// One send, cancelled by `token` and limited by `timeout` until the
 /// headers arrive. Timeouts and connect failures report no status so the
 /// retry decision treats them as retryable.
@@ -620,8 +774,9 @@ async fn send_once(
         }
     };
     let outcome = tokio::select! {
-        outcome = send => outcome,
+        biased;
         () = token.cancelled() => return Err(SendError::Aborted),
+        outcome = send => outcome,
     };
     match outcome {
         Ok(Ok(response)) => Ok(response),
@@ -641,8 +796,9 @@ async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendErr
         return Ok(());
     }
     tokio::select! {
-        () = tokio::time::sleep(Duration::from_secs_f64(delay / 1000.0)) => Ok(()),
+        biased;
         () = token.cancelled() => Err(SendError::Aborted),
+        () = tokio::time::sleep(Duration::from_secs_f64(delay / 1000.0)) => Ok(()),
     }
 }
 
@@ -702,9 +858,285 @@ enum Cap {
     TransportTimeout,
 }
 
+/// Format a connection failure with optional deepest source cause (walking at
+/// most five levels, matching `with_cause_detail`). Causeless failures return
+/// `top` verbatim.
+pub(crate) fn format_connection_error(
+    top: &str,
+    source: Option<&(dyn std::error::Error + 'static)>,
+) -> String {
+    let mut deepest: Option<String> = None;
+    let mut current = source;
+    let mut depth = 0;
+    while let Some(cause) = current {
+        if depth >= 5 {
+            break;
+        }
+        deepest = Some(cause.to_string());
+        current = cause.source();
+        depth += 1;
+    }
+    let Some(detail) = deepest else {
+        return top.to_owned();
+    };
+    let detail = detail.trim();
+    if detail.is_empty() || top.contains(detail) {
+        return top.to_owned();
+    }
+    format!("{top}: {detail}")
+}
+
+/// Strip up to two leading UTF-8 BOMs, matching Node 26.13.0 Fetch `text()`
+/// and `json()` body decoding (a third leading BOM remains in the decoded text).
+fn decode_fetch_utf8_text(bytes: &[u8]) -> String {
+    const BOM: &[u8] = b"\xEF\xBB\xBF";
+    let mut rest = bytes;
+    for _ in 0..2 {
+        if let Some(stripped) = rest.strip_prefix(BOM) {
+            rest = stripped;
+        } else {
+            break;
+        }
+    }
+    String::from_utf8_lossy(rest).into_owned()
+}
+
+/// Invoke the optional response callback raced against cancellation. Returns
+/// `false` if cancelled before completion or if the callback itself cancelled
+/// the token before returning (even when no retries remain).
+async fn invoke_response_callback(
+    on_response: Option<&ResponseCallback>,
+    metadata: ResponseMetadata,
+    token: &CancellationToken,
+) -> bool {
+    if token.is_cancelled() {
+        return false;
+    }
+    if let Some(callback) = on_response {
+        let completed = tokio::select! {
+            biased;
+            () = callback(metadata) => true,
+            () = token.cancelled() => false,
+        };
+        if !completed {
+            return false;
+        }
+    }
+    !token.is_cancelled()
+}
+
+enum SdkAttemptStep {
+    Retry(f64),
+    Return(ProviderPostOutcome),
+}
+
+async fn finish_local_body_limit(
+    request: &ProviderPostRequest<'_>,
+    status: u16,
+    notice: &'static str,
+) -> ProviderPostOutcome {
+    if !notify_empty_headers(request.on_response, status, request.token).await {
+        return ProviderPostOutcome::Cancelled;
+    }
+    ProviderPostOutcome::LocalBodyLimit { status, notice }
+}
+
+async fn finish_statusless_failure(
+    request: &ProviderPostRequest<'_>,
+    failure: ProviderStatuslessFailure,
+) -> ProviderPostOutcome {
+    if let Some(status) = failure.transport_status
+        && !notify_empty_headers(request.on_response, status, request.token).await
+    {
+        return ProviderPostOutcome::Cancelled;
+    }
+    ProviderPostOutcome::StatuslessFailure(failure)
+}
+
+async fn settle_sdk_attempt(
+    mut error: Box<ProviderSdkError>,
+    request: &ProviderPostRequest<'_>,
+    attempt: u32,
+    retries_remaining: u32,
+) -> SdkAttemptStep {
+    if let Some(metadata) = error.callback_response.take()
+        && !invoke_response_callback(request.on_response, metadata, request.token).await
+    {
+        return SdkAttemptStep::Return(ProviderPostOutcome::Cancelled);
+    }
+    let headers = error
+        .retry_headers
+        .as_ref()
+        .map_or_default(FetchResponseHeaders::to_retry_record);
+    let decision = provider_retry_decision(
+        error.status.map(u32::from),
+        &headers,
+        attempt,
+        retries_remaining,
+        &[],
+        request.policy.max_retry_delay_ms,
+        now_ms(),
+        request.rand,
+    );
+    match decision {
+        RetryDecision::Retry { delay_ms } => SdkAttemptStep::Retry(delay_ms),
+        RetryDecision::FailOverCap {
+            requested_ms,
+            max_ms,
+        } => {
+            error.retry_delay_cap = Some(RetryDelayCap {
+                requested_ms,
+                max_ms,
+            });
+            SdkAttemptStep::Return(ProviderPostOutcome::SdkError(error))
+        }
+        RetryDecision::GiveUp => SdkAttemptStep::Return(ProviderPostOutcome::SdkError(error)),
+    }
+}
+
+async fn notify_empty_headers(
+    on_response: Option<&ResponseCallback>,
+    status: u16,
+    token: &CancellationToken,
+) -> bool {
+    invoke_response_callback(
+        on_response,
+        ResponseMetadata {
+            status,
+            headers: Map::new(),
+        },
+        token,
+    )
+    .await
+}
+
+async fn settle_provider_error_response(
+    mut response: reqwest::Response,
+    request: &ProviderPostRequest<'_>,
+) -> ProviderAttemptOutcome {
+    let status = response.status().as_u16();
+    let completion = match ErrorBody::read(&mut response, request.token, Cap::Probe).await {
+        Ok(completion) => completion,
+        Err(SendError::Aborted) => return ProviderAttemptOutcome::Cancelled,
+        Err(other) => {
+            return ProviderAttemptOutcome::StatuslessFailure(ProviderStatuslessFailure {
+                transport_status: Some(status),
+                kind: StatuslessKind::Transport(with_cause_detail(&other)),
+            });
+        }
+    };
+    match completion {
+        ErrorBody::Overflow => ProviderAttemptOutcome::LocalBodyLimit {
+            status,
+            notice: "response body exceeded 65536 bytes",
+        },
+        ErrorBody::Unconfirmed => {
+            ProviderAttemptOutcome::StatuslessFailure(ProviderStatuslessFailure {
+                transport_status: Some(status),
+                kind: StatuslessKind::Unconfirmed("<truncated>"),
+            })
+        }
+        ErrorBody::Disconnected(error) => {
+            settle_disconnected_provider_error(&response, status, error, request)
+        }
+        ErrorBody::Complete(bytes) => {
+            settle_complete_provider_error(&response, status, &bytes, request)
+        }
+    }
+}
+
+fn settle_disconnected_provider_error(
+    response: &reqwest::Response,
+    status: u16,
+    error: reqwest::Error,
+    request: &ProviderPostRequest<'_>,
+) -> ProviderAttemptOutcome {
+    let message = with_cause_detail(&SendError::Request(error.without_url()));
+    match request.protocol {
+        ProviderProtocol::Anthropic => {
+            ProviderAttemptOutcome::SdkError(Box::new(ProviderSdkError {
+                status: Some(status),
+                retry_headers: Some(FetchResponseHeaders::from_header_map(response.headers())),
+                callback_response: Some(request.publication.response(response)),
+                body: ProviderSdkBody::AnthropicText(SecretString::from(message)),
+                retry_delay_cap: None,
+            }))
+        }
+        ProviderProtocol::Google => {
+            ProviderAttemptOutcome::StatuslessFailure(ProviderStatuslessFailure {
+                transport_status: Some(status),
+                kind: StatuslessKind::Transport(message),
+            })
+        }
+    }
+}
+
+fn settle_complete_provider_error(
+    response: &reqwest::Response,
+    status: u16,
+    bytes: &[u8],
+    request: &ProviderPostRequest<'_>,
+) -> ProviderAttemptOutcome {
+    let text = decode_fetch_utf8_text(bytes);
+    match request.protocol {
+        ProviderProtocol::Anthropic => {
+            ProviderAttemptOutcome::SdkError(Box::new(ProviderSdkError {
+                status: Some(status),
+                retry_headers: Some(FetchResponseHeaders::from_header_map(response.headers())),
+                callback_response: Some(request.publication.response(response)),
+                body: ProviderSdkBody::AnthropicText(SecretString::from(text)),
+                retry_delay_cap: None,
+            }))
+        }
+        ProviderProtocol::Google => settle_google_complete_error(response, status, text),
+    }
+}
+
+fn settle_google_complete_error(
+    response: &reqwest::Response,
+    status: u16,
+    text: String,
+) -> ProviderAttemptOutcome {
+    let fetch_headers = FetchResponseHeaders::from_header_map(response.headers());
+    let is_json = fetch_headers
+        .get("content-type")
+        .is_some_and(|value| value.contains("application/json"));
+    if !is_json {
+        return ProviderAttemptOutcome::SdkError(Box::new(ProviderSdkError {
+            status: Some(status),
+            retry_headers: None,
+            callback_response: Some(ResponseMetadata {
+                status,
+                headers: Map::new(),
+            }),
+            body: ProviderSdkBody::GoogleText {
+                body: SecretString::from(text),
+                status_text: SecretString::from(response_status_text(response)),
+            },
+            retry_delay_cap: None,
+        }));
+    }
+    match crate::json::from_str::<Value>(&text) {
+        Ok(value) => ProviderAttemptOutcome::SdkError(Box::new(ProviderSdkError {
+            status: Some(status),
+            retry_headers: None,
+            callback_response: Some(ResponseMetadata {
+                status,
+                headers: Map::new(),
+            }),
+            body: ProviderSdkBody::GoogleJson(SecretJsonValue::new(value)),
+            retry_delay_cap: None,
+        })),
+        Err(error) => ProviderAttemptOutcome::StatuslessFailure(ProviderStatuslessFailure {
+            transport_status: Some(status),
+            kind: StatuslessKind::Parse(error.to_string()),
+        }),
+    }
+}
+
 /// Only confirmed EOF carries provider bytes beyond the read boundary.
 enum ErrorBody {
-    Complete(String),
+    Complete(Vec<u8>),
     Unconfirmed,
     Disconnected(reqwest::Error),
     Overflow,
@@ -727,7 +1159,7 @@ impl ErrorBody {
             };
             let chunk = match next {
                 Err(error) => return Ok(Self::Disconnected(error)),
-                Ok(None) => return Ok(Self::Complete(String::from_utf8_lossy(&out).into_owned())),
+                Ok(None) => return Ok(Self::Complete(out)),
                 Ok(Some(chunk)) => chunk,
             };
             if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
@@ -745,7 +1177,9 @@ impl ErrorBody {
         response: &mut reqwest::Response,
     ) -> Result<Result<String, &'static str>, SendError> {
         let notice = match self {
-            Self::Complete(text) => return Ok(Ok(text)),
+            Self::Complete(bytes) => {
+                return Ok(Ok(String::from_utf8_lossy(&bytes).into_owned()));
+            }
             Self::Disconnected(error) => return Err(SendError::Request(error)),
             Self::Unconfirmed => "<truncated>",
             Self::Overflow => "response body exceeded 65536 bytes",
@@ -778,109 +1212,89 @@ impl HttpClient {
     }
 }
 
-struct Observation<'a> {
-    published: Option<(&'a CredentialPublication, StatusHeaders)>,
-    hook: Option<&'a ErrorResponseObserver>,
+async fn finish_default_error(
+    mut response: reqwest::Response,
+    token: &CancellationToken,
+    post: &PreparedPost,
     cap: Cap,
+    retry_delay_cap: Option<RetryDelayCap>,
+) -> Result<HttpError, SendError> {
+    let status = response.status().as_u16();
+    let wire = ErrorBody::read(&mut response, token, cap)
+        .await?
+        .into_wire(&mut response)?;
+    let publication = CredentialPublication::new(post.credentials());
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|text| publication.text(text.to_owned()));
+    let (body, protocol) = match wire {
+        Ok(text) => {
+            let body = publication.http_body(&text);
+            let protocol = ProtocolError::Text { body: text.into() };
+            (body, protocol)
+        }
+        Err(notice) => (notice.to_owned(), ProtocolError::Notice(notice)),
+    };
+    let fields = serde_json::json!({"status": status, "body": body});
+    let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
+    Ok(HttpError {
+        message,
+        status: Some(status),
+        body: Some(body),
+        protocol: Box::new(protocol),
+        content_type,
+        retry_delay_cap,
+    })
 }
 
-impl Observation<'_> {
-    async fn transport(&self, response: &reqwest::Response, headers: &HeaderRecord) {
-        let Some(observer) = self.hook else { return };
-        let observed = match self.published {
-            None => headers.clone(),
-            Some((publication, StatusHeaders::Fetch)) => {
-                HeaderRecord::from_record(&publication.response(response).headers)
-            }
-            Some((_, StatusHeaders::Sdk)) => return,
-        };
-        observer(response.status().as_u16(), observed).await;
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn format_connection_error_handles_causeless_and_caused() {
+        assert_eq!(
+            format_connection_error("fetch failed", None),
+            "fetch failed",
+            "causeless Google failure stays exact"
+        );
+        assert_eq!(
+            format_connection_error(
+                "Connection error.",
+                Some(&std::io::Error::other("fetch failed"))
+            ),
+            "Connection error.: fetch failed",
+            "Anthropic wraps deepest cause"
+        );
+        assert_eq!(
+            format_connection_error(
+                "fetch failed",
+                Some(&std::io::Error::other("connection reset"))
+            ),
+            "fetch failed: connection reset",
+            "Google appends deepest cause"
+        );
     }
 
-    /// SDK status errors lose their headers. Conversion and local limit
-    /// failures instead observe the underlying transport response.
-    async fn sdk(&self, response: &reqwest::Response, converted: bool) {
-        let (Some((publication, StatusHeaders::Sdk)), Some(observer)) = (self.published, self.hook)
-        else {
-            return;
-        };
-        let headers = if converted {
-            HeaderRecord::default()
-        } else {
-            HeaderRecord::from_record(&publication.response(response).headers)
-        };
-        observer(response.status().as_u16(), headers).await;
-    }
-
-    async fn finish_error(
-        &self,
-        mut response: reqwest::Response,
-        token: &CancellationToken,
-        post: &PreparedPost,
-        retry_delay_cap: Option<RetryDelayCap>,
-    ) -> Result<HttpError, SendError> {
-        let status = response.status().as_u16();
-        let completion = ErrorBody::read(&mut response, token, self.cap).await?;
-        let sdk = matches!(self.published, Some((_, StatusHeaders::Sdk)));
-        let json = match &completion {
-            ErrorBody::Complete(body)
-                if sdk
-                    && response
-                        .headers()
-                        .get(CONTENT_TYPE)
-                        .and_then(|v| v.to_str().ok())
-                        .is_some_and(|s| s.contains("application/json")) =>
-            {
-                Some(crate::json::from_str(body))
-            }
-            _ => None,
-        };
-        let complete = matches!(completion, ErrorBody::Complete(_));
-        self.sdk(
-            &response,
-            complete && json.as_ref().is_none_or(Result::is_ok),
-        )
-        .await;
-        let wire = completion.into_wire(&mut response)?;
-        let local;
-        let publication = if let Some((publication, _)) = self.published {
-            publication
-        } else {
-            local = CredentialPublication::new(post.credentials());
-            &local
-        };
-        let content_type = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .map(|text| publication.text(text.to_owned()));
-        let (body, protocol) = match wire {
-            Ok(text) => {
-                let body = publication.http_body(&text);
-                let protocol = json.map_or_else(
-                    || ProtocolError::Text {
-                        body: text.into(),
-                        status: if sdk {
-                            crate::http::headers::response_status_text(&response).into()
-                        } else {
-                            String::new().into()
-                        },
-                    },
-                    ProtocolError::SdkJson,
-                );
-                (body, protocol)
-            }
-            Err(notice) => (notice.to_owned(), ProtocolError::Notice(notice)),
-        };
-        let fields = serde_json::json!({"status":status,"body":body});
-        let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
-        Ok(HttpError {
-            message,
-            status: Some(status),
-            body: Some(body),
-            protocol: Box::new(protocol),
-            content_type,
-            retry_delay_cap,
-        })
+    #[test]
+    fn decode_fetch_utf8_text_strips_at_most_two_boms() {
+        assert_eq!(decode_fetch_utf8_text(b"{}"), "{}", "zero BOMs");
+        assert_eq!(
+            decode_fetch_utf8_text("\u{FEFF}{}".as_bytes()),
+            "{}",
+            "one BOM stripped"
+        );
+        assert_eq!(
+            decode_fetch_utf8_text("\u{FEFF}\u{FEFF}{}".as_bytes()),
+            "{}",
+            "two BOMs stripped"
+        );
+        assert_eq!(
+            decode_fetch_utf8_text("\u{FEFF}\u{FEFF}\u{FEFF}{}".as_bytes()),
+            "\u{FEFF}{}",
+            "third BOM preserved"
+        );
     }
 }

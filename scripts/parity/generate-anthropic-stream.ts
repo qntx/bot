@@ -136,6 +136,15 @@ const toolUse = (index: number, id: string, name: string, parts: string[]) => [
   blockStop(index),
 ];
 
+type ScriptedResponse = {
+  status?: number;
+  statusText?: string;
+  body?: string;
+  sse?: string;
+  headers?: Array<[string, string]>;
+  fetchError?: string;
+};
+
 type Case = {
   name: string;
   provider?: string;
@@ -147,7 +156,10 @@ type Case = {
   sse?: string;
   status?: number;
   body?: string;
-  abort?: "before";
+  responses?: ScriptedResponse[];
+  maxRetries?: number;
+  maxRetryDelayMs?: number;
+  abort?: "before" | "on-response" | "on-success";
 };
 
 const CASES: Case[] = [
@@ -411,7 +423,337 @@ const CASES: Case[] = [
       stop,
     ].join(""),
   },
+  {
+    name: "retry-429-over-cap-61",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after", "61"]],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-over-cap-120",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after", "120"]],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-no-retries",
+    maxRetries: 0,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after", "120"]],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+    ],
+  },
+  {
+    name: "retry-429-then-success",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after-ms", "1"]],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["recovered"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-exhausted",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after-ms", "1"]],
+        body: JSON.stringify({ message: "first limit" }),
+      },
+      {
+        status: 429,
+        headers: [["retry-after-ms", "1"]],
+        body: JSON.stringify({ message: "second limit" }),
+      },
+    ],
+  },
+  {
+    name: "retry-429-cancel-on-response",
+    maxRetries: 1,
+    abort: "on-response",
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after-ms", "1"]],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-then-success-cancel-on-success",
+    maxRetries: 1,
+    abort: "on-success",
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after-ms", "1"]],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-status-408-then-success",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 408,
+        headers: [["retry-after-ms", "1"]],
+        body: JSON.stringify({ message: "timeout" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-status-409-then-success",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 409,
+        headers: [["retry-after-ms", "1"]],
+        body: JSON.stringify({ message: "conflict" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-status-500-then-success",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 500,
+        headers: [["retry-after-ms", "1"]],
+        body: JSON.stringify({ message: "server error" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "no-retry-status-400",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 400,
+        body: JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: "bad request" },
+        }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-x-should-retry-true-on-400",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 400,
+        headers: [
+          ["x-should-retry", "true"],
+          ["retry-after-ms", "1"],
+        ],
+        body: JSON.stringify({ message: "retry me" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-x-should-retry-false-on-429",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["x-should-retry", "false"]],
+        body: JSON.stringify({ message: "stop retrying" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-repeated-headers-and-x-should-retry-false-true",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [
+          ["x-should-retry", "false"],
+          ["x-should-retry", "true"],
+          ["x-repeat", "first"],
+          ["x-repeat", "second"],
+          ["set-cookie", "a=1"],
+          ["set-cookie", "b=2"],
+          ["retry-after-ms", "1"],
+        ],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "error-falsy-message-zero",
+    maxRetries: 0,
+    responses: [{ status: 400, body: JSON.stringify({ message: 0 }) }],
+  },
+  {
+    name: "error-falsy-message-empty",
+    maxRetries: 0,
+    responses: [{ status: 400, body: JSON.stringify({ message: "" }) }],
+  },
+  {
+    name: "error-falsy-message-false",
+    maxRetries: 0,
+    responses: [{ status: 400, body: JSON.stringify({ message: false }) }],
+  },
+  {
+    name: "error-falsy-message-null",
+    maxRetries: 0,
+    responses: [{ status: 400, body: JSON.stringify({ message: null }) }],
+  },
+  {
+    name: "error-truthy-message-string",
+    maxRetries: 0,
+    responses: [{ status: 400, body: JSON.stringify({ message: "quota exceeded", extra: 1 }) }],
+  },
+  {
+    name: "retry-429-malformed-json",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after-ms", "1"]],
+        body: "not json",
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-bom-0",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after-ms", "1"]],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-bom-1",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after-ms", "1"]],
+        body: `\uFEFF${JSON.stringify({ message: "rate limited" })}`,
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-bom-2",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after-ms", "1"]],
+        body: `\uFEFF\uFEFF${JSON.stringify({ message: "rate limited" })}`,
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "error-bom-2-parsed",
+    maxRetries: 0,
+    responses: [
+      {
+        status: 429,
+        body: `\uFEFF\uFEFF${JSON.stringify({ message: "rate limited" })}`,
+      },
+    ],
+  },
+  {
+    name: "retry-429-bom-3",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after-ms", "1"]],
+        body: `\uFEFF\uFEFF\uFEFF${JSON.stringify({ message: "rate limited" })}`,
+      },
+      {
+        status: 429,
+        headers: [["retry-after-ms", "1"]],
+        body: `\uFEFF\uFEFF\uFEFF${JSON.stringify({ message: "rate limited" })}`,
+      },
+    ],
+  },
+  {
+    name: "eof-error-lf-0",
+    maxRetries: 1,
+    responses: [{ sse: "event: error\ndata: overloaded" }],
+  },
+  {
+    name: "eof-error-lf-1",
+    maxRetries: 1,
+    responses: [{ sse: "event: error\ndata: overloaded\n" }],
+  },
+  {
+    name: "eof-error-lf-2",
+    maxRetries: 1,
+    responses: [{ sse: "event: error\ndata: overloaded\n\n" }],
+  },
+  {
+    name: "connection-failure-no-retries",
+    maxRetries: 0,
+    responses: [{ fetchError: "fetch failed" }],
+  },
+  {
+    name: "connection-failure-one-retry",
+    maxRetries: 1,
+    responses: [{ fetchError: "fetch failed" }, { fetchError: "fetch failed" }],
+  },
 ];
+
+function respondEntry(entry: ScriptedResponse): Response {
+  const headers = new Headers();
+  if (entry.headers !== undefined) {
+    for (const [name, value] of entry.headers) {
+      headers.append(name, value);
+    }
+  }
+  if (!headers.has("content-type")) {
+    headers.set(
+      "content-type",
+      entry.status === undefined ? "text/event-stream" : "application/json",
+    );
+  }
+  return new Response(entry.status === undefined ? (entry.sse ?? "") : (entry.body ?? ""), {
+    status: entry.status ?? 200,
+    ...(entry.statusText === undefined ? {} : { statusText: entry.statusText }),
+    headers,
+  });
+}
 
 function respond(testCase: Case): Response {
   if (testCase.status !== undefined) {
@@ -469,14 +811,27 @@ function snapshotToolcallStart(stream: StreamResult): void {
 
 const results: Array<Record<string, unknown>> = [];
 for (const testCase of CASES) {
+  let requestCount = 0;
   // oxlint-disable-next-line require-await -- fetch must return a promise; the response is ready
-  const fetch: typeof globalThis.fetch = async () => respond(testCase);
+  const fetch: typeof globalThis.fetch = async () => {
+    const index = requestCount;
+    requestCount += 1;
+    if (testCase.responses !== undefined) {
+      const entry = testCase.responses[Math.min(index, testCase.responses.length - 1)] ?? {};
+      if (entry.fetchError !== undefined) {
+        throw new TypeError(entry.fetchError);
+      }
+      return respondEntry(entry);
+    }
+    return respond(testCase);
+  };
   const model = testCase.provider === undefined ? MODEL : { ...MODEL, provider: testCase.provider };
   const controller = new AbortController();
   if (testCase.abort === "before") {
     controller.abort();
   }
   const providerEvents: Array<Record<string, unknown>> = [];
+  const responseCallbacks: Array<{ status: number; headers: Record<string, string> }> = [];
   const streamFn = testCase.settings ? withSettings(testCase.settings).stream : streamAnthropic;
   const stream = streamFn(
     model,
@@ -486,12 +841,27 @@ for (const testCase of CASES) {
     ),
     {
       apiKey: testCase.apiKey ?? "sk-ant-api03-test",
-      maxRetries: 0,
+      maxRetries: testCase.maxRetries ?? 0,
+      ...(testCase.maxRetryDelayMs === undefined
+        ? {}
+        : { maxRetryDelayMs: testCase.maxRetryDelayMs }),
       fetch,
       signal: controller.signal,
       ...(testCase.claudeCodeToolNames === undefined
         ? {}
         : { claudeCodeToolNames: testCase.claudeCodeToolNames }),
+      onResponse: (metadata: { status: number; headers: Record<string, string> }) => {
+        responseCallbacks.push({ status: metadata.status, headers: metadata.headers });
+        if (testCase.abort === "on-response" && metadata.status >= 400) {
+          controller.abort();
+        } else if (
+          testCase.abort === "on-success" &&
+          metadata.status >= 200 &&
+          metadata.status < 300
+        ) {
+          controller.abort();
+        }
+      },
       onProviderStreamEvent: (data: Record<string, unknown>) => {
         providerEvents.push(data);
       },
@@ -513,7 +883,14 @@ for (const testCase of CASES) {
       delete diagnostic["timestamp"];
     }
   }
-  results.push({ ...testCase, events, providerEvents, message });
+  results.push({
+    ...testCase,
+    requestCount,
+    responseCallbacks,
+    events,
+    providerEvents,
+    message,
+  });
 }
 
 const document = {

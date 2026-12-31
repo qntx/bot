@@ -1887,10 +1887,14 @@ pub(crate) mod stream {
 
     use super::{prompt_block_error, retain_thought_signature, stop_reason, wire};
     use crate::api::stream_support::{
-        closed, header_pairs, post_json, publish_provider_event, publish_response,
+        ScopedPost, closed, header_pairs, post_provider_json, publish_provider_event,
+        publish_response,
     };
     use crate::cost::calculate_cost;
-    use crate::http::client::{HttpClient, PostRequest, ProtocolError, StatusHeaders};
+    use crate::http::client::{
+        HttpClient, ProviderPostOutcome, ProviderProtocol, ProviderSdkBody, ProviderSdkError,
+        StatuslessKind,
+    };
     use crate::options::StreamOptions;
     use crate::stream::publication::{CredentialPublication, ProviderFailure, TerminalDiagnostic};
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
@@ -2007,6 +2011,50 @@ pub(crate) mod stream {
         pub tool_counter: &'a AtomicU64,
     }
 
+    fn unwrap_google_outcome(
+        outcome: ProviderPostOutcome,
+        signal: &CancellationToken,
+        publication: &CredentialPublication,
+    ) -> Result<reqwest::Response, ProviderFailure> {
+        match outcome {
+            ProviderPostOutcome::Success(response) => Ok(response),
+            ProviderPostOutcome::Cancelled => {
+                Err(TerminalDiagnostic::fixed("Request aborted").into())
+            }
+            ProviderPostOutcome::LocalBodyLimit { status, notice } => {
+                let message = crate::json::to_string(&serde_json::json!({"error": {
+                    "message": notice, "code": status, "status": "",
+                }}))
+                .map_err(|e| e.to_string())?;
+                Err(TerminalDiagnostic::fixed_owned(message).into())
+            }
+            ProviderPostOutcome::StatuslessFailure(failure) => {
+                if signal.is_cancelled() {
+                    return Err(TerminalDiagnostic::fixed("Request aborted").into());
+                }
+                let diagnostic = match failure.kind {
+                    StatuslessKind::Unconfirmed(notice) => {
+                        let message = crate::json::to_string(&serde_json::json!({"error": {
+                            "message": notice, "code": failure.transport_status, "status": "",
+                        }}))
+                        .map_err(|e| e.to_string())?;
+                        TerminalDiagnostic::fixed_owned(message)
+                    }
+                    StatuslessKind::Parse(msg) | StatuslessKind::Transport(msg) => {
+                        publication.text_diagnostic(|field| field(&msg))
+                    }
+                };
+                Err(diagnostic.into())
+            }
+            ProviderPostOutcome::SdkError(error) => {
+                if signal.is_cancelled() {
+                    return Err(TerminalDiagnostic::fixed("Request aborted").into());
+                }
+                Err(sdk_error_diagnostic(error, publication)?.into())
+            }
+        }
+    }
+
     /// Send the prepared request and process the SSE events; the error
     /// string is the message upstream's `catch` records, with request
     /// authorization values redacted when a server echoes them back.
@@ -2029,34 +2077,27 @@ pub(crate) mod stream {
             .prepare_post(url, &header_pairs(headers))
             .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
         sender.bind_provider(&post);
-        let sent = post_json(
+        let body_bytes = Bytes::from(body);
+        let sent = post_provider_json(
             http,
-            url,
-            &Bytes::from(body),
-            PostRequest::Published {
+            ScopedPost {
+                url,
+                body: &body_bytes,
                 post,
                 publication: sender.publication(),
-                status_headers: StatusHeaders::Sdk,
+                protocol: ProviderProtocol::Google,
             },
             base,
             signal,
             model,
         )
         .await;
-        let response = match sent {
-            Ok(response) => response,
-            Err(_) if signal.is_cancelled() => {
-                return Err(TerminalDiagnostic::fixed("Request aborted").into());
-            }
-            Err(crate::http::client::SendError::Aborted) => {
-                return Err(TerminalDiagnostic::fixed("Request aborted").into());
-            }
-            Err(crate::http::client::SendError::Provider(error)) => {
-                return Err(sdk_error_message(error, sender.publication())?.into());
-            }
-            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error).into()),
+        let response = unwrap_google_outcome(sent, signal, sender.publication())?;
+        let Some(header_map) = publish_response(sender, base, &response, model, signal).await
+        else {
+            drop(response);
+            return Err(TerminalDiagnostic::fixed("Request aborted").into());
         };
-        let header_map = publish_response(sender, base, &response, model).await;
         sender.start().await.map_err(|_| closed())?;
 
         let mut sdk_http_response = serde_json::Map::new();
@@ -2069,6 +2110,13 @@ pub(crate) mod stream {
         // so scanning raw bytes is safe for split multibyte sequences —
         // non-`data:` segments drop, and EOF with a non-blank remainder is
         // the "Incomplete JSON segment" error.
+        let segment_ctx = SegmentContext {
+            variant,
+            sdk_http_response: &sdk_http_response,
+            base,
+            model,
+            signal,
+        };
         let mut records = GoogleRecordBuffer::new();
         let mut bytes_stream = response.bytes_stream();
         loop {
@@ -2082,18 +2130,7 @@ pub(crate) mod stream {
             let Some(next) = next else { break };
             let incoming = next.map_err(|error| error.to_string())?;
             records.push(&incoming);
-            while let Some(segment) = records.next_segment()? {
-                process_segment(
-                    &segment,
-                    variant,
-                    &sdk_http_response,
-                    base,
-                    model,
-                    &mut state,
-                    sender,
-                )
-                .await?;
-            }
+            drain_segments(&mut records, &segment_ctx, &mut state, sender).await?;
         }
         if records.has_non_whitespace() {
             return Err(TerminalDiagnostic::fixed("Incomplete JSON segment at the end").into());
@@ -2102,6 +2139,21 @@ pub(crate) mod stream {
             return Err(TerminalDiagnostic::fixed("Request was aborted").into());
         }
         state.finish(sender).await
+    }
+
+    async fn drain_segments(
+        records: &mut GoogleRecordBuffer,
+        ctx: &SegmentContext<'_>,
+        state: &mut StreamState<'_>,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<(), ProviderFailure> {
+        while let Some(segment) = records.next_segment()? {
+            if ctx.signal.is_cancelled() {
+                return Err(TerminalDiagnostic::fixed("Request was aborted").into());
+            }
+            process_segment(&segment, ctx, state, sender).await?;
+        }
+        Ok(())
     }
 
     /// Incremental segmentation of Google's SSE records. `scan_offset`
@@ -2208,12 +2260,25 @@ pub(crate) mod stream {
     /// error chunks surface through `throwIfStreamErrorChunk`; the parsed
     /// chunk is converted and enriched with `sdkHttpResponse` before the
     /// provider event and the fold see it.
+    struct SegmentContext<'a> {
+        variant: wire::Variant,
+        sdk_http_response: &'a Value,
+        base: &'a StreamOptions,
+        model: &'a Model,
+        signal: &'a CancellationToken,
+    }
+
+    fn format_stream_error_status(status: &Value) -> String {
+        if status.is_null() {
+            String::from("undefined")
+        } else {
+            crate::json::js_string(status)
+        }
+    }
+
     async fn process_segment(
         segment: &[u8],
-        variant: wire::Variant,
-        sdk_http_response: &Value,
-        base: &StreamOptions,
-        model: &Model,
+        ctx: &SegmentContext<'_>,
         state: &mut StreamState<'_>,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), ProviderFailure> {
@@ -2224,65 +2289,59 @@ pub(crate) mod stream {
         }
         let data = trimmed[5..].trim();
         let parsed: Value = crate::json::from_str(data).map_err(|error| error.to_string())?;
-        if let Some(code) = parsed.pointer("/error/code").and_then(Value::as_i64)
-            && (400..600).contains(&code)
+        if let Some(code) = parsed.pointer("/error/code").and_then(Value::as_f64)
+            && (400.0..600.0).contains(&code)
         {
             let status = parsed
                 .pointer("/error/status")
-                .and_then(Value::as_str)
-                .map_or(Value::Null, Value::from);
+                .cloned()
+                .unwrap_or(Value::Null);
             let diagnostic =
                 sender
                     .publication()
                     .json_diagnostic([parsed, status], |[value, status]| {
-                        let status = status.as_str().unwrap_or("undefined");
                         Ok(format!(
-                            "got status: {status}. {}",
+                            "got status: {}. {}",
+                            format_stream_error_status(status),
                             crate::json::to_string(value)?
                         ))
                     })?;
             return Err(diagnostic.into());
         }
-        let mut converted = convert_response(&parsed, variant);
+        let mut converted = convert_response(&parsed, ctx.variant);
         if let Some(object) = converted.as_object_mut() {
-            object.insert("sdkHttpResponse".into(), sdk_http_response.clone());
+            object.insert("sdkHttpResponse".into(), ctx.sdk_http_response.clone());
         }
-        publish_provider_event(sender, base, &converted, model).await;
-        state.apply(&converted, model, sender).await
+        if !publish_provider_event(sender, ctx.base, &converted, ctx.model, ctx.signal).await {
+            return Err(TerminalDiagnostic::fixed("Request was aborted").into());
+        }
+        state.apply(&converted, ctx.model, sender).await
     }
 
     /// `throwErrorIfNotOK` + `formatProviderError(normalizeProviderError(...))`.
-    /// The SDK throws `ApiError` whose message is `JSON.stringify(errorBody)`
-    /// — the re-serialized JSON body, or a synthetic object when the body is
-    /// not JSON — and carries no separate `body` field, so normalization
-    /// surfaces the message unchanged. A JSON parse failure inside
-    /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
-    /// text, an `engine-error-text` difference at replay).
-    fn sdk_error_message(
-        error: crate::http::client::HttpError,
+    fn sdk_error_diagnostic(
+        error: Box<ProviderSdkError>,
         publication: &CredentialPublication,
     ) -> Result<TerminalDiagnostic, String> {
         use secrecy::ExposeSecret as _;
-        match *error.protocol {
-            ProtocolError::SdkJson(parsed) => publication
-                .json_diagnostic([parsed.map_err(|e| e.to_string())?], |[value]| {
+        match error.body {
+            ProviderSdkBody::GoogleJson(parsed) => publication
+                .json_diagnostic([parsed.into_inner()], |[value]| {
                     crate::json::to_string(value)
                 }),
-            ProtocolError::Notice(notice) => publication.json_diagnostic([], |[]| {
-                crate::json::to_string(&serde_json::json!({"error": {
-                    "message": notice, "code": error.status, "status": "",
-                }}))
-            }),
-            ProtocolError::Text { body, status } => publication.json_diagnostic(
+            ProviderSdkBody::GoogleText { body, status_text } => publication.json_diagnostic(
                 [
                     Value::from(body.expose_secret()),
-                    Value::from(status.expose_secret()),
+                    Value::from(status_text.expose_secret()),
                 ],
                 |[message, status]| {
                     crate::json::to_string(&serde_json::json!({"error": {
                         "message": message, "code": error.status, "status": status,
                     }}))
                 },
+            ),
+            ProviderSdkBody::AnthropicText(_) | ProviderSdkBody::AnthropicTransport(_) => Err(
+                String::from("unexpected Anthropic error payload in Google adapter"),
             ),
         }
     }

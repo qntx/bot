@@ -572,6 +572,57 @@ async fn azure_diagnostics_redact_sensitive_url_components() {
             assert_eq!(error, "Invalid Azure OpenAI base URL: [redacted URL]");
         }
     }
+
+    // Default-policy observer regression through public Azure stream surface:
+    // repeated x-detail keeps only the prior last-value projection.
+    let observer_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .append_header("x-detail", "secret-first")
+                .append_header("x-detail", "clean-second")
+                .set_body_string("busy"),
+        )
+        .expect(1)
+        .mount(&observer_server)
+        .await;
+    let observer_env = ambient(format!("{}/openai/v1", observer_server.uri()));
+    let observer_provider = ovo_ai::providers::azure(
+        &Arc::new(HttpClient::new(HttpClientConfig::default())),
+        &observer_env,
+    )
+    .unwrap_or_else(|e| panic!("provider: {e}"));
+    let observed_headers = Arc::new(Mutex::new(Vec::<serde_json::Map<String, Value>>::new()));
+    let captured_headers = Arc::clone(&observed_headers);
+    let mut observer_options = StreamOptions::default();
+    observer_options.api_key = Some(secrecy::SecretString::from(String::from(
+        "azure-stream-key",
+    )));
+    observer_options.max_retries = Some(0);
+    observer_options.on_response = Some(Arc::new(move |metadata, _| {
+        captured_headers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(metadata.headers.clone());
+        Box::pin(async {})
+    }));
+    let _ = observer_provider
+        .stream(model, normalize_context(&context), observer_options)
+        .result()
+        .await;
+    let observed = observed_headers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(
+        observed[0].get("x-detail").and_then(Value::as_str),
+        Some("clean-second")
+    );
+    assert!(
+        !format!("{observed:?}").contains("secret-first"),
+        "default observer leaked secret-first: {observed:?}"
+    );
 }
 
 /// parity: AI-API-AZURE

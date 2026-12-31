@@ -9,13 +9,14 @@ use futures::{Stream, StreamExt, TryStreamExt};
 use serde_json::{Map, Value};
 
 use crate::http::client::{
-    ErrorResponseObserver, HttpClient, PostHeaders, PostRequest, RequestPolicy, SendError,
+    ErrorResponseObserver, HttpClient, PostHeaders, PreparedPost, ProviderPostOutcome,
+    ProviderPostRequest, ProviderProtocol, RequestPolicy, ResponseCallback, SendError,
 };
 use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
-use crate::stream::publication::ProviderFailure;
+use crate::stream::publication::{CredentialPublication, ProviderFailure};
 use crate::stream::{AssistantStreamSender, DoneReason, ErrorReason, Metadata};
 use crate::types::message::AssistantMessage;
 use crate::types::model::Model;
@@ -121,18 +122,36 @@ pub(super) async fn notify_response(
     }
 }
 
+/// Race a response or provider-event hook against `signal`, polling the hook
+/// first so a ready callback that cancels `signal` still completes in pinned
+/// order while a pending callback is dropped immediately on cancellation.
+pub(super) async fn await_hook<F>(future: F, signal: &tokio_util::sync::CancellationToken) -> bool
+where
+    F: Future<Output = ()>,
+{
+    tokio::select! {
+        biased;
+        () = future => true,
+        () = signal.cancelled() => false,
+    }
+}
+
 /// Google's SDK attaches the very same projected headers to every chunk.
+/// Returns `None` if a pending `onResponse` hook was dropped on cancellation.
 pub(super) async fn publish_response(
     sender: &AssistantStreamSender,
     options: &StreamOptions,
     response: &reqwest::Response,
     model: &Model,
-) -> Map<String, Value> {
+    signal: &tokio_util::sync::CancellationToken,
+) -> Option<Map<String, Value>> {
     let metadata = sender.publication().response(response);
-    if let Some(hook) = &options.on_response {
-        hook(&metadata, model).await;
+    if let Some(hook) = &options.on_response
+        && !await_hook(hook(&metadata, model), signal).await
+    {
+        return None;
     }
-    metadata.headers
+    Some(metadata.headers)
 }
 
 /// The retry-loop error-response observer that forwards upstream's
@@ -159,20 +178,62 @@ pub(super) fn error_response_observer(
     }))
 }
 
-impl<'a> From<PostHeaders<'a>> for PostRequest<'a> {
-    fn from(headers: PostHeaders<'a>) -> Self {
-        Self::Standard(headers)
-    }
+fn provider_response_callback(
+    options: &StreamOptions,
+    model: &Model,
+) -> Option<Arc<ResponseCallback>> {
+    let hook = options.on_response.clone()?;
+    let model = model.clone();
+    Some(Arc::new(move |metadata: ResponseMetadata| {
+        let hook = Arc::clone(&hook);
+        let model = model.clone();
+        Box::pin(async move {
+            hook(&metadata, &model).await;
+        })
+    }))
+}
+
+/// Prepared inputs for a scoped Anthropic, Gemini or Vertex POST request.
+pub(super) struct ScopedPost<'a> {
+    pub url: &'a str,
+    pub body: &'a bytes::Bytes,
+    pub post: PreparedPost,
+    pub publication: &'a CredentialPublication,
+    pub protocol: ProviderProtocol,
+}
+
+/// Scoped provider POST for Anthropic, Gemini and Vertex using typed
+/// attempt outcomes.
+pub(super) async fn post_provider_json(
+    http: &HttpClient,
+    scoped: ScopedPost<'_>,
+    options: &StreamOptions,
+    signal: &tokio_util::sync::CancellationToken,
+    model: &Model,
+) -> ProviderPostOutcome {
+    let on_response = provider_response_callback(options, model);
+    http.post_provider_json(ProviderPostRequest {
+        url: scoped.url,
+        body: scoped.body,
+        post: scoped.post,
+        publication: scoped.publication,
+        protocol: scoped.protocol,
+        policy: request_policy(options),
+        token: signal,
+        rand: &jitter,
+        on_response: on_response.as_deref(),
+    })
+    .await
 }
 
 /// POST one JSON body through the shared retrying client, notifying
 /// `onResponse` for error responses inside the retry loop as well as for
 /// the successful response the caller reports after this returns.
-pub(super) async fn post_json<'a>(
+pub(super) async fn post_json(
     http: &HttpClient,
     url: &str,
     body: &bytes::Bytes,
-    headers: impl Into<PostRequest<'a>>,
+    headers: PostHeaders<'_>,
     options: &StreamOptions,
     signal: &tokio_util::sync::CancellationToken,
     model: &Model,
@@ -181,7 +242,7 @@ pub(super) async fn post_json<'a>(
     http.post_json_inner(
         url,
         body,
-        headers.into(),
+        headers,
         &request_policy(options),
         signal,
         &jitter,
@@ -306,15 +367,22 @@ pub(super) async fn on_payload_body(
 }
 
 /// The callback receives a display copy. Only the original enters the fold.
+/// Returns `false` if a pending hook was dropped due to cancellation.
 pub(super) async fn publish_provider_event(
     sender: &AssistantStreamSender,
     base: &StreamOptions,
     event: &Value,
     model: &Model,
-) {
+    signal: &tokio_util::sync::CancellationToken,
+) -> bool {
     if let Some(hook) = &base.on_provider_stream_event {
-        hook(&sender.publication().provider_event(event), model).await;
+        return await_hook(
+            hook(&sender.publication().provider_event(event), model),
+            signal,
+        )
+        .await;
     }
+    true
 }
 
 /// `onProviderStreamEvent` at upstream's call site: awaited for every
