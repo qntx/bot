@@ -128,15 +128,64 @@ fn normalize_windows_literal(path: &str) -> String {
     path.replace('/', "\\").to_lowercase()
 }
 
+#[cfg(windows)]
+fn where_program() -> PathBuf {
+    let candidate = std::env::var_os("SystemRoot")
+        .filter(|root| !root.is_empty())
+        .map_or_else(
+            || PathBuf::from("C:\\Windows\\System32\\where.exe"),
+            |root| PathBuf::from(root).join("System32").join("where.exe"),
+        );
+    if shell_path_exists(&candidate) {
+        candidate
+    } else {
+        PathBuf::from("where")
+    }
+}
+
+#[cfg(windows)]
+fn find_executable_on_path_in_env(executable: &str, env: &crate::exec::ExecEnv) -> Option<PathBuf> {
+    let mut command = std::process::Command::new(where_program());
+    command.arg(executable);
+    env.apply(&mut command);
+    let output = command_output_with_timeout(&mut command)?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first = stdout.trim().lines().next()?;
+    if first.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(first);
+    shell_path_exists(&path).then_some(path)
+}
+
 #[cfg(any(windows, test))]
 fn windows_join(parts: &[&str]) -> String {
-    parts
-        .iter()
-        .filter(|part| !part.is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\\")
-        .replace('/', "\\")
+    let mut joined = String::new();
+    for part in parts {
+        let normalized = part.replace('/', "\\");
+        if normalized.is_empty() {
+            continue;
+        }
+        if joined.is_empty() {
+            joined.push_str(&normalized);
+            continue;
+        }
+        let trimmed = normalized.trim_start_matches('\\');
+        if trimmed.is_empty() {
+            continue;
+        }
+        while joined.ends_with('\\') {
+            joined.pop();
+        }
+        if !joined.is_empty() {
+            joined.push('\\');
+        }
+        joined.push_str(trimmed);
+    }
+    joined
 }
 
 #[cfg(any(windows, test))]
@@ -329,29 +378,60 @@ fn powershell_config(shell: PathBuf) -> ShellConfig {
     }
 }
 
-/// Pure Windows PowerShell lookup order.
+/// Pure, short-circuiting Windows PowerShell lookup order.
 #[cfg(any(windows, test))]
-pub(crate) fn select_powershell_shell(
-    pwsh_on_path: Option<PathBuf>,
-    program_files_pwsh: Option<PathBuf>,
-    powershell_on_path: Option<PathBuf>,
-    system_powershell: Option<PathBuf>,
-) -> Result<ShellConfig, ShellError> {
-    pwsh_on_path
-        .or(program_files_pwsh)
-        .or(powershell_on_path)
-        .or(system_powershell)
-        .map(powershell_config)
-        .ok_or(ShellError::NoPowerShell)
+fn resolve_powershell_with<F, E>(
+    mut find_on_path: F,
+    program_files: Option<&str>,
+    system_root: Option<&str>,
+    mut path_exists: E,
+) -> Result<ShellConfig, ShellError>
+where
+    F: FnMut(&str) -> Option<PathBuf>,
+    E: FnMut(&Path) -> bool,
+{
+    if let Some(pwsh) = find_on_path("pwsh.exe") {
+        return Ok(powershell_config(pwsh));
+    }
+    if let Some(program_files) = program_files.filter(|value| !value.is_empty()) {
+        let pwsh7 = PathBuf::from(windows_join(&[
+            program_files,
+            "PowerShell",
+            "7",
+            "pwsh.exe",
+        ]));
+        if path_exists(&pwsh7) {
+            return Ok(powershell_config(pwsh7));
+        }
+    }
+    if let Some(powershell) = find_on_path("powershell.exe") {
+        return Ok(powershell_config(powershell));
+    }
+    if let Some(system_root) = system_root.filter(|value| !value.is_empty()) {
+        let windows_ps = PathBuf::from(windows_join(&[
+            system_root,
+            "System32",
+            "WindowsPowerShell",
+            "v1.0",
+            "powershell.exe",
+        ]));
+        if path_exists(&windows_ps) {
+            return Ok(powershell_config(windows_ps));
+        }
+    }
+    Err(ShellError::NoPowerShell)
 }
 
-/// Resolve PowerShell in upstream's Windows lookup order.
+/// Resolve PowerShell in upstream's Windows lookup order using `env`.
 #[expect(
     clippy::missing_const_for_fn,
     reason = "the Windows branch performs environment and executable lookups; only the non-Windows compilation is trivially const"
 )]
-pub(crate) fn resolve_powershell_config() -> Result<ShellConfig, ShellError> {
+pub(crate) fn resolve_powershell_config(
+    env: &crate::exec::ExecEnv,
+) -> Result<ShellConfig, ShellError> {
     if !cfg!(windows) {
+        let _ = env;
         return Err(ShellError::PowerShellUnavailable);
     }
     #[cfg(not(windows))]
@@ -360,26 +440,18 @@ pub(crate) fn resolve_powershell_config() -> Result<ShellConfig, ShellError> {
     }
     #[cfg(windows)]
     {
-        let pwsh = find_executable_on_path("pwsh.exe");
-        let program_files_pwsh = std::env::var_os("ProgramFiles")
-            .map(|program_files| {
-                PathBuf::from(program_files)
-                    .join("PowerShell")
-                    .join("7")
-                    .join("pwsh.exe")
-            })
-            .filter(|path| shell_path_exists(path));
-        let powershell = find_executable_on_path("powershell.exe");
-        let system_powershell = std::env::var_os("SystemRoot")
-            .map(|root| {
-                PathBuf::from(root)
-                    .join("System32")
-                    .join("WindowsPowerShell")
-                    .join("v1.0")
-                    .join("powershell.exe")
-            })
-            .filter(|path| shell_path_exists(path));
-        select_powershell_shell(pwsh, program_files_pwsh, powershell, system_powershell)
+        let program_files = env
+            .var_os("ProgramFiles")
+            .map(|value| value.to_string_lossy().into_owned());
+        let system_root = env
+            .var_os("SystemRoot")
+            .map(|value| value.to_string_lossy().into_owned());
+        resolve_powershell_with(
+            |executable| find_executable_on_path_in_env(executable, env),
+            program_files.as_deref(),
+            system_root.as_deref(),
+            shell_path_exists,
+        )
     }
 }
 
@@ -392,10 +464,11 @@ pub(crate) const WINDOWS_POWERSHELL_EXIT_SUFFIX: &str = "\n;\nif ($?) { exit 0 }
 
 /// Whether upstream appends the PowerShell 5.1 exit suffix.
 pub(crate) fn powershell_uses_exit_suffix(shell_name: &str, command: &str) -> bool {
-    shell_name
+    let trimmed = shell_name.trim_end_matches(['\\', '/']);
+    trimmed
         .rsplit(['\\', '/'])
         .next()
-        .unwrap_or(shell_name)
+        .unwrap_or(trimmed)
         .eq_ignore_ascii_case("powershell.exe")
         && !command.ends_with('`')
 }
@@ -528,28 +601,40 @@ mod tests {
 
 #[cfg(test)]
 mod powershell_tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::{
-        POWERSHELL_ARGS, powershell_command, powershell_uses_exit_suffix, select_powershell_shell,
+        POWERSHELL_ARGS, POWERSHELL_UTF8_OUTPUT_PREFIX, WINDOWS_POWERSHELL_EXIT_SUFFIX,
+        powershell_command, powershell_uses_exit_suffix, resolve_powershell_config,
+        resolve_powershell_with, windows_join,
     };
-    use crate::ShellError;
+    use crate::{ExecEnv, ShellError};
 
-    #[expect(
-        clippy::panic_in_result_fn,
-        reason = "the test helper asserts the fixed PowerShell argument vector while propagating lookup failure"
-    )]
-    fn shell(
+    fn resolve(
         pwsh_path: Option<&str>,
-        program: Option<&str>,
+        program_files: Option<&str>,
         powershell_path: Option<&str>,
-        system: Option<&str>,
-    ) -> Result<String, ShellError> {
-        select_powershell_shell(
-            pwsh_path.map(PathBuf::from),
-            program.map(PathBuf::from),
-            powershell_path.map(PathBuf::from),
-            system.map(PathBuf::from),
+        system_root: Option<&str>,
+        existing: &[&str],
+    ) -> (Result<String, ShellError>, Vec<String>, Vec<String>) {
+        let mut looked_up = Vec::new();
+        let mut probed = Vec::new();
+        let result = resolve_powershell_with(
+            |name| {
+                looked_up.push(name.to_owned());
+                match name {
+                    "pwsh.exe" => pwsh_path.map(PathBuf::from),
+                    "powershell.exe" => powershell_path.map(PathBuf::from),
+                    _ => None,
+                }
+            },
+            program_files,
+            system_root,
+            |path: &Path| {
+                let text = path.to_string_lossy().into_owned();
+                probed.push(text.clone());
+                existing.iter().any(|candidate| *candidate == text)
+            },
         )
         .map(|config| {
             assert_eq!(
@@ -560,52 +645,131 @@ mod powershell_tests {
                     .collect::<Vec<_>>()
             );
             config.shell.to_string_lossy().into_owned()
-        })
+        });
+        (result, looked_up, probed)
+    }
+
+    struct LookupCase<'a> {
+        pwsh: Option<&'a str>,
+        ps: Option<&'a str>,
+        existing: &'a [&'a str],
+        expected_shell: Option<&'a str>,
+        expected_lookups: &'a [&'a str],
+        expected_probes: &'a [&'a str],
     }
 
     #[test]
-    fn powershell_lookup_order_literals() {
+    fn powershell_lookup_order_and_short_circuiting() {
+        let pwsh_on_path = "E:\\Tools\\pwsh.exe";
+        let program_files = "D:\\Applications";
         let pwsh7 = "D:\\Applications\\PowerShell\\7\\pwsh.exe";
+        let ps_on_path = "E:\\Tools\\powershell.exe";
+        let system_root = "E:\\WinNT";
         let windows_ps = "E:\\WinNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+        let cases = [
+            LookupCase {
+                pwsh: Some(pwsh_on_path),
+                ps: Some(ps_on_path),
+                existing: &[pwsh7, windows_ps],
+                expected_shell: Some(pwsh_on_path),
+                expected_lookups: &["pwsh.exe"],
+                expected_probes: &[],
+            },
+            LookupCase {
+                pwsh: None,
+                ps: Some(ps_on_path),
+                existing: &[pwsh7, windows_ps],
+                expected_shell: Some(pwsh7),
+                expected_lookups: &["pwsh.exe"],
+                expected_probes: &[pwsh7],
+            },
+            LookupCase {
+                pwsh: None,
+                ps: Some(ps_on_path),
+                existing: &[windows_ps],
+                expected_shell: Some(ps_on_path),
+                expected_lookups: &["pwsh.exe", "powershell.exe"],
+                expected_probes: &[pwsh7],
+            },
+            LookupCase {
+                pwsh: None,
+                ps: None,
+                existing: &[windows_ps],
+                expected_shell: Some(windows_ps),
+                expected_lookups: &["pwsh.exe", "powershell.exe"],
+                expected_probes: &[pwsh7, windows_ps],
+            },
+            LookupCase {
+                pwsh: None,
+                ps: None,
+                existing: &[],
+                expected_shell: None,
+                expected_lookups: &["pwsh.exe", "powershell.exe"],
+                expected_probes: &[pwsh7, windows_ps],
+            },
+        ];
+
+        for case in cases {
+            let (shell, looked_up, probed) = resolve(
+                case.pwsh,
+                Some(program_files),
+                case.ps,
+                Some(system_root),
+                case.existing,
+            );
+            match case.expected_shell {
+                Some(expected) => assert_eq!(shell.expect("resolved shell"), expected),
+                None => assert!(matches!(shell, Err(ShellError::NoPowerShell))),
+            }
+            assert_eq!(looked_up, case.expected_lookups);
+            assert_eq!(probed, case.expected_probes);
+        }
+    }
+
+    #[test]
+    fn powershell_lookup_skips_empty_env_and_normalizes_separators() {
+        let (empty_shell, _, empty_probed) = resolve(None, Some(""), None, Some(""), &[]);
+        assert!(matches!(empty_shell, Err(ShellError::NoPowerShell)));
+        assert_eq!(empty_probed, Vec::<String>::new());
+
         assert_eq!(
-            shell(
-                Some("E:\\Tools\\pwsh.exe"),
-                Some(pwsh7),
-                Some(windows_ps),
-                Some(windows_ps)
-            )
-            .expect("pwsh"),
-            "E:\\Tools\\pwsh.exe"
+            windows_join(&["C:/Program Files/", "PowerShell", "7", "pwsh.exe"]),
+            "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
         );
         assert_eq!(
-            shell(None, Some(pwsh7), Some(windows_ps), Some(windows_ps)).expect("program files"),
-            pwsh7
+            windows_join(&["D:\\", "PowerShell", "7", "pwsh.exe"]),
+            "D:\\PowerShell\\7\\pwsh.exe"
         );
-        assert_eq!(
-            shell(
-                None,
-                None,
-                Some("E:\\Tools\\powershell.exe"),
-                Some(windows_ps)
-            )
-            .expect("path powershell"),
-            "E:\\Tools\\powershell.exe"
-        );
-        assert_eq!(
-            shell(None, None, None, Some(windows_ps)).expect("system powershell"),
-            windows_ps
-        );
-        assert!(matches!(
-            shell(None, None, None, None),
-            Err(ShellError::NoPowerShell)
-        ));
+
+        let expected = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+        let (norm_shell, _, norm_probed) =
+            resolve(None, Some("C:/Program Files/"), None, None, &[expected]);
+        assert_eq!(norm_shell.expect("normalized pwsh7"), expected);
+        assert_eq!(norm_probed, vec![expected]);
     }
 
     #[test]
     fn powershell_exit_suffix_only_for_51_without_trailing_backtick() {
+        assert_eq!(
+            POWERSHELL_UTF8_OUTPUT_PREFIX,
+            "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n"
+        );
+        assert_eq!(
+            WINDOWS_POWERSHELL_EXIT_SUFFIX,
+            "\n;\nif ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and (\"$($Error[0].FullyQualifiedErrorId)\" -like \"NativeCommandError*\")) { exit 0 }\nexit 1"
+        );
         assert!(powershell_uses_exit_suffix(
             "C:\\Windows\\powershell.exe",
             "Get-ChildItem"
+        ));
+        assert!(powershell_uses_exit_suffix(
+            "C:/Windows/POWERSHELL.EXE/",
+            "Get-ChildItem ` "
+        ));
+        assert!(powershell_uses_exit_suffix(
+            "powershell.exe",
+            "Get-ChildItem `\nWrite-Output ok"
         ));
         assert!(!powershell_uses_exit_suffix(
             "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
@@ -615,15 +779,33 @@ mod powershell_tests {
             "C:\\Windows\\powershell.exe",
             "Get-ChildItem `"
         ));
-        let command = powershell_command(
-            std::path::Path::new("C:\\Windows\\powershell.exe"),
-            "Get-ChildItem",
+
+        let command = powershell_command(Path::new("C:\\Windows\\powershell.exe"), "Get-ChildItem");
+        assert_eq!(
+            command,
+            format!("{POWERSHELL_UTF8_OUTPUT_PREFIX}Get-ChildItem{WINDOWS_POWERSHELL_EXIT_SUFFIX}")
         );
-        assert!(command.starts_with(
-            "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\nGet-ChildItem"
-        ));
-        assert!(command.ends_with("exit 1"));
-        let seven = powershell_command(std::path::Path::new("C:\\pwsh.exe"), "Get-ChildItem");
-        assert!(!seven.contains("$LASTEXITCODE"));
+
+        let backtick =
+            powershell_command(Path::new("C:\\Windows\\powershell.exe"), "Get-ChildItem `");
+        assert_eq!(
+            backtick,
+            format!("{POWERSHELL_UTF8_OUTPUT_PREFIX}Get-ChildItem `")
+        );
+
+        let seven = powershell_command(Path::new("C:\\pwsh.exe"), "Get-ChildItem");
+        assert_eq!(
+            seven,
+            format!("{POWERSHELL_UTF8_OUTPUT_PREFIX}Get-ChildItem")
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn powershell_non_windows_is_unavailable() {
+        assert_eq!(
+            resolve_powershell_config(&ExecEnv::default()),
+            Err(ShellError::PowerShellUnavailable)
+        );
     }
 }

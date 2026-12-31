@@ -232,6 +232,33 @@ pub enum EnvBase {
 }
 
 impl ExecEnv {
+    #[cfg(any(windows, test))]
+    pub(crate) fn var_os(&self, name: &str) -> Option<OsString> {
+        if let Some((_, value)) = self
+            .set
+            .iter()
+            .rev()
+            .find(|(key, _)| env_key_matches(std::ffi::OsStr::new(key), name))
+        {
+            return Some(OsString::from(value));
+        }
+        if self
+            .remove
+            .iter()
+            .any(|key| env_key_matches(std::ffi::OsStr::new(key), name))
+        {
+            return None;
+        }
+        match &self.base {
+            EnvBase::Inherit => std::env::var_os(name),
+            EnvBase::Explicit(entries) => entries
+                .iter()
+                .rev()
+                .find(|(key, _)| env_key_matches(key, name))
+                .map(|(_, value)| value.clone()),
+        }
+    }
+
     /// Use the command's native key comparison for both removal and replacement:
     /// case-insensitive on Windows, exact native bytes on Unix.
     fn apply(&self, process: &mut std::process::Command) {
@@ -247,6 +274,15 @@ impl ExecEnv {
             process.env_remove(key);
         }
         process.envs(self.set.iter().map(|(k, v)| (k, v)));
+    }
+}
+
+#[cfg(any(windows, test))]
+fn env_key_matches(key: &std::ffi::OsStr, name: &str) -> bool {
+    if cfg!(windows) {
+        key.eq_ignore_ascii_case(name)
+    } else {
+        key == name
     }
 }
 
@@ -489,5 +525,27 @@ mod tests {
             built_env(&env),
             vec![(OsString::from("PATH"), OsString::from(path))]
         );
+    }
+
+    #[test]
+    fn var_os_respects_set_remove_and_base_precedence() {
+        let env = ExecEnv {
+            base: EnvBase::Explicit(vec![
+                (OsString::from("KEEP"), OsString::from("first")),
+                (OsString::from("KEEP"), OsString::from("second")),
+                (OsString::from("DROP"), OsString::from("base")),
+                (OsString::from("OVERRIDE"), OsString::from("base")),
+            ]),
+            path_prepend: None,
+            remove: vec![String::from("DROP"), String::from("OVERRIDE")],
+            set: vec![
+                (String::from("OVERRIDE"), String::from("first")),
+                (String::from("OVERRIDE"), String::from("final")),
+            ],
+        };
+        assert_eq!(env.var_os("KEEP"), Some(OsString::from("second")));
+        assert_eq!(env.var_os("DROP"), None);
+        assert_eq!(env.var_os("OVERRIDE"), Some(OsString::from("final")));
+        assert_eq!(env.var_os("MISSING"), None);
     }
 }
