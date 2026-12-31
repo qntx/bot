@@ -667,35 +667,19 @@ pub(crate) fn system_llm_messages(messages: &[AgentMessage]) -> Vec<Message> {
         .collect()
 }
 
-fn llm_messages(messages: &[AgentMessage]) -> Vec<Message> {
-    messages.iter().filter_map(AgentMessage::to_llm).collect()
-}
-
 fn declare_tool_changes(
     context: &AgentContext,
-    pending_messages: Vec<AgentMessage>,
+    mut pending_messages: Vec<AgentMessage>,
 ) -> Vec<AgentMessage> {
     let system_index = pending_messages
         .iter()
         .rposition(|message| matches!(message, AgentMessage::System(_)));
-    let pending = system_index.and_then(|index| match pending_messages.get(index) {
-        Some(AgentMessage::System(message)) => Some((index, message.clone())),
-        _ => None,
-    });
-    let baseline = if let Some((index, pending_system)) = &pending {
-        let mut baseline = pending_messages.clone();
-        let mut stripped = pending_system.clone();
-        stripped.tools_added = None;
-        stripped.tools_removed = None;
-        if let Some(slot) = baseline.get_mut(*index) {
-            *slot = AgentMessage::System(stripped);
-        }
-        baseline
-    } else {
-        pending_messages.clone()
-    };
-    let mut replay = llm_messages(&context.messages);
-    replay.extend(llm_messages(&baseline));
+    let mut replay = system_llm_messages(&context.messages);
+    if let Some(index) = system_index
+        && let Some(prefix) = pending_messages.get(..index)
+    {
+        replay.extend(system_llm_messages(prefix));
+    }
     let declared = get_current_tools(&replay);
     let executable = context
         .tools
@@ -705,32 +689,24 @@ fn declare_tool_changes(
     let changes = get_tool_state_changes(&declared, &executable);
     let unchanged = changes.tools_added.is_empty() && changes.tools_removed.is_empty();
 
-    if let Some((index, pending_system)) = pending {
-        let declares_none = pending_system
-            .tools_added
-            .as_ref()
-            .is_none_or(Vec::is_empty)
-            && pending_system
-                .tools_removed
+    if let Some(index) = system_index {
+        if let Some(AgentMessage::System(pending_system)) = pending_messages.get_mut(index) {
+            let declares_none = pending_system
+                .tools_added
                 .as_ref()
-                .is_none_or(Vec::is_empty);
-        if unchanged && declares_none {
-            return pending_messages;
+                .is_none_or(Vec::is_empty)
+                && pending_system
+                    .tools_removed
+                    .as_ref()
+                    .is_none_or(Vec::is_empty);
+            if !(unchanged && declares_none) {
+                pending_system.tools_added =
+                    (!changes.tools_added.is_empty()).then_some(changes.tools_added);
+                pending_system.tools_removed =
+                    (!changes.tools_removed.is_empty()).then_some(changes.tools_removed);
+            }
         }
-        let mut messages = baseline;
-        let Some(message) = messages.get(index).cloned() else {
-            return messages;
-        };
-        let AgentMessage::System(mut replacement) = message else {
-            return messages;
-        };
-        replacement.tools_added = (!changes.tools_added.is_empty()).then_some(changes.tools_added);
-        replacement.tools_removed =
-            (!changes.tools_removed.is_empty()).then_some(changes.tools_removed);
-        if let Some(slot) = messages.get_mut(index) {
-            *slot = AgentMessage::System(replacement);
-        }
-        return messages;
+        return pending_messages;
     }
     if unchanged {
         return pending_messages;
@@ -746,9 +722,8 @@ fn declare_tool_changes(
         .iter()
         .position(|message| !matches!(message, AgentMessage::System(_)))
         .unwrap_or(pending_messages.len());
-    let mut messages = pending_messages;
-    messages.insert(insertion, AgentMessage::System(update));
-    messages
+    pending_messages.insert(insertion, AgentMessage::System(update));
+    pending_messages
 }
 
 async fn stream_assistant_response(

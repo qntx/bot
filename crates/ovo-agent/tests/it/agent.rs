@@ -1212,3 +1212,89 @@ async fn queued_run_keeps_its_start_snapshot() {
     handle.await;
     assert_eq!(*seen_prompts.lock().expect("seen"), vec!["before-continue"]);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn empty_loadout_removes_previous_declaration() {
+    let seen_tools = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let seen_for_stream = Arc::clone(&seen_tools);
+    let stream_fn: Arc<dyn ovo_agent::StreamFn> = Arc::new(
+        move |model: &Model, context: TranscriptContext, _options: SimpleStreamOptions| {
+            let names = ovo_ai::transcript::get_current_tools(context.messages())
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect::<Vec<_>>();
+            seen_for_stream.lock().expect("seen").push(names);
+            text_stream(model, "ok")
+        },
+    );
+    let alpha = Arc::new(FnTool {
+        declaration: text_tool("alpha", "alpha"),
+        run: Arc::new(|_call| {
+            stream::once(async { ToolRunEvent::Finished(Ok(AgentToolResult::text("done"))) }).boxed()
+        }),
+    });
+    let agent = agent_with_stream(stream_fn, vec![alpha]);
+    agent.set_tools(Vec::new());
+
+    agent.prompt(vec![user_text("first")]).expect("first").await;
+    let first_messages = agent.messages();
+    let removals = first_messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::System(system) => system.tools_removed.as_ref(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(removals.len(), 1, "expected one removal delta: {first_messages:?}");
+    assert_eq!(
+        removals[0].iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        vec!["alpha"]
+    );
+    assert!(
+        first_messages
+            .iter()
+            .filter_map(|message| match message {
+                AgentMessage::System(system) => Some(system),
+                _ => None,
+            })
+            .skip(1)
+            .all(|system| system.tools_added.is_none()),
+        "removal system message must not re-add tools"
+    );
+    assert_eq!(*seen_tools.lock().expect("seen"), vec![Vec::<String>::new()]);
+
+    let system_count_before = first_messages
+        .iter()
+        .filter(|message| matches!(message, AgentMessage::System(_)))
+        .count();
+    let mut sub = agent.subscribe(32);
+    agent
+        .prompt(vec![user_text("second")])
+        .expect("second")
+        .await;
+    let second_messages = agent.messages();
+    let system_count_after = second_messages
+        .iter()
+        .filter(|message| matches!(message, AgentMessage::System(_)))
+        .count();
+    assert_eq!(
+        system_count_after, system_count_before,
+        "second unchanged prompt must not emit another system delta"
+    );
+    let mut agent_end_roles = None;
+    while let Some(Some(event)) = sub.next().now_or_never() {
+        if let Ok(ovo_agent::AgentEvent::AgentEnd { messages }) = event {
+            agent_end_roles = Some(
+                messages
+                    .iter()
+                    .map(|m| m.role().to_owned())
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    assert_eq!(agent_end_roles, Some(vec!["user".to_owned(), "assistant".to_owned()]));
+    assert_eq!(
+        *seen_tools.lock().expect("seen"),
+        vec![Vec::<String>::new(), Vec::<String>::new()]
+    );
+}
