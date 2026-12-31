@@ -473,7 +473,7 @@ fn reasoning_details(thinking: &[&ThinkingContent], calls: &[&ToolCall]) -> Opti
 }
 
 /// `isOpenAIReasoningDetail`.
-fn is_reasoning_detail(detail: &Value) -> bool {
+pub(super) fn is_reasoning_detail(detail: &Value) -> bool {
     let Value::Object(detail) = detail else {
         return false;
     };

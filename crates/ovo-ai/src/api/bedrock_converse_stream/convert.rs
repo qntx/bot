@@ -1,8 +1,6 @@
 // Ported from earendil-works/pi packages/ai/src/api/bedrock-converse-stream.ts (MIT).
 //! Message conversion and schema-ordered wire serialization for Bedrock.
 
-use std::fmt::Write as _;
-
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 
@@ -372,7 +370,7 @@ fn convert_tool_result_group(
     Ok((json!({ "role": "user", "content": tool_results }), end))
 }
 
-fn cache_point(cache_retention: CacheRetention) -> Value {
+pub(super) fn cache_point(cache_retention: CacheRetention) -> Value {
     let mut cache_point = Map::new();
     cache_point.insert("type".into(), Value::from("default"));
     if cache_retention == CacheRetention::Long {
@@ -962,20 +960,6 @@ fn copy_type_overflow(converted: &mut Map<String, Value>, object: Map<String, Va
     }
 }
 
-/// `extendedEncodeURIComponent`: `encodeURIComponent` plus the RFC 3986
-/// escaping of `!'()*` used by Smithy HTTP labels.
-fn extended_encode_uri_component(text: &str) -> String {
-    let mut encoded = String::new();
-    for byte in text.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(*byte));
-        } else {
-            let _written = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
-}
-
 /// Validate, schema-convert and serialize the hook-visible command input.
 ///
 /// # Errors
@@ -1004,7 +988,7 @@ pub(super) fn serialize_command_input(input: Value) -> Result<WireCommand, Bedro
     Ok(WireCommand {
         path: format!(
             "/model/{}/converse-stream",
-            extended_encode_uri_component(&model_id)
+            crate::http::url::rfc3986_encode(&model_id)
         ),
         body,
     })

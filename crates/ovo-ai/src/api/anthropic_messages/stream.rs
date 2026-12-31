@@ -215,8 +215,12 @@ async fn run(
     publish_response(sender, base, &response, model).await;
     sender.start().await.map_err(|_| closed())?;
 
-    let tools = get_current_tools(context.messages());
     let claude_code_tool_names = oauth && options.claude_code_tool_names != Some(false);
+    let tools = if claude_code_tool_names {
+        get_current_tools(context.messages())
+    } else {
+        Vec::new()
+    };
     let mut state = EventState::new(model, claude_code_tool_names, &tools);
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     let mut gate = Gate::default();

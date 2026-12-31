@@ -265,7 +265,7 @@ impl OpenAiResponsesCompat {
         }
     }
 
-    const fn tool_options(&self) -> ToolOptions {
+    pub(crate) const fn tool_options(&self) -> ToolOptions {
         ToolOptions {
             supports_strict_mode: self.supports_strict_mode,
             default_strict: Some(false),
