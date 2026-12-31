@@ -920,6 +920,46 @@ pub fn stream_generate_content_url(url_base: &str, model_path: &str) -> String {
     url::Url::parse(&raw).map_or(raw, Into::into)
 }
 
+/// Shared request headers for Gemini Developer API and Vertex AI:
+/// client identity → `model.headers` → `base.headers`, plus `content-type`
+/// and optional `x-goog-api-key` (yielding to a caller-set key header).
+#[must_use]
+pub(crate) fn base_request_headers(
+    model: &Model,
+    base: &crate::options::StreamOptions,
+    api_key: Option<&str>,
+) -> Map<String, Value> {
+    let target = crate::identity::ClientIdentityTarget {
+        provider: model.provider.as_str().to_owned(),
+        base_url: model.base_url.clone(),
+    };
+    let mut identity = Map::new();
+    for (name, value) in crate::identity::get_identity_headers(
+        &target,
+        base.identity.as_ref(),
+        crate::identity::OVO_PRODUCT,
+        crate::identity::OVO_VERSION,
+    ) {
+        identity.insert(name, Value::from(value));
+    }
+    let mut merged = crate::http::headers::provider_headers_to_record(&[
+        Some(&identity),
+        model.headers.as_ref(),
+        base.headers.as_ref(),
+    ])
+    .unwrap_or_default();
+    merged.insert("content-type".into(), Value::from("application/json"));
+    if let Some(key) = api_key
+        && !key.is_empty()
+        && !merged
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("x-goog-api-key"))
+    {
+        merged.insert("x-goog-api-key".into(), Value::from(key));
+    }
+    merged
+}
+
 /// pi's `GoogleOptions.thinking` — what `streamSimple` resolves.
 #[derive(Clone, Copy, Debug)]
 pub struct GoogleThinking {
