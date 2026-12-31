@@ -4,10 +4,7 @@
 //! targets can exercise edit internals without making those internals normal
 //! crate API.
 
-use crate::edit_diff::{
-    Edit, apply_edits_to_normalized_content, apply_replacements_to_original, generate_edit_diff,
-    normalize_to_lf,
-};
+use crate::edit_diff::{Edit, apply_edits_with_diff};
 
 /// Apply edits exactly like the edit tool's in-memory core and also compute
 /// its display diff and patch. Returns `(new_content, diff, patch)`.
@@ -29,18 +26,6 @@ pub fn apply_edits_and_diff(
             new_text: new_text.clone(),
         })
         .collect::<Vec<_>>();
-    let normalized = normalize_to_lf(content);
-    let applied = apply_edits_to_normalized_content(&normalized, &edits, path)?;
-    let diff = generate_edit_diff(
-        path,
-        &applied.base_content,
-        &applied.new_content,
-        &applied.replacements,
-    );
-    let new_content = if content == normalized {
-        applied.new_content
-    } else {
-        apply_replacements_to_original(content, &applied.replacements)
-    };
-    Ok((new_content, diff.diff, diff.patch))
+    let applied = apply_edits_with_diff(path, content, &edits)?;
+    Ok((applied.new_content, applied.diff.diff, applied.diff.patch))
 }

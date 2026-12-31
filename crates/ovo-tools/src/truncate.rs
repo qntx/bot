@@ -153,9 +153,6 @@ pub fn truncate_head(content: &str, options: TruncationOptions) -> TruncationRes
         output.push(line);
         output_bytes_count += line_bytes;
     }
-    if output.len() >= max_lines && output_bytes_count <= max_bytes {
-        truncated_by = TruncatedBy::Lines;
-    }
     let output_content = output.join("\n");
     TruncationResult {
         output_bytes: utf8_len(&output_content),
@@ -176,15 +173,15 @@ fn is_blank(line: &str) -> bool {
     line.chars().all(ovo_ai::text::is_js_whitespace)
 }
 
-fn truncate_string_to_bytes_from_end(text: &str, max_bytes: usize) -> String {
+fn truncate_string_to_bytes_from_end(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {
-        return text.to_owned();
+        return text;
     }
     let mut start = text.len().saturating_sub(max_bytes);
     while start < text.len() && !text.is_char_boundary(start) {
         start += 1;
     }
-    text.get(start..).unwrap_or_default().to_owned()
+    text.get(start..).unwrap_or_default()
 }
 
 /// Truncate content from the tail, retaining the end of the content.
@@ -198,7 +195,7 @@ pub fn truncate_tail(content: &str, options: TruncationOptions) -> TruncationRes
         return untruncated(content, total_lines, total_bytes, max_lines, max_bytes);
     }
 
-    let mut output = Vec::<String>::new();
+    let mut output = Vec::<&str>::new();
     let mut output_bytes_count = 0usize;
     let mut truncated_by = TruncatedBy::Lines;
     let mut last_line_partial = false;
@@ -219,18 +216,19 @@ pub fn truncate_tail(content: &str, options: TruncationOptions) -> TruncationRes
                     && remaining_bytes > 0)
             {
                 let truncated_line = truncate_string_to_bytes_from_end(line, remaining_bytes);
-                output_bytes_count += utf8_len(&truncated_line);
-                output.insert(0, truncated_line);
+                output_bytes_count += utf8_len(truncated_line);
+                output.push(truncated_line);
                 last_line_partial = true;
             }
             break;
         }
-        output.insert(0, line.to_owned());
+        output.push(line);
         output_bytes_count += line_bytes;
     }
     if output.len() >= max_lines && output_bytes_count <= max_bytes {
         truncated_by = TruncatedBy::Lines;
     }
+    output.reverse();
     let output_content = output.join("\n");
     TruncationResult {
         output_bytes: utf8_len(&output_content),
@@ -247,84 +245,56 @@ pub fn truncate_tail(content: &str, options: TruncationOptions) -> TruncationRes
     }
 }
 
-fn is_high_surrogate(unit: u16) -> bool {
-    (0xd800..=0xdbff).contains(&unit)
+fn slice_head_prefix(text: &str, max_units: usize) -> (&str, bool) {
+    let mut units = 0usize;
+    for (byte_index, ch) in text.char_indices() {
+        let next = units + ch.len_utf16();
+        if next > max_units {
+            return (text.get(..byte_index).unwrap_or_default(), true);
+        }
+        units = next;
+    }
+    (text, false)
 }
 
-fn is_low_surrogate(unit: u16) -> bool {
-    (0xdc00..=0xdfff).contains(&unit)
-}
-
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "negative JavaScript slice limits are clamped to zero before conversion to a Rust length"
-)]
 /// `sliceHead`: the leading UTF-16 code units, never splitting a surrogate pair.
 #[must_use]
 pub fn slice_head_units(text: &str, max_units: isize) -> String {
-    let units = text.encode_utf16().collect::<Vec<_>>();
-    let end = if max_units <= 0 {
-        0
-    } else {
-        max_units as usize
+    let Ok(max_units) = usize::try_from(max_units) else {
+        return String::new();
     };
-    let end = end.min(units.len());
-    let end = if end > 0
-        && end < units.len()
-        && units
-            .get(end - 1)
-            .is_some_and(|unit| is_high_surrogate(*unit))
-        && units.get(end).is_some_and(|unit| is_low_surrogate(*unit))
-    {
-        end - 1
-    } else {
-        end
-    };
-    String::from_utf16_lossy(units.get(..end).unwrap_or(&[]))
+    slice_head_prefix(text, max_units).0.to_owned()
 }
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "negative JavaScript slice limits return empty before conversion to a Rust length"
-)]
+
 #[cfg(test)]
 pub(crate) fn slice_tail_units(text: &str, max_units: isize) -> String {
-    if max_units <= 0 {
+    let Ok(max_units) = usize::try_from(max_units) else {
+        return String::new();
+    };
+    if max_units == 0 {
         return String::new();
     }
-    let units = text.encode_utf16().collect::<Vec<_>>();
-    let max = max_units as usize;
-    let start = units.len().saturating_sub(max);
-    let start = if start < units.len()
-        && start > 0
-        && units.get(start).is_some_and(|unit| is_low_surrogate(*unit))
-        && units
-            .get(start - 1)
-            .is_some_and(|unit| is_high_surrogate(*unit))
-    {
-        start + 1
-    } else {
-        start
-    };
-    String::from_utf16_lossy(units.get(start..).unwrap_or(&[]))
+    let mut units = 0usize;
+    let mut start = text.len();
+    for (byte_index, ch) in text.char_indices().rev() {
+        let next = units + ch.len_utf16();
+        if next > max_units {
+            break;
+        }
+        units = next;
+        start = byte_index;
+    }
+    text.get(start..).unwrap_or_default().to_owned()
 }
 
 /// Truncate one line to a UTF-16 length and append the upstream marker.
 #[must_use]
-#[expect(
-    clippy::cast_possible_wrap,
-    reason = "the character cap is a small nonnegative usize and fits the UTF-16 indexing type used here"
-)]
 pub fn truncate_line(line: &str, max_chars: usize) -> (String, bool) {
-    if ovo_ai::text::js_len(line) <= max_chars {
+    let (prefix, truncated) = slice_head_prefix(line, max_chars);
+    if !truncated {
         return (line.to_owned(), false);
     }
-    (
-        format!(
-            "{}... [truncated]",
-            slice_head_units(line, max_chars as isize)
-        ),
-        true,
-    )
+    (format!("{prefix}... [truncated]"), true)
 }
 
 #[cfg(test)]
