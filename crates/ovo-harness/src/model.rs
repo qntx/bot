@@ -132,12 +132,6 @@ fn glob_scoped_match(glob: &globset::GlobMatcher, model: &Model) -> bool {
     glob.is_match(format!("{}/{}", model.provider, model.id)) || glob.is_match(&model.id)
 }
 
-/// `glob_scoped_match` over a pattern that may not compile: an
-/// uncompilable glob matches nothing.
-fn glob_scoped_matches(glob: Option<&globset::GlobMatcher>, model: &Model) -> bool {
-    glob.is_some_and(|glob| glob_scoped_match(glob, model))
-}
-
 fn split_thinking_suffix(text: &str) -> Option<(String, ModelThinkingLevel)> {
     let (base, suffix) = text.rsplit_once(':')?;
     let level = ModelThinkingLevel::deserialize(serde::de::value::StrDeserializer::<
@@ -944,12 +938,13 @@ pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult
                     matches = candidates;
                 }
                 ReferenceResult::NotFound { .. } => {
-                    let glob = compile_scope_glob(&glob_pattern);
-                    matches = models
-                        .iter()
-                        .filter(|model| glob_scoped_matches(glob.as_ref(), model))
-                        .cloned()
-                        .collect();
+                    matches = compile_scope_glob(&glob_pattern).map_or_else(Vec::new, |glob| {
+                        models
+                            .iter()
+                            .filter(|model| glob_scoped_match(&glob, model))
+                            .cloned()
+                            .collect()
+                    });
                 }
             }
             if matches.is_empty() {

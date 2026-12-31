@@ -170,7 +170,7 @@ pub fn format_skills_for_prompt(skills: &[Skill], read_tool: SkillReadTool) -> S
     lines.join("\n")
 }
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use ovo_config::paths::{resolve, resource_path_key};
@@ -556,6 +556,7 @@ fn load_skills_from_dir_internal(
 #[derive(Default)]
 struct SkillCollection {
     skills: Vec<Skill>,
+    winners: HashMap<String, PathBuf>,
     real_paths: HashSet<String>,
     warnings: Vec<ResourceDiagnostic>,
     collisions: Vec<ResourceDiagnostic>,
@@ -569,21 +570,25 @@ impl SkillCollection {
             if self.real_paths.contains(&key) {
                 continue;
             }
-            if let Some(existing) = self.skills.iter().find(|known| known.name == skill.name) {
-                self.collisions.push(ResourceDiagnostic {
-                    kind: ResourceDiagnosticKind::Collision,
-                    message: format!("name \"{}\" collision", skill.name),
-                    path: skill.file_path.clone(),
-                    collision: Some(Collision {
-                        resource_type: crate::resources::ResourceType::Skill,
-                        name: skill.name.clone(),
-                        winner_path: existing.file_path.clone(),
-                        loser_path: skill.file_path.clone(),
-                    }),
-                });
-            } else {
-                self.real_paths.insert(key);
-                self.skills.push(skill);
+            match self.winners.entry(skill.name.clone()) {
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    self.collisions.push(ResourceDiagnostic {
+                        kind: ResourceDiagnosticKind::Collision,
+                        message: format!("name \"{}\" collision", skill.name),
+                        path: skill.file_path.clone(),
+                        collision: Some(Collision {
+                            resource_type: crate::resources::ResourceType::Skill,
+                            name: skill.name.clone(),
+                            winner_path: slot.get().clone(),
+                            loser_path: skill.file_path,
+                        }),
+                    });
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(skill.file_path.clone());
+                    self.real_paths.insert(key);
+                    self.skills.push(skill);
+                }
             }
         }
     }

@@ -453,6 +453,9 @@ fn resolve_kind(
                         scope: source_info::SourceScope,
                         overrides: &[String],
                         base: &Path| {
+        if collected.is_empty() {
+            return;
+        }
         let overrides = patterns::Overrides::compile(overrides);
         for path in collected {
             let enabled = overrides.is_enabled(&path, base);

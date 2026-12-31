@@ -161,7 +161,7 @@ impl AgentSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone_from(&active_names);
 
-        // The loader lock releases at the end of the block, before the
+        // The loader lock releases at the end of the statement, before the
         // system base publishes under its own lock.
         let base = build_system_prompt_base(
             &self.cwd,
