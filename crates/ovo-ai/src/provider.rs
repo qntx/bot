@@ -728,8 +728,7 @@ impl SpecProvider {
                 AnyModel::Chat(c) => Some(c.as_ref().clone()),
                 _ => None,
             })
-            .collect::<Vec<_>>()
-            .into();
+            .collect();
         state.chat = Some(Arc::clone(&snapshot));
         snapshot
     }
@@ -747,19 +746,23 @@ impl SpecProvider {
     fn dispatch(
         &self,
         model: &Model,
-        run: impl FnOnce(Arc<dyn ChatApi>) -> AssistantStream + Send + 'static,
+        run: impl FnOnce(&dyn ChatApi) -> AssistantStream,
     ) -> AssistantStream {
-        self.api_for(model).map_or_else(
-            || {
-                let id = self.spec.id.clone();
-                let api = model.api.as_str().to_owned();
-                crate::models::lazy_stream_error(
-                    model,
-                    format!("Provider {id} has no API implementation for \"{api}\""),
-                )
-            },
-            run,
-        )
+        self.spec
+            .api
+            .as_ref()
+            .and_then(|dispatch| dispatch.for_model(model))
+            .map_or_else(
+                || {
+                    let id = self.spec.id.clone();
+                    let api = model.api.as_str().to_owned();
+                    crate::models::lazy_stream_error(
+                        model,
+                        format!("Provider {id} has no API implementation for \"{api}\""),
+                    )
+                },
+                |api| run(api.as_ref()),
+            )
     }
 }
 
@@ -866,10 +869,7 @@ impl Provider for SpecProvider {
         context: TranscriptContext,
         options: StreamOptions,
     ) -> AssistantStream {
-        let request_model = model.clone();
-        self.dispatch(model, move |api| {
-            api.stream(&request_model, context, options)
-        })
+        self.dispatch(model, |api| api.stream(model, context, options))
     }
 
     fn stream_simple(
@@ -878,10 +878,7 @@ impl Provider for SpecProvider {
         context: TranscriptContext,
         options: SimpleStreamOptions,
     ) -> AssistantStream {
-        let request_model = model.clone();
-        self.dispatch(model, move |api| {
-            api.stream_simple(&request_model, context, options)
-        })
+        self.dispatch(model, |api| api.stream_simple(model, context, options))
     }
 
     fn supports_fetch_deferred(&self) -> bool {
@@ -970,8 +967,8 @@ impl Provider for SpecProvider {
         context: ImagesContext,
         options: ImagesOptions,
     ) -> Option<BoxFuture<'static, AssistantImages>> {
-        let implementation = Arc::clone(self.spec.images.get(model.api.as_str())?);
-        Some(implementation.generate_images(&model.clone(), context, options))
+        let implementation = self.spec.images.get(model.api.as_str())?;
+        Some(implementation.generate_images(model, context, options))
     }
 
     fn classify(
@@ -980,8 +977,8 @@ impl Provider for SpecProvider {
         context: ClassifierContext,
         options: ClassifierOptions,
     ) -> Option<BoxFuture<'static, ClassifierResult>> {
-        let implementation = Arc::clone(self.spec.classifiers.get(model.api.as_str())?);
-        Some(implementation.classify(&model.clone(), context, options))
+        let implementation = self.spec.classifiers.get(model.api.as_str())?;
+        Some(implementation.classify(model, context, options))
     }
 }
 
@@ -1013,8 +1010,7 @@ impl RefreshModels for SpecProvider {
             if context.signal.is_cancelled() {
                 return Ok(());
             }
-            let refreshed: Vec<AnyModel> = fetched.into_iter().collect();
-            self.publish_refresh(&context, refreshed).await
+            self.publish_refresh(&context, fetched).await
         })
     }
 }

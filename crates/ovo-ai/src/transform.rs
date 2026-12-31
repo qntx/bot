@@ -92,13 +92,26 @@ fn replace_images_with_placeholder(
     result
 }
 
-fn downgrade_unsupported_images(messages: Vec<Message>, model: &Model) -> Vec<Message> {
-    if model.input.contains(&ModelInputModality::Image) {
-        return messages;
-    }
-    messages
-        .into_iter()
-        .map(|mut msg| {
+/// `transformMessages`: downgrade unsupported images, drop other models'
+/// thinking, normalize tool call ids, and insert synthetic results for
+/// orphaned tool calls.
+///
+/// `normalize_tool_call_id` is called as `(id, model, source)` like
+/// upstream.
+#[must_use]
+pub fn transform_messages(
+    messages: &[Message],
+    model: &Model,
+    normalize_tool_call_id: Option<NormalizeToolCallId<'_>>,
+) -> Vec<Message> {
+    let supports_images = model.input.contains(&ModelInputModality::Image);
+    let mut tool_call_id_map: BTreeMap<String, String> = BTreeMap::new();
+    // Normalize null/undefined content from untyped callers: our `Message`
+    // cannot carry missing content, so this pass is a no-op by construction.
+    let mut transformed = Vec::with_capacity(messages.len());
+    for original in messages {
+        let mut msg = original.clone();
+        if !supports_images {
             match &mut msg {
                 Message::User(user) => {
                     if let crate::types::content::TextOrBlocksWithImages::Blocks(blocks) =
@@ -118,75 +131,49 @@ fn downgrade_unsupported_images(messages: Vec<Message>, model: &Model) -> Vec<Me
                 }
                 Message::System(_) | Message::Assistant(_) => {}
             }
-            msg
-        })
-        .collect()
-}
-
-/// `transformMessages`: downgrade unsupported images, drop other models'
-/// thinking, normalize tool call ids, and insert synthetic results for
-/// orphaned tool calls.
-///
-/// `normalize_tool_call_id` is called as `(id, model, source)` like
-/// upstream.
-#[must_use]
-pub fn transform_messages(
-    messages: &[Message],
-    model: &Model,
-    normalize_tool_call_id: Option<NormalizeToolCallId<'_>>,
-) -> Vec<Message> {
-    let mut tool_call_id_map: BTreeMap<String, String> = BTreeMap::new();
-    // Normalize null/undefined content from untyped callers: our `Message`
-    // cannot carry missing content, so this pass is a no-op by construction.
-    let normalized = messages.to_vec();
-    let image_aware = downgrade_unsupported_images(normalized, model);
-
-    let transformed: Vec<Message> = image_aware
-        .into_iter()
-        .map(|mut msg| {
-            if let Message::ToolResult(tool_result) = &mut msg
-                && let Some(mapped_id) = tool_call_id_map.get(&tool_result.tool_call_id)
-                && mapped_id != &tool_result.tool_call_id
-            {
-                tool_result.tool_call_id.clone_from(mapped_id);
+        }
+        if let Message::ToolResult(tool_result) = &mut msg
+            && let Some(mapped_id) = tool_call_id_map.get(&tool_result.tool_call_id)
+            && mapped_id != &tool_result.tool_call_id
+        {
+            tool_result.tool_call_id.clone_from(mapped_id);
+        }
+        if let Message::Assistant(assistant) = &mut msg {
+            let same_model = is_same_model(assistant, model);
+            let mut content = Vec::with_capacity(assistant.content.len());
+            for block in &assistant.content {
+                transform_block(
+                    block,
+                    assistant,
+                    model,
+                    same_model,
+                    normalize_tool_call_id,
+                    &mut tool_call_id_map,
+                    &mut content,
+                );
             }
-            if let Message::Assistant(assistant) = &mut msg {
-                let same_model = is_same_model(assistant, model);
-                let mut content = Vec::with_capacity(assistant.content.len());
-                for block in &assistant.content {
-                    transform_block(
-                        block,
-                        assistant,
-                        model,
-                        same_model,
-                        normalize_tool_call_id,
-                        &mut tool_call_id_map,
-                        &mut content,
-                    );
-                }
-                assistant.content = content;
-            }
-            msg
-        })
-        .collect();
+            assistant.content = content;
+        }
+        transformed.push(msg);
+    }
 
     // Second pass: synthetic empty tool results for orphaned tool calls.
     let mut result = Vec::with_capacity(transformed.len());
-    let mut pending_tool_calls: Vec<crate::types::content::ToolCall> = Vec::new();
+    let mut pending_tool_calls: Vec<(String, String)> = Vec::new();
     let mut existing_result_ids: BTreeSet<String> = BTreeSet::new();
     // System messages are transparent to tool-call accounting: one that
     // lands between a call and its results is emitted after the results so
     // it never causes a duplicate result for a call answered later.
     let mut held_system_messages = Vec::new();
     let close_pending = |out: &mut Vec<Message>,
-                         pending: &mut Vec<crate::types::content::ToolCall>,
+                         pending: &mut Vec<(String, String)>,
                          existing: &mut BTreeSet<String>,
                          held: &mut Vec<Message>| {
-        for call in pending.drain(..) {
-            if !existing.contains(&call.id) {
+        for (id, name) in pending.drain(..) {
+            if !existing.contains(&id) {
                 out.push(Message::ToolResult(ToolResultMessage {
-                    tool_call_id: call.id,
-                    tool_name: call.name,
+                    tool_call_id: id,
+                    tool_name: name,
                     content: vec![UserContentBlock::Text(TextContent {
                         text: "No result provided".to_owned(),
                         text_signature: None,
@@ -219,11 +206,13 @@ pub fn transform_messages(
                 ) {
                     continue;
                 }
-                let tool_calls: Vec<crate::types::content::ToolCall> = assistant
+                let tool_calls: Vec<(String, String)> = assistant
                     .content
                     .iter()
                     .filter_map(|block| match block {
-                        AssistantContentBlock::ToolCall(call) => Some(call.clone()),
+                        AssistantContentBlock::ToolCall(call) => {
+                            Some((call.id.clone(), call.name.clone()))
+                        }
                         _ => None,
                     })
                     .collect();

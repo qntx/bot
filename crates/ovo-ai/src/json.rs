@@ -72,19 +72,45 @@ pub(crate) fn js_string(value: &serde_json::Value) -> String {
 pub(crate) fn js_entries(
     map: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<(&String, &serde_json::Value)> {
-    let (mut entries, named): (Vec<_>, Vec<_>) =
-        map.iter().partition(|(key, _)| array_index(key).is_some());
-    entries.sort_by_key(|(key, _)| array_index(key));
+    let mut indexed = Vec::new();
+    let mut named = Vec::with_capacity(map.len());
+    for (key, value) in map {
+        if let Some(index) = array_index(key) {
+            indexed.push((index, key, value));
+        } else {
+            named.push((key, value));
+        }
+    }
+    if indexed.is_empty() {
+        return named;
+    }
+    indexed.sort_unstable_by_key(|&(index, _, _)| index);
+    let mut entries = Vec::with_capacity(map.len());
+    entries.extend(indexed.into_iter().map(|(_, key, value)| (key, value)));
     entries.extend(named);
     entries
+}
+
+/// The numeric value of canonical array-index key bytes (`0` to `2^32 - 2`,
+/// no leading zeros).
+pub(crate) fn array_index_bytes(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() || bytes.len() > 10 || (bytes.len() > 1 && bytes.first() == Some(&b'0')) {
+        return None;
+    }
+    let mut value = 0u64;
+    for &byte in bytes {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + u64::from(byte - b'0');
+    }
+    u32::try_from(value).ok().filter(|&index| index != u32::MAX)
 }
 
 /// The numeric value of a canonical array-index key (`0` to `2^32 - 2`, no
 /// leading zeros).
 pub(crate) fn array_index(key: &str) -> Option<u32> {
-    key.parse::<u32>()
-        .ok()
-        .filter(|index| *index != u32::MAX && index.to_string() == key)
+    array_index_bytes(key.as_bytes())
 }
 
 /// `JSON.stringify({ [name]: value, ...text })` for a non-index name. The
@@ -187,13 +213,15 @@ fn to_vec_pretty_with_indent<T: ?Sized + Serialize>(
     // JSON.stringify truncates a string indent to ten UTF-16 code units,
     // and an empty indent means compact output.
     let mut width = 0usize;
-    let indent = indent
-        .chars()
-        .take_while(|character| {
-            width += character.len_utf16();
-            width <= 10
-        })
-        .collect::<String>();
+    let mut cut = indent.len();
+    for (offset, character) in indent.char_indices() {
+        width += character.len_utf16();
+        if width > 10 {
+            cut = offset;
+            break;
+        }
+    }
+    let indent = indent.get(..cut).unwrap_or(indent);
     if indent.is_empty() {
         return to_vec(value);
     }

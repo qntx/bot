@@ -136,17 +136,13 @@ pub fn merge_headers(
         return None;
     }
     let mut merged = base.cloned().unwrap_or_default();
-    for (name, value) in override_headers.cloned().unwrap_or_default() {
-        let lower = name.to_lowercase();
-        let existing: Vec<String> = merged
-            .keys()
-            .filter(|k| k.to_lowercase() == lower)
-            .cloned()
-            .collect();
-        for key in existing {
-            merged.shift_remove(&key);
+    if let Some(overrides) = override_headers {
+        for (name, value) in overrides {
+            // `serde_json` uses `preserve_order` (`IndexMap::retain`), keeping
+            // relative insertion order for the remaining headers.
+            merged.retain(|key, _| !key.eq_ignore_ascii_case(name));
+            merged.insert(name.clone(), value.clone());
         }
-        merged.insert(name, value);
     }
     Some(merged)
 }
@@ -400,10 +396,11 @@ impl Models {
         // the throwing analogue of a sync method is a panic.
         provider.map_or_else(
             || {
-                self.get_providers()
-                    .into_iter()
-                    .flat_map(|p| p.get_models().iter().cloned().collect::<Vec<_>>())
-                    .collect()
+                let mut models = Vec::new();
+                for provider in self.get_providers() {
+                    models.extend_from_slice(&provider.get_models());
+                }
+                models
             },
             |id| {
                 self.get_provider(id)
@@ -416,10 +413,11 @@ impl Models {
     pub fn get_all_models(&self, provider: Option<&str>) -> Vec<AnyModel> {
         provider.map_or_else(
             || {
-                self.get_providers()
-                    .into_iter()
-                    .flat_map(|p| p.get_all_models().iter().cloned().collect::<Vec<_>>())
-                    .collect()
+                let mut models = Vec::new();
+                for provider in self.get_providers() {
+                    models.extend_from_slice(&provider.get_all_models());
+                }
+                models
             },
             |id| {
                 self.get_provider(id)
@@ -463,12 +461,12 @@ impl Models {
     /// `requireProvider` — `ModelsError("provider")` on miss.
     pub(super) fn require_provider(
         &self,
-        model: &AnyModel,
+        provider_id: &str,
     ) -> Result<Arc<dyn Provider>, ModelsError> {
-        self.get_provider(model_ids(model).0).ok_or_else(|| {
+        self.get_provider(provider_id).ok_or_else(|| {
             ModelsError::new(
                 ModelsErrorCode::Provider,
-                format!("Unknown provider: {}", model_ids(model).0),
+                format!("Unknown provider: {provider_id}"),
             )
         })
     }

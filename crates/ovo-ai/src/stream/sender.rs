@@ -139,10 +139,14 @@ fn redact_error(
     text: &mut String,
     class: &mut Option<ErrorClassification>,
 ) {
+    if class.is_some() {
+        redactor.redact_field(text);
+        return;
+    }
     let original = text.clone();
     redactor.redact_field(text);
     if *text != original {
-        class.get_or_insert_with(|| classify(&original));
+        *class = Some(classify(&original));
     }
 }
 
@@ -330,14 +334,24 @@ impl AssistantStreamSender {
     /// # Errors
     /// Returns `Err(StreamClosed)` when the consumer is gone.
     pub async fn text_start(&mut self) -> Result<usize, StreamClosed> {
-        self.block_start(BlockKind::Text).await
+        let index = self.open_block(BlockKind::Text);
+        self.emit(AssistantMessageEvent::TextStart {
+            content_index: index,
+        })
+        .await?;
+        Ok(index)
     }
 
     /// Open a thinking block; returns its content index.
     /// # Errors
     /// Returns `Err(StreamClosed)` when the consumer is gone.
     pub async fn thinking_start(&mut self) -> Result<usize, StreamClosed> {
-        self.block_start(BlockKind::Thinking).await
+        let index = self.open_block(BlockKind::Thinking);
+        self.emit(AssistantMessageEvent::ThinkingStart {
+            content_index: index,
+        })
+        .await?;
+        Ok(index)
     }
 
     fn open_block(&mut self, kind: BlockKind) -> usize {
@@ -347,23 +361,6 @@ impl AssistantStreamSender {
         self.kinds.push(kind);
         self.open.push((index, kind));
         index
-    }
-
-    async fn block_start(&mut self, kind: BlockKind) -> Result<usize, StreamClosed> {
-        let index = self.open_block(kind);
-        let event = match kind {
-            BlockKind::Text => AssistantMessageEvent::TextStart {
-                content_index: index,
-            },
-            BlockKind::Thinking => AssistantMessageEvent::ThinkingStart {
-                content_index: index,
-            },
-            BlockKind::ToolCall => AssistantMessageEvent::ToolcallStart {
-                content_index: index,
-            },
-        };
-        self.emit(event).await?;
-        Ok(index)
     }
 
     /// Append `delta` to the open text block at `index`.
@@ -391,13 +388,14 @@ impl AssistantStreamSender {
             "text_end for a non-open text block",
         );
         self.close(index);
-        self.patch_block(index, AssistantContentBlock::Text(block.clone()))
+        let content = block.text.clone();
+        self.patch_block(index, AssistantContentBlock::Text(block))
             .await?;
-        let event = AssistantMessageEvent::TextEnd {
+        self.emit(AssistantMessageEvent::TextEnd {
             content_index: index,
-            content: block.text,
-        };
-        self.emit(event).await
+            content,
+        })
+        .await
     }
 
     /// Append `delta` to the open thinking block at `index`.
@@ -429,13 +427,14 @@ impl AssistantStreamSender {
             "thinking_end for a non-open thinking block",
         );
         self.close(index);
-        self.patch_block(index, AssistantContentBlock::Thinking(block.clone()))
+        let content = block.thinking.clone();
+        self.patch_block(index, AssistantContentBlock::Thinking(block))
             .await?;
-        let event = AssistantMessageEvent::ThinkingEnd {
+        self.emit(AssistantMessageEvent::ThinkingEnd {
             content_index: index,
-            content: block.thinking,
-        };
-        self.emit(event).await
+            content,
+        })
+        .await
     }
 
     /// Open a tool-call block with the call's id, name and any initial
@@ -720,9 +719,7 @@ impl AssistantStreamSender {
         if self.terminated {
             return Err(StreamClosed);
         }
-        self.emit(AssistantMessageEvent::Done { reason }).await?;
-        self.terminated = true;
-        Ok(())
+        self.emit(AssistantMessageEvent::Done { reason }).await
     }
 
     /// Terminal: the response failed or was aborted.
@@ -741,9 +738,7 @@ impl AssistantStreamSender {
             reason,
             error_message,
         })
-        .await?;
-        self.terminated = true;
-        Ok(())
+        .await
     }
 
     fn is_open(&self, index: usize, kind: BlockKind) -> bool {

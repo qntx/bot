@@ -147,9 +147,7 @@ impl Models {
         // `model.headers` merges over the resolved auth headers for
         // any model that carries them (Chat/Image/Classifier).
         let model_headers = match provider_or_model {
-            ProviderOrModel::Model(AnyModel::Chat(m)) => m.headers.as_ref(),
-            ProviderOrModel::Model(AnyModel::Image(m)) => m.headers.as_ref(),
-            ProviderOrModel::Model(AnyModel::Classifier(m)) => m.headers.as_ref(),
+            ProviderOrModel::Model(model) => model.headers(),
             ProviderOrModel::Id(_) => None,
         };
         Ok(match (result, model_headers) {
@@ -310,14 +308,14 @@ impl Models {
             .filter(|_| provider.auth().api_key.is_some())
             .and_then(|o| o.api_key.clone())
             .or(resolution.auth.api_key);
-        let session_id = options.and_then(|o| o.session_id.clone());
-        let session_headers = session_id
+        let session_headers = options
+            .and_then(|o| o.session_id.as_deref())
             .and_then(|id| {
                 let target = crate::identity::ClientIdentityTarget {
                     provider: model_ids(model).0.to_owned(),
                     base_url: model_base_url(model),
                 };
-                crate::identity::get_opencode_session_headers(&target, Some(id.as_str()))
+                crate::identity::get_opencode_session_headers(&target, Some(id))
             })
             .map(|pairs| {
                 pairs
@@ -338,7 +336,7 @@ impl Models {
             }
             None => headers,
         };
-        let env = match (resolution.env.clone(), options.and_then(|o| o.env.clone())) {
+        let env = match (resolution.env, options.and_then(|o| o.env.clone())) {
             (Some(a), Some(b)) => Some({
                 let mut a = a;
                 a.extend(b);
@@ -351,7 +349,7 @@ impl Models {
             options.and_then(|o| o.identity.as_ref()),
         ]);
         // `requestModel` — `auth.baseUrl` overrides the catalog URL.
-        let request_model = match (model.clone(), resolution.auth.base_url.clone()) {
+        let request_model = match (model.clone(), resolution.auth.base_url) {
             (AnyModel::Chat(mut m), Some(base_url)) => {
                 m.base_url = base_url;
                 AnyModel::Chat(m)

@@ -32,11 +32,7 @@ pub fn repair_json(text: &str) -> String {
                 repaired.push_str("\\\\");
                 continue;
             };
-            if next == 'u'
-                && let Some(digits) = unicode_digits(&mut chars)
-            {
-                repaired.push_str("\\u");
-                repaired.push_str(&digits);
+            if next == 'u' && try_push_unicode_escape(&mut chars, &mut repaired) {
                 continue;
             }
             if matches!(next, '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't') {
@@ -48,36 +44,52 @@ pub fn repair_json(text: &str) -> String {
             repaired.push_str("\\\\");
             continue;
         }
-        repaired.push_str(&escape_control(char));
+        push_escaped_char(&mut repaired, char);
     }
     repaired
 }
 
-/// Consume the `u` plus four hex digits when a valid `\uXXXX` escape
-/// follows the backslash.
-fn unicode_digits(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
-    let digits: String = chars.clone().skip(1).take(4).collect();
-    if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
+/// Consume the `u` plus four hex digits and append `\uXXXX` when a valid
+/// unicode escape follows the backslash.
+fn try_push_unicode_escape(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+) -> bool {
+    let mut lookahead = chars.clone();
+    lookahead.next();
+    let mut digits = ['\0'; 4];
+    for slot in &mut digits {
+        let Some(ch) = lookahead.next().filter(char::is_ascii_hexdigit) else {
+            return false;
+        };
+        *slot = ch;
     }
     for _ in 0..5 {
         chars.next();
     }
-    Some(digits)
+    out.push_str("\\u");
+    for ch in digits {
+        out.push(ch);
+    }
+    true
 }
 
-fn escape_control(char: char) -> String {
-    let mut buf = [0u8; 4];
-    match char {
-        c if ('\u{00}'..='\u{1f}').contains(&c) => match c {
-            '\u{08}' => String::from("\\b"),
-            '\u{0c}' => String::from("\\f"),
-            '\n' => String::from("\\n"),
-            '\r' => String::from("\\r"),
-            '\t' => String::from("\\t"),
-            c => format!("\\u{:04x}", c as u32),
-        },
-        c => c.encode_utf8(&mut buf).to_owned(),
+fn push_escaped_char(out: &mut String, ch: char) {
+    match ch {
+        '\u{08}' => out.push_str("\\b"),
+        '\u{0c}' => out.push_str("\\f"),
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        '\u{00}'..='\u{1f}' => {
+            let code = ch as u32;
+            out.push_str("\\u00");
+            out.push(if code < 0x10 { '0' } else { '1' });
+            if let Some(hex) = char::from_digit(code & 0xf, 16) {
+                out.push(hex);
+            }
+        }
+        other => out.push(other),
     }
 }
 

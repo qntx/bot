@@ -196,15 +196,19 @@ pub fn system_content_text(content: &crate::types::content::TextOrBlocks) -> Str
 /// non-null section, joined by blank lines.
 #[must_use]
 pub fn get_system_message_text(message: &SystemMessage) -> String {
-    let mut parts = vec![system_content_text(&message.content)];
-    if let Some(sections) = &message.sections {
-        for (_, text) in crate::json::js_entries(sections) {
-            if let Some(text) = text.as_str() {
-                parts.push(text.to_owned());
-            }
+    let content = system_content_text(&message.content);
+    let Some(sections) = &message.sections else {
+        return content;
+    };
+    let mut parts = Vec::new();
+    if !content.is_empty() {
+        parts.push(content.as_str());
+    }
+    for (_, text) in crate::json::js_entries(sections) {
+        if let Some(text) = text.as_str().filter(|text| !text.is_empty()) {
+            parts.push(text);
         }
     }
-    parts.retain(|part| !part.is_empty());
     parts.join("\n\n")
 }
 
@@ -248,7 +252,7 @@ pub fn js_number_to_string(n: f64) -> String {
     if n == 0.0 {
         return "0".to_owned();
     }
-    crate::json::to_string(&serde_json::json!(n)).unwrap_or_default()
+    ryu_js::Buffer::new().format_finite(n).to_owned()
 }
 
 /// `jsNumberFromStr`: ECMAScript `Number(string)` — JS-whitespace trim,
@@ -631,5 +635,18 @@ mod tests {
         assert!(js_number_from_str("-0x10").is_nan());
         assert!(js_number_from_str("1e+").is_nan());
         assert!(js_number_from_str("61junk").is_nan());
+    }
+
+    #[test]
+    fn js_number_to_string_matches_ecmascript() {
+        assert_eq!(js_number_to_string(f64::NAN), "NaN");
+        assert_eq!(js_number_to_string(f64::INFINITY), "Infinity");
+        assert_eq!(js_number_to_string(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(js_number_to_string(0.0), "0");
+        assert_eq!(js_number_to_string(-0.0), "0");
+        assert_eq!(js_number_to_string(1.0), "1");
+        assert_eq!(js_number_to_string(-42.5), "-42.5");
+        assert_eq!(js_number_to_string(1e21), "1e+21");
+        assert_eq!(js_number_to_string(1e-7), "1e-7");
     }
 }

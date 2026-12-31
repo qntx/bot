@@ -7,7 +7,7 @@ use serde_json::Value;
 
 #[cfg(feature = "http")]
 use crate::auth::redact::CredentialRedactor;
-use crate::text::{js_len, owned_slice};
+use crate::text::{js_len, js_slice};
 
 /// Render before applying any UTF-16 limit. Retain raw formatting unless
 /// decoded escapes require replacing keys or string values.
@@ -159,13 +159,14 @@ pub fn format_provider_error(norm: &NormalizedProviderError, prefix: Option<&str
 /// `truncateErrorText` — JS `length`/`slice` (UTF-16 units).
 #[must_use]
 pub fn truncate_error_text(text: &str, max_chars: usize) -> String {
-    if js_len(text) <= max_chars {
+    let total = js_len(text);
+    if total <= max_chars {
         return text.to_owned();
     }
     format!(
         "{}... [truncated {} chars]",
-        owned_slice(text, 0, max_chars),
-        js_len(text) - max_chars
+        js_slice(text, 0, max_chars),
+        total - max_chars
     )
 }
 
