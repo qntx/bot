@@ -46,7 +46,7 @@ mod tests {
             (Eof, &[Hup], 0, 1),
             (Eof, &[Hup, Term], 143, 0),
             (Starting(Term), &[], 143, 0),
-            (Starting(Hup), &[], 129, 1),
+            (Starting(Hup), &[], 129, 0),
             (Serving(Term), &[], 143, 0),
             (Serving(Hup), &[], 129, 1),
             (Serving(Hup), &[Term], 143, 0),
@@ -158,28 +158,29 @@ mod tests {
     async fn signal_at_handoff(result: fn() -> Startup) {
         use ShutdownSignal::{Hup, Term};
 
-        for (signal, expected, flushes) in [(Hup, 129, 1), (Term, 143, 0)] {
+        for (signal, expected) in [(Hup, 129), (Term, 143)] {
             let (mut send, signals) = futures::channel::mpsc::channel(2);
             let during_poll = async move {
                 send.try_send(signal).expect("signal");
                 result()
             };
-            check_handoff(during_poll, signals, expected, flushes).await;
+            check_handoff(during_poll, signals, expected).await;
             check_handoff(
                 std::future::ready(result()),
                 futures::stream::iter([signal]),
                 expected,
-                flushes,
             )
             .await;
         }
     }
 
+    // A handoff that resolves into failure or an already-queued signal
+    // produces no output, so the loop never spawns its stdout writer and
+    // nothing is ever flushed.
     async fn check_handoff(
         startup: impl Future<Output = Startup>,
         signals: impl futures::Stream<Item = ShutdownSignal> + Unpin,
         expected: u8,
-        flushes: usize,
     ) {
         // Any attempted write fails.
         let (done, output) = oneshot::channel();
@@ -199,7 +200,7 @@ mod tests {
             .await
             .expect("handoff stalled");
         assert_eq!(code, expected);
-        assert_eq!(count.expect("flushes"), flushes);
+        assert_eq!(count.expect("flushes"), 0);
     }
 
     async fn broken_listing() {

@@ -12,6 +12,8 @@ mod output;
 mod print;
 mod protocol;
 pub mod rpc;
+#[cfg(test)]
+mod testutil;
 
 pub use event_json::{JsonEventError, JsonSessionEvent, to_json_event};
 pub use print::{
