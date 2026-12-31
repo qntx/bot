@@ -8,7 +8,14 @@ mod runner;
 pub use registrar::{
     Command, CommandHandler, Contribution, Flag, FlagKind, Registrar, Renderer, View,
 };
-pub use runner::{Bus, ExtensionEvent, Handler, Runner, Subscription};
+pub use runner::{
+    BeforeForkDecision, Bus, CompactDecision, CompactGateReason, CompactOverride, ExtensionEvent,
+    ForkGatePosition, Handler, ObserveItem, ObservedEvent, Observer, ResourcesDiscoverEvent,
+    ResourcesDiscoverReason, ResourcesDiscovery, Runner, SessionBeforeCompactEvent,
+    SessionBeforeForkEvent, SessionBeforeSwitchEvent, SessionBeforeTreeEvent, SessionShutdownEvent,
+    SessionShutdownReason, SessionStartEvent, SessionStartReason, Subscription, SwitchReason,
+    TransitionGate, TreeDecision, TreeSummaryOverride,
+};
 
 /// A statically linked factory. Start background work only on session start.
 pub trait Extension: Send + Sync {

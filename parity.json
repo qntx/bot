@@ -1268,6 +1268,21 @@
       }
     },
     {
+      "id": "EXT-EVENTS",
+      "upstream": [
+        "packages/coding-agent/src/core/extensions/runner.ts",
+        "packages/coding-agent/src/core/agent-session-runtime.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-harness/tests/it/extensions.rs", "crates/ovo-host/tests/it/start.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [473]
+      }
+    },
+    {
       "id": "TOOLS-GREP",
       "upstream": [
         "packages/coding-agent/src/core/tools/grep.ts",

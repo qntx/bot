@@ -179,7 +179,7 @@ mod tests {
         assert_eq!(replies[1]["data"]["disposition"], "started");
         entered.notified().await;
         assert!(matches!(
-            session.reload(),
+            session.reload().await,
             Err(ovo_harness::ReloadError::Streaming)
         ));
         request(client, json!({"type":"get_state"})).await;

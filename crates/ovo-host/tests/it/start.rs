@@ -1010,7 +1010,7 @@ async fn sandbox_session_policy() {
         .await
         .expect("session");
     std::fs::write(&settings, off).expect("settings");
-    runtime.session().reload().expect("reload");
+    runtime.session().reload().await.expect("reload");
     run_bash(&runtime).await.expect("snapshot");
     let mut expected = ovo_tools::SandboxPolicy {
         writable_roots: vec![
@@ -1207,4 +1207,127 @@ async fn failing_authentication_store_is_a_typed_host_error() {
         error,
         HostError::Model(ovo_harness::model::ModelError::Auth(_))
     ));
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test(flavor = "multi_thread")]
+async fn extension_lifecycle_resources() {
+    struct HostExt {
+        id: &'static str,
+        kind: ovo_ext::ExtensionKind,
+        log: Arc<Mutex<Vec<String>>>,
+        skill_dir: std::path::PathBuf,
+        prompt_dir: std::path::PathBuf,
+    }
+    impl ovo_ext::Extension for HostExt {
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn kind(&self) -> ovo_ext::ExtensionKind {
+            self.kind
+        }
+        fn register<'a>(
+            &'a self,
+            r: &'a mut ovo_ext::Registrar,
+        ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+            let id = self.id;
+            let log = Arc::clone(&self.log);
+            let skill = self.skill_dir.to_string_lossy().into_owned();
+            let prompt = self.prompt_dir.to_string_lossy().into_owned();
+            Box::pin(async move {
+                log.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(format!("register:{id}"));
+                let l1 = Arc::clone(&log);
+                r.on(ovo_ext::Handler::SessionStart(Box::new(move |ev, _| {
+                    l1.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(format!("start:{id}:{:?}", ev.reason));
+                    Box::pin(async { Ok(()) })
+                })));
+                let l2 = Arc::clone(&log);
+                r.on(ovo_ext::Handler::ResourcesDiscover(Box::new(move |ev| {
+                    l2.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(format!("discover:{id}:{:?}", ev.reason));
+                    let skill = skill.clone();
+                    let prompt = prompt.clone();
+                    Box::pin(async move {
+                        Ok(ovo_ext::ResourcesDiscovery {
+                            skill_paths: vec![skill],
+                            prompt_paths: vec![prompt],
+                        })
+                    })
+                })));
+                Ok(())
+            })
+        }
+    }
+
+    let (temp, work, agent) = fixture();
+    let skill_dir = temp.path().join("ext-skills").join("hello");
+    std::fs::create_dir_all(&skill_dir).expect("skill dir");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: ext-hello\ndescription: Extension skill\n---\nHello skill body.\n",
+    )
+    .expect("skill file");
+    let prompt_dir = temp.path().join("ext-prompts");
+    std::fs::create_dir_all(&prompt_dir).expect("prompt dir");
+    std::fs::write(
+        prompt_dir.join("ext-tmpl.md"),
+        "---\ndescription: Extension prompt\n---\nPrompt body.\n",
+    )
+    .expect("prompt file");
+
+    let log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut options = in_memory_options(work, agent);
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("faux-1".to_owned());
+    options.providers.push(Arc::new(register_faux));
+    options.extensions = vec![
+        Arc::new(HostExt {
+            id: "active-ext",
+            kind: ovo_ext::ExtensionKind::Linked,
+            log: Arc::clone(&log),
+            skill_dir: skill_dir.clone(),
+            prompt_dir: prompt_dir.clone(),
+        }),
+        Arc::new(HostExt {
+            id: "disabled-builtin",
+            kind: ovo_ext::ExtensionKind::Builtin,
+            log: Arc::clone(&log),
+            skill_dir,
+            prompt_dir,
+        }),
+    ];
+    options.disabled_extensions = vec!["disabled-builtin".to_owned()];
+
+    let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("start with extension");
+    let events = log
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        events,
+        vec![
+            "register:active-ext",
+            "start:active-ext:Startup",
+            "discover:active-ext:Startup",
+        ]
+    );
+    let resources = runtime.session().resources();
+    assert!(
+        resources.skills.iter().any(|s| s.name == "ext-hello"),
+        "missing ext skill: {:?}",
+        resources.skills
+    );
+    assert!(
+        resources.templates.iter().any(|t| t.name == "ext-tmpl"),
+        "missing ext template: {:?}",
+        resources.templates
+    );
+    runtime.dispose().await;
 }

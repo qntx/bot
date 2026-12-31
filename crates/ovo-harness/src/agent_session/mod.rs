@@ -7,6 +7,7 @@
 pub mod bash;
 pub mod compaction;
 pub mod events;
+mod extensions;
 pub mod queue;
 mod recovery;
 mod reload;
@@ -110,6 +111,8 @@ pub struct AgentSessionOptions {
     /// The resource loader owning context files, system-prompt additions,
     /// skills, and prompt templates (agent-session.ts `_resourceLoader`).
     pub resource_loader: crate::resources::ResourceLoader,
+    /// In-process extension runner shared across the session runtime.
+    pub extensions: Arc<ovo_ext::Runner>,
 }
 
 impl std::fmt::Debug for AgentSessionOptions {
@@ -157,6 +160,7 @@ impl AgentSessionOptions {
             package_dir,
             identity: None,
             resource_loader: crate::resources::ResourceLoader::default(),
+            extensions: Arc::new(ovo_ext::Runner::empty()),
         }
     }
 }
@@ -445,6 +449,7 @@ pub(crate) struct Shared {
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
     base_stream_options: Mutex<Option<SimpleStreamOptions>>,
     sources: Arc<dyn Sources>,
+    extensions: Arc<ovo_ext::Runner>,
 }
 
 impl MutableState {
@@ -822,19 +827,17 @@ impl Listener {
                 aborted,
                 self.shared.retry_config(),
             );
-            self.shared
-                .emit_output(
-                    SessionEvent::AgentEnd {
-                        messages: messages.clone(),
-                        will_retry,
-                    },
-                    &token,
-                )
-                .await;
+            let event = SessionEvent::AgentEnd {
+                messages: messages.clone(),
+                will_retry,
+            };
+            extensions::observe_session_event(&self.shared.extensions, &event);
+            self.shared.emit_output(event, &token).await;
         } else if let Some(mut forwarded) = SessionEvent::from_agent(event) {
             if let Some(message) = &substituted {
                 substitute_event_message(&mut forwarded, message);
             }
+            extensions::observe_session_event(&self.shared.extensions, &forwarded);
             self.shared.emit_output(forwarded, &token).await;
         }
 
@@ -1041,6 +1044,7 @@ pub struct AgentSession {
     session_file: Option<PathBuf>,
     model_fallback_message: Option<String>,
     scoped_models: Vec<crate::model::ScopedModel>,
+    extensions: Arc<ovo_ext::Runner>,
 }
 
 impl std::fmt::Debug for AgentSession {
@@ -1740,6 +1744,7 @@ impl AgentSession {
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources: Arc::clone(&options.sources),
+            extensions: Arc::clone(&options.extensions),
         });
         let agent = build_agent(&options, &snapshot, thinking, model, &shared);
         *shared
@@ -1775,6 +1780,7 @@ impl AgentSession {
             session_file: snapshot.session_file,
             model_fallback_message: fallback,
             scoped_models: options.scoped_models,
+            extensions: options.extensions,
         })
     }
 
@@ -2669,6 +2675,7 @@ mod release_unstarted_run_tests {
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources,
+            extensions: Arc::new(ovo_ext::Runner::empty()),
         });
         (temp, shared)
     }
@@ -2799,6 +2806,7 @@ mod stream_closure_retention {
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources,
+            extensions: Arc::new(ovo_ext::Runner::empty()),
         })
     }
 

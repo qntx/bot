@@ -295,6 +295,7 @@ fn sandbox_policy(cwd: &Path) -> std::io::Result<SandboxPolicy> {
 struct HostSessionFactory {
     options: HostOptions,
     executor: Arc<dyn Executor>,
+    extensions: Arc<ovo_ext::Runner>,
     report: Report,
     reported_catalog: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     process_trusted: bool,
@@ -423,6 +424,7 @@ impl HostSessionFactory {
                 runtime_credentials: &runtime_credentials,
                 resource_loader,
                 agent,
+                extensions: Arc::clone(&self.extensions),
             },
             &self.report,
         )
@@ -449,6 +451,7 @@ struct RuntimeParts<'a> {
     runtime_credentials: &'a Arc<ovo_ai::auth::store::RuntimeCredentials>,
     resource_loader: ovo_harness::resources::ResourceLoader,
     agent: &'a ovo_config::AgentDir,
+    extensions: Arc<ovo_ext::Runner>,
 }
 
 fn create_session_error(error: ovo_harness::CreateError) -> HostError {
@@ -482,6 +485,7 @@ async fn build_session(
         runtime_credentials,
         resource_loader,
         agent,
+        extensions,
     } = parts;
     let tools = parse_tools_option(host_options.tools.entries.clone(), host_options.tools.none)?;
     let mut options = AgentSessionOptions::new(
@@ -514,6 +518,7 @@ async fn build_session(
         report(Diagnostic::warning(warning.clone()));
     }
     options.resource_loader = resource_loader;
+    options.extensions = extensions;
 
     AgentSession::new(options, manager)
         .await
@@ -594,11 +599,23 @@ async fn start_inner(
         return Err(missing.into());
     }
 
+    let disabled: Vec<&str> = options
+        .disabled_extensions
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let extensions =
+        Arc::new(ovo_ext::Runner::load_with_disabled(options.extensions.clone(), &disabled).await);
+    for error in extensions.diagnostics() {
+        startup_diagnostics.push(Diagnostic::warning(error.to_string()));
+    }
+
     let factory = Arc::new(HostSessionFactory {
         process_trusted: trusted,
         policy,
         options,
         executor,
+        extensions,
         report: Arc::clone(&report),
         reported_catalog: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
     });

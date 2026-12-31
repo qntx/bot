@@ -442,7 +442,7 @@ async fn grep_dispatch(cancel: bool, reload: bool) {
     )
     .await;
     if reload {
-        session.reload().expect("reload");
+        session.reload().await.expect("reload");
     }
     // The only blocking thread holds the metadata read behind this gate.
     let pause = Pause::default();

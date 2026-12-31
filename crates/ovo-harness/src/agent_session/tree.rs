@@ -341,7 +341,7 @@ impl NavigationContext {
 enum NavigationSummary {
     None,
     Aborted,
-    Summary(Box<(String, Option<ovo_ai::types::usage::Usage>, Value)>),
+    Summary(Box<(String, Option<ovo_ai::types::usage::Usage>, Value, bool)>),
 }
 
 async fn summarize_navigation(
@@ -380,21 +380,74 @@ async fn summarize_navigation(
         summary,
         result.usage,
         details_value(result.read_files, result.modified_files),
+        false,
     ))))
 }
 
 async fn mutate_navigation(
-    context: NavigationContext,
+    mut context: NavigationContext,
+    old_leaf: Option<String>,
 ) -> Result<TreeNavigation, NavigateTreeError> {
-    let summary_entry = match summarize_navigation(&context).await? {
+    let gate = context
+        .shared
+        .extensions
+        .before_tree(&ovo_ext::SessionBeforeTreeEvent {
+            target_id: context.target_id.clone(),
+            old_leaf_id: old_leaf.clone(),
+            user_wants_summary: context.options.summarize,
+            custom_instructions: context.options.custom_instructions.clone(),
+            replace_instructions: context.options.replace_instructions,
+            label: context.options.label.clone(),
+        })
+        .await;
+    let nav_summary = match gate {
+        Ok(ovo_ext::TreeDecision::Cancel) | Err(_) => {
+            return Ok(TreeNavigation {
+                editor_text: None,
+                cancelled: true,
+                aborted: false,
+                summary_entry: None,
+            });
+        }
+        Ok(ovo_ext::TreeDecision::Replace { summary, label }) => {
+            if let Some(label) = label {
+                context.options.label = Some(label);
+            }
+            NavigationSummary::Summary(Box::new((
+                summary.summary,
+                None,
+                summary.details.unwrap_or_else(|| details_value(None, None)),
+                true,
+            )))
+        }
+        Ok(ovo_ext::TreeDecision::Continue {
+            custom_instructions,
+            replace_instructions,
+            label,
+        }) => {
+            if let Some(custom) = custom_instructions {
+                context.options.custom_instructions = Some(custom);
+            }
+            if let Some(replace) = replace_instructions {
+                context.options.replace_instructions = replace;
+            }
+            if let Some(label) = label {
+                context.options.label = Some(label);
+            }
+            summarize_navigation(&context).await?
+        }
+    };
+    let mut from_extension = false;
+    let summary_entry = match nav_summary {
         NavigationSummary::Aborted => return Ok(TreeNavigation::cancelled()),
         NavigationSummary::Summary(summary) => {
-            let (summary, usage, details) = *summary;
+            let (summary, usage, details, from_hook) = *summary;
+            from_extension = from_hook;
             let entry = NewEntry::BranchSummary {
                 branch_from_id: context.new_leaf.clone(),
                 summary,
                 details: Some(details),
-                from_hook: Some(false),
+                from_hook: Some(from_hook),
                 usage,
             };
             let Some(reply) = context.admit(|| context.shared.append(AppendSource::Session, entry))
@@ -427,6 +480,14 @@ async fn mutate_navigation(
     let refresh = refresh_after_navigation(&context).await;
     label?;
     refresh?;
+    context
+        .shared
+        .extensions
+        .publish_observed(ovo_ext::ObservedEvent::SessionTree {
+            new_leaf_id: context.new_leaf.clone(),
+            old_leaf_id: old_leaf,
+            from_extension,
+        });
     Ok(TreeNavigation {
         editor_text: context.editor_text,
         cancelled: false,
@@ -638,7 +699,7 @@ impl AgentSession {
         };
         run.guard = Some(super::RunGuard::new(self, settled));
         self.spawner.spawn(Box::pin(async move {
-            let result = mutate_navigation(context).await;
+            let result = mutate_navigation(context, old_leaf).await;
             drop(occupancy);
             #[expect(
                 clippy::let_underscore_must_use,
@@ -677,6 +738,11 @@ impl AgentSession {
             )
             .await?;
         let session_name = self.session_name().await?;
+        self.shared
+            .extensions
+            .publish_observed(ovo_ext::ObservedEvent::SessionInfoChanged {
+                name: session_name.clone(),
+            });
         self.shared
             .emit(&SessionEvent::SessionInfoChanged { name: session_name });
         Ok(())

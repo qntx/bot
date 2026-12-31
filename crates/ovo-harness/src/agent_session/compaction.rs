@@ -298,19 +298,28 @@ pub(super) fn agent(shared: &Shared) -> Option<Arc<ovo_agent::Agent>> {
         .clone()
 }
 
+const fn compact_gate_reason(reason: CompactionReason) -> ovo_ext::CompactGateReason {
+    match reason {
+        CompactionReason::Manual => ovo_ext::CompactGateReason::Manual,
+        CompactionReason::Threshold => ovo_ext::CompactGateReason::Threshold,
+        CompactionReason::Overflow => ovo_ext::CompactGateReason::Overflow,
+    }
+}
+
 async fn persist_compaction_result(
     shared: &Arc<Shared>,
     agent: &Arc<ovo_agent::Agent>,
     token: &CancellationToken,
     mut result: CompactionResult,
     source: AppendSource,
+    from_hook: bool,
 ) -> Result<Option<CompactionResult>, crate::writer::WriteError> {
     let entry = NewEntry::Compaction {
         summary: result.summary.clone(),
         first_kept_entry_id: Some(result.first_kept_entry_id.clone()),
         tokens_before: result.tokens_before,
         details: result.details.clone(),
-        from_hook: Some(false),
+        from_hook: Some(from_hook),
         usage: result.usage,
     };
     let Some(reply) = shared.dispatch(token, || shared.append(source, entry)) else {
@@ -332,19 +341,59 @@ async fn execute_auto_compaction(
     token: &CancellationToken,
     agent: &Arc<ovo_agent::Agent>,
     reason: CompactionReason,
-) -> Result<CompactionResult, AutoCompactionError> {
+    will_retry: bool,
+) -> Result<(CompactionResult, bool), AutoCompactionError> {
     if token.is_cancelled() {
         return Err(SummarizationError::Cancelled.into());
     }
-    let result = summarize_with_retry_events(preparation, request, None, shared, reason).await?;
-    persist_compaction_result(shared, agent, token, result, AppendSource::Prompt)
-        .await?
-        .ok_or_else(|| SummarizationError::Cancelled.into())
+    let gate = shared
+        .extensions
+        .before_compact(&ovo_ext::SessionBeforeCompactEvent {
+            first_kept_entry_id: preparation.first_kept_entry_id.clone(),
+            tokens_before: preparation.tokens_before,
+            custom_instructions: None,
+            reason: compact_gate_reason(reason),
+            will_retry,
+        })
+        .await;
+    let (result, from_hook) = match gate {
+        Ok(ovo_ext::CompactDecision::Continue) => (
+            summarize_with_retry_events(preparation, request, None, shared, reason).await?,
+            false,
+        ),
+        Ok(ovo_ext::CompactDecision::Cancel) | Err(_) => {
+            return Err(SummarizationError::Cancelled.into());
+        }
+        Ok(ovo_ext::CompactDecision::Replace(ov)) => (
+            CompactionResult {
+                summary: ov.summary,
+                first_kept_entry_id: ov.first_kept_entry_id,
+                tokens_before: ov.tokens_before,
+                details: ov.details,
+                usage: None,
+                estimated_tokens_after: None,
+            },
+            true,
+        ),
+    };
+    let saved = persist_compaction_result(
+        shared,
+        agent,
+        token,
+        result,
+        AppendSource::Prompt,
+        from_hook,
+    )
+    .await?
+    .ok_or(AutoCompactionError::Summarization(
+        SummarizationError::Cancelled,
+    ))?;
+    Ok((saved, from_hook))
 }
 
 fn finish_auto_compaction(
     shared: &Arc<Shared>,
-    result: Result<CompactionResult, AutoCompactionError>,
+    result: Result<(CompactionResult, bool), AutoCompactionError>,
     token: &CancellationToken,
     reason: CompactionReason,
     will_retry: bool,
@@ -352,7 +401,13 @@ fn finish_auto_compaction(
     let mut state = shared.lock();
     state.compaction_token = None;
     let (result, aborted, will_retry, error_message) = match result {
-        Ok(result) => {
+        Ok((result, from_extension)) => {
+            shared
+                .extensions
+                .publish_observed(ovo_ext::ObservedEvent::SessionCompact {
+                    reason: compact_gate_reason(reason),
+                    from_extension,
+                });
             // Enqueue committed the checkpoint, not the continuation.
             let retry =
                 will_retry && !token.is_cancelled() && shared.writer.persist_error().is_none();
@@ -365,6 +420,12 @@ fn finish_auto_compaction(
                 }
                 AutoCompactionError::Persist(_) => false,
             };
+            shared
+                .extensions
+                .publish_observed(ovo_ext::ObservedEvent::SessionCompactFailed {
+                    reason: compact_gate_reason(reason),
+                    aborted,
+                });
             let message = if aborted {
                 None
             } else if reason == CompactionReason::Overflow {
@@ -423,8 +484,16 @@ pub(crate) async fn run_auto_compaction(
         shared.lock().compaction_token = None;
         return Ok(false);
     };
-    let result =
-        execute_auto_compaction(shared, &preparation, &request, &token, &agent, reason).await;
+    let result = execute_auto_compaction(
+        shared,
+        &preparation,
+        &request,
+        &token,
+        &agent,
+        reason,
+        will_retry,
+    )
+    .await;
     Ok(finish_auto_compaction(
         shared, result, &token, reason, will_retry,
     ))
@@ -691,7 +760,7 @@ pub(crate) async fn run_manual_compaction(
         reason: CompactionReason::Manual,
     });
 
-    let result: Result<CompactionResult, CompactError> = async {
+    let result: Result<(CompactionResult, bool), CompactError> = async {
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }
@@ -722,35 +791,96 @@ pub(crate) async fn run_manual_compaction(
         let Some(request) = summarization_request(&shared, &agent, token.clone()) else {
             return Err(CompactError::Cancelled);
         };
-        let result = summarize_with_retry_events(
-            &preparation,
-            &request,
-            custom_instructions.as_deref(),
+        let gate = shared
+            .extensions
+            .before_compact(&ovo_ext::SessionBeforeCompactEvent {
+                first_kept_entry_id: preparation.first_kept_entry_id.clone(),
+                tokens_before: preparation.tokens_before,
+                custom_instructions: custom_instructions.clone(),
+                reason: ovo_ext::CompactGateReason::Manual,
+                will_retry: false,
+            })
+            .await;
+        let (result, from_hook) = match gate {
+            Ok(ovo_ext::CompactDecision::Continue) => {
+                let summarized = summarize_with_retry_events(
+                    &preparation,
+                    &request,
+                    custom_instructions.as_deref(),
+                    &shared,
+                    CompactionReason::Manual,
+                )
+                .await;
+                if let Some(error) = shared.writer.persist_error() {
+                    return Err(CompactError::Persist(error));
+                }
+                if token.is_cancelled() || matches!(summarized, Err(SummarizationError::Cancelled))
+                {
+                    return Err(CompactError::Cancelled);
+                }
+                (summarized?, false)
+            }
+            Ok(ovo_ext::CompactDecision::Cancel) | Err(_) => {
+                return Err(CompactError::Cancelled);
+            }
+            Ok(ovo_ext::CompactDecision::Replace(ov)) => {
+                if let Some(error) = shared.writer.persist_error() {
+                    return Err(CompactError::Persist(error));
+                }
+                if token.is_cancelled() {
+                    return Err(CompactError::Cancelled);
+                }
+                (
+                    CompactionResult {
+                        summary: ov.summary,
+                        first_kept_entry_id: ov.first_kept_entry_id,
+                        tokens_before: ov.tokens_before,
+                        details: ov.details,
+                        usage: None,
+                        estimated_tokens_after: None,
+                    },
+                    true,
+                )
+            }
+        };
+        persist_compaction_result(
             &shared,
-            CompactionReason::Manual,
+            &agent,
+            &token,
+            result,
+            AppendSource::Session,
+            from_hook,
         )
-        .await;
-        if let Some(error) = shared.writer.persist_error() {
-            return Err(CompactError::Persist(error));
-        }
-        if token.is_cancelled() || matches!(result, Err(SummarizationError::Cancelled)) {
-            return Err(CompactError::Cancelled);
-        }
-        persist_compaction_result(&shared, &agent, &token, result?, AppendSource::Session)
-            .await?
-            .ok_or(CompactError::Cancelled)
+        .await?
+        .map(|saved| (saved, from_hook))
+        .ok_or(CompactError::Cancelled)
     }
     .await;
 
-    let (end_result, aborted, error_message) = match &result {
-        Ok(result) => (Some(result.clone()), false, None),
+    let (end_result, aborted, error_message, result) = match result {
+        Ok((saved, from_extension)) => {
+            shared
+                .extensions
+                .publish_observed(ovo_ext::ObservedEvent::SessionCompact {
+                    reason: ovo_ext::CompactGateReason::Manual,
+                    from_extension,
+                });
+            (Some(saved.clone()), false, None, Ok(saved))
+        }
         Err(error) => {
             let aborted = matches!(error, CompactError::Cancelled)
                 || (!matches!(error, CompactError::Persist(_)) && token.is_cancelled());
+            shared
+                .extensions
+                .publish_observed(ovo_ext::ObservedEvent::SessionCompactFailed {
+                    reason: ovo_ext::CompactGateReason::Manual,
+                    aborted,
+                });
             (
                 None,
                 aborted,
                 (!aborted).then(|| format!("Compaction failed: {error}")),
+                Err(error),
             )
         }
     };

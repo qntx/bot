@@ -123,7 +123,7 @@ async fn reload_live_then_idle() {
         let initial = modes();
         assert_eq!(initial, (QueueMode::OneAtATime, QueueMode::OneAtATime));
         for _ in 0..2 {
-            let error = session.reload().expect_err("still streaming");
+            let error = session.reload().await.expect_err("still streaming");
             assert!(matches!(error, ovo_harness::ReloadError::Streaming));
             assert_eq!(
                 error.to_string(),
@@ -148,7 +148,7 @@ async fn reload_live_then_idle() {
         assert_eq!(settlements, [false]);
         run.outcome().await.expect("completed");
         for _ in 0..2 {
-            session.reload().expect("idle");
+            session.reload().await.expect("idle");
             assert_eq!(modes(), (QueueMode::All, QueueMode::All));
         }
         session.close().await;
@@ -206,7 +206,7 @@ async fn reload_block_images_then_next_request_has_no_images() {
     }
 
     write_project_settings(temp.path(), r#"{"images": {"blockImages": true}}"#);
-    runtime.reload().expect("reload");
+    runtime.reload().await.expect("reload");
 
     let mut second =
         super::support::prompt_run(&runtime, "look again".to_owned(), vec![png_image()]).await;
@@ -266,7 +266,7 @@ async fn reload_disabled_retry_does_not_retry() {
     first.outcome().await.expect("first run outcome");
 
     write_project_settings(temp.path(), r#"{"retry": {"enabled": false}}"#);
-    runtime.reload().expect("reload");
+    runtime.reload().await.expect("reload");
 
     let mut second = super::support::prompt_run(&runtime, "no retry".to_owned(), Vec::new()).await;
     let second_events = collect(&mut second).await;
@@ -308,7 +308,7 @@ async fn reload_disabled_compaction_does_not_compact() {
         temp.path(),
         r#"{"compaction": {"enabled": false, "reserveTokens": 127000, "keepRecentTokens": 1}}"#,
     );
-    runtime.reload().expect("reload");
+    runtime.reload().await.expect("reload");
 
     let mut run = super::support::prompt_run(&runtime, "new question".to_owned(), Vec::new()).await;
     let events = collect(&mut run).await;
@@ -386,7 +386,7 @@ async fn reload_then_navigation_bash_uses_new_shell_command_prefix() {
         .expect("entries");
 
     write_project_settings(temp.path(), r#"{"shellCommandPrefix": "echo newprefix"}"#);
-    runtime.reload().expect("reload");
+    runtime.reload().await.expect("reload");
 
     let mut navigation = runtime
         .navigate_tree(&target, NavigateTreeOptions::default())
@@ -600,7 +600,10 @@ async fn reload_during_authentication_probe_is_rejected() {
     gate.entered.notified().await;
 
     assert!(
-        matches!(runtime.reload(), Err(ovo_harness::ReloadError::Streaming)),
+        matches!(
+            runtime.reload().await,
+            Err(ovo_harness::ReloadError::Streaming)
+        ),
         "reload during the authentication probe returns the streaming error"
     );
 
@@ -660,9 +663,10 @@ async fn prompt_start_waits_for_reload_to_finish() {
     // below closes; it holds the write side of the activity lock for that
     // whole window.
     let reloading = Arc::clone(&runtime);
-    let (reload_done_tx, reload_done_rx) = std::sync::mpsc::channel();
+    let (reload_done_tx, reload_done_rx) = tokio::sync::oneshot::channel();
+    let handle = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
-        let result = reloading.reload();
+        let result = handle.block_on(reloading.reload());
         reload_done_tx.send(result).expect("reload result channel");
     });
 
@@ -698,10 +702,7 @@ async fn prompt_start_waits_for_reload_to_finish() {
     );
 
     write_cmd_tx.send(()).expect("release the reload read");
-    let reload_result = tokio::task::spawn_blocking(move || reload_done_rx.recv())
-        .await
-        .expect("reload thread join")
-        .expect("reload result channel");
+    let reload_result = reload_done_rx.await.expect("reload result channel");
     assert!(
         reload_result.is_ok(),
         "the reload completes once the writer closes: {reload_result:?}"

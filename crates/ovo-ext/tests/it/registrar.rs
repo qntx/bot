@@ -7,7 +7,7 @@ use ovo_ai::provider::BoxFuture;
 use ovo_ai::types::tool::Tool;
 use ovo_ext::{
     Command, Extension, ExtensionError, ExtensionEvent, ExtensionKind, Flag, FlagKind, Handler,
-    Registrar, Runner, Subscription, View,
+    Registrar, Runner, SessionStartEvent, SessionStartReason, Subscription, View,
 };
 use ovo_session::{NewSessionOptions, Session, SystemSources};
 use proptest::prelude::*;
@@ -379,9 +379,9 @@ async fn notifications() {
     let calls = Arc::new(AtomicUsize::new(0));
     let initial = Arc::clone(&calls);
     let sender = factory("sender", ExtensionKind::Linked, move |r| {
-        r.on(Handler::SessionStart(Box::new(|header, bus| {
+        r.on(Handler::SessionStart(Box::new(|event, bus| {
             Box::pin(async move {
-                bus.emit("ready", Value::from(header.id())).await;
+                bus.emit("ready", Value::from(event.header.id())).await;
                 Ok(())
             })
         })));
@@ -425,7 +425,11 @@ async fn notifications() {
     let session = Session::new("/", options, Arc::new(SystemSources)).expect("session");
     assert_eq!(calls.load(Ordering::Relaxed), 0, "no dispatch during load");
     runner
-        .dispatch(ExtensionEvent::SessionStart(session.header().clone()))
+        .dispatch(ExtensionEvent::SessionStart(SessionStartEvent {
+            header: session.header().clone(),
+            reason: SessionStartReason::Startup,
+            previous_session_file: None,
+        }))
         .await
         .expect("notify");
     assert_eq!(
@@ -463,8 +467,8 @@ async fn lifecycle_failure(session: &Session) {
     let observed = Arc::clone(&started);
     let later = factory("later", ExtensionKind::Linked, move |r| {
         let seen = Arc::clone(&observed);
-        r.on(Handler::SessionStart(Box::new(move |header, _| {
-            seen.set(header.id().to_owned()).expect("one start");
+        r.on(Handler::SessionStart(Box::new(move |event, _| {
+            seen.set(event.header.id().to_owned()).expect("one start");
             Box::pin(std::future::ready(Ok(())))
         })));
         Ok(())
@@ -472,7 +476,11 @@ async fn lifecycle_failure(session: &Session) {
     let runner = Runner::load(vec![failed, later]).await;
     let errors = runner.notification_errors();
     runner
-        .dispatch(ExtensionEvent::SessionStart(session.header().clone()))
+        .dispatch(ExtensionEvent::SessionStart(SessionStartEvent {
+            header: session.header().clone(),
+            reason: SessionStartReason::Startup,
+            previous_session_file: None,
+        }))
         .await
         .expect("isolated failure");
     assert_eq!(

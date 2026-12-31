@@ -49,7 +49,7 @@ impl AgentSession {
     /// # Errors
     /// Returns [`ReloadError`] while streaming or compacting, checked in
     /// this order before anything mutates.
-    pub fn reload(&self) -> Result<(), ReloadError> {
+    pub async fn reload(&self) -> Result<(), ReloadError> {
         let _activity = self
             .activity_lock
             .try_write()
@@ -60,6 +60,9 @@ impl AgentSession {
         if self.is_compacting() {
             return Err(ReloadError::Compacting);
         }
+
+        self.shutdown_extensions(ovo_ext::SessionShutdownReason::Reload, None)
+            .await;
 
         let previous_defaults = self.default_tool_set();
         self.edit_settings(|settings| {
@@ -75,6 +78,13 @@ impl AgentSession {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .reload(settings);
         });
+
+        self.start_extensions(
+            ovo_ext::SessionStartReason::Reload,
+            ovo_ext::ResourcesDiscoverReason::Reload,
+            None,
+        )
+        .await;
 
         let added_defaults = self
             .default_tool_set()

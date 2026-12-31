@@ -45,6 +45,6 @@ pub use agent_session::{
 };
 pub use runtime::{
     AgentSessionRuntime, CreatedSession, FactoryError, ForkPosition, RebindSession, RuntimeError,
-    SessionFactory, SessionRequest,
+    SessionFactory, SessionRequest, TransitionOutcome,
 };
 pub use writer::WriteError;

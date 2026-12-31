@@ -129,6 +129,11 @@ impl AgentSession {
         };
         let write = self.shared.append(AppendSource::Session, entry);
         if changed {
+            self.shared
+                .extensions
+                .publish_observed(ovo_ext::ObservedEvent::ThinkingLevelSelect {
+                    level: thinking_wire(level).to_owned(),
+                });
             state.push(
                 &SessionEvent::ThinkingLevelChanged {
                     level: thinking_wire(level).to_owned(),
@@ -158,6 +163,12 @@ impl AgentSession {
             std::mem::take(&mut state.preflight_token).cancel();
         }
         self.agent.set_model(model.clone());
+        self.shared
+            .extensions
+            .publish_observed(ovo_ext::ObservedEvent::ModelSelect {
+                provider: model.provider.to_string(),
+                model_id: model.id.clone(),
+            });
         let change = self
             .shared
             .append(AppendSource::Session, super::model_entry(model));

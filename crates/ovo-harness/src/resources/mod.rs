@@ -286,6 +286,46 @@ impl ResourceLoader {
         }
     }
 
+    /// Merge extension-discovered skill and prompt paths and reload.
+    pub fn apply_extension_paths(&mut self, skill_paths: &[String], prompt_paths: &[String]) {
+        if skill_paths.is_empty() && prompt_paths.is_empty() {
+            return;
+        }
+        let Some(options) = &mut self.options else {
+            let mut options =
+                ResourceOptions::new(Path::new("."), Path::new("."), Path::new("."), true);
+            options.no_context_files = true;
+            options.no_skills = true;
+            options.no_prompt_templates = true;
+            options.skill_paths = skill_paths.to_vec();
+            options.prompt_template_paths = prompt_paths.to_vec();
+            let extra = load_resources(&options);
+            self.resources.skills.extend(extra.skills);
+            self.resources
+                .skill_diagnostics
+                .extend(extra.skill_diagnostics);
+            let mut templates = self.resources.templates.to_vec();
+            templates.extend(extra.templates.iter().cloned());
+            self.resources.templates = templates.into();
+            self.resources
+                .prompt_diagnostics
+                .extend(extra.prompt_diagnostics);
+            self.resources.warnings.extend(extra.warnings);
+            return;
+        };
+        for path in skill_paths {
+            if !options.skill_paths.contains(path) {
+                options.skill_paths.push(path.clone());
+            }
+        }
+        for path in prompt_paths {
+            if !options.prompt_template_paths.contains(path) {
+                options.prompt_template_paths.push(path.clone());
+            }
+        }
+        self.resources = load_resources(options);
+    }
+
     /// The currently loaded resources.
     #[must_use]
     pub const fn resources(&self) -> &Resources {
