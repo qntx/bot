@@ -20,16 +20,6 @@ pub enum QueueError {
     RealPath(String),
 }
 
-struct Entry {
-    tail: Arc<Completion>,
-}
-
-impl std::fmt::Debug for Entry {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("Entry").finish_non_exhaustive()
-    }
-}
-
 #[derive(Debug, Default)]
 struct Completion {
     done: std::sync::atomic::AtomicBool,
@@ -76,7 +66,6 @@ impl Completion {
 struct ChainGuard {
     state: Arc<State>,
     key: String,
-    previous: Arc<Completion>,
     completion: Arc<Completion>,
 }
 
@@ -86,7 +75,7 @@ fn release_chain(state: &Arc<State>, key: &str, completion: &Arc<Completion>) {
         .queues
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if queues.get(key).is_some_and(|entry| entry.tail.chain_done()) {
+    if queues.get(key).is_some_and(Completion::chain_done) {
         queues.remove(key);
     }
 }
@@ -104,14 +93,9 @@ impl Drop for ChainGuard {
     }
 }
 
-fn lexical_resolve(path: &Path, cwd: &Path) -> PathBuf {
-    let combined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
-    };
+fn lexical_normalize(path: &Path) -> PathBuf {
     let mut resolved = PathBuf::new();
-    for component in combined.components() {
+    for component in path.components() {
         match component {
             std::path::Component::Prefix(part) => resolved.push(part.as_os_str()),
             std::path::Component::RootDir => resolved.push(component.as_os_str()),
@@ -135,7 +119,7 @@ fn comparison_key(path: &Path, windows: bool) -> String {
 #[derive(Debug, Default)]
 struct State {
     registration: Mutex<()>,
-    queues: StdMutex<HashMap<String, Entry>>,
+    queues: StdMutex<HashMap<String, Arc<Completion>>>,
 }
 
 /// Serialize operations targeting the same canonical file.
@@ -152,9 +136,13 @@ impl FileMutationQueue {
     }
 
     async fn key(path: &Path) -> Result<String, QueueError> {
-        let cwd =
-            std::env::current_dir().map_err(|error| QueueError::RealPath(error.to_string()))?;
-        let resolved = lexical_resolve(path, &cwd);
+        let resolved = if path.is_absolute() {
+            lexical_normalize(path)
+        } else {
+            let cwd =
+                std::env::current_dir().map_err(|error| QueueError::RealPath(error.to_string()))?;
+            lexical_normalize(&cwd.join(path))
+        };
         let canonical = match tokio::fs::canonicalize(&resolved).await {
             Ok(canonical) => canonical,
             Err(error)
@@ -194,32 +182,28 @@ impl FileMutationQueue {
     {
         let registration = self.state.registration.lock().await;
         let key = Self::key(path).await?;
-        let (completion, previous) = {
+        let completion = {
             let mut queues = self
                 .state
                 .queues
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let predecessor = queues.get(&key).map(|entry| Arc::clone(&entry.tail));
+            let before = queues.get(&key).map(Arc::clone);
             let completion = Arc::new(Completion {
-                before: predecessor,
+                before,
                 ..Completion::default()
             });
-            let entry = queues.entry(key.clone()).or_insert_with(|| Entry {
-                tail: Arc::clone(&completion),
-            });
-            let previous = std::mem::replace(&mut entry.tail, Arc::clone(&completion));
-            (completion, previous)
+            queues.insert(key.clone(), Arc::clone(&completion));
+            completion
         };
         drop(registration);
         let chain = ChainGuard {
             state: Arc::clone(&self.state),
             key,
-            previous,
-            completion: Arc::clone(&completion),
+            completion,
         };
-        if !Arc::ptr_eq(&chain.previous, &chain.completion) {
-            chain.previous.wait().await;
+        if let Some(before) = &chain.completion.before {
+            before.wait().await;
         }
         let result = fut.await;
         Ok(result)
