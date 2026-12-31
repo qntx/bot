@@ -1156,3 +1156,59 @@ async fn direct_message_and_tail_queries() {
     assert_eq!(agent.last_message(), Some(trailing_user));
     assert_eq!(agent.last_assistant_text().as_deref(), Some("earlier answer"));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn queued_run_keeps_its_start_snapshot() {
+    let seen_prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_for_stream = Arc::clone(&seen_prompts);
+    let stream_fn: Arc<dyn ovo_agent::StreamFn> = Arc::new(
+        move |model: &Model, context: TranscriptContext, _options: SimpleStreamOptions| {
+            let texts = context
+                .messages()
+                .iter()
+                .filter_map(|message| match message {
+                    ovo_ai::types::message::Message::User(user) => match &user.content {
+                        ovo_ai::types::content::TextOrBlocksWithImages::Text(text) => {
+                            Some(text.clone())
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            *seen_for_stream.lock().expect("seen") = texts;
+            text_stream(model, "ok")
+        },
+    );
+
+    let pending_task: Arc<Mutex<Option<BoxFuture<'static, ()>>>> = Arc::new(Mutex::new(None));
+    let pending_for_spawn = Arc::clone(&pending_task);
+    let mut options = AgentOptions::new(Arc::clone(&stream_fn));
+    options.initial_state.model = Some(model());
+    options.initial_state.messages = vec![user_text("before-prompt")];
+    let agent = Agent::new(
+        options,
+        Arc::new(move |task| {
+            *pending_for_spawn.lock().expect("pending") = Some(task);
+        }),
+    );
+
+    let handle = agent.prompt(vec![user_text("prompt-msg")]).expect("prompt");
+    agent.replace_messages(vec![user_text("mutated-before-poll")]);
+    let task = pending_task.lock().expect("pending").take().expect("task");
+    tokio::spawn(task);
+    handle.await;
+    assert_eq!(
+        *seen_prompts.lock().expect("seen"),
+        vec!["before-prompt", "prompt-msg"]
+    );
+
+    seen_prompts.lock().expect("seen").clear();
+    agent.replace_messages(vec![user_text("before-continue")]);
+    let handle = agent.continue_run().expect("continue");
+    agent.replace_messages(vec![user_text("mutated-continue")]);
+    let task = pending_task.lock().expect("pending").take().expect("task");
+    tokio::spawn(task);
+    handle.await;
+    assert_eq!(*seen_prompts.lock().expect("seen"), vec!["before-continue"]);
+}

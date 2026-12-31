@@ -946,46 +946,48 @@ impl Agent {
         messages: Vec<AgentMessage>,
         skip_initial_steering: bool,
     ) -> Result<RunHandle, PromptError> {
-        let prepared = self.prepare_run(skip_initial_steering)?;
-        let stream = agent_loop(
-            messages,
-            prepared.context.clone(),
-            prepared.config.clone(),
-            prepared.token.clone(),
-            Arc::clone(&self.stream_fn),
-        );
-        let handle = prepared.completion.handle();
-        self.spawn_prepared(prepared, stream);
+        let PreparedRun {
+            context,
+            config,
+            token,
+            completion,
+            registration,
+        } = self.prepare_run(skip_initial_steering)?;
+        let stream = agent_loop(messages, context, config, token, Arc::clone(&self.stream_fn));
+        let handle = completion.handle();
+        self.spawn_prepared(completion, registration, stream);
         Ok(handle)
     }
 
     fn start_continuation(&self) -> Result<RunHandle, AgentContinueError> {
-        let prepared = self
+        let PreparedRun {
+            context,
+            config,
+            token,
+            completion,
+            registration,
+        } = self
             .prepare_run(false)
             .map_err(|_| AgentContinueError::AlreadyRunning)?;
-        let stream = match agent_loop_continue(
-            prepared.context.clone(),
-            prepared.config.clone(),
-            prepared.token.clone(),
-            Arc::clone(&self.stream_fn),
-        ) {
-            Ok(stream) => stream,
-            Err(error) => {
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                inner.active = None;
-                return Err(match error {
-                    ContinueError::NoMessages => AgentContinueError::NoMessages,
-                    ContinueError::LastMessageIsAssistant => {
-                        AgentContinueError::LastMessageIsAssistant
-                    }
-                });
-            }
-        };
-        let handle = prepared.completion.handle();
-        self.spawn_prepared(prepared, stream);
+        let stream =
+            match agent_loop_continue(context, config, token, Arc::clone(&self.stream_fn)) {
+                Ok(stream) => stream,
+                Err(error) => {
+                    let mut inner = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    inner.active = None;
+                    return Err(match error {
+                        ContinueError::NoMessages => AgentContinueError::NoMessages,
+                        ContinueError::LastMessageIsAssistant => {
+                            AgentContinueError::LastMessageIsAssistant
+                        }
+                    });
+                }
+            };
+        let handle = completion.handle();
+        self.spawn_prepared(completion, registration, stream);
         Ok(handle)
     }
 
@@ -1083,10 +1085,14 @@ impl Agent {
         Ok(prepared)
     }
 
-    fn spawn_prepared(&self, prepared: PreparedRun, stream: AgentEventStream) {
+    fn spawn_prepared(
+        &self,
+        completion: Arc<RunCompletion>,
+        registration: AbortRegistration,
+        stream: AgentEventStream,
+    ) {
         let inner = Arc::clone(&self.inner);
         let subscribers = Arc::clone(&self.subscribers);
-        let completion = Arc::clone(&prepared.completion);
         let driver_inner = Arc::clone(&inner);
         let listener = self.listener.clone();
         let driver = async move {
@@ -1100,7 +1106,7 @@ impl Agent {
                 taken.send(()).unwrap_or(());
             }
         };
-        let task = Abortable::new(Box::pin(driver), prepared.registration);
+        let task = Abortable::new(Box::pin(driver), registration);
         // Constructed outside the task so dropping the task future itself —
         // before or after its first poll — still releases the run.
         let finish = FinishDriver { inner, completion };

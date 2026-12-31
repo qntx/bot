@@ -221,18 +221,15 @@ fn wall_clock_ms() -> i64 {
 
 async fn run_agent_loop(
     prompts: Vec<AgentMessage>,
-    context: AgentContext,
+    mut context: AgentContext,
     config: AgentLoopConfig,
     emitter: Emitter,
     signal: CancellationToken,
     stream_fn: Arc<dyn StreamFn>,
 ) {
     let initial_messages = declare_tool_changes(&context, prompts);
-    let mut new_messages = initial_messages.clone();
-    let mut current_context = context.clone();
-    current_context
-        .messages
-        .extend(initial_messages.iter().cloned());
+    let new_messages = initial_messages.clone();
+    context.messages.extend(initial_messages.iter().cloned());
 
     emitter.emit(AgentEvent::AgentStart).await;
     let first_turn_span = tracing::info_span!("agent.turn");
@@ -253,8 +250,8 @@ async fn run_agent_loop(
             .await;
     }
     run_loop(
-        &current_context,
-        &mut new_messages,
+        context,
+        new_messages,
         config,
         &signal,
         &emitter,
@@ -271,8 +268,6 @@ async fn run_agent_loop_continue(
     signal: CancellationToken,
     stream_fn: Arc<dyn StreamFn>,
 ) {
-    let current_context = context;
-    let mut new_messages = Vec::new();
     emitter.emit(AgentEvent::AgentStart).await;
     let first_turn_span = tracing::info_span!("agent.turn");
     emitter
@@ -280,8 +275,8 @@ async fn run_agent_loop_continue(
         .instrument(first_turn_span.clone())
         .await;
     run_loop(
-        &current_context,
-        &mut new_messages,
+        context,
+        Vec::new(),
         config,
         &signal,
         &emitter,
@@ -294,8 +289,6 @@ async fn run_agent_loop_continue(
 struct TurnRecord {
     message: AssistantMessage,
     tool_results: Vec<ToolResultMessage>,
-    context: AgentContext,
-    new_messages: Vec<AgentMessage>,
 }
 
 const fn set_thinking(config: &mut AgentLoopConfig, level: ModelThinkingLevel) {
@@ -391,20 +384,20 @@ async fn run_turn(
     current_context: &mut AgentContext,
     new_messages: &mut Vec<AgentMessage>,
     config: &mut AgentLoopConfig,
-    last_completed_turn: Option<&TurnRecord>,
+    last_completed_turn: Option<TurnRecord>,
     mut pending_messages: Vec<AgentMessage>,
     environment: &TurnEnvironment<'_>,
 ) -> Result<TurnOutcome, RunFailure> {
     let mut prepared_messages = Vec::new();
-    if let Some(record) = &last_completed_turn {
+    if let Some(record) = last_completed_turn {
         if let Some(update) = config
             .hooks
             .prepare_next_turn(
                 AgentTurnContext {
                     message: &record.message,
                     tool_results: &record.tool_results,
-                    context: &record.context,
-                    new_messages: &record.new_messages,
+                    context: current_context,
+                    new_messages,
                 },
                 environment.signal,
             )
@@ -500,7 +493,7 @@ async fn run_turn(
         environment
             .emitter
             .emit(AgentEvent::AgentEnd {
-                messages: new_messages.clone(),
+                messages: std::mem::take(new_messages),
             })
             .await;
         return Ok(TurnOutcome::end_run());
@@ -539,40 +532,45 @@ async fn run_turn(
         }
     }
 
-    let record = TurnRecord {
-        message: message.clone(),
-        tool_results: tool_results.clone(),
-        context: current_context.clone(),
-        new_messages: new_messages.clone(),
-    };
     let decision = config
         .hooks
         .finish_turn(
             AgentTurnContext {
-                message: &record.message,
-                tool_results: &record.tool_results,
-                context: &record.context,
-                new_messages: &record.new_messages,
+                message: &message,
+                tool_results: &tool_results,
+                context: current_context,
+                new_messages,
             },
             environment.signal,
         )
         .await;
-    environment
-        .emitter
-        .emit(AgentEvent::TurnEnd {
-            message: AgentMessage::Assistant(Box::new(message)),
-            tool_results: tool_results.clone(),
-        })
-        .await;
     if matches!(decision, Some(AgentTurnDecision::End)) {
         environment
             .emitter
+            .emit(AgentEvent::TurnEnd {
+                message: AgentMessage::Assistant(Box::new(message)),
+                tool_results,
+            })
+            .await;
+        environment
+            .emitter
             .emit(AgentEvent::AgentEnd {
-                messages: new_messages.clone(),
+                messages: std::mem::take(new_messages),
             })
             .await;
         return Ok(TurnOutcome::end_run());
     }
+    environment
+        .emitter
+        .emit(AgentEvent::TurnEnd {
+            message: AgentMessage::Assistant(Box::new(message.clone())),
+            tool_results: tool_results.clone(),
+        })
+        .await;
+    let record = TurnRecord {
+        message,
+        tool_results,
+    };
     let mut explicit_continuation = matches!(decision, Some(AgentTurnDecision::Continue));
     pending_messages = config.hooks.get_steering_messages().await;
     if has_more_tool_calls || !pending_messages.is_empty() {
@@ -588,20 +586,18 @@ async fn run_turn(
 }
 
 async fn run_loop(
-    initial_context: &AgentContext,
-    new_messages: &mut Vec<AgentMessage>,
-    initial_config: AgentLoopConfig,
+    mut current_context: AgentContext,
+    mut new_messages: Vec<AgentMessage>,
+    mut config: AgentLoopConfig,
     signal: &CancellationToken,
     emitter: &Emitter,
     stream_fn: Arc<dyn StreamFn>,
     first_turn_span: tracing::Span,
 ) {
-    let mut current_context = initial_context.clone();
     // Upstream's `handleRunFailure` identifies the session model in agent
     // state, which hook-returned request routing never writes back; the
     // run-start config model is that identity as the loop can know it.
-    let failure_model = initial_config.model.clone();
-    let mut config = initial_config;
+    let failure_model = config.model.clone();
     let mut last_completed_turn: Option<TurnRecord> = None;
     let mut explicit_continuation = false;
     let mut pending_messages = config.hooks.get_steering_messages().await;
@@ -620,9 +616,9 @@ async fn run_loop(
                 .unwrap_or_else(|| tracing::info_span!("agent.turn"));
             let outcome = run_turn(
                 &mut current_context,
-                new_messages,
+                &mut new_messages,
                 &mut config,
-                last_completed_turn.as_ref(),
+                last_completed_turn.take(),
                 std::mem::take(&mut pending_messages),
                 &environment,
             )
@@ -658,7 +654,7 @@ async fn run_loop(
     }
     emitter
         .emit(AgentEvent::AgentEnd {
-            messages: new_messages.clone(),
+            messages: new_messages,
         })
         .await;
 }
@@ -779,8 +775,8 @@ async fn stream_assistant_response_inner(
         .hooks
         .transform_context(&context.messages, signal)
         .await;
-    let messages = transformed.unwrap_or_else(|| context.messages.clone());
-    let llm_messages = config.hooks.convert_to_llm(&messages).await;
+    let messages = transformed.as_deref().unwrap_or(&context.messages);
+    let llm_messages = config.hooks.convert_to_llm(messages).await;
     let llm_context = normalize_context(&LlmContext {
         system_prompt: None,
         messages: llm_messages,
