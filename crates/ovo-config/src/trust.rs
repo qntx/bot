@@ -11,7 +11,8 @@ use crate::dir::{AgentDir, project_config_dir};
 use crate::paths;
 use crate::settings::DefaultProjectTrust;
 use crate::storage::{
-    Create, DirMode, FileLock, LockError, ensure_dir, read_text, trust_lock_options, write_atomic,
+    Create, DirMode, FileLock, LockError, ensure_dir, read_text, settings_lock_options,
+    write_atomic,
 };
 
 const TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES: &[&str] = &[
@@ -320,13 +321,12 @@ impl TrustStore {
         f: impl FnOnce(&FileLock) -> Result<T, TrustError>,
     ) -> Result<T, TrustError> {
         ensure_dir(&self.agent, DirMode::Default).map_err(|source| self.io(source))?;
-        let lock =
-            FileLock::acquire(&self.path, &trust_lock_options(&self.path)).map_err(|source| {
-                TrustError::Lock {
-                    path: self.path.clone(),
-                    source,
-                }
-            })?;
+        let lock = FileLock::acquire(&self.path, &settings_lock_options()).map_err(|source| {
+            TrustError::Lock {
+                path: self.path.clone(),
+                source,
+            }
+        })?;
         let result = f(&lock);
         drop(lock);
         result
@@ -562,11 +562,7 @@ mod tests {
         let (_temp, agent) = fixture();
         fs::create_dir_all(agent.path()).unwrap();
         let store = TrustStore::new(&agent);
-        let guard = FileLock::acquire(
-            &agent.trust_path(),
-            &trust_lock_options(&agent.trust_path()),
-        )
-        .unwrap();
+        let guard = FileLock::acquire(&agent.trust_path(), &settings_lock_options()).unwrap();
         let cwd = PathBuf::from("/tmp/project");
         let error = store.set(&cwd, Some(true)).unwrap_err();
         assert!(
