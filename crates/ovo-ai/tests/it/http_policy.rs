@@ -183,6 +183,25 @@ fn http_error_body() {
     }
 }
 
+/// `Headers.get` is case-insensitive: a record built from mixed-case
+/// keys matches lowercase lookups, while iteration keeps the original
+/// casing (the `retry-after`/`x-should-retry` reads of the retry policies
+/// depend on it).
+#[test]
+fn header_record_get_is_case_insensitive() {
+    let map = serde_json::Map::from_iter([
+        ("Retry-After".to_owned(), Value::from("5")),
+        ("X-Should-Retry".to_owned(), Value::from("false")),
+    ]);
+    let record = HeaderRecord::from_record(&map);
+    assert_eq!(record.get("retry-after"), Some("5"));
+    assert_eq!(record.get("x-should-retry"), Some("false"));
+    assert_eq!(record.get("RETRY-AFTER"), Some("5"));
+    assert_eq!(record.get("missing"), None);
+    let entries: Vec<(&str, &str)> = record.iter().collect();
+    assert_eq!(entries, [("Retry-After", "5"), ("X-Should-Retry", "false")]);
+}
+
 #[test]
 fn http_headers() {
     for case in vector_cases("vectors/ai/http-headers.json") {
