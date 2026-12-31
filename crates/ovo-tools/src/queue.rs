@@ -172,10 +172,6 @@ impl FileMutationQueue {
     /// # Errors
     /// Returns [`QueueError`] when canonicalization fails for a reason other
     /// than `ENOENT` or `ENOTDIR`.
-    #[expect(
-        clippy::significant_drop_tightening,
-        reason = "the mutex guard must remain live until the queue-chain bookkeeping is finished"
-    )]
     pub async fn run<F, T>(&self, path: &Path, fut: F) -> Result<T, QueueError>
     where
         F: Future<Output = T>,

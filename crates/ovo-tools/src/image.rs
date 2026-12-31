@@ -426,7 +426,6 @@ fn read_orientation_from_tiff(bytes: &[u8], tiff_start: usize) -> u8 {
 #[cfg(test)]
 #[expect(
     clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
     reason = "unit test constructs fixed-size WebP header fixtures"
 )]
 mod tests {
@@ -460,8 +459,10 @@ mod tests {
             ),
             "25-byte VP8L fitting default limits should pass"
         );
-        let mut too_small = ovo_ai::types::model::ModelImageResizeOptions::default();
-        too_small.max_width = Some(100);
+        let too_small = ovo_ai::types::model::ModelImageResizeOptions {
+            max_width: Some(100),
+            ..Default::default()
+        };
         assert!(
             matches!(
                 process_image(&vp8l, "image/webp", true, Some(too_small)),

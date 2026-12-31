@@ -671,9 +671,9 @@ async fn run_local(
             }
             () = async {
                 if let Some(write) = &mut stdin_write {
-                    write.as_mut().await
+                    write.as_mut().await;
                 } else {
-                    std::future::pending::<()>().await
+                    std::future::pending::<()>().await;
                 }
             }, if stdin_write.is_some() => {
                 stdin_write = None;

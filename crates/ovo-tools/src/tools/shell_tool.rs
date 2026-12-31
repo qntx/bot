@@ -353,9 +353,9 @@ async fn drive_exec(
             },
             () = async {
                 if let Some(timer) = &mut throttle.timer {
-                    timer.as_mut().await
+                    timer.as_mut().await;
                 } else {
-                    std::future::pending::<()>().await
+                    std::future::pending::<()>().await;
                 }
             }, if throttle.dirty => {
                 throttle.flush(output, sender, Instant::now());

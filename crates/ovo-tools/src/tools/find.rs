@@ -171,33 +171,32 @@ fn build_fd_args(
     if !in_git_repo {
         args.push(String::from("--no-require-git"));
     }
-    let mut effective_pattern = if cfg!(windows) {
+    let normalized_pattern = if cfg!(windows) {
         pattern.replace('\\', "/")
     } else {
         pattern
     };
-    while let Some(rest) = effective_pattern.strip_prefix("./") {
-        effective_pattern = rest.to_owned();
+    let mut trimmed = normalized_pattern.as_str();
+    while let Some(rest) = trimmed.strip_prefix("./") {
+        trimmed = rest;
     }
-    let is_path_pattern = effective_pattern.contains('/');
-    let ignore_case = effective_pattern == effective_pattern.to_lowercase();
-    let is_relative_path_pattern = is_path_pattern && !search::path_is_absolute(&effective_pattern);
+    let is_path_pattern = trimmed.contains('/');
+    let ignore_case = trimmed == trimmed.to_lowercase();
+    let is_relative_path_pattern = is_path_pattern && !search::path_is_absolute(trimmed);
     args.push(String::from("--glob"));
     args.push(String::from("--max-results"));
     args.push(effective_limit.saturating_add(1).to_string());
     if is_path_pattern {
         args.push(String::from("--full-path"));
     }
-    if is_relative_path_pattern {
-        effective_pattern = format!(
-            "{}/{}",
-            search::escape_fd_root(search_path),
-            effective_pattern
-        );
+    let effective_pattern = if is_relative_path_pattern {
         if ignore_case {
             args.push(String::from("--ignore-case"));
         }
-    }
+        format!("{}/{trimmed}", search::escape_fd_root(search_path))
+    } else {
+        trimmed.to_owned()
+    };
     args.push(String::from("--"));
     args.push(effective_pattern);
     args.push(search_path.to_owned());

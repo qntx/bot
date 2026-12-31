@@ -99,10 +99,6 @@ fn format_path(file_path: &str, search_path: &str, is_directory: bool) -> String
     )
 }
 
-#[expect(
-    clippy::missing_const_for_fn,
-    reason = "str::strip_suffix is not const in this toolchain"
-)]
 fn strip_line_terminator(text: &str) -> &str {
     text.strip_suffix("\r\n")
         .or_else(|| text.strip_suffix('\n'))
@@ -234,13 +230,9 @@ fn build_rg_args(
         args.push(String::from("--fixed-strings"));
     }
     if let Some(glob) = search::value_string(params, "glob") {
-        let mut rest = glob.as_str();
-        let prefix = if let Some(stripped) = rest.strip_prefix('!') {
-            rest = stripped;
-            "!"
-        } else {
-            ""
-        };
+        let (prefix, mut rest) = glob
+            .strip_prefix('!')
+            .map_or(("", glob.as_str()), |stripped| ("!", stripped));
         while let Some(stripped) = rest.strip_prefix("./") {
             rest = stripped;
         }
