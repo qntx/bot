@@ -373,25 +373,19 @@ impl AgentTool for GrepTool {
                 trailing_context_end: 0,
                 last_file: None,
             };
-            let (code, stderr) = search::run_program_killable(
-                &context,
-                rg,
-                args,
-                cwd,
-                call.signal,
-                |line| {
+            let (code, stderr) =
+                search::run_program_killable(&context, rg, args, cwd, call.signal, |line| {
                     state.line(line);
                     state.done
-                },
-            )
-            .await
-            .map_err(|error| {
-                if error.starts_with("spawn ") {
-                    format!("Failed to run ripgrep: {error}")
-                } else {
-                    error
-                }
-            })?;
+                })
+                .await
+                .map_err(|error| {
+                    if error.starts_with("spawn ") {
+                        format!("Failed to run ripgrep: {error}")
+                    } else {
+                        error
+                    }
+                })?;
             if !state.match_limit_reached && code != 0 && code != 1 {
                 let trimmed = stderr.trim();
                 return Err(if trimmed.is_empty() {

@@ -359,7 +359,10 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(stderr, "");
         assert_eq!(lines, vec!["first", "second", "stop"]);
-        assert!(cancelled.load(Ordering::SeqCst), "exec signal was cancelled");
+        assert!(
+            cancelled.load(Ordering::SeqCst),
+            "exec signal was cancelled"
+        );
     }
 
     #[tokio::test]

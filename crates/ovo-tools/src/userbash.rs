@@ -236,8 +236,7 @@ where
         on_chunk(chunk).await;
     }
 
-    let mut full_output =
-        String::with_capacity(accumulation.chunks.iter().map(String::len).sum());
+    let mut full_output = String::with_capacity(accumulation.chunks.iter().map(String::len).sum());
     for chunk in &accumulation.chunks {
         full_output.push_str(chunk);
     }

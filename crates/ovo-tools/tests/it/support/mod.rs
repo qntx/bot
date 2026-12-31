@@ -421,7 +421,11 @@ fn first_diff(actual: &Value, expected: &Value, path: String) -> String {
 #[test]
 fn first_diff_reports_nested_object_key() {
     assert_eq!(
-        first_diff(&json!({"a": {"b": 1}}), &json!({"a": {"b": 2}}), String::new()),
+        first_diff(
+            &json!({"a": {"b": 1}}),
+            &json!({"a": {"b": 2}}),
+            String::new()
+        ),
         ".a.b"
     );
     assert_eq!(

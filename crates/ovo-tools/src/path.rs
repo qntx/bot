@@ -221,11 +221,7 @@ pub async fn resolve_read_path(
         return Ok(curly);
     }
     let nfd_curly = curly_quote_variant(&nfd);
-    if nfd_curly != resolved
-        && nfd_curly != nfd
-        && nfd_curly != curly
-        && exists(&nfd_curly).await
-    {
+    if nfd_curly != resolved && nfd_curly != nfd && nfd_curly != curly && exists(&nfd_curly).await {
         return Ok(nfd_curly);
     }
     Ok(resolved)

@@ -239,7 +239,11 @@ fn build_request(
     command: String,
     timeout: Option<Duration>,
     signal: CancellationToken,
-) -> (ExecRequest, OutputAccumulator, std::sync::Arc<dyn crate::exec::Executor>) {
+) -> (
+    ExecRequest,
+    OutputAccumulator,
+    std::sync::Arc<dyn crate::exec::Executor>,
+) {
     let resolved_command = match &spec.command_prefix {
         Some(prefix) => format!("{prefix}\n{command}"),
         None => command,
