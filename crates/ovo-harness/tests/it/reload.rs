@@ -110,13 +110,30 @@ async fn reload_live_then_idle() {
                 ..
             }
         ) {}
-        assert!(session.steer("first".to_owned(), vec![]).await.is_none());
-        assert!(
+        assert!(matches!(
             session
-                .follow_up("second".to_owned(), vec![])
-                .await
-                .is_none()
-        );
+                .steer(
+                    "first".to_owned(),
+                    vec![],
+                    ovo_harness::InputSource::Interactive
+                )
+                .await,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ));
+        assert!(matches!(
+            session
+                .follow_up(
+                    "second".to_owned(),
+                    vec![],
+                    ovo_harness::InputSource::Interactive
+                )
+                .await,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ));
         let tools = session.active_tool_names();
         let prompt = session.system_prompt();
         let modes = || (session.steering_mode(), session.follow_up_mode());

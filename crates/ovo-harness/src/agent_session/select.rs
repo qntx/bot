@@ -129,11 +129,6 @@ impl AgentSession {
         };
         let write = self.shared.append(AppendSource::Session, entry);
         if changed {
-            self.shared
-                .extensions
-                .publish_observed(&ovo_ext::ObservedEvent::ThinkingLevelSelect {
-                    level: thinking_wire(level).to_owned(),
-                });
             state.push(
                 &SessionEvent::ThinkingLevelChanged {
                     level: thinking_wire(level).to_owned(),

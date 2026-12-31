@@ -1356,6 +1356,11 @@ async fn extension_lifecycle_resources() {
         "missing ext template: {:?}",
         resources.templates
     );
+    assert!(
+        runtime.session().system_prompt().contains("ext-hello"),
+        "startup system_prompt missing discovered skill: {}",
+        runtime.session().system_prompt()
+    );
     runtime.dispose().await;
 }
 
@@ -1436,4 +1441,66 @@ async fn extension_gate_trust() {
         .expect("start second");
     assert_eq!(store.get(&work).expect("trust still false"), Some(false));
     runtime2.dispose().await;
+
+    // Finding 7: cross-cwd switch consults ProjectTrust even when defaultProjectTrust is always.
+    assert_cross_cwd_trust_denial(work).await;
+}
+
+async fn assert_cross_cwd_trust_denial(work: std::path::PathBuf) {
+    let (_temp_b, work_b, agent_b) = fixture();
+    let cfg_b = work_b.join(".ovo");
+    std::fs::create_dir_all(cfg_b.join("skills/secret")).expect("skill dir b");
+    std::fs::write(
+        cfg_b.join("settings.json"),
+        r#"{"defaultThinkingLevel":"xhigh"}"#,
+    )
+    .expect("project settings b");
+    std::fs::write(
+        cfg_b.join("skills/secret/SKILL.md"),
+        "---\nname: untrusted-b\ndescription: Must not load\n---\nHidden.\n",
+    )
+    .expect("skill b");
+    std::fs::write(
+        agent_b.join("settings.json"),
+        r#"{"defaultProjectTrust":"always"}"#,
+    )
+    .expect("global settings");
+    let store_b = ovo_session::SessionStore::new(&agent_b, Arc::new(SystemSources));
+    let session_b = store_b
+        .create(
+            &work_b.to_string_lossy(),
+            ovo_session::CreateOptions::default(),
+        )
+        .expect("session b");
+    let path_b = session_b.session_file().expect("file b").to_path_buf();
+    let mut options3 = in_memory_options(work, agent_b);
+    options3.model.provider = Some("faux".to_owned());
+    options3.model.pattern = Some("faux-1".to_owned());
+    options3.providers.push(Arc::new(register_faux));
+    options3.extensions = vec![Arc::new(TrustExt {
+        id: "deny-cross-cwd",
+        decision: ovo_ext::TrustDecision::No { remember: false },
+        calls: Arc::new(Mutex::new(Vec::new())),
+    })];
+    let mut runtime3 = start(options3, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("start dir_a");
+    let switched = runtime3
+        .switch_session(&path_b, Some(&work_b))
+        .await
+        .expect("switch to dir_b");
+    assert!(
+        matches!(switched, ovo_harness::TransitionOutcome::Applied(())),
+        "cross-cwd switch should apply"
+    );
+    assert!(
+        runtime3
+            .session()
+            .resources()
+            .skills
+            .iter()
+            .all(|s| s.name != "untrusted-b"),
+        "cross-cwd untrusted skill loaded"
+    );
+    runtime3.dispose().await;
 }

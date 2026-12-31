@@ -569,9 +569,10 @@ impl fmt::Debug for BashDecision {
 }
 
 /// Origin of a user prompt entering `input` hooks.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum InputSource {
     /// Interactive client input.
+    #[default]
     Interactive,
     /// RPC command input.
     Rpc,
@@ -795,6 +796,26 @@ impl Bus<'_> {
     pub async fn emit(self, channel: &str, payload: Value) {
         self.0.emit(channel, &payload).await;
     }
+}
+
+fn merge_header_edits(
+    previous: &Map<String, Value>,
+    next: Map<String, Value>,
+) -> Map<String, Value> {
+    let changed_lower: std::collections::HashSet<String> = next
+        .iter()
+        .filter(|(k, v)| previous.get(*k) != Some(*v))
+        .map(|(k, _)| k.to_ascii_lowercase())
+        .collect();
+    let mut out = Map::new();
+    for (k, v) in next {
+        let unchanged = previous.get(&k) == Some(&v);
+        if unchanged && changed_lower.contains(&k.to_ascii_lowercase()) {
+            continue;
+        }
+        out.insert(k, v);
+    }
+    out
 }
 
 async fn timed<'a, T>(
@@ -1139,11 +1160,13 @@ impl Runner {
     }
 
     /// Run `input` handlers sequentially. `Transform` chains in order;
-    /// `Handled` stops immediately; errors and timeouts fail closed.
+    /// `Handled` stops immediately; returns `Continue` when no handler transforms;
+    /// errors and timeouts fail closed.
     ///
     /// # Errors
     /// Returns the first handler error, veto, or timeout.
     pub async fn input(&self, mut event: InputEvent) -> Result<InputAction, ExtensionError> {
+        let mut transformed = false;
         for listener in self.snapshot() {
             let Handler::Input(handler) = &listener.handler else {
                 continue;
@@ -1152,16 +1175,21 @@ impl Runner {
             match timed(&listener.owner, "input", || handler(current)).await? {
                 InputAction::Continue => {}
                 InputAction::Transform { text, images } => {
+                    transformed = true;
                     event.text = text;
                     event.images = images;
                 }
                 InputAction::Handled => return Ok(InputAction::Handled),
             }
         }
-        Ok(InputAction::Transform {
-            text: event.text,
-            images: event.images,
-        })
+        if transformed {
+            Ok(InputAction::Transform {
+                text: event.text,
+                images: event.images,
+            })
+        } else {
+            Ok(InputAction::Continue)
+        }
     }
 
     /// Run `before_agent_start` handlers, accumulating messages and prompt edits.
@@ -1192,7 +1220,8 @@ impl Runner {
         Ok(combined)
     }
 
-    /// Transform context messages sequentially; rejects role changes.
+    /// Transform non-system context messages sequentially; rejects role changes
+    /// and re-attaches the replayed leading system message when modified.
     ///
     /// # Errors
     /// Returns [`ExtensionError::RoleChange`] or the first handler error/timeout.
@@ -1200,12 +1229,17 @@ impl Runner {
         &self,
         messages: &[AgentMessage],
     ) -> Result<Option<Vec<AgentMessage>>, ExtensionError> {
+        let visible: Vec<AgentMessage> = messages
+            .iter()
+            .filter(|m| !matches!(m, AgentMessage::System(_)))
+            .cloned()
+            .collect();
         let mut current: Option<Vec<AgentMessage>> = None;
         for listener in self.snapshot() {
             let Handler::Context(handler) = &listener.handler else {
                 continue;
             };
-            let slice = current.as_deref().unwrap_or(messages);
+            let slice = current.as_deref().unwrap_or(&visible);
             let Some(next) = timed(&listener.owner, "context", || handler(slice)).await? else {
                 continue;
             };
@@ -1219,7 +1253,15 @@ impl Runner {
             }
             current = Some(next);
         }
-        Ok(current)
+        let Some(mut transformed) = current else {
+            return Ok(None);
+        };
+        let llm: Vec<_> = messages.iter().filter_map(AgentMessage::to_llm).collect();
+        if let Some(system) = ovo_ai::transcript::get_current_system_message(&llm) {
+            transformed.retain(|m| !matches!(m, AgentMessage::System(_)));
+            transformed.insert(0, AgentMessage::System(system));
+        }
+        Ok(Some(transformed))
     }
 
     /// Whether any active listener rewrites provider headers.
@@ -1238,7 +1280,8 @@ impl Runner {
             .any(|l| matches!(l.handler, Handler::BeforeProviderRequest(_)))
     }
 
-    /// Rewrite provider request headers sequentially. `Value::Null` removes a header.
+    /// Rewrite provider request headers sequentially. `Value::Null` tombstones
+    /// are preserved so provider header merging suppresses default/model headers.
     ///
     /// # Errors
     /// Returns the first handler error or timeout.
@@ -1250,11 +1293,12 @@ impl Runner {
             let Handler::BeforeProviderHeaders(handler) = &listener.handler else {
                 continue;
             };
-            headers = timed(&listener.owner, "before_provider_headers", || {
+            let previous = headers.clone();
+            let next = timed(&listener.owner, "before_provider_headers", || {
                 handler(headers)
             })
             .await?;
-            headers.retain(|_, v| !v.is_null());
+            headers = merge_header_edits(&previous, next);
         }
         Ok(headers)
     }
@@ -1312,16 +1356,17 @@ impl Runner {
     async fn rewrite(&self, text: String) -> Result<ExtensionEvent, ExtensionError> {
         match self
             .input(InputEvent {
-                text,
+                text: text.clone(),
                 images: Vec::new(),
                 source: InputSource::Extension,
             })
             .await?
         {
-            InputAction::Transform { text, .. } => Ok(ExtensionEvent::Input(text)),
-            InputAction::Handled | InputAction::Continue => {
-                Ok(ExtensionEvent::Input(String::new()))
-            }
+            InputAction::Transform {
+                text: rewritten, ..
+            } => Ok(ExtensionEvent::Input(rewritten)),
+            InputAction::Continue => Ok(ExtensionEvent::Input(text)),
+            InputAction::Handled => Ok(ExtensionEvent::Input(String::new())),
         }
     }
 

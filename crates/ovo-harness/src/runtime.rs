@@ -517,8 +517,10 @@ impl AgentSessionRuntime {
             )?;
             SessionManager::in_memory(session)
         };
+        let target_file = manager.session_file().map(Path::to_path_buf);
+        self.session.abort().await;
         self.session
-            .shutdown_extensions(ovo_ext::SessionShutdownReason::New, None)
+            .shutdown_extensions(ovo_ext::SessionShutdownReason::New, target_file)
             .await;
         Self::teardown(&self.session).await;
         let cwd = self.cwd.clone();
@@ -593,6 +595,7 @@ impl AgentSessionRuntime {
                 Ok::<_, RuntimeError>((manager, refresh))
             })
             .await??;
+        self.session.abort().await;
         self.session
             .shutdown_extensions(ovo_ext::SessionShutdownReason::Resume, Some(target_path))
             .await;
@@ -715,60 +718,25 @@ impl AgentSessionRuntime {
         let outgoing = self.outgoing().await?;
         let previous_file = self.session.session_file();
         if outgoing.persisted {
-            let custom_dir = outgoing.custom_session_dir;
-            let Some(target) = target else {
-                let manager = self.store.create(
-                    &self.cwd.to_string_lossy(),
-                    create_options(custom_dir, previous_file.as_ref()),
-                )?;
-                let target_file = manager.session_file().map(Path::to_path_buf);
-                self.session
-                    .shutdown_extensions(ovo_ext::SessionShutdownReason::Fork, target_file)
-                    .await;
-                Self::teardown(&self.session).await;
-                let cwd = self.cwd.clone();
-                self.apply(cwd, manager).await?;
-                self.session
-                    .start_extensions(
-                        ovo_ext::SessionStartReason::Fork,
-                        ovo_ext::ResourcesDiscoverReason::Startup,
-                        previous_file,
-                    )
-                    .await;
-                return Ok(TransitionOutcome::Applied(selected_text));
-            };
-
-            let current_file = previous_file
-                .as_ref()
-                .filter(|file| file.exists())
-                .cloned()
-                .ok_or(RuntimeError::Unsaved)?;
-            // Keep the cwd the session runs in; it differs from the
-            // header's after "continue in current cwd" (23b38e60 L339).
-            let mut manager = self
-                .store
-                .open(&current_file, open_options(custom_dir, Some(&self.cwd)))?;
-            manager.create_branched_session(&target)?;
+            let (cwd, manager) = self.build_persisted_fork_manager(
+                outgoing.custom_session_dir,
+                previous_file.as_ref(),
+                target.as_deref(),
+            )?;
             let target_file = manager.session_file().map(Path::to_path_buf);
+            self.session.abort().await;
             self.session
                 .shutdown_extensions(ovo_ext::SessionShutdownReason::Fork, target_file)
                 .await;
             Self::teardown(&self.session).await;
-            let factory_cwd = PathBuf::from(manager.session().cwd());
-            self.apply(factory_cwd, manager).await?;
-            self.session
-                .start_extensions(
-                    ovo_ext::SessionStartReason::Fork,
-                    ovo_ext::ResourcesDiscoverReason::Startup,
-                    previous_file,
-                )
-                .await;
+            self.finish_fork(cwd, manager, previous_file).await?;
             return Ok(TransitionOutcome::Applied(selected_text));
         }
 
         // In-memory: the aborted turn is persisted to the shared manager
         // first; the branch then drops it again because it is not on the
         // forked path (#8724).
+        self.session.abort().await;
         self.session
             .shutdown_extensions(ovo_ext::SessionShutdownReason::Fork, None)
             .await;
@@ -787,6 +755,43 @@ impl AgentSessionRuntime {
             })?;
         }
         let cwd = self.cwd.clone();
+        self.finish_fork(cwd, manager, previous_file).await?;
+        Ok(TransitionOutcome::Applied(selected_text))
+    }
+
+    fn build_persisted_fork_manager(
+        &self,
+        custom_dir: Option<PathBuf>,
+        previous_file: Option<&PathBuf>,
+        target: Option<&str>,
+    ) -> Result<(PathBuf, SessionManager), RuntimeError> {
+        let Some(target) = target else {
+            let manager = self.store.create(
+                &self.cwd.to_string_lossy(),
+                create_options(custom_dir, previous_file),
+            )?;
+            return Ok((self.cwd.clone(), manager));
+        };
+        let current_file = previous_file
+            .filter(|file| file.exists())
+            .cloned()
+            .ok_or(RuntimeError::Unsaved)?;
+        // Keep the cwd the session runs in; it differs from the
+        // header's after "continue in current cwd" (23b38e60 L339).
+        let mut manager = self
+            .store
+            .open(&current_file, open_options(custom_dir, Some(&self.cwd)))?;
+        manager.create_branched_session(target)?;
+        let factory_cwd = PathBuf::from(manager.session().cwd());
+        Ok((factory_cwd, manager))
+    }
+
+    async fn finish_fork(
+        &mut self,
+        cwd: PathBuf,
+        manager: SessionManager,
+        previous_file: Option<PathBuf>,
+    ) -> Result<(), RuntimeError> {
         self.apply(cwd, manager).await?;
         self.session
             .start_extensions(
@@ -795,7 +800,7 @@ impl AgentSessionRuntime {
                 previous_file,
             )
             .await;
-        Ok(TransitionOutcome::Applied(selected_text))
+        Ok(())
     }
 
     async fn plan_import(
@@ -848,18 +853,21 @@ impl AgentSessionRuntime {
         input: &Path,
         cwd_override: Option<&Path>,
     ) -> Result<TransitionOutcome<()>, RuntimeError> {
+        let (plan, options) = self.plan_import(input, cwd_override).await?;
+        let planned_target = match &plan {
+            ImportPlan::Stored(path) | ImportPlan::Copy { path, .. } => path.clone(),
+        };
         let gate = self
             .session
             .extensions()
             .before_switch(&ovo_ext::SessionBeforeSwitchEvent {
                 reason: ovo_ext::SwitchReason::Resume,
-                target_session_file: Some(self.cwd.join(input)),
+                target_session_file: Some(planned_target),
             })
             .await?;
         if gate == ovo_ext::TransitionGate::Cancel {
             return Ok(TransitionOutcome::Cancelled);
         }
-        let (plan, options) = self.plan_import(input, cwd_override).await?;
         let (source, path, live) = match plan {
             ImportPlan::Stored(path) => {
                 self.switch_file(SessionFile::stored(path), options).await?;
@@ -890,6 +898,7 @@ impl AgentSessionRuntime {
     /// Dispose the session for process exit: emit `session_shutdown`, abort,
     /// flush, and join the writer.
     pub async fn dispose(self) {
+        self.session.abort().await;
         self.session
             .shutdown_extensions(ovo_ext::SessionShutdownReason::Quit, None)
             .await;

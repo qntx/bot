@@ -40,9 +40,10 @@ pub use agent_session::{
     AgentSession, AgentSessionOptions, BashExecutionOptions, CacheMiss, CacheWaste,
     CacheWasteError, ClearedQueues, CompactError, CompactionRun, ContextUsage, CreateError,
     ForkMessage, NavigateTreeError, NavigateTreeOptions, NavigationRun, PromptError, PromptOptions,
-    PromptOutcome, PromptRun, ReloadError, SessionEvents, SessionStats, StreamingBehavior,
-    TokenTotals, TreeNavigation,
+    PromptOutcome, PromptRun, QueueOutcome, ReloadError, SessionEvents, SessionStats,
+    StreamingBehavior, TokenTotals, TreeNavigation,
 };
+pub use ovo_ext::InputSource;
 pub use runtime::{
     AgentSessionRuntime, CreatedSession, FactoryError, ForkPosition, RebindSession, RuntimeError,
     SessionFactory, SessionRequest, TransitionOutcome,

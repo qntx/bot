@@ -644,6 +644,7 @@ impl Replies {
         let diagnostics = self.clone();
         let mut options = PromptOptions::default();
         options.images = input.images;
+        options.source = ovo_harness::InputSource::Rpc;
         options.streaming_behavior = behavior;
         options.on_expansion_error = Some(Box::new(move |error| {
             Box::pin(async move { diagnostics.expansion(error).await })
@@ -793,12 +794,20 @@ impl Request {
             }
             RpcCommand::Steer(input) => {
                 replies
-                    .queue(session.steer(input.message, input.images))
+                    .queue(session.steer(
+                        input.message,
+                        input.images,
+                        ovo_harness::InputSource::Rpc,
+                    ))
                     .await
             }
             RpcCommand::FollowUp(input) => {
                 replies
-                    .queue(session.follow_up(input.message, input.images))
+                    .queue(session.follow_up(
+                        input.message,
+                        input.images,
+                        ovo_harness::InputSource::Rpc,
+                    ))
                     .await
             }
             RpcCommand::ClearQueue | RpcCommand::Bash(..) | RpcCommand::Setting(_)
@@ -866,17 +875,24 @@ impl Setting {
 impl Replies {
     async fn queue(
         &mut self,
-        enqueue: impl Future<Output = Option<ExpansionError>>,
+        enqueue: impl Future<Output = Result<ovo_harness::QueueOutcome, PromptError>>,
     ) -> Result<Option<EncodedData>, CommandError> {
-        let error = tokio::select! {
+        let outcome = tokio::select! {
             biased;
             _ = self.closing.changed() => return Err(CommandError::Cancelled),
-            error = enqueue => error,
+            outcome = enqueue => outcome?,
         };
-        if let Some(error) = error {
-            self.expansion(error).await;
+        match outcome {
+            ovo_harness::QueueOutcome::Handled => {
+                Ok(Some(disposition(PromptDisposition::Handled)?))
+            }
+            ovo_harness::QueueOutcome::Queued { expansion_error } => {
+                if let Some(error) = expansion_error {
+                    self.expansion(error).await;
+                }
+                Ok(Some(disposition(PromptDisposition::Queued)?))
+            }
         }
-        Ok(Some(disposition(PromptDisposition::Queued)?))
     }
 }
 

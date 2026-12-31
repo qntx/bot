@@ -739,11 +739,6 @@ impl AgentSession {
             .await?;
         let session_name = self.session_name().await?;
         self.shared
-            .extensions
-            .publish_observed(&ovo_ext::ObservedEvent::SessionInfoChanged {
-                name: session_name.clone(),
-            });
-        self.shared
             .emit(&SessionEvent::SessionInfoChanged { name: session_name });
         Ok(())
     }

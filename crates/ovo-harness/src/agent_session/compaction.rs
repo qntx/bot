@@ -298,7 +298,7 @@ pub(super) fn agent(shared: &Shared) -> Option<Arc<ovo_agent::Agent>> {
         .clone()
 }
 
-const fn compact_gate_reason(reason: CompactionReason) -> ovo_ext::CompactGateReason {
+pub(super) const fn compact_gate_reason(reason: CompactionReason) -> ovo_ext::CompactGateReason {
     match reason {
         CompactionReason::Manual => ovo_ext::CompactGateReason::Manual,
         CompactionReason::Threshold => ovo_ext::CompactGateReason::Threshold,
@@ -420,12 +420,6 @@ fn finish_auto_compaction(
                 }
                 AutoCompactionError::Persist(_) => false,
             };
-            shared
-                .extensions
-                .publish_observed(&ovo_ext::ObservedEvent::SessionCompactFailed {
-                    reason: compact_gate_reason(reason),
-                    aborted,
-                });
             let message = if aborted {
                 None
             } else if reason == CompactionReason::Overflow {
@@ -912,12 +906,6 @@ pub(crate) async fn run_manual_compaction(
         Err(error) => {
             let aborted = matches!(error, CompactError::Cancelled)
                 || (!matches!(error, CompactError::Persist(_)) && token.is_cancelled());
-            shared
-                .extensions
-                .publish_observed(&ovo_ext::ObservedEvent::SessionCompactFailed {
-                    reason: ovo_ext::CompactGateReason::Manual,
-                    aborted,
-                });
             (
                 None,
                 aborted,

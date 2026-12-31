@@ -174,9 +174,20 @@ async fn summary_pressure(navigate: bool) {
     let shell = fill_shell(&session).await;
     for index in 0..257 {
         assert!(
-            bounded(&session, session.steer(index.to_string(), Vec::new()))
-                .await
-                .is_none(),
+            matches!(
+                bounded(
+                    &session,
+                    session.steer(
+                        index.to_string(),
+                        Vec::new(),
+                        ovo_harness::InputSource::Interactive
+                    )
+                )
+                .await,
+                Ok(ovo_harness::QueueOutcome::Queued {
+                    expansion_error: None
+                })
+            ),
             "steer expansion failed"
         );
     }
@@ -728,15 +739,37 @@ async fn full_commands(close: bool) {
     }
     assert!(fast.next().now_or_never().is_none(), "expected full route");
     assert!(
-        bounded(&session, session.steer("first".to_owned(), vec![]))
-            .await
-            .is_none(),
+        matches!(
+            bounded(
+                &session,
+                session.steer(
+                    "first".to_owned(),
+                    vec![],
+                    ovo_harness::InputSource::Interactive
+                )
+            )
+            .await,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ),
         "steer"
     );
     assert!(
-        bounded(&session, session.follow_up("second".to_owned(), vec![]))
-            .await
-            .is_none(),
+        matches!(
+            bounded(
+                &session,
+                session.follow_up(
+                    "second".to_owned(),
+                    vec![],
+                    ovo_harness::InputSource::Interactive
+                )
+            )
+            .await,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ),
         "follow up"
     );
     let cleared = bounded(&session, session.clear_queue()).await;
@@ -3546,11 +3579,27 @@ const QUEUES: [Command; 2] = [Command::Steer, Command::FollowUp];
 
 async fn direct(session: &AgentSession, command: Command, text: String, images: Vec<ImageContent>) {
     let result = match command {
-        Command::Steer => session.steer(text, images).await,
-        Command::FollowUp => session.follow_up(text, images).await,
+        Command::Steer => {
+            session
+                .steer(text, images, ovo_harness::InputSource::Interactive)
+                .await
+        }
+        Command::FollowUp => {
+            session
+                .follow_up(text, images, ovo_harness::InputSource::Interactive)
+                .await
+        }
         _ => panic!("queue command"),
     };
-    assert!(result.is_none(), "queue expansion");
+    assert!(
+        matches!(
+            result,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ),
+        "queue expansion"
+    );
 }
 
 fn streaming(command: Command) -> PromptOptions {

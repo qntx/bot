@@ -594,13 +594,16 @@ async fn extension_transforms() {
     // 3. Role-changing message_end and transform_context are rejected.
     let bad_role = Arc::new(
         Runner::load(vec![ext("bad-role", |r| {
-            r.on(Handler::MessageEnd(Box::new(|_| {
-                Box::pin(async {
-                    Ok(Some(ovo_agent::AgentMessage::User(UserMessage {
+            r.on(Handler::MessageEnd(Box::new(|msg| {
+                let flipped = if matches!(msg, ovo_agent::AgentMessage::Assistant(_)) {
+                    Some(ovo_agent::AgentMessage::User(UserMessage {
                         content: TextOrBlocksWithImages::Text("flipped".into()),
                         timestamp: 0,
-                    })))
-                })
+                    }))
+                } else {
+                    None
+                };
+                Box::pin(async move { Ok(flipped) })
             })));
             r.on(Handler::UserBash(Box::new(|_| {
                 Box::pin(async { Ok(BashDecision::Continue) })
@@ -826,4 +829,437 @@ async fn extension_gate_composition() {
         "replacement summary must suppress LLM generation"
     );
     rt_c.dispose().await;
+}
+
+struct PendingOps {
+    seen_cmd: Arc<Mutex<Option<String>>>,
+    entered: Arc<tokio::sync::Notify>,
+}
+
+impl ovo_ext::BashOperations for PendingOps {
+    fn exec(
+        &self,
+        dispatch: ovo_ext::ShellDispatch,
+    ) -> BoxFuture<'_, Result<ovo_ext::ShellOutput, ExtensionError>> {
+        *self.seen_cmd.lock().expect("cmd") = Some(dispatch.command);
+        self.entered.notify_one();
+        Box::pin(async { std::future::pending().await })
+    }
+}
+
+#[tokio::test]
+async fn extension_audit_regressions() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use ovo_ext::{
+        BashDecision, BeforeAgentStartResult, PromptEdits, SessionBeforeSwitchEvent,
+        SessionShutdownEvent,
+    };
+    use ovo_harness::{BashExecutionOptions, PromptOptions, SessionEvent};
+
+    // Finding 1: reload clears stale discovered paths and fixed loader never duplicates.
+    let temp1 = tempfile::tempdir().expect("tempdir");
+    let skill_dir = temp1.path().join("ext-skill");
+    std::fs::create_dir_all(&skill_dir).expect("skill dir");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: ephemeral-skill\ndescription: Temp\n---\nBody.\n",
+    )
+    .expect("skill file");
+    let emit_skill = Arc::new(AtomicBool::new(true));
+    let es = Arc::clone(&emit_skill);
+    let sd_path = skill_dir.to_string_lossy().into_owned();
+    let r1 = Arc::new(
+        Runner::load(vec![ext("ephemeral", move |r| {
+            let es = Arc::clone(&es);
+            let sd_path = sd_path.clone();
+            r.on(Handler::ResourcesDiscover(Box::new(move |_| {
+                let send = es.load(Ordering::SeqCst);
+                let sd_path = sd_path.clone();
+                Box::pin(async move {
+                    Ok(ResourcesDiscovery {
+                        skill_paths: if send { vec![sd_path] } else { Vec::new() },
+                        prompt_paths: Vec::new(),
+                    })
+                })
+            })));
+            Ok(())
+        })])
+        .await,
+    );
+    let faux1 = super::provider();
+    let rt1 = start_runtime(&temp1, &faux1, r1).await;
+    assert!(rt1.session().system_prompt().contains("ephemeral-skill"));
+    emit_skill.store(false, Ordering::SeqCst);
+    rt1.session().reload().await.expect("reload");
+    assert!(
+        rt1.session()
+            .resources()
+            .skills
+            .iter()
+            .all(|s| s.name != "ephemeral-skill"),
+        "stale skill survived reload"
+    );
+    assert!(!rt1.session().system_prompt().contains("ephemeral-skill"));
+    rt1.dispose().await;
+
+    // Finding 2: AgentSettled is observed; new_session carries target_session_file.
+    let shutdown_targets = Arc::new(Mutex::new(Vec::<Option<PathBuf>>::new()));
+    let st = Arc::clone(&shutdown_targets);
+    let switch_targets = Arc::new(Mutex::new(Vec::<Option<PathBuf>>::new()));
+    let swt = Arc::clone(&switch_targets);
+    let r2 = Arc::new(
+        Runner::load(vec![ext("obs-target", move |r| {
+            let st = Arc::clone(&st);
+            r.on(Handler::SessionShutdown(Box::new(
+                move |ev: &SessionShutdownEvent| {
+                    st.lock()
+                        .expect("targets")
+                        .push(ev.target_session_file.clone());
+                    Box::pin(async { Ok(()) })
+                },
+            )));
+            let swt = Arc::clone(&swt);
+            r.on(Handler::SessionBeforeSwitch(Box::new(
+                move |ev: &SessionBeforeSwitchEvent| {
+                    swt.lock()
+                        .expect("switch targets")
+                        .push(ev.target_session_file.clone());
+                    Box::pin(async { Ok(TransitionGate::Allow) })
+                },
+            )));
+            Ok(())
+        })])
+        .await,
+    );
+    let mut obs = r2.observe(64);
+    let temp2 = tempfile::tempdir().expect("tempdir");
+    let faux2 = super::provider();
+    faux2.set_responses(vec![super::text_message("ok")]);
+    let mut rt2 = start_runtime(&temp2, &faux2, Arc::clone(&r2)).await;
+    let mut run2 = super::support::prompt_run(rt2.session(), "hi".into(), Vec::new()).await;
+    let _ = super::collect(&mut run2).await;
+    run2.outcome().await.expect("run2");
+    let mut saw_settled = false;
+    while let Ok(Some(item)) = time::timeout(Duration::from_millis(20), obs.next()).await {
+        if matches!(item, ObserveItem::Event(ObservedEvent::AgentSettled { .. })) {
+            saw_settled = true;
+        }
+    }
+    assert!(saw_settled, "ObservedEvent::AgentSettled was never emitted");
+    assert_eq!(
+        rt2.new_session(None).await.expect("new"),
+        TransitionOutcome::Applied(())
+    );
+    let new_file = rt2.session().session_file().expect("new session file");
+    assert_eq!(
+        shutdown_targets.lock().expect("targets").as_slice(),
+        &[Some(new_file)]
+    );
+    rt2.dispose().await;
+
+    // Finding 6: before_agent_start edits do not accumulate across runs; veto runs before on_started.
+    let turn_idx = Arc::new(AtomicUsize::new(0));
+    let ti = Arc::clone(&turn_idx);
+    let r6 = Arc::new(
+        Runner::load(vec![ext("per-run-prompt", move |r| {
+            let ti = Arc::clone(&ti);
+            r.on(Handler::BeforeAgentStart(Box::new(move |_| {
+                let n = ti.fetch_add(1, Ordering::SeqCst);
+                let res = match n {
+                    0 | 1 => Ok(BeforeAgentStartResult {
+                        edits: PromptEdits {
+                            append_system_prompt: Some("ONCE_RULE".into()),
+                            ..PromptEdits::default()
+                        },
+                        messages: Vec::new(),
+                        system_prompt: None,
+                    }),
+                    2 => Ok(BeforeAgentStartResult {
+                        edits: PromptEdits::default(),
+                        messages: Vec::new(),
+                        system_prompt: Some("FULL_OVERRIDE".into()),
+                    }),
+                    _ => Err(ExtensionError::Veto),
+                };
+                Box::pin(async move { res })
+            })));
+            Ok(())
+        })])
+        .await,
+    );
+    let temp6 = tempfile::tempdir().expect("tempdir");
+    let faux6 = super::provider();
+    faux6.set_responses(vec![
+        super::text_message("a1"),
+        super::text_message("a2"),
+        super::text_message("a3"),
+    ]);
+    let rt6 = start_runtime(&temp6, &faux6, r6).await;
+    let mut p1 = super::support::prompt_run(rt6.session(), "1".into(), Vec::new()).await;
+    let _ = super::collect(&mut p1).await;
+    assert_eq!(
+        rt6.session().system_prompt().matches("ONCE_RULE").count(),
+        1
+    );
+    let mut p2 = super::support::prompt_run(rt6.session(), "2".into(), Vec::new()).await;
+    let _ = super::collect(&mut p2).await;
+    assert_eq!(
+        rt6.session().system_prompt().matches("ONCE_RULE").count(),
+        1,
+        "append_system_prompt leaked across runs: {}",
+        rt6.session().system_prompt()
+    );
+    let mut p3 = super::support::prompt_run(rt6.session(), "3".into(), Vec::new()).await;
+    let _ = super::collect(&mut p3).await;
+    assert_eq!(rt6.session().system_prompt(), "FULL_OVERRIDE");
+    let on_started_called = Arc::new(AtomicBool::new(false));
+    let osc = Arc::clone(&on_started_called);
+    let mut opts4 = PromptOptions::default();
+    opts4.on_started = Some(Box::pin(async move {
+        osc.store(true, Ordering::SeqCst);
+        Ok(())
+    }));
+    let err4 = rt6.session().prompt("4".into(), opts4).await;
+    assert!(err4.is_err(), "vetoed before_agent_start must error");
+    assert!(
+        !on_started_called.load(Ordering::SeqCst),
+        "on_started fired before before_agent_start veto"
+    );
+    rt6.dispose().await;
+
+    // Finding 8: BashDecision::Operations receives shellCommandPrefix and respects abort_bash().
+    let seen_cmd = Arc::new(Mutex::new(None::<String>));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let sc = Arc::clone(&seen_cmd);
+    let ent = Arc::clone(&entered);
+    let r8 = Arc::new(
+        Runner::load(vec![ext("pending-ops", move |r| {
+            let sc = Arc::clone(&sc);
+            let ent = Arc::clone(&ent);
+            r.on(Handler::UserBash(Box::new(move |_| {
+                let ops = Arc::new(PendingOps {
+                    seen_cmd: Arc::clone(&sc),
+                    entered: Arc::clone(&ent),
+                });
+                Box::pin(async move { Ok(BashDecision::Operations(ops)) })
+            })));
+            Ok(())
+        })])
+        .await,
+    );
+    let temp8 = tempfile::tempdir().expect("tempdir");
+    let faux8 = super::provider();
+    let prefix_settings = serde_json::json!({"shellCommandPrefix": "set -euo pipefail"})
+        .as_object()
+        .cloned()
+        .expect("settings");
+    let rt8 = start_runtime_with_settings(&temp8, &faux8, r8, prefix_settings).await;
+    let sess8 = rt8.session();
+    let bash_task = tokio::spawn({
+        let sess = Arc::clone(sess8);
+        async move {
+            sess.execute_bash("sleep 999".into(), BashExecutionOptions::default())
+                .await
+        }
+    });
+    time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .expect("ops entered");
+    assert_eq!(
+        seen_cmd.lock().expect("cmd").as_deref(),
+        Some("set -euo pipefail\nsleep 999")
+    );
+    sess8.abort_bash();
+    let bash_res = time::timeout(Duration::from_secs(2), bash_task)
+        .await
+        .expect("abort_bash must cancel ops.exec promptly")
+        .expect("join")
+        .expect("cancelled result");
+    assert!(bash_res.cancelled);
+    rt8.dispose().await;
+
+    // Finding 4: partial_seen bad-role failure emits balanced MessageStart/MessageEnd pairs.
+    let mut depth = 0isize;
+    let bad_r = Arc::new(
+        Runner::load(vec![ext("bad-role-balance", |r| {
+            r.on(Handler::MessageEnd(Box::new(|msg| {
+                let flipped = if matches!(msg, ovo_agent::AgentMessage::Assistant(_)) {
+                    Some(ovo_agent::AgentMessage::User(
+                        ovo_ai::types::message::UserMessage {
+                            content: ovo_ai::types::content::TextOrBlocksWithImages::Text(
+                                "flip".into(),
+                            ),
+                            timestamp: 0,
+                        },
+                    ))
+                } else {
+                    None
+                };
+                Box::pin(async move { Ok(flipped) })
+            })));
+            Ok(())
+        })])
+        .await,
+    );
+    let temp4 = tempfile::tempdir().expect("tempdir");
+    let faux4 = super::provider();
+    faux4.set_responses(vec![super::text_message("partial-then-flip")]);
+    let rt4 = start_runtime(&temp4, &faux4, bad_r).await;
+    let mut run4 = super::support::prompt_run(rt4.session(), "hi".into(), Vec::new()).await;
+    let evs4 = super::collect(&mut run4).await;
+    for ev in &evs4 {
+        match ev {
+            SessionEvent::MessageStart { .. } => {
+                depth += 1;
+                assert!(depth <= 1, "nested MessageStart in {evs4:?}");
+            }
+            SessionEvent::MessageEnd { .. } => {
+                depth -= 1;
+                assert!(depth >= 0, "unmatched MessageEnd in {evs4:?}");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(depth, 0, "unbalanced MessageStart/MessageEnd");
+    rt4.dispose().await;
+
+    // Finding 9: steer and follow_up run Handler::Input and forward InputSource.
+    let saw_source = Arc::new(Mutex::new(Vec::<ovo_ext::InputSource>::new()));
+    let ss = Arc::clone(&saw_source);
+    let r9 = Arc::new(
+        Runner::load(vec![ext("queue-input", move |r| {
+            let ss = Arc::clone(&ss);
+            r.on(Handler::Input(Box::new(move |ev| {
+                ss.lock().expect("source").push(ev.source);
+                let out = match ev.text.as_str() {
+                    "drop" => Ok(ovo_ext::InputAction::Handled),
+                    "veto" => Err(ExtensionError::Veto),
+                    _ => Ok(ovo_ext::InputAction::Transform {
+                        text: format!("rewritten:{}", ev.text),
+                        images: ev.images,
+                    }),
+                };
+                Box::pin(async move { out })
+            })));
+            Ok(())
+        })])
+        .await,
+    );
+    let temp9 = tempfile::tempdir().expect("tempdir");
+    let faux9 = super::provider();
+    let rt9 = start_runtime(&temp9, &faux9, r9).await;
+    assert!(matches!(
+        rt9.session()
+            .steer("raw".into(), vec![], ovo_harness::InputSource::Rpc)
+            .await,
+        Ok(ovo_harness::QueueOutcome::Queued {
+            expansion_error: None
+        })
+    ));
+    assert_eq!(rt9.session().steering_messages(), vec!["rewritten:raw"]);
+    assert!(matches!(
+        rt9.session()
+            .follow_up("drop".into(), vec![], ovo_harness::InputSource::Rpc)
+            .await,
+        Ok(ovo_harness::QueueOutcome::Handled)
+    ));
+    assert_eq!(rt9.session().follow_up_messages(), Vec::<String>::new());
+    assert!(
+        rt9.session()
+            .steer("veto".into(), vec![], ovo_harness::InputSource::Rpc)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        *saw_source.lock().expect("source"),
+        vec![
+            ovo_harness::InputSource::Rpc,
+            ovo_harness::InputSource::Rpc,
+            ovo_harness::InputSource::Rpc,
+        ]
+    );
+    rt9.dispose().await;
+
+    // Finding 2 (import_from_jsonl): before_switch receives the planned destination file.
+    let import_target = Arc::new(Mutex::new(Vec::<Option<PathBuf>>::new()));
+    let it = Arc::clone(&import_target);
+    let r_imp = Arc::new(
+        Runner::load(vec![ext("import-gate", move |r| {
+            let it = Arc::clone(&it);
+            r.on(Handler::SessionBeforeSwitch(Box::new(move |ev| {
+                it.lock()
+                    .expect("import target")
+                    .push(ev.target_session_file.clone());
+                Box::pin(async { Ok(TransitionGate::Cancel) })
+            })));
+            Ok(())
+        })])
+        .await,
+    );
+    let temp_imp = tempfile::tempdir().expect("tempdir");
+    let faux_imp = super::provider();
+    let mut rt_imp = start_runtime(&temp_imp, &faux_imp, r_imp).await;
+    let ext_file = temp_imp.path().join("external.jsonl");
+    let header = serde_json::json!({
+        "type": "session",
+        "version": 3,
+        "id": "imp-1",
+        "timestamp": "2027-01-01T00:00:00.000Z",
+        "cwd": temp_imp.path().to_string_lossy()
+    });
+    std::fs::write(&ext_file, format!("{header}\n")).expect("external jsonl");
+    let outcome_imp = rt_imp
+        .import_from_jsonl(&ext_file, None)
+        .await
+        .expect("import vetoed");
+    assert_eq!(outcome_imp, TransitionOutcome::Cancelled);
+    let seen_target = import_target
+        .lock()
+        .expect("import target")
+        .first()
+        .cloned()
+        .flatten()
+        .expect("planned destination");
+    assert_ne!(
+        seen_target, ext_file,
+        "before_switch received raw source instead of planned destination"
+    );
+    rt_imp.dispose().await;
+
+    // Finding 4 (non-assistant MessageEnd): rewriting a User message updates events and history.
+    let r_user = Arc::new(
+        Runner::load(vec![ext("rewrite-user", |r| {
+            r.on(Handler::MessageEnd(Box::new(|msg| {
+                let edited = if let ovo_agent::AgentMessage::User(mut u) = msg.clone() {
+                    u.content =
+                        ovo_ai::types::content::TextOrBlocksWithImages::Text("user-edited".into());
+                    Some(ovo_agent::AgentMessage::User(u))
+                } else {
+                    None
+                };
+                Box::pin(async move { Ok(edited) })
+            })));
+            Ok(())
+        })])
+        .await,
+    );
+    let temp_u = tempfile::tempdir().expect("tempdir");
+    let faux_u = super::provider();
+    faux_u.set_responses(vec![super::text_message("reply")]);
+    let rt_u = start_runtime(&temp_u, &faux_u, r_user).await;
+    let file_u = rt_u.session().session_file().expect("file");
+    let mut run_u =
+        super::support::prompt_run(rt_u.session(), "orig-user".into(), Vec::new()).await;
+    let evs_u = super::collect(&mut run_u).await;
+    assert!(evs_u.iter().any(|ev| matches!(
+        ev,
+        SessionEvent::MessageEnd {
+            message: ovo_agent::AgentMessage::User(u),
+        } if matches!(&u.content, ovo_ai::types::content::TextOrBlocksWithImages::Text(t) if t == "user-edited")
+    )));
+    rt_u.dispose().await;
+    let saved_u = std::fs::read_to_string(&file_u).expect("saved jsonl");
+    assert!(saved_u.contains("user-edited"), "{saved_u}");
+    assert!(!saved_u.contains("orig-user"), "{saved_u}");
 }

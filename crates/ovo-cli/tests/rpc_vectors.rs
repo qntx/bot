@@ -765,8 +765,26 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp");
         let (runtime, executor) = in_memory(dir.path()).await;
         let session = Arc::clone(runtime.session());
-        assert!(session.steer("first".into(), vec![]).await.is_none());
-        assert!(session.follow_up("next".into(), vec![]).await.is_none());
+        assert!(matches!(
+            session
+                .steer(
+                    "first".into(),
+                    vec![],
+                    ovo_harness::InputSource::Interactive
+                )
+                .await,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ));
+        assert!(matches!(
+            session
+                .follow_up("next".into(), vec![], ovo_harness::InputSource::Interactive)
+                .await,
+            Ok(ovo_harness::QueueOutcome::Queued {
+                expansion_error: None
+            })
+        ));
         let (release, read) = super::common::block_writer(session).await;
         let (tx, mut rx) = mpsc::channel(2);
         let lines = b"{\"type\":\"get_state\",\"id\":\"a\"}\n{\"type\":\"unknown\",\"id\":\"z\"}\n";

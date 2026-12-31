@@ -517,3 +517,117 @@ proptest! {
         prop_assert!(matches!(result, Ok(ExtensionEvent::Input(text)) if text == expected));
     }
 }
+
+#[tokio::test]
+async fn runner_input_headers_and_context_invariants() {
+    use ovo_ai::types::content::TextOrBlocks;
+    use ovo_ai::types::message::SystemMessage;
+    use ovo_ext::{InputEvent, InputSource};
+    use serde_json::Map;
+
+    // Finding 9: empty runner returns InputAction::Continue and dispatch preserves text.
+    let empty = Runner::empty();
+    let act = empty
+        .input(InputEvent {
+            text: "keep".into(),
+            images: Vec::new(),
+            source: InputSource::Interactive,
+        })
+        .await
+        .expect("empty input");
+    assert_eq!(act, InputAction::Continue);
+    let dispatched = empty
+        .dispatch(ExtensionEvent::Input("keep".into()))
+        .await
+        .expect("dispatch input");
+    assert!(matches!(dispatched, ExtensionEvent::Input(t) if t == "keep"));
+
+    // Finding 5: before_provider_headers keeps Value::Null tombstones and replaces case-insensitively.
+    let hdr_runner = Runner::load(vec![factory("hdr", ExtensionKind::Linked, |r| {
+        r.on(Handler::BeforeProviderHeaders(Box::new(null_model_header)));
+        Ok(())
+    })])
+    .await;
+    let mut initial = Map::new();
+    initial.insert("X-Model-Default".into(), json!("1"));
+    initial.insert("X-Keep".into(), json!("yes"));
+    let merged = hdr_runner
+        .before_provider_headers(initial)
+        .await
+        .expect("headers");
+    assert_eq!(merged.get("x-model-default"), Some(&Value::Null));
+    assert!(
+        !merged.contains_key("X-Model-Default"),
+        "stale casing survived: {merged:?}"
+    );
+    assert_eq!(merged.get("X-Keep"), Some(&json!("yes")));
+
+    // Finding 3: transform_context hides System messages and re-attaches current System head.
+    let saw_system = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_sys = Arc::clone(&saw_system);
+    let ctx_runner = Runner::load(vec![factory("ctx", ExtensionKind::Linked, move |r| {
+        let saw_sys = Arc::clone(&saw_sys);
+        r.on(Handler::Context(Box::new(move |msgs| {
+            tail_context(msgs, &saw_sys)
+        })));
+        Ok(())
+    })])
+    .await;
+    let transcript = vec![
+        ovo_agent::AgentMessage::System(SystemMessage {
+            content: TextOrBlocks::Text("SYS-HEAD".into()),
+            sections: None,
+            tools_added: None,
+            tools_removed: None,
+            timestamp: 0,
+        }),
+        ovo_agent::AgentMessage::User(ovo_ai::types::message::UserMessage {
+            content: ovo_ai::types::content::TextOrBlocksWithImages::Text("u1".into()),
+            timestamp: 1,
+        }),
+        ovo_agent::AgentMessage::User(ovo_ai::types::message::UserMessage {
+            content: ovo_ai::types::content::TextOrBlocksWithImages::Text("u2".into()),
+            timestamp: 2,
+        }),
+    ];
+    let transformed = ctx_runner
+        .transform_context(&transcript)
+        .await
+        .expect("context")
+        .expect("modified");
+    assert!(
+        !saw_system.load(Ordering::SeqCst),
+        "Handler::Context must not receive System messages"
+    );
+    assert!(
+        matches!(
+            transformed.first(),
+            Some(ovo_agent::AgentMessage::System(sys))
+                if matches!(&sys.content, TextOrBlocks::Text(t) if t == "SYS-HEAD")
+        ),
+        "missing leading SystemMessage after slice: {transformed:?}"
+    );
+}
+
+type ExtResult<'a, T> = BoxFuture<'a, Result<T, ExtensionError>>;
+
+fn null_model_header(
+    mut headers: serde_json::Map<String, Value>,
+) -> ExtResult<'static, serde_json::Map<String, Value>> {
+    headers.insert("x-model-default".into(), Value::Null);
+    Box::pin(async move { Ok(headers) })
+}
+
+fn tail_context<'a>(
+    msgs: &'a [ovo_agent::AgentMessage],
+    saw_sys: &std::sync::atomic::AtomicBool,
+) -> ExtResult<'a, Option<Vec<ovo_agent::AgentMessage>>> {
+    if msgs
+        .iter()
+        .any(|m| matches!(m, ovo_agent::AgentMessage::System(_)))
+    {
+        saw_sys.store(true, Ordering::SeqCst);
+    }
+    let tail = msgs.last().cloned().into_iter().collect();
+    Box::pin(async move { Ok(Some(tail)) })
+}

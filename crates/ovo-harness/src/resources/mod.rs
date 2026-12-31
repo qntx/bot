@@ -252,6 +252,9 @@ pub struct Resources {
 #[derive(Debug)]
 pub struct ResourceLoader {
     options: Option<ResourceOptions>,
+    extension_skill_paths: Vec<String>,
+    extension_prompt_paths: Vec<String>,
+    base_resources: Option<Resources>,
     resources: Resources,
 }
 
@@ -264,6 +267,9 @@ impl ResourceLoader {
         let resources = load_resources(&options);
         Self {
             options: Some(options),
+            extension_skill_paths: Vec::new(),
+            extension_prompt_paths: Vec::new(),
+            base_resources: None,
             resources,
         }
     }
@@ -273,63 +279,88 @@ impl ResourceLoader {
     pub const fn fixed(resources: Resources) -> Self {
         Self {
             options: None,
+            extension_skill_paths: Vec::new(),
+            extension_prompt_paths: Vec::new(),
+            base_resources: None,
             resources,
         }
     }
 
     /// Re-apply the settings entries and load again when this loader has
-    /// filesystem-backed options; a fixed loader intentionally stays as it is.
+    /// filesystem-backed options; clears extension-contributed paths so the
+    /// next `resources_discover` pass repopulates them cleanly.
     pub fn reload(&mut self, settings: &ovo_config::SettingsManager) {
+        self.extension_skill_paths.clear();
+        self.extension_prompt_paths.clear();
         if let Some(options) = &mut self.options {
             options.apply_settings(settings);
             self.resources = load_resources(options);
+        } else if let Some(base) = &self.base_resources {
+            self.resources = base.clone();
         }
     }
 
-    /// Merge extension-discovered skill and prompt paths and reload.
+    /// Replace extension-discovered skill and prompt paths without mutating
+    /// base CLI [`ResourceOptions`] or duplicating entries on fixed loaders.
     pub fn apply_extension_paths(&mut self, skill_paths: &[String], prompt_paths: &[String]) {
-        if skill_paths.is_empty() && prompt_paths.is_empty() {
+        self.extension_skill_paths = dedupe_paths(skill_paths);
+        self.extension_prompt_paths = dedupe_paths(prompt_paths);
+        if let Some(options) = &self.options {
+            let mut merged = options.clone();
+            extend_unique(&mut merged.skill_paths, &self.extension_skill_paths);
+            extend_unique(
+                &mut merged.prompt_template_paths,
+                &self.extension_prompt_paths,
+            );
+            self.resources = load_resources(&merged);
             return;
         }
-        let Some(options) = &mut self.options else {
+        let mut resources = self
+            .base_resources
+            .get_or_insert_with(|| self.resources.clone())
+            .clone();
+        if !self.extension_skill_paths.is_empty() || !self.extension_prompt_paths.is_empty() {
             let mut options =
                 ResourceOptions::new(Path::new("."), Path::new("."), Path::new("."), true);
             options.no_context_files = true;
             options.no_skills = true;
             options.no_prompt_templates = true;
-            options.skill_paths = skill_paths.to_vec();
-            options.prompt_template_paths = prompt_paths.to_vec();
+            options.skill_paths.clone_from(&self.extension_skill_paths);
+            options
+                .prompt_template_paths
+                .clone_from(&self.extension_prompt_paths);
             let extra = load_resources(&options);
-            self.resources.skills.extend(extra.skills);
-            self.resources
-                .skill_diagnostics
-                .extend(extra.skill_diagnostics);
-            let mut templates = self.resources.templates.to_vec();
+            resources.skills.extend(extra.skills);
+            resources.skill_diagnostics.extend(extra.skill_diagnostics);
+            let mut templates = resources.templates.to_vec();
             templates.extend(extra.templates.iter().cloned());
-            self.resources.templates = templates.into();
-            self.resources
+            resources.templates = templates.into();
+            resources
                 .prompt_diagnostics
                 .extend(extra.prompt_diagnostics);
-            self.resources.warnings.extend(extra.warnings);
-            return;
-        };
-        for path in skill_paths {
-            if !options.skill_paths.contains(path) {
-                options.skill_paths.push(path.clone());
-            }
+            resources.warnings.extend(extra.warnings);
         }
-        for path in prompt_paths {
-            if !options.prompt_template_paths.contains(path) {
-                options.prompt_template_paths.push(path.clone());
-            }
-        }
-        self.resources = load_resources(options);
+        self.resources = resources;
     }
 
     /// The currently loaded resources.
     #[must_use]
     pub const fn resources(&self) -> &Resources {
         &self.resources
+    }
+}
+
+fn dedupe_paths(paths: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    extend_unique(&mut out, paths);
+    out
+}
+
+fn extend_unique(target: &mut Vec<String>, extra: &[String]) {
+    for path in extra {
+        if !target.contains(path) {
+            target.push(path.clone());
+        }
     }
 }
 

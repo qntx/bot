@@ -723,7 +723,7 @@ async fn long_prompt_subscription() {
     let mut subscriber = session.subscribe();
     let step = json!({"op": "prompt", "text": "stream long"});
     let refs = HashMap::new();
-    let (recorded, events) = super::support::bounded(
+    let (recorded, events) = Box::pin(super::support::bounded(
         &session,
         execute_lifecycle_step(
             &mut runtime,
@@ -733,7 +733,7 @@ async fn long_prompt_subscription() {
             &refs,
             &root_text,
         ),
-    )
+    ))
     .await;
     assert_eq!(recorded.get("result"), Some(&Value::Null));
     let deltas = events

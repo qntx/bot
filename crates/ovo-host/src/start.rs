@@ -314,24 +314,66 @@ impl SessionFactory for HostSessionFactory {
     }
 }
 
+async fn resolve_trusted(
+    cwd: &Path,
+    agent_dir: &ovo_config::AgentDir,
+    trust_override: Option<bool>,
+    policy: ovo_config::settings::DefaultProjectTrust,
+    extensions: &ovo_ext::Runner,
+) -> Result<(bool, Option<Diagnostic>), HostError> {
+    let trust_store = ovo_config::TrustStore::new(agent_dir);
+    let home = home_dir();
+    if trust_override.is_none()
+        && ovo_config::trust::has_trust_requiring_project_resources(cwd, &home)
+    {
+        match extensions
+            .project_trust(&ovo_ext::ProjectTrustEvent {
+                cwd: cwd.to_path_buf(),
+            })
+            .await
+        {
+            Ok(ovo_ext::TrustDecision::Yes { remember }) => {
+                if remember {
+                    trust_store.set_if_undecided(cwd, true)?;
+                }
+                return Ok((true, None));
+            }
+            Ok(ovo_ext::TrustDecision::No { remember }) => {
+                if remember {
+                    trust_store.set_if_undecided(cwd, false)?;
+                }
+                return Ok((false, None));
+            }
+            Ok(ovo_ext::TrustDecision::Undecided) => {}
+            Err(error) => return Ok((false, Some(Diagnostic::warning(error.to_string())))),
+        }
+    }
+    let trusted = project_trust(cwd, trust_override, &trust_store, policy)?;
+    Ok((trusted, None))
+}
+
 impl HostSessionFactory {
     async fn build(&self, request: SessionRequest) -> Result<CreatedSession, HostError> {
         let selection = &self.options.model;
         let agent = &self.options.agent_dir;
-        let trust_store = ovo_config::TrustStore::new(agent);
 
-        let session_trusted = if request.cwd == self.options.working_dir {
-            self.process_trusted
+        let (session_trusted, trust_diagnostic) = if request.cwd == self.options.working_dir {
+            (self.process_trusted, None)
         } else {
-            project_trust(
+            resolve_trusted(
                 &request.cwd,
+                agent,
                 self.options.trust_override,
-                &trust_store,
                 self.policy,
-            )?
+                &self.extensions,
+            )
+            .await?
         };
         let mut settings = ovo_config::SettingsManager::load(agent, &request.cwd, session_trusted);
         let mut diagnostics = collect_settings_diagnostics(&mut settings);
+        if let Some(diagnostic) = trust_diagnostic {
+            diagnostics.push(diagnostic);
+        }
 
         let resource_selection = &self.options.resources;
         let mut resource_options = ovo_harness::resources::ResourceOptions::new(
@@ -576,48 +618,20 @@ async fn start_inner(
         .map(|error| Diagnostic::warning(error.to_string()))
         .collect();
 
-    let trust_store = ovo_config::TrustStore::new(&options.agent_dir);
     let bootstrap =
         ovo_config::SettingsManager::load(&options.agent_dir, &options.working_dir, false);
     let policy = bootstrap.default_project_trust();
-    let home = home_dir();
-    let trusted = if options.trust_override.is_none()
-        && ovo_config::trust::has_trust_requiring_project_resources(&options.working_dir, &home)
-    {
-        match extensions
-            .project_trust(&ovo_ext::ProjectTrustEvent {
-                cwd: options.working_dir.clone(),
-            })
-            .await
-        {
-            Ok(ovo_ext::TrustDecision::Yes { remember }) => {
-                if remember {
-                    trust_store.set_if_undecided(&options.working_dir, true)?;
-                }
-                true
-            }
-            Ok(ovo_ext::TrustDecision::No { remember }) => {
-                if remember {
-                    trust_store.set_if_undecided(&options.working_dir, false)?;
-                }
-                false
-            }
-            Ok(ovo_ext::TrustDecision::Undecided) => {
-                project_trust(&options.working_dir, None, &trust_store, policy)?
-            }
-            Err(error) => {
-                startup_diagnostics.push(Diagnostic::warning(error.to_string()));
-                false
-            }
-        }
-    } else {
-        project_trust(
-            &options.working_dir,
-            options.trust_override,
-            &trust_store,
-            policy,
-        )?
-    };
+    let (trusted, trust_diagnostic) = resolve_trusted(
+        &options.working_dir,
+        &options.agent_dir,
+        options.trust_override,
+        policy,
+        &extensions,
+    )
+    .await?;
+    if let Some(diagnostic) = trust_diagnostic {
+        startup_diagnostics.push(diagnostic);
+    }
     let mut startup_settings =
         ovo_config::SettingsManager::load(&options.agent_dir, &options.working_dir, trusted);
     startup_diagnostics.extend(collect_settings_diagnostics(&mut startup_settings));

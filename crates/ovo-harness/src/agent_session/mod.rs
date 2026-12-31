@@ -327,6 +327,8 @@ pub(crate) struct MutableState {
     bash_tokens: Vec<(u64, CancellationToken)>,
     /// Next bash execution token id.
     bash_token_seq: u64,
+    /// Extension runner observing every pushed `SessionEvent`.
+    extensions: Option<Arc<ovo_ext::Runner>>,
 }
 
 /// Completion of one post-run loop; every waiter is woken.
@@ -834,13 +836,11 @@ impl Listener {
                 messages: messages.clone(),
                 will_retry,
             };
-            extensions::observe_session_event(&self.shared.extensions, &session_event);
             self.shared.emit_output(session_event, &token).await;
         } else if let Some(mut forwarded) = SessionEvent::from_agent(event) {
             if let Some(message) = &substituted {
                 substitute_event_message(&mut forwarded, message);
             }
-            extensions::observe_session_event(&self.shared.extensions, &forwarded);
             self.shared.emit_output(forwarded, &token).await;
         }
 
@@ -883,6 +883,8 @@ impl AgentListener for Listener {
 pub struct PromptOptions {
     /// Image attachments.
     pub images: Vec<ovo_ai::types::content::ImageContent>,
+    /// Origin passed to extension `input` hooks.
+    pub source: ovo_ext::InputSource,
     /// Where the prompt goes when a run is active; without it a mid-run
     /// prompt fails with the upstream already-processing error.
     pub streaming_behavior: Option<StreamingBehavior>,
@@ -904,6 +906,18 @@ impl std::fmt::Debug for PromptOptions {
             .field("on_started", &self.on_started.is_some())
             .finish_non_exhaustive()
     }
+}
+
+/// Disposition of one `steer` or `follow_up` call.
+#[derive(Debug)]
+pub enum QueueOutcome {
+    /// The input entered the queue; carries any skill expansion error.
+    Queued {
+        /// Skill expansion failure, if any.
+        expansion_error: Option<crate::resources::expand::ExpansionError>,
+    },
+    /// An extension `input` handler intercepted the message without queueing it.
+    Handled,
 }
 
 /// What became of one `prompt` call (the upstream preflight disposition,
@@ -1043,6 +1057,7 @@ pub struct AgentSession {
     exclude_tools: Vec<String>,
     active_tools: Arc<Mutex<Vec<String>>>,
     system_base: Mutex<SystemPromptOptions>,
+    run_prompt_override: Mutex<Option<RunPromptOverride>>,
     resource_loader: Mutex<crate::resources::ResourceLoader>,
     resource_reads: tokio_util::task::TaskTracker,
     tools_option: ToolsOption,
@@ -1051,6 +1066,48 @@ pub struct AgentSession {
     model_fallback_message: Option<String>,
     scoped_models: Vec<crate::model::ScopedModel>,
     extensions: Arc<ovo_ext::Runner>,
+}
+
+struct RunPromptOverride {
+    full_prompt: Option<String>,
+    custom_prompt: Option<String>,
+    append_system_prompt: Option<String>,
+    sections: Vec<(String, String)>,
+}
+
+impl RunPromptOverride {
+    fn apply_to(&self, options: &mut SystemPromptOptions) {
+        if let Some(custom) = &self.custom_prompt {
+            options.custom_prompt = Some(custom.clone());
+        }
+        if let Some(append) = &self.append_system_prompt {
+            if !options.append_system_prompt.is_empty() {
+                options.append_system_prompt.push_str("\n\n");
+            }
+            options.append_system_prompt.push_str(append);
+        }
+        for (name, body) in &self.sections {
+            if let Some(slot) = options.extra_sections.iter_mut().find(|(k, _)| k == name) {
+                slot.1.clone_from(body);
+            } else {
+                options.extra_sections.push((name.clone(), body.clone()));
+            }
+        }
+    }
+}
+
+struct BashTokenGuard<'a> {
+    shared: &'a Shared,
+    token_id: u64,
+}
+
+impl Drop for BashTokenGuard<'_> {
+    fn drop(&mut self) {
+        self.shared
+            .lock()
+            .bash_tokens
+            .retain(|(running, _)| *running != self.token_id);
+    }
 }
 
 impl std::fmt::Debug for AgentSession {
@@ -1766,7 +1823,10 @@ impl AgentSession {
         let (model, fallback, scoped_thinking) = resolve_initial_model(&options, &snapshot).await?;
         let thinking = resolve_thinking_level(&options, &snapshot, model.as_ref(), scoped_thinking);
 
-        let state = Arc::default();
+        let state = Arc::new(Mutex::new(MutableState {
+            extensions: Some(Arc::clone(&options.extensions)),
+            ..MutableState::default()
+        }));
         let shell_executor = Arc::clone(&options.executor);
         options.executor = Arc::new(ToolExecutor {
             state: Arc::clone(&state),
@@ -1815,6 +1875,7 @@ impl AgentSession {
             shell_environment: Mutex::new(shell_environment),
             active_tools: Arc::new(Mutex::new(prompt_options.selected_tools.clone())),
             system_base: Mutex::new(prompt_options),
+            run_prompt_override: Mutex::new(None),
             session_id: snapshot.session_id,
             session_file: snapshot.session_file,
             model_fallback_message: fallback,
@@ -1889,6 +1950,15 @@ impl AgentSession {
     /// Current structured system prompt text.
     #[must_use]
     pub fn system_prompt(&self) -> String {
+        let full = self
+            .run_prompt_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|ov| ov.full_prompt.clone());
+        if let Some(full) = full {
+            return full;
+        }
         build_system_prompt(&self.prompt_options(self.model().as_ref()))
     }
 
@@ -1981,6 +2051,14 @@ impl AgentSession {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        if let Some(ov) = self
+            .run_prompt_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            ov.apply_to(&mut options);
+        }
         options.selected_tools = self.active_tool_names();
         options.model = model.map(SystemPromptModel::from);
         options
@@ -1997,7 +2075,16 @@ impl AgentSession {
         let current = get_current_system_message(&llm_messages)
             .and_then(|message| message.sections)
             .unwrap_or_default();
-        let desired = build_system_prompt_sections(&self.prompt_options(model));
+        let full = self
+            .run_prompt_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|ov| ov.full_prompt.clone());
+        let desired = full.map_or_else(
+            || build_system_prompt_sections(&self.prompt_options(model)),
+            |text| vec![("preamble".to_owned(), text)],
+        );
         let patch = diff_system_prompt_sections(&current, &desired)?;
         Some(AgentMessage::System(SystemMessage {
             content: TextOrBlocks::Text(String::new()),
@@ -2055,22 +2142,34 @@ impl AgentSession {
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Result<Vec<AgentMessage>, PromptError> {
+        *self
+            .run_prompt_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let base_prompt = self.system_prompt();
         let start_edits = self
             .extensions
             .before_agent_start(&ovo_ext::BeforeAgentStartEvent {
                 prompt: text.clone(),
                 images: images.clone(),
-                system_prompt: self.system_prompt(),
+                system_prompt: base_prompt,
             })
             .await
             .map_err(|error| PromptError::Extension(error.to_string()))?;
-        self.apply_prompt_edits(
-            start_edits
-                .system_prompt
-                .or(start_edits.edits.custom_prompt),
-            start_edits.edits.append_system_prompt,
-            start_edits.edits.sections,
-        );
+        let has_override = start_edits.system_prompt.is_some()
+            || start_edits.edits.custom_prompt.is_some()
+            || start_edits.edits.append_system_prompt.is_some()
+            || !start_edits.edits.sections.is_empty();
+        *self
+            .run_prompt_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            has_override.then_some(RunPromptOverride {
+                full_prompt: start_edits.system_prompt,
+                custom_prompt: start_edits.edits.custom_prompt,
+                append_system_prompt: start_edits.edits.append_system_prompt,
+                sections: start_edits.edits.sections,
+            });
         let mut starting = self.starting_messages(text, images);
         if !start_edits.messages.is_empty() {
             let now = self.sources.now_ms();
@@ -2090,37 +2189,6 @@ impl AgentSession {
         Ok(starting)
     }
 
-    fn apply_prompt_edits(
-        &self,
-        custom_prompt: Option<String>,
-        append_system_prompt: Option<String>,
-        sections: Vec<(String, String)>,
-    ) {
-        if custom_prompt.is_none() && append_system_prompt.is_none() && sections.is_empty() {
-            return;
-        }
-        let mut base = self
-            .system_base
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(custom) = custom_prompt {
-            base.custom_prompt = Some(custom);
-        }
-        if let Some(append) = append_system_prompt {
-            if !base.append_system_prompt.is_empty() {
-                base.append_system_prompt.push_str("\n\n");
-            }
-            base.append_system_prompt.push_str(&append);
-        }
-        for (name, body) in sections {
-            if let Some(slot) = base.extra_sections.iter_mut().find(|(k, _)| k == &name) {
-                slot.1 = body;
-            } else {
-                base.extra_sections.push((name, body));
-            }
-        }
-    }
-
     async fn prepare_prompt_text(
         &self,
         text: String,
@@ -2131,7 +2199,7 @@ impl AgentSession {
         let input_event = ovo_ext::InputEvent {
             text: text.clone(),
             images: images.clone(),
-            source: ovo_ext::InputSource::Interactive,
+            source: options.source,
         };
         let input_action = self
             .extensions
@@ -2258,6 +2326,14 @@ impl AgentSession {
             return Err(PromptError::Settings(error));
         }
 
+        let starting = match self.prepare_starting_messages(text, options.images).await {
+            Ok(messages) => messages,
+            Err(error) => {
+                drop(startup);
+                settled.wait().await;
+                return Err(error);
+            }
+        };
         startup.record_thinking_selection(startup_thinking).await;
         // agent-session.ts L2019: bash output recorded while idle or while
         // an earlier run streamed lands ahead of this run's messages.
@@ -2267,15 +2343,6 @@ impl AgentSession {
         if let Some(on_started) = options.on_started {
             on_started.await?;
         }
-        // Compaction and the start acknowledgement can both span a model switch.
-        let starting = match self.prepare_starting_messages(text, options.images).await {
-            Ok(messages) => messages,
-            Err(error) => {
-                drop(startup);
-                settled.wait().await;
-                return Err(error);
-            }
-        };
         let admission = {
             let state = self.shared.lock();
             if state.run_token.is_cancelled() || self.shared.writer.persist_error().is_some() {
@@ -2370,33 +2437,56 @@ impl AgentSession {
     /// Skill reads run on a blocking worker. Cancelling during the read
     /// leaves the queue unchanged. RPC reports the returned diagnostic
     /// on stderr, separately from the queue update.
-    #[must_use]
+    async fn queue_input(
+        &self,
+        behavior: StreamingBehavior,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+        source: ovo_ext::InputSource,
+    ) -> Result<QueueOutcome, PromptError> {
+        let mut options = PromptOptions {
+            images,
+            source,
+            ..Default::default()
+        };
+        let Some((expanded, expansion_error)) =
+            self.prepare_prompt_text(text, &mut options).await?
+        else {
+            return Ok(QueueOutcome::Handled);
+        };
+        let user = self.queued_user_message(expanded, options.images);
+        self.enqueue(&mut self.shared.lock(), behavior, user);
+        Ok(QueueOutcome::Queued { expansion_error })
+    }
+
+    /// Queue a steering message through extension `input` hooks, skill/template
+    /// expansion, and the active steering queue.
+    ///
+    /// # Errors
+    /// Returns [`PromptError::Extension`] when an `input` handler rejects or times out.
     pub async fn steer(
         &self,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
-    ) -> Option<crate::resources::expand::ExpansionError> {
-        let (text, expansion_error) = self.expand_command_text(&text).await;
-        let user = self.queued_user_message(text, images);
-        self.enqueue(&mut self.shared.lock(), StreamingBehavior::Steer, user);
-        expansion_error
+        source: ovo_ext::InputSource,
+    ) -> Result<QueueOutcome, PromptError> {
+        self.queue_input(StreamingBehavior::Steer, text, images, source)
+            .await
     }
 
-    /// Queue a follow-up message (`followUp`, agent-session.ts
-    /// L2464-L2474). Delivered when the agent has no more tool calls or
-    /// steering messages. When idle it waits for a later run or a clear.
-    /// Same expansion and error contract as
-    /// [`AgentSession::steer`].
-    #[must_use]
+    /// Queue a follow-up message through extension `input` hooks, skill/template
+    /// expansion, and the active follow-up queue.
+    ///
+    /// # Errors
+    /// Returns [`PromptError::Extension`] when an `input` handler rejects or times out.
     pub async fn follow_up(
         &self,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
-    ) -> Option<crate::resources::expand::ExpansionError> {
-        let (text, expansion_error) = self.expand_command_text(&text).await;
-        let user = self.queued_user_message(text, images);
-        self.enqueue(&mut self.shared.lock(), StreamingBehavior::FollowUp, user);
-        expansion_error
+        source: ovo_ext::InputSource,
+    ) -> Result<QueueOutcome, PromptError> {
+        self.queue_input(StreamingBehavior::FollowUp, text, images, source)
+            .await
     }
 
     /// Clear and return pending inputs in FIFO order. Inputs already
@@ -2531,6 +2621,11 @@ impl AgentSession {
             id
         };
 
+        let _token_guard = BashTokenGuard {
+            shared: &self.shared,
+            token_id,
+        };
+
         let decision = self
             .extensions
             .user_bash(&ovo_ext::UserBashEvent {
@@ -2539,33 +2634,48 @@ impl AgentSession {
                 cwd: self.cwd.clone(),
             })
             .await;
+        let (prefix, shell_path) = {
+            let settings = self.shared.settings();
+            (
+                settings.shell_command_prefix(),
+                settings
+                    .shell_path(&self.home)
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from),
+            )
+        };
+        // JavaScript's `if (shellCommandPrefix)` treats the empty string as absent.
+        let resolved = prefix
+            .filter(|prefix| !prefix.is_empty())
+            .map_or_else(|| command.clone(), |prefix| format!("{prefix}\n{command}"));
         let synthetic_output = match decision {
             Err(_) => {
-                self.shared
-                    .lock()
-                    .bash_tokens
-                    .retain(|(running, _)| *running != token_id);
                 return Err(ovo_tools::UserBashError::Exec(
                     ovo_tools::ExecError::Backend("user_bash rejected by extension".to_owned()),
                 ));
             }
             Ok(ovo_ext::BashDecision::Result(out)) => Some(out),
-            Ok(ovo_ext::BashDecision::Operations(ops)) => Some(
-                ops.exec(ovo_ext::ShellDispatch {
-                    command: command.clone(),
+            Ok(ovo_ext::BashDecision::Operations(ops)) => {
+                let exec = ops.exec(ovo_ext::ShellDispatch {
+                    command: resolved.clone(),
                     cwd: self.cwd.clone(),
-                })
-                .await
-                .map_err(|_| {
-                    self.shared
-                        .lock()
-                        .bash_tokens
-                        .retain(|(running, _)| *running != token_id);
-                    ovo_tools::UserBashError::Exec(ovo_tools::ExecError::Backend(
-                        "user_bash operations failed".to_owned(),
-                    ))
-                })?,
-            ),
+                });
+                let output = tokio::select! {
+                    biased;
+                    () = token.cancelled() => ovo_ext::ShellOutput {
+                        output: String::new(),
+                        exit_code: None,
+                        cancelled: true,
+                        truncated: false,
+                    },
+                    res = exec => res.map_err(|_| {
+                        ovo_tools::UserBashError::Exec(ovo_tools::ExecError::Backend(
+                            "user_bash operations failed".to_owned(),
+                        ))
+                    })?,
+                };
+                Some(output)
+            }
             Ok(ovo_ext::BashDecision::Continue) => None,
         };
         let mut emit = |chunk: String| {
@@ -2580,7 +2690,7 @@ impl AgentSession {
         };
         let result = if let Some(out) = synthetic_output {
             let request = bash::bash_request(
-                command.clone(),
+                resolved,
                 None,
                 self.cwd.clone(),
                 self.bash_exec_env(),
@@ -2589,22 +2699,6 @@ impl AgentSession {
             );
             bash::execute_synthetic_output(out, request, emit).await
         } else {
-            // The prefix and shell path read at call time (agent-session.ts
-            // L4101-L4104); the recorded command is the unresolved one.
-            let (prefix, shell_path) = {
-                let settings = self.shared.settings();
-                (
-                    settings.shell_command_prefix(),
-                    settings
-                        .shell_path(&self.home)
-                        .filter(|path| !path.is_empty())
-                        .map(PathBuf::from),
-                )
-            };
-            // JavaScript's `if (shellCommandPrefix)` treats the empty string as absent.
-            let resolved = prefix
-                .filter(|prefix| !prefix.is_empty())
-                .map_or_else(|| command.clone(), |prefix| format!("{prefix}\n{command}"));
             let request = bash::bash_request(
                 resolved,
                 shell_path,
@@ -2619,12 +2713,6 @@ impl AgentSession {
             bash::record_bash_result(&self.shared, &command, result, options.exclude_from_context)
                 .await;
         }
-        // Upstream removes the controller in `finally`, after the recording
-        // path above has run.
-        self.shared
-            .lock()
-            .bash_tokens
-            .retain(|(running, _)| *running != token_id);
         result
     }
 

@@ -4571,6 +4571,9 @@ async fn extension_transforms_wire() {
         .next()
         .expect("anthropic model");
     model.base_url = format!("http://{addr}");
+    let mut model_hdrs = Map::new();
+    model_hdrs.insert(String::from("X-Model-Default"), json!("from-model"));
+    model.headers = Some(model_hdrs);
 
     let make_opts = |key: &str, hdr: &str| {
         let mut opts = SimpleStreamOptions::default();
@@ -4615,11 +4618,12 @@ async fn extension_transforms_wire() {
     let body_dumped = format!("{body_msg:?}");
     assert!(!body_dumped.contains(&api_marker) && !body_dumped.contains(&hdr_marker));
 
-    // 3. Valid transforms rewrite outgoing headers and payload.
+    // 3. Valid transforms rewrite outgoing headers, suppress via null, and rewrite payload.
     let mut good = make_opts(&api_marker, &hdr_marker);
     good.base.transform_headers = Some(Arc::new(|mut h| {
         Box::pin(async move {
             h.insert(String::from("x-ext-applied"), json!("yes"));
+            h.insert(String::from("x-model-default"), Value::Null);
             Ok(h)
         })
     }));
@@ -4634,6 +4638,10 @@ async fn extension_transforms_wire() {
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     let raw = seen_req.lock().unwrap().to_ascii_lowercase();
     assert!(raw.contains("x-ext-applied: yes"), "{raw}");
+    assert!(
+        !raw.contains("x-model-default"),
+        "null tombstone failed to suppress model header: {raw}"
+    );
     assert!(raw.contains("\"ext_field\":\"rewritten\""), "{raw}");
 
     server.abort();

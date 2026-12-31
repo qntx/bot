@@ -196,6 +196,10 @@ impl AgentSession {
             .system_base
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = base;
+        *self
+            .run_prompt_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         Ok(())
     }
 }

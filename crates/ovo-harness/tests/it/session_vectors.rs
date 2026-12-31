@@ -213,11 +213,17 @@ async fn run_action(
             // dropped here: upstream steer/followUp report it only through
             // extensionRunner.emitError, which the vector format does not
             // record; the dedicated queue_vectors assertion covers it.
-            let _ = if operation == "steer" {
-                runtime.steer(text, images).await
+            if operation == "steer" {
+                runtime
+                    .steer(text, images, ovo_harness::InputSource::Interactive)
+                    .await
+                    .expect("steer");
             } else {
-                runtime.follow_up(text, images).await
-            };
+                runtime
+                    .follow_up(text, images, ovo_harness::InputSource::Interactive)
+                    .await
+                    .expect("follow_up");
+            }
             json!({"disposition": "queued"})
         }
         "prompt" => {

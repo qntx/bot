@@ -44,12 +44,18 @@ impl AgentSession {
                 reason: discover_reason,
             })
             .await;
-        if !discovered.skill_paths.is_empty() || !discovered.prompt_paths.is_empty() {
-            self.resource_loader
+        let skills = {
+            let mut loader = self
+                .resource_loader
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .apply_extension_paths(&discovered.skill_paths, &discovered.prompt_paths);
-        }
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loader.apply_extension_paths(&discovered.skill_paths, &discovered.prompt_paths);
+            loader.resources().skills.clone()
+        };
+        self.system_base
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .skills = skills;
     }
 
     /// Emit `session_shutdown` for this session.
@@ -101,6 +107,15 @@ pub(super) fn observe_session_event(runner: &Runner, event: &SessionEvent) {
         }
         SessionEvent::ThinkingLevelChanged { level } => ObservedEvent::ThinkingLevelSelect {
             level: level.clone(),
+        },
+        SessionEvent::CompactionEnd {
+            reason,
+            result: None,
+            aborted,
+            ..
+        } => ObservedEvent::SessionCompactFailed {
+            reason: super::compaction::compact_gate_reason(*reason),
+            aborted: *aborted,
         },
         _ => return,
     };
