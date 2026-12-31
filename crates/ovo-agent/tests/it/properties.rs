@@ -53,12 +53,18 @@ enum TerminalSpec {
     Length,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropAt {
+    Event(usize),
+    FirstToolUpdate,
+}
+
 #[derive(Clone, Debug)]
 struct CaseSpec {
     blocks: Vec<BlockSpec>,
     terminal: TerminalSpec,
     cancel_after: Option<usize>,
-    drop_after: Option<usize>,
+    drop_after: Option<DropAt>,
     parallel: bool,
 }
 
@@ -109,7 +115,7 @@ fn case_strategy() -> impl Strategy<Value = CaseSpec> {
                 blocks,
                 terminal,
                 cancel_after,
-                drop_after,
+                drop_after: drop_after.map(DropAt::Event),
                 parallel,
             },
         )
@@ -582,15 +588,21 @@ async fn run_case(spec: CaseSpec) -> Result<(), proptest::test_runner::TestCaseE
             ended_naturally = true;
             break;
         };
-        if matches!(event, AgentEvent::ToolExecutionUpdate { .. }) {
-            prop_assert!(
-                live.load(Ordering::SeqCst) >= 1,
-                "the emitting tool must still be live at its own update"
-            );
+        let update = matches!(event, AgentEvent::ToolExecutionUpdate { .. });
+        if update {
+            prop_assert!(live.load(Ordering::SeqCst) >= 1, "no live tool at update");
         }
         let count = events.len() + 1;
         events.push(event);
-        if spec.drop_after == Some(count) {
+        if spec.drop_after == Some(DropAt::Event(count))
+            || (spec.drop_after == Some(DropAt::FirstToolUpdate) && update)
+        {
+            if spec.drop_after == Some(DropAt::FirstToolUpdate) {
+                prop_assert_eq!(live.load(Ordering::SeqCst), 1);
+                let signals = tool_signals.lock().expect("signals");
+                prop_assert_eq!(signals.len(), 1);
+                prop_assert!(!signals[0].is_cancelled());
+            }
             dropped = true;
             drop(events_stream.take());
             break;
@@ -598,6 +610,9 @@ async fn run_case(spec: CaseSpec) -> Result<(), proptest::test_runner::TestCaseE
         if spec.cancel_after == Some(count) {
             token.cancel();
         }
+    }
+    if spec.drop_after == Some(DropAt::FirstToolUpdate) {
+        prop_assert!(dropped, "expected the first tool update");
     }
     assert_event_shape(&events, !dropped)?;
     if !dropped {
@@ -722,7 +737,7 @@ async fn matrix_edge_cases_are_exercised() {
     }
 
     let mut drop_at_start = edge_case(Vec::new(), TerminalSpec::Normal, false);
-    drop_at_start.drop_after = Some(1);
+    drop_at_start.drop_after = Some(DropAt::Event(1));
     run_case(drop_at_start)
         .await
         .expect("drop at start edge case");
@@ -732,7 +747,7 @@ async fn matrix_edge_cases_are_exercised() {
         TerminalSpec::Normal,
         false,
     );
-    drop_inside_tool.drop_after = Some(12);
+    drop_inside_tool.drop_after = Some(DropAt::FirstToolUpdate);
     run_case(drop_inside_tool)
         .await
         .expect("drop inside tool edge case");

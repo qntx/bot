@@ -386,14 +386,6 @@ async fn never_polled_subscriber_does_not_stall_and_drop_unsubscribes() {
     drop(subscription);
 }
 
-struct CountWake(AtomicUsize);
-
-impl std::task::Wake for CountWake {
-    fn wake(self: Arc<Self>) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
 /// Dropping the last `Agent` owner closes every subscriber queue: parked
 /// wakers wake, buffered items drain in order before the stream ends, an
 /// overflowed queue yields its single `Lagged` first, and a surviving clone
@@ -442,7 +434,7 @@ async fn subscription_drains_and_wakes_on_last_owner_drop() {
     }
     assert!(buffered > 0, "the active run must have buffered events");
 
-    let wake_count = Arc::new(CountWake(AtomicUsize::new(0)));
+    let wake_count = Arc::new(crate::support::CountWake::default());
     let waker = std::task::Waker::from(wake_count.clone());
     let mut cx = std::task::Context::from_waker(&waker);
     assert!(matches!(

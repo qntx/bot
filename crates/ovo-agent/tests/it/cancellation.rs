@@ -521,7 +521,17 @@ async fn discarded_driver_case(poll_to_listener: bool, abort_first: bool) {
         entered: Arc::clone(&entered),
     }));
     let agent = Agent::new(options, spawn);
-    let handle = agent.prompt(vec![user()]).expect("prompt");
+    let mut handle = agent.prompt(vec![user()]).expect("prompt");
+    let mut idle = agent.wait_for_idle();
+    let wakes: [Arc<crate::support::CountWake>; 2] = Default::default();
+    for (waiter, wake) in [&mut handle, &mut idle].into_iter().zip(&wakes) {
+        let waker = std::task::Waker::from(Arc::clone(wake));
+        assert!(
+            std::pin::Pin::new(waiter)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+    }
 
     let mut task = captured
         .lock()
@@ -544,9 +554,15 @@ async fn discarded_driver_case(poll_to_listener: bool, abort_first: bool) {
     drop(task);
     gate.store(false, Ordering::SeqCst);
 
-    tokio::time::timeout(std::time::Duration::from_secs(1), handle)
-        .await
-        .expect("discarding the driver task must resolve the run handle");
+    for wake in wakes {
+        assert!(wake.0.load(Ordering::SeqCst) > 0, "waiter was not woken");
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        futures::future::join(handle, idle),
+    )
+    .await
+    .expect("discarding the driver must resolve both run and idle waiters");
     assert!(!agent.state().is_streaming);
     assert_eq!(
         calls.load(Ordering::SeqCst),
