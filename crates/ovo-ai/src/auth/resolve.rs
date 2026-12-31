@@ -506,7 +506,10 @@ mod env_tests {
 
     impl Env for Probe {
         fn get(&self, name: &str) -> Option<String> {
-            self.0.lock().unwrap().push(name.to_owned());
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(name.to_owned());
             Some(name.to_owned())
         }
     }
@@ -519,7 +522,12 @@ mod env_tests {
         ] {
             let env = Probe::default();
             assert_eq!(get_env_api_key(provider, &env).as_deref(), Some(key));
-            assert_eq!(*env.0.lock().unwrap(), [key]);
+            assert_eq!(
+                *env.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                [key]
+            );
         }
     }
 
@@ -534,7 +542,12 @@ mod env_tests {
             signal: &tokio_util::sync::CancellationToken::new(),
         };
         let result = (auth.resolve)(input);
-        assert_eq!(*env.0.lock().unwrap(), ["FIRST"]);
+        assert_eq!(
+            *env.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ["FIRST"]
+        );
         drop(result);
     }
 }

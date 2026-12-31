@@ -193,7 +193,7 @@ impl Provider for TestProvider {
     ) -> Option<BoxFuture<'static, AssistantImages>> {
         self.non_chat_calls
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((model.base_url.clone(), options));
         None
     }
@@ -205,7 +205,7 @@ impl Provider for TestProvider {
     ) -> Option<BoxFuture<'static, ClassifierResult>> {
         self.non_chat_calls
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((model.base_url.clone(), options));
         None
     }
@@ -1605,7 +1605,12 @@ struct CountingStore {
 
 impl CountingStore {
     fn take_reads(&self) -> Vec<String> {
-        let mut reads = std::mem::take(&mut *self.reads.lock().unwrap());
+        let mut reads = std::mem::take(
+            &mut *self
+                .reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         reads.sort();
         reads
     }
@@ -1613,7 +1618,10 @@ impl CountingStore {
 
 impl CredentialStore for CountingStore {
     fn read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
-        self.reads.lock().unwrap().push(id.to_owned());
+        self.reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(id.to_owned());
         self.inner.read(id)
     }
 
@@ -1638,7 +1646,7 @@ impl CredentialStore for CountingStore {
 async fn check_auth_and_get_available_read_credential_store_once_per_provider() {
     let store = Arc::new(CountingStore::default());
     let mut options = CreateModelsOptions::default();
-    options.credentials = Some(store.clone());
+    options.credentials = Some(Arc::clone(&store));
     let models = create_models(options);
     let ids = ["ambient", "missing", "oauth", "stored"];
     for id in ids {
@@ -3668,12 +3676,12 @@ async fn stream_simple_clears_transform_headers_and_image_classify_apply_auth_ba
 
     let credentials = Arc::new(InMemoryCredentialStore::new());
     let mut setup = CreateModelsOptions::default();
-    setup.credentials = Some(credentials.clone());
+    setup.credentials = Some(Arc::clone(&credentials));
     let models = create_models(setup);
     let mut provider = TestProvider::new("p1");
     provider.auth.api_key = Some(deferred_account_auth());
     let provider = Arc::new(provider);
-    models.set_provider(provider.clone());
+    models.set_provider(Arc::clone(&provider));
     let chat = test_model("p1", "chat");
     let (image, classifier) = test_non_chat_models();
     let classify = ClassifierContext {
@@ -3710,22 +3718,31 @@ async fn stream_simple_clears_transform_headers_and_image_classify_apply_auth_ba
             .await;
         models.classify(&classifier, &classify, Some(options)).await;
 
-        let chat_calls = provider.calls.lock().unwrap();
-        let (model, simple) = &chat_calls[index];
-        let calls = provider.non_chat_calls.lock().unwrap();
-        let [(img_url, img), (cls_url, cls)] = &calls[index * 2..] else {
-            panic!("expected image and classifier calls")
+        let (model, recorded_simple) = provider
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[index]
+            .clone();
+        let [(img_url, img), (cls_url, cls)] = {
+            let calls = provider
+                .non_chat_calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let [img_call, cls_call] = &calls[index * 2..] else {
+                panic!("expected image and classifier calls");
+            };
+            [img_call.clone(), cls_call.clone()]
         };
         let url = format!("https://deferred.test/{account}");
         assert_eq!(
             [
-                (&model.base_url, simple.transform_headers.is_some()),
-                (img_url, img.transform_headers.is_some()),
-                (cls_url, cls.transform_headers.is_some())
+                (&model.base_url, recorded_simple.transform_headers.is_some()),
+                (&img_url, img.transform_headers.is_some()),
+                (&cls_url, cls.transform_headers.is_some()),
             ],
             [(&url, false); 3]
         );
-        for (i, headers) in [&simple.headers, &img.headers, &cls.headers]
+        for (i, headers) in [&recorded_simple.headers, &img.headers, &cls.headers]
             .into_iter()
             .enumerate()
         {
