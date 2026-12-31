@@ -54,7 +54,7 @@ fn is_duration_owner(map: &serde_json::Map<String, Value>) -> bool {
 fn tool_args_key(map: &serde_json::Map<String, Value>) -> Option<&'static str> {
     match map.get("type").and_then(Value::as_str) {
         Some("toolCall") => Some("arguments"),
-        Some("tool_execution_start") => Some("args"),
+        Some("tool_execution_start" | "tool_execution_update") => Some("args"),
         _ => None,
     }
 }
@@ -141,12 +141,13 @@ fn align_duration_presence_inner(actual: &mut Value, expected: &Value, in_tool_a
                 actual_map.insert(String::from("durationMs"), Value::from(0));
             }
             let args_key = tool_args_key(actual_map);
+            let expected_args_key = tool_args_key(expected_map);
             for (key, actual_child) in actual_map.iter_mut() {
                 if let Some(expected_child) = expected_map.get(key) {
                     align_duration_presence_inner(
                         actual_child,
                         expected_child,
-                        args_key == Some(key.as_str()),
+                        args_key == Some(key.as_str()) || expected_args_key == Some(key.as_str()),
                     );
                 }
             }
@@ -762,5 +763,105 @@ mod tests {
             unrelated["m"].get("durationMs").is_none(),
             "no insertion where expected lacks durationMs"
         );
+    }
+
+    #[test]
+    fn timing_mask_preserves_tool_arguments() {
+        let mut tool_update = json!({
+            "type": "tool_execution_update",
+            "toolCallId": "call-1",
+            "toolName": "custom_tool",
+            "args": {
+                "structuredContent": {"wall_time_seconds": 7.2},
+                "nested": {"role": "assistant", "durationMs": 55, "stopReason": "error", "timestamp": 999}
+            },
+            "partialResult": {
+                "content": [],
+                "structuredContent": {"wall_time_seconds": 1.8}
+            }
+        });
+        let expected_update_args = tool_update["args"].clone();
+        mask(&mut tool_update, false);
+        assert_eq!(
+            tool_update["args"], expected_update_args,
+            "tool_execution_update args must never be altered by mask"
+        );
+        assert_eq!(
+            tool_update["partialResult"]["structuredContent"]["wall_time_seconds"],
+            json!(0),
+            "partialResult structuredContent wall_time_seconds is still zeroed"
+        );
+
+        let expected_update = json!({
+            "type": "tool_execution_update",
+            "toolCallId": "call-1",
+            "toolName": "custom_tool",
+            "args": {
+                "nested": {"role": "assistant", "durationMs": 55, "stopReason": "error", "timestamp": 999}
+            },
+            "partialResult": {"content": []}
+        });
+        let mut actual_update = json!({
+            "type": "tool_execution_update",
+            "toolCallId": "call-1",
+            "toolName": "custom_tool",
+            "args": {
+                "nested": {"role": "assistant", "stopReason": "error", "timestamp": 999}
+            },
+            "partialResult": {"content": []}
+        });
+        align_duration_presence(&mut actual_update, &expected_update);
+        assert!(
+            actual_update["args"]["nested"].get("durationMs").is_none(),
+            "align_duration_presence must not inject durationMs into tool_execution_update args"
+        );
+
+        let mut payload = json!({
+            "type": "toolCall",
+            "id": "call-1",
+            "name": "custom_tool",
+            "arguments": {
+                "durationMs": 1234,
+                "wall_time_seconds": 9.5,
+                "structuredContent": {"wall_time_seconds": 7.2},
+                "nested": {"role": "assistant", "durationMs": 55, "stopReason": "error", "timestamp": 999}
+            },
+            "start": {
+                "type": "tool_execution_start",
+                "toolCallId": "call-1",
+                "toolName": "custom_tool",
+                "args": {
+                    "durationMs": 321,
+                    "wall_time_seconds": 3.4,
+                    "nested": {"role": "assistant", "durationMs": 12, "stopReason": "error", "timestamp": 888}
+                }
+            }
+        });
+        let expected_call_args = payload["arguments"].clone();
+        let expected_start_args = payload["start"]["args"].clone();
+        mask(&mut payload, false);
+        assert_eq!(payload["arguments"], expected_call_args);
+        assert_eq!(payload["start"]["args"], expected_start_args);
+
+        let mut actual_call = json!({
+            "type": "toolCall",
+            "id": "call-1",
+            "name": "custom_tool",
+            "arguments": {"nested": {"role": "assistant", "stopReason": "error"}}
+        });
+        align_duration_presence(&mut actual_call, &payload);
+        assert!(
+            actual_call["arguments"]["nested"]
+                .get("durationMs")
+                .is_none()
+        );
+        let mut actual_start = json!({
+            "type": "tool_execution_start",
+            "toolCallId": "call-1",
+            "toolName": "custom_tool",
+            "args": {"nested": {"role": "assistant", "stopReason": "error"}}
+        });
+        align_duration_presence(&mut actual_start, &payload["start"]);
+        assert!(actual_start["args"]["nested"].get("durationMs").is_none());
     }
 }

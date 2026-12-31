@@ -1161,7 +1161,7 @@ function normalize(value: Json, root: string, parentKey?: string, inToolArgs = f
       const childInToolArgs =
         inToolArgs ||
         (type === "toolCall" && key === "arguments") ||
-        (type === "tool_execution_start" && key === "args");
+        ((type === "tool_execution_start" || type === "tool_execution_update") && key === "args");
       const wallClock =
         (durationOwner && key === "durationMs") || (wallTimeOwner && key === "wall_time_seconds");
       out[name] =

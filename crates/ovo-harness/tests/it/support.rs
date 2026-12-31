@@ -371,7 +371,7 @@ fn is_duration_owner(object: &Map<String, Value>) -> bool {
 fn tool_args_key(object: &Map<String, Value>) -> Option<&'static str> {
     match object.get("type").and_then(Value::as_str) {
         Some("toolCall") => Some("arguments"),
-        Some("tool_execution_start") => Some("args"),
+        Some("tool_execution_start" | "tool_execution_update") => Some("args"),
         _ => None,
     }
 }
@@ -408,12 +408,13 @@ fn align_duration_presence_inner(actual: &mut Value, expected: &Value, in_tool_a
                 }
             }
             let args_key = tool_args_key(actual_map);
+            let expected_args_key = tool_args_key(expected_map);
             for (key, actual_child) in actual_map.iter_mut() {
                 if let Some(expected_child) = expected_map.get(key) {
                     align_duration_presence_inner(
                         actual_child,
                         expected_child,
-                        args_key == Some(key.as_str()),
+                        args_key == Some(key.as_str()) || expected_args_key == Some(key.as_str()),
                     );
                 }
             }
@@ -1232,6 +1233,62 @@ mod tests {
         assert!(
             actual_args["arguments"].get("durationMs").is_none(),
             "align_duration_presence must not inject durationMs into tool arguments"
+        );
+
+        let tool_update = json!({
+            "type": "tool_execution_update",
+            "toolCallId": "call-1",
+            "toolName": "custom_tool",
+            "args": {
+                "durationMs": 654,
+                "wall_time_seconds": 4.5,
+                "structuredContent": {"wall_time_seconds": 7.2},
+                "nested": {"role": "assistant", "durationMs": 55, "stopReason": "error", "timestamp": 999}
+            },
+            "partialResult": {
+                "content": [],
+                "structuredContent": {"wall_time_seconds": 1.8}
+            }
+        });
+        let masked_update = super::mask_wall_clock(&tool_update);
+        assert_eq!(
+            masked_update["args"], tool_update["args"],
+            "tool_execution_update args must never be altered by wall-clock masking"
+        );
+        assert_eq!(
+            masked_update["partialResult"]["structuredContent"]["wall_time_seconds"],
+            json!(0),
+            "partialResult structuredContent wall_time_seconds is still zeroed"
+        );
+
+        let update_args_only = json!({
+            "type": "tool_execution_update",
+            "toolCallId": "call-1",
+            "toolName": "custom_tool",
+            "args": {
+                "structuredContent": {"wall_time_seconds": 7.2},
+                "nested": {"role": "assistant", "durationMs": 55, "stopReason": "error", "timestamp": 999}
+            },
+            "partialResult": {"content": []}
+        });
+        assert!(
+            !super::has_masked_field(&update_args_only),
+            "tool_execution_update args alone must not count as masked fields"
+        );
+        let mut actual_update = json!({
+            "type": "tool_execution_update",
+            "toolCallId": "call-1",
+            "toolName": "custom_tool",
+            "args": {
+                "structuredContent": {"wall_time_seconds": 7.2},
+                "nested": {"role": "assistant", "stopReason": "error", "timestamp": 999}
+            },
+            "partialResult": {"content": []}
+        });
+        super::align_duration_presence(&mut actual_update, &update_args_only);
+        assert!(
+            actual_update["args"]["nested"].get("durationMs").is_none(),
+            "align_duration_presence must not inject durationMs into tool_execution_update args"
         );
     }
 }

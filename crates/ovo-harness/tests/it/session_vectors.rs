@@ -365,11 +365,13 @@ enum ActionSlot {
     Done,
 }
 
+type SettlementHold = Arc<Mutex<Option<(usize, tokio::sync::oneshot::Sender<()>)>>>;
+
 pub(super) struct ActionDriver {
     runtime: Arc<AgentSession>,
     actions: Vec<Value>,
     slots: Arc<Mutex<Vec<ActionSlot>>>,
-    settlement: Mutex<Option<(usize, tokio::sync::oneshot::Sender<()>)>>,
+    settlement: SettlementHold,
     results: Arc<Mutex<Vec<Value>>>,
     pending_bash: Arc<Mutex<Vec<Option<BashTask>>>>,
     chain: Arc<ChainState>,
@@ -414,6 +416,7 @@ impl ActionDriver {
     pub(super) fn new(runtime: Arc<AgentSession>, actions: Vec<Value>, root: PathBuf) -> Self {
         let action_count = actions.len();
         let slots = Arc::new(Mutex::new(vec![ActionSlot::Unfired; action_count]));
+        let settlement: SettlementHold = Arc::new(Mutex::new(None));
         let results = Arc::new(Mutex::new(vec![Value::Null; action_count]));
         let pending_bash = Arc::new(Mutex::new(
             std::iter::repeat_with(|| None).take(action_count).collect(),
@@ -424,6 +427,7 @@ impl ActionDriver {
             let runtime = Arc::clone(&runtime);
             let actions = actions.clone();
             let slots = Arc::clone(&slots);
+            let settlement_runner = Arc::clone(&settlement);
             let results = Arc::clone(&results);
             let pending_bash = Arc::clone(&pending_bash);
             let chain = Arc::clone(&chain);
@@ -441,21 +445,29 @@ impl ActionDriver {
                     )
                     .await;
                     slots.lock().expect("slots")[index] = ActionSlot::Done;
+                    let release = settlement_runner
+                        .lock()
+                        .expect("settlement")
+                        .take_if(|(trigger, _)| *trigger == index)
+                        .map(|(_, release)| release);
+                    if let Some(release) = release {
+                        release.send(()).expect("release held task");
+                    }
                     chain.complete();
                 }
             });
         }
         Self {
             runtime,
+            actions,
             slots,
-            settlement: Mutex::new(None),
+            settlement,
             results,
             pending_bash,
             chain,
             watch,
             queue,
             root,
-            actions,
         }
     }
 
@@ -495,15 +507,6 @@ impl ActionDriver {
         }
         self.chain.fired.lock().expect("chain").push(index);
         self.queue.send(index).expect("action runner alive");
-        let release = self
-            .settlement
-            .lock()
-            .expect("settlement")
-            .take_if(|(trigger, _)| *trigger == index)
-            .map(|(_, release)| release);
-        if let Some(release) = release {
-            release.send(()).expect("release held task");
-        }
     }
 
     fn handle_event(&self, event: &SessionEvent) {
@@ -1938,4 +1941,166 @@ async fn unobserved_summary_id() {
         message.contains("over-derived routing ids"),
         "expected ids_exhausted failure, got: {message}"
     );
+}
+
+/// A held post-run settlement worker must remain parked until the triggering
+/// action (and any preceding action in the FIFO chain) completes its async
+/// body (`ActionSlot::Done`), never when the trigger is merely enqueued
+/// (`ActionSlot::Pending`).
+#[tokio::test(flavor = "current_thread")]
+async fn settlement_waits_for_async_action_completion() {
+    async fn runtime_with_skill(
+        temp: &Path,
+        responses: Vec<ovo_testkit::faux::FauxResponseStep>,
+    ) -> (Arc<AgentSession>, Arc<Workers>) {
+        let skill_dir = temp.join("skills").join("demo");
+        std::fs::create_dir_all(&skill_dir).expect("skill dir");
+        let skill_file = skill_dir.join("SKILL.md");
+        std::fs::write(
+            &skill_file,
+            "---\nname: demo\ndescription: Demo.\n---\nExpanded skill body.\n",
+        )
+        .expect("write skill");
+        let mut resources = ovo_harness::resources::Resources::default();
+        resources
+            .skills
+            .push(ovo_harness::resources::skills::Skill::new(
+                String::from("demo"),
+                String::from("Demo."),
+                skill_file.clone(),
+                skill_dir,
+                false,
+                ovo_harness::resources::source_info::SourceInfo::local(
+                    &skill_file,
+                    ovo_harness::resources::source_info::SourceScope::Temporary,
+                    None,
+                ),
+            ));
+
+        let faux = super::provider();
+        faux.set_responses(responses);
+        let sources = super::sources();
+        let store = SessionStore::new(temp.join("agent"), Arc::clone(&sources));
+        let session = store
+            .create(&temp.to_string_lossy(), CreateOptions::default())
+            .expect("session");
+        let workers = Arc::new(Workers::default());
+        let mut options = AgentSessionOptions::new(
+            temp.to_path_buf(),
+            super::models_with(&faux),
+            SettingsManager::in_memory(Map::new()),
+            Arc::new(LocalExecutor::new()),
+            workers.clone(),
+            sources,
+            temp.to_path_buf(),
+        );
+        options.resource_loader = ovo_harness::resources::ResourceLoader::fixed(resources);
+        let runtime = Arc::new(AgentSession::new(options, session).await.expect("runtime"));
+        (runtime, workers)
+    }
+
+    // Case A: `agent_end` followUp with async skill expansion must keep
+    // settlement held until the follow-up is queued so turn 2 consumes it.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (runtime, workers) = runtime_with_skill(
+        temp.path(),
+        vec![super::text_message("first"), super::text_message("second")],
+    )
+    .await;
+    let actions = vec![json!({
+        "on": "agent_end",
+        "op": {"type": "followUp", "text": "/skill:demo"}
+    })];
+    let driver = ActionDriver::new(Arc::clone(&runtime), actions, temp.path().to_path_buf());
+    let held_entered = driver.hold_settlement(&workers).expect("settlement hold");
+    let mut subscription = runtime.subscribe();
+    let mut run = super::support::prompt_run(&runtime, "go".to_owned(), Vec::new()).await;
+    while !matches!(
+        run.next().await.expect("agent end"),
+        SessionEvent::AgentEnd { .. }
+    ) {}
+    held_entered.await.expect("post-run worker parked");
+    loop {
+        let event = subscription.next().await.expect("subscription agent_end");
+        driver.handle_event(&event);
+        if action_event_matches("agent_end", &event) {
+            break;
+        }
+    }
+    assert!(
+        driver.has_settlement(),
+        "settlement must stay held while agent_end followUp is still Pending"
+    );
+    driver.settle_chain().await;
+    assert!(
+        !driver.has_settlement(),
+        "settlement is released once agent_end followUp reaches Done"
+    );
+    while run.next().await.is_some() {}
+    run.outcome().await.expect("outcome");
+    workers.join().await;
+    assert!(
+        runtime.follow_up_messages().is_empty(),
+        "follow-up turn must have consumed /skill:demo"
+    );
+    let assistants = runtime
+        .messages()
+        .iter()
+        .filter(|message| matches!(message, ovo_agent::AgentMessage::Assistant(_)))
+        .count();
+    assert_eq!(assistants, 2, "agent_end followUp triggers a second turn");
+    runtime.close().await;
+
+    // Case B: `text_delta` steer with async skill expansion chained before
+    // `text_delta` reload must keep settlement held until reload finishes
+    // so reload observes the streaming state.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (runtime, workers) = runtime_with_skill(
+        temp.path(),
+        vec![
+            super::text_message("first"),
+            super::text_message("after-steer"),
+        ],
+    )
+    .await;
+    let actions = vec![
+        json!({"on": "text_delta", "op": {"type": "steer", "text": "/skill:demo"}}),
+        json!({"on": "text_delta", "op": {"type": "reload"}}),
+    ];
+    let driver = ActionDriver::new(Arc::clone(&runtime), actions, temp.path().to_path_buf());
+    let held_entered = driver.hold_settlement(&workers).expect("settlement hold");
+    let mut subscription = runtime.subscribe();
+    let mut run = super::support::prompt_run(&runtime, "go".to_owned(), Vec::new()).await;
+    while !matches!(
+        run.next().await.expect("agent end"),
+        SessionEvent::AgentEnd { .. }
+    ) {}
+    held_entered.await.expect("post-run worker parked");
+    loop {
+        let event = subscription.next().await.expect("subscription text_delta");
+        driver.handle_event(&event);
+        if action_event_matches("text_delta", &event) {
+            break;
+        }
+    }
+    assert!(
+        driver.has_settlement(),
+        "settlement must stay held while text_delta steer and reload are still Pending"
+    );
+    driver.settle_chain().await;
+    assert!(
+        !driver.has_settlement(),
+        "settlement is released once text_delta reload reaches Done"
+    );
+    assert_eq!(
+        driver.results()[1].get("error"),
+        Some(&json!(
+            "Wait for the current response to finish before reloading."
+        )),
+        "reload must observe streaming before settlement is released"
+    );
+    while run.next().await.is_some() {}
+    run.outcome().await.expect("outcome");
+    workers.join().await;
+    runtime.close().await;
 }
