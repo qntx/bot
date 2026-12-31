@@ -424,16 +424,12 @@ fn read_orientation_from_tiff(bytes: &[u8], tiff_start: usize) -> u8 {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "unit test constructs fixed-size WebP header fixtures"
-)]
 mod tests {
     use super::{ProcessedImage, process_image, webp_dimensions};
 
     fn vp8l_header(width: u32, height: u32) -> [u8; 25] {
-        let w = width - 1;
-        let h = height - 1;
+        let packed = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14);
+        let [b0, b1, b2, b3] = packed.to_le_bytes();
         let mut bytes = [0u8; 25];
         bytes[0..4].copy_from_slice(b"RIFF");
         bytes[4..8].copy_from_slice(&17u32.to_le_bytes());
@@ -441,10 +437,10 @@ mod tests {
         bytes[12..16].copy_from_slice(b"VP8L");
         bytes[16..20].copy_from_slice(&5u32.to_le_bytes());
         bytes[20] = 0x2f;
-        bytes[21] = (w & 0xff) as u8;
-        bytes[22] = (((w >> 8) & 0x3f) | ((h & 0x03) << 6)) as u8;
-        bytes[23] = ((h >> 2) & 0xff) as u8;
-        bytes[24] = ((h >> 10) & 0x0f) as u8;
+        bytes[21] = b0;
+        bytes[22] = b1;
+        bytes[23] = b2;
+        bytes[24] = b3;
         bytes
     }
 
