@@ -51,15 +51,13 @@ pub fn process_image(
     auto_resize: bool,
     resize: Option<ModelImageResizeOptions>,
 ) -> ProcessedImage {
-    let mime = normalize_supported_image_mime_type(mime_type);
-    if mime.is_none() {
+    let Some(mime) = normalize_supported_image_mime_type(mime_type) else {
         return ProcessedImage::Failed {
             message: String::from(
                 "[Image omitted: could not be converted to a supported inline image format.]",
             ),
         };
-    }
-    let mime = mime.unwrap_or_default();
+    };
     if !auto_resize {
         return ProcessedImage::Pass {
             data: STANDARD.encode(bytes),
@@ -120,14 +118,14 @@ pub async fn detect_supported_image_mime_type_from_file(path: &str) -> Option<St
 /// `detectSupportedImageMimeType`).
 #[must_use]
 pub fn detect_supported_image_mime_type(buffer: &[u8]) -> Option<String> {
-    if starts_with(buffer, &[0xff, 0xd8, 0xff]) {
+    if buffer.starts_with(&[0xff, 0xd8, 0xff]) {
         return if buffer.get(3) == Some(&0xf7) {
             None
         } else {
             Some(String::from("image/jpeg"))
         };
     }
-    if starts_with(buffer, &PNG_SIGNATURE) {
+    if buffer.starts_with(&PNG_SIGNATURE) {
         return if is_png(buffer) && !is_animated_png(buffer) {
             Some(String::from("image/png"))
         } else {
@@ -207,10 +205,6 @@ fn is_bmp(buffer: &[u8]) -> bool {
     planes == 1 && matches!(bits, 1 | 4 | 8 | 16 | 24 | 32)
 }
 
-fn starts_with(buffer: &[u8], bytes: &[u8]) -> bool {
-    buffer.len() >= bytes.len() && buffer.iter().zip(bytes).all(|(left, right)| left == right)
-}
-
 fn starts_with_ascii(buffer: &[u8], offset: usize, text: &str) -> bool {
     buffer
         .get(offset..offset.saturating_add(text.len()))
@@ -253,10 +247,6 @@ fn image_dimensions(bytes: &[u8], mime: &str) -> Option<(u64, u64)> {
         )),
         "image/jpeg" => jpeg_dimensions(bytes),
         "image/webp" => webp_dimensions(bytes),
-        "image/bmp" if bytes.len() >= 30 => Some((
-            u64::from(read_u32_le(bytes, 18)),
-            u64::from(read_u32_le(bytes, 22)),
-        )),
         _ => None,
     }?;
     if matches!(exif_orientation(bytes), 5..=8) {
@@ -297,9 +287,6 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u64, u64)> {
 }
 
 fn webp_dimensions(bytes: &[u8]) -> Option<(u64, u64)> {
-    if bytes.len() < 30 {
-        return None;
-    }
     if starts_with_ascii(bytes, 12, "VP8 ") && bytes.len() >= 30 {
         return Some((
             u64::from(read_u16_le(bytes, 26) & 0x3fff),
@@ -434,6 +421,66 @@ fn read_orientation_from_tiff(bytes: &[u8], tiff_start: usize) -> u8 {
         }
     }
     1
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    reason = "unit test constructs fixed-size WebP header fixtures"
+)]
+mod tests {
+    use super::{ProcessedImage, process_image, webp_dimensions};
+
+    fn vp8l_header(width: u32, height: u32) -> [u8; 25] {
+        let w = width - 1;
+        let h = height - 1;
+        let mut bytes = [0u8; 25];
+        bytes[0..4].copy_from_slice(b"RIFF");
+        bytes[4..8].copy_from_slice(&17u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(b"WEBP");
+        bytes[12..16].copy_from_slice(b"VP8L");
+        bytes[16..20].copy_from_slice(&5u32.to_le_bytes());
+        bytes[20] = 0x2f;
+        bytes[21] = (w & 0xff) as u8;
+        bytes[22] = (((w >> 8) & 0x3f) | ((h & 0x03) << 6)) as u8;
+        bytes[23] = ((h >> 2) & 0xff) as u8;
+        bytes[24] = ((h >> 10) & 0x0f) as u8;
+        bytes
+    }
+
+    #[test]
+    fn webp_vp8l_25_byte_header_parses_dimensions() {
+        let vp8l = vp8l_header(320, 240);
+        assert_eq!(webp_dimensions(&vp8l), Some((320, 240)));
+        assert!(
+            matches!(
+                process_image(&vp8l, "image/webp", true, None),
+                ProcessedImage::Pass { .. }
+            ),
+            "25-byte VP8L fitting default limits should pass"
+        );
+        let mut too_small = ovo_ai::types::model::ModelImageResizeOptions::default();
+        too_small.max_width = Some(100);
+        assert!(
+            matches!(
+                process_image(&vp8l, "image/webp", true, Some(too_small)),
+                ProcessedImage::Failed { .. }
+            ),
+            "25-byte VP8L exceeding max_width should fail"
+        );
+        assert_eq!(webp_dimensions(&vp8l[..24]), None);
+
+        let mut vp8 = [0u8; 29];
+        vp8[0..4].copy_from_slice(b"RIFF");
+        vp8[8..12].copy_from_slice(b"WEBP");
+        vp8[12..16].copy_from_slice(b"VP8 ");
+        assert_eq!(webp_dimensions(&vp8), None);
+
+        let mut vp8x = vp8;
+        vp8x[12..16].copy_from_slice(b"VP8X");
+        assert_eq!(webp_dimensions(&vp8x), None);
+    }
 }
 
 #[cfg(test)]
