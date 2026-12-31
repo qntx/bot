@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use ovo_ai::text::{is_js_whitespace, js_trim};
 use ovo_ai::types::model::Model;
 use ovo_rpc::rpc::{CatalogRefresh, Startup};
 use ovo_session::SystemSources;
@@ -134,12 +135,6 @@ fn format_token_count(count: u64) -> String {
     count.to_string()
 }
 
-/// JS `\s` (which `trim` and the token split share): Unicode `White_Space`
-/// plus the zero-width no-break space Rust does not class as whitespace.
-const fn js_whitespace(c: char) -> bool {
-    c.is_whitespace() || c == '\u{feff}'
-}
-
 /// `matchQuery`'s predicate (tui fuzzy.ts): the query is a greedy
 /// subsequence of the text, compared as UTF-16 code units like `indexOf`.
 /// The score is irrelevant — list-models re-sorts afterwards.
@@ -185,13 +180,13 @@ fn swapped_query(token: &str) -> Option<String> {
 /// alphanumeric swap fallback. The rows are re-sorted by provider/rank/id
 /// afterwards, so the scoring never influences the output.
 fn fuzzy_matches(text: &str, query: &str) -> bool {
-    let trimmed = query.trim_matches(js_whitespace);
+    let trimmed = js_trim(query);
     if trimmed.is_empty() {
         return true;
     }
     let text_lower: Vec<u16> = text.to_lowercase().encode_utf16().collect();
     trimmed
-        .split(|c: char| js_whitespace(c) || c == '/')
+        .split(|c: char| is_js_whitespace(c) || c == '/')
         .filter(|token| !token.is_empty())
         .all(|token| {
             let token_lower = token.to_lowercase();
@@ -680,5 +675,39 @@ mod tests {
         // Unicode lowercase applies before matching (Kelvin sign folds to k).
         let kelvin = "faux \u{212a}elvin";
         assert!(fuzzy_matches(kelvin, "kelvin"));
+        // UTF-16 subsequence matching across astral characters.
+        assert!(fuzzy_matches("faux 🦀-1", "🦀1"));
+        assert!(!fuzzy_matches("faux 🦀-1", "🦀2"));
+        assert_js_whitespace_rules();
+    }
+
+    fn assert_js_whitespace_rules() {
+        // NEL (U+0085) is not JS whitespace: it neither splits nor trims.
+        assert!(!fuzzy_matches("faux faux-1", "faux\u{0085}1"));
+        assert!(!fuzzy_matches("faux faux-1", "\u{0085}"));
+        assert!(!fuzzy_matches("faux faux-1", "\u{0085}faux\u{0085}"));
+        // BOM (U+FEFF) is JS whitespace: it trims and splits tokens.
+        assert!(fuzzy_matches("faux faux-1", "\u{feff}"));
+        assert!(fuzzy_matches(
+            "faux faux-1",
+            "\u{feff}faux\u{feff}1\u{feff}"
+        ));
+        for c in '\0'..=char::MAX {
+            let js = is_js_whitespace(c);
+            if c.is_whitespace() || js {
+                assert_eq!(
+                    fuzzy_matches("faux faux-1", &format!("faux{c}1")),
+                    js,
+                    "split mismatch for U+{:04X}",
+                    u32::from(c)
+                );
+                assert_eq!(
+                    fuzzy_matches("faux faux-1", &c.to_string()),
+                    js,
+                    "trim mismatch for U+{:04X}",
+                    u32::from(c)
+                );
+            }
+        }
     }
 }

@@ -729,41 +729,11 @@ pub(super) async fn block_writer(
     blocked.await.expect("blocked");
     (release, read)
 }
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::{align_duration_presence, mask};
-
-    #[test]
-    fn duration_presence_aligns_only_when_expected_is_numeric() {
-        let expected =
-            json!({"m": {"role": "assistant", "stopReason": "aborted", "durationMs": 12}});
-        let mut absent = json!({"m": {"role": "assistant", "stopReason": "aborted"}});
-        align_duration_presence(&mut absent, &expected);
-        mask(&mut absent, false);
-        let mut expected_masked = expected.clone();
-        mask(&mut expected_masked, false);
-        assert_eq!(absent, expected_masked, "absent actual aligns to the mask");
-
-        let mut present =
-            json!({"m": {"role": "assistant", "stopReason": "aborted", "durationMs": 4}});
-        let expected_absent = json!({"m": {"role": "assistant", "stopReason": "aborted"}});
-        align_duration_presence(&mut present, &expected_absent);
-        assert!(
-            present["m"].get("durationMs").is_some(),
-            "a present actual is never removed"
-        );
-
-        let mut unrelated = json!({"m": {"role": "user"}});
-        let expected_without = json!({"m": {"role": "user"}});
-        align_duration_presence(&mut unrelated, &expected_without);
-        assert!(
-            unrelated["m"].get("durationMs").is_none(),
-            "no insertion where expected lacks durationMs"
-        );
-    }
 
     #[test]
     fn timing_mask_preserves_tool_arguments() {

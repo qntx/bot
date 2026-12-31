@@ -9,7 +9,7 @@
 
 mod common;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn run_acceptance(acceptance: &str) {
     let cases = ovo_testkit::support::vector_cases("vectors/harness/json.json");
@@ -59,4 +59,34 @@ fn json_comparison_rejects_null_fields_and_crlf() {
         );
         assert!(!diffs.is_empty(), "accepted {actual:?}");
     }
+}
+
+#[test]
+fn duration_presence_aligns_only_when_expected_is_numeric() {
+    let expected = json!({"m": {"role": "assistant", "stopReason": "aborted", "durationMs": 12}});
+    let mut absent = json!({"m": {"role": "assistant", "stopReason": "aborted"}});
+    common::align_duration_presence(&mut absent, &expected);
+    common::mask(&mut absent, false);
+    let mut expected_masked = expected.clone();
+    common::mask(&mut expected_masked, false);
+    assert_eq!(absent, expected_masked, "absent actual aligns to the mask");
+
+    let mut present = json!({"m": {"role": "assistant", "stopReason": "aborted", "durationMs": 4}});
+    let expected_absent = json!({"m": {"role": "assistant", "stopReason": "aborted"}});
+    common::align_duration_presence(&mut present, &expected_absent);
+    assert!(
+        present.get("m").and_then(|m| m.get("durationMs")).is_some(),
+        "a present actual is never removed"
+    );
+
+    let mut unrelated = json!({"m": {"role": "user"}});
+    let expected_without = json!({"m": {"role": "user"}});
+    common::align_duration_presence(&mut unrelated, &expected_without);
+    assert!(
+        unrelated
+            .get("m")
+            .and_then(|m| m.get("durationMs"))
+            .is_none(),
+        "no insertion where expected lacks durationMs"
+    );
 }

@@ -483,10 +483,13 @@ async fn prepare(request: &ExecRequest) -> Result<(super::ShellConfig, String, S
                         .await,
                     "bash",
                 ),
-                Shell::PowerShell => (
-                    tokio::task::spawn_blocking(resolve_powershell_config).await,
-                    "powershell",
-                ),
+                Shell::PowerShell => {
+                    let env = request.policy.env.clone();
+                    (
+                        tokio::task::spawn_blocking(move || resolve_powershell_config(&env)).await,
+                        "PowerShell",
+                    )
+                }
             };
             let (resolved, name) = result;
             let config = match resolved {

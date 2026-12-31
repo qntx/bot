@@ -747,6 +747,7 @@ fn sandbox_linux_isolation() {
         });
 }
 
+#[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
     let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed()) else {
         return false;
@@ -769,6 +770,7 @@ async fn wait_for_file_pid(path: &Path) -> u32 {
     }
 }
 
+#[cfg(unix)]
 async fn wait_pid_gone(pid: u32) {
     let start = Instant::now();
     while pid_alive(pid) {
@@ -890,6 +892,7 @@ where
 }
 
 /// parity: TOOLS-EXEC
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_kills_process_tree() {
     // Upstream: shell-kill-process-tree.test.ts.
@@ -907,6 +910,7 @@ async fn cancel_kills_process_tree() {
 }
 
 /// parity: TOOLS-EXEC
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn timeout_kills_process_tree() {
     // Upstream: tools.test.ts timeout behaviour and shell-kill-process-tree.test.ts.
@@ -925,6 +929,7 @@ async fn timeout_kills_process_tree() {
 }
 
 /// parity: TOOLS-EXEC
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropping_exec_run_kills_process_tree() {
     // Upstream: shell-kill-process-tree.test.ts.
@@ -940,6 +945,7 @@ async fn dropping_exec_run_kills_process_tree() {
 }
 
 /// parity: TOOLS-EXEC
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropping_tool_run_kills_process_tree() {
     // Upstream: suite/regressions/5208-late-bash-output.test.ts lifecycle coverage.
@@ -1148,6 +1154,7 @@ async fn late_descendant_output_survives_the_shell_exit() {
 }
 
 /// parity: TOOLS-EXEC
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quiet_descendant_releases_the_run() {
     // Upstream: utils/child-process.ts — a quiet inherited handle must release
@@ -1244,6 +1251,7 @@ async fn signal_exits_map_to_128_plus_signal() {
 }
 
 /// parity: TOOLS-EXEC
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn kill_all_kills_running_tree() {
     // Upstream: shell.ts killTrackedDetachedChildren callers.

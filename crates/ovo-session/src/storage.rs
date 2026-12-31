@@ -92,10 +92,13 @@ pub enum PathError {
     Relative(String),
 }
 
-/// Why [`SessionStore::create`] failed.
+/// Why [`SessionStore::create`] or [`SessionManager::new_session`] failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CreateError {
+    /// The current manager cannot switch sessions after a partial append.
+    #[error("partial session write; reopen the session before writing again")]
+    ReopenRequired,
     /// The explicit session id is invalid.
     #[error(
         "Session id must be non-empty, contain only alphanumeric characters, '-', '_', and '.', and start and end with an alphanumeric character"
@@ -264,13 +267,64 @@ pub enum ListError {
     RelativePath(String),
 }
 
+enum OpenTarget<'a> {
+    Explicit(Option<String>),
+    Recent(&'a Path),
+}
+
+fn matches_project(cwd: Option<&Value>, project: &Path) -> bool {
+    cwd.and_then(Value::as_str)
+        .and_then(|value| paths::resolve(value).ok())
+        .is_some_and(|resolved| paths::paths_equal(&resolved, project))
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("incomplete append; reopen the session to check the last record")]
+struct PartialAppend(#[source] std::io::Error);
+
+#[derive(Debug, PartialEq, Eq)]
+enum FileStatus {
+    Pending,
+    Flushed,
+    Poisoned,
+}
+
 /// The on-disk state of a persisted session.
 #[derive(Debug)]
 struct FileState {
     file: PathBuf,
     session_dir: PathBuf,
     custom_session_dir: Option<PathBuf>,
-    flushed: bool,
+    status: FileStatus,
+}
+
+impl FileState {
+    fn ensure_writable(&self) -> std::io::Result<()> {
+        if self.status == FileStatus::Poisoned {
+            return Err(std::io::Error::other(CreateError::ReopenRequired));
+        }
+        Ok(())
+    }
+
+    fn persist_append(&mut self, session: &Session) -> std::io::Result<()> {
+        if self.status == FileStatus::Pending {
+            self.status = first_flush(&self.file, session)?;
+            return Ok(());
+        }
+        let entry = session
+            .leaf_entry()
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        let mut line = ovo_ai::json::to_string(entry.as_map()).map_err(invalid_data)?;
+        line.push('\n');
+        append_bytes(&self.file, line.as_bytes()).map_err(|(written, error)| {
+            if written == 0 {
+                return error;
+            }
+            // Truncating to undo the prefix could discard another writer's bytes.
+            self.status = FileStatus::Poisoned;
+            std::io::Error::new(error.kind(), PartialAppend(error))
+        })
+    }
 }
 
 /// Factory and discovery entry point for persisted sessions.
@@ -345,17 +399,23 @@ impl SessionStore {
     ///
     /// # Errors
     /// Returns [`CreateError`] when the cwd is relative or the id invalid.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "options are owned by the call per the public API"
-    )]
     pub fn create(&self, cwd: &str, options: CreateOptions) -> Result<SessionManager, CreateError> {
         let session_options = NewSessionOptions {
-            id: options.id.clone(),
-            parent_session: options.parent_session.clone(),
+            id: options.id,
+            parent_session: options.parent_session,
         };
-        let session = Session::new(cwd, session_options, Arc::clone(&self.sources))?;
-        let (custom, dir) = self.dirs(session.cwd(), options.session_dir.as_deref());
+        self.fresh(cwd, session_options, options.session_dir.as_deref())
+            .map_err(CreateError::from)
+    }
+
+    fn fresh(
+        &self,
+        cwd: &str,
+        options: NewSessionOptions,
+        session_dir: Option<&Path>,
+    ) -> Result<SessionManager, NewSessionError> {
+        let session = Session::new(cwd, options, Arc::clone(&self.sources))?;
+        let (custom, dir) = self.dirs(session.cwd(), session_dir);
         let timestamp = session.header().timestamp().unwrap_or_default();
         let file = dir.join(paths::file_name(timestamp, session.session_id()));
         Ok(SessionManager {
@@ -364,86 +424,64 @@ impl SessionStore {
                 file,
                 session_dir: dir,
                 custom_session_dir: custom,
-                flushed: false,
+                status: FileStatus::Pending,
             }),
         })
     }
 
     /// Open a specific session file. Blocking.
     ///
-    /// An unterminated final line is repaired by appending `"\n"`. An empty
+    /// After validation an unterminated final line is repaired with LF. An empty
     /// file is initialized with a fresh header; a non-empty file that is not
     /// a session fails with its bytes untouched.
     ///
     /// # Errors
     /// Returns [`OpenError`] for relative paths, read/write failures,
     /// non-session files, missing cwds, and unsupported versions.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "options are owned by the call per the public API"
-    )]
     pub fn open(&self, path: &Path, options: OpenOptions) -> Result<SessionManager, OpenError> {
         let path = paths::resolve(path).map_err(|error| OpenError::RelativePath(error.0))?;
-        if let Some(cwd) = &options.cwd {
-            if paths::resolve(cwd).is_err() {
-                return Err(OpenError::RelativePath(cwd.clone()));
-            }
+        if let Some(cwd) = &options.cwd
+            && paths::resolve(cwd).is_err()
+        {
+            return Err(OpenError::RelativePath(cwd.clone()));
         }
-        if path.exists() {
-            let bytes = fs::read(&path).map_err(|source| OpenError::Read {
-                path: path.clone(),
-                source,
-            })?;
-            let text = String::from_utf8_lossy(&bytes);
+        self.open_file(
+            &path,
+            options.session_dir.as_deref(),
+            OpenTarget::Explicit(options.cwd),
+        )
+    }
+
+    fn open_file(
+        &self,
+        path: &Path,
+        session_dir: Option<&Path>,
+        target: OpenTarget<'_>,
+    ) -> Result<SessionManager, OpenError> {
+        let path = paths::resolve(path).map_err(|error| OpenError::RelativePath(error.0))?;
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(source) => return Err(OpenError::Read { path, source }),
+        };
+        if let Some(bytes) = bytes.as_deref().filter(|bytes| !bytes.is_empty()) {
+            let text = String::from_utf8_lossy(bytes);
             let records = parse_session_lines(&text);
-            let valid = records.first().is_some_and(is_header);
-            if !valid {
-                if bytes.is_empty() {
-                    // Empty file: initialize with a fresh header, flushed.
-                    let cwd = options
-                        .cwd
-                        .clone()
-                        .ok_or_else(|| OpenError::MissingCwd { path: path.clone() })?;
-                    let session = Session::new(
-                        &cwd,
-                        NewSessionOptions::default(),
-                        Arc::clone(&self.sources),
-                    )
-                    .map_err(|error| match error {
-                        NewSessionError::RelativeCwd(cwd) => OpenError::RelativePath(cwd),
-                        NewSessionError::InvalidSessionId => {
-                            OpenError::MissingCwd { path: path.clone() }
-                        }
-                    })?;
-                    let jsonl = session.to_jsonl().map_err(|source| OpenError::Write {
-                        path: path.clone(),
-                        source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
-                    })?;
-                    write_truncated(&path, jsonl.as_bytes()).map_err(|source| {
-                        OpenError::Write {
-                            path: path.clone(),
-                            source,
-                        }
-                    })?;
-                    return Ok(self.persisted(session, &path, &options, true));
-                }
-                return Err(OpenError::NotASession { path: path.clone() });
-            }
-            // Repair an unterminated final line.
-            if !text.is_empty() && !text.ends_with('\n') {
-                append_bytes(&path, b"\n").map_err(|source| OpenError::Write {
-                    path: path.clone(),
-                    source,
-                })?;
-            }
-            let cwd = match options.cwd.clone() {
-                Some(cwd) => cwd,
-                None => records
-                    .first()
-                    .and_then(|header| header.get("cwd"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
+            let Some(header) = records.first().filter(|header| is_header(header)) else {
+                return Err(OpenError::NotASession { path });
+            };
+            let header_cwd = header.get("cwd");
+            let cwd = match target {
+                OpenTarget::Explicit(cwd) => cwd
+                    .or_else(|| header_cwd.and_then(Value::as_str).map(str::to_owned))
                     .ok_or_else(|| OpenError::MissingCwd { path: path.clone() })?,
+                // The header scan and the full read may have seen different files.
+                OpenTarget::Recent(project) => {
+                    if !matches_project(header_cwd, project) {
+                        return Err(OpenError::NotASession { path });
+                    }
+                    project.to_string_lossy().into_owned()
+                }
             };
             let session = Session::from_records(
                 &cwd,
@@ -455,13 +493,18 @@ impl SessionStore {
                 path: path.clone(),
                 source,
             })?;
-            return Ok(self.persisted(session, &path, &options, true));
+            if !text.ends_with('\n') {
+                append_bytes(&path, b"\n").map_err(|(_, source)| OpenError::Write {
+                    path: path.clone(),
+                    source,
+                })?;
+            }
+            return Ok(self.persisted(session, &path, session_dir, FileStatus::Flushed));
         }
-        // Missing file: new session, not flushed.
-        let cwd = options
-            .cwd
-            .clone()
-            .ok_or_else(|| OpenError::MissingCwd { path: path.clone() })?;
+        let OpenTarget::Explicit(cwd) = target else {
+            return Err(OpenError::NotASession { path });
+        };
+        let cwd = cwd.ok_or_else(|| OpenError::MissingCwd { path: path.clone() })?;
         let session = Session::new(
             &cwd,
             NewSessionOptions::default(),
@@ -471,30 +514,55 @@ impl SessionStore {
             NewSessionError::RelativeCwd(cwd) => OpenError::RelativePath(cwd),
             NewSessionError::InvalidSessionId => OpenError::MissingCwd { path: path.clone() },
         })?;
-        Ok(self.persisted(session, &path, &options, false))
+        let status = if bytes.is_some() {
+            let jsonl = session.to_jsonl().map_err(|source| OpenError::Write {
+                path: path.clone(),
+                source: invalid_data(source),
+            })?;
+            append_bytes(&path, jsonl.as_bytes()).map_err(|(_, source)| OpenError::Write {
+                path: path.clone(),
+                source,
+            })?;
+            FileStatus::Flushed
+        } else {
+            FileStatus::Pending
+        };
+        Ok(self.persisted(session, &path, session_dir, status))
     }
 
     fn persisted(
         &self,
         session: Session,
         file: &Path,
-        options: &OpenOptions,
-        flushed: bool,
+        session_dir: Option<&Path>,
+        status: FileStatus,
     ) -> SessionManager {
-        let (custom, dir) = self.dirs(session.cwd(), options.session_dir.as_deref());
+        let (custom, dir) = self.dirs(session.cwd(), session_dir);
         SessionManager {
             session,
             file: Some(FileState {
                 file: file.to_path_buf(),
                 session_dir: dir,
                 custom_session_dir: custom,
-                flushed,
+                status,
             }),
         }
     }
 
-    /// Continue the most recent session of the directory, or create a new
-    /// one. Blocking.
+    fn discovery_dir(&self, cwd: &Path, session_dir: Option<&Path>) -> Result<PathBuf, OpenError> {
+        if let Some(dir) = session_dir {
+            return Ok(dir.to_path_buf());
+        }
+        let dir = paths::default_session_dir(&self.agent_dir, &cwd.to_string_lossy());
+        fs::create_dir_all(&dir).map_err(|source| OpenError::Write {
+            path: dir.clone(),
+            source,
+        })?;
+        Ok(dir)
+    }
+
+    /// Continue the most recent session whose header cwd resolves to this
+    /// project, or create a new one. Directory names can collide. Blocking.
     ///
     /// # Errors
     /// Returns [`OpenError`] when opening the found file or initializing the
@@ -504,22 +572,9 @@ impl SessionStore {
         cwd: &str,
         session_dir: Option<&Path>,
     ) -> Result<SessionManager, OpenError> {
-        let default_dir = self
-            .default_session_dir(cwd)
-            .map_err(|_| OpenError::RelativePath(cwd.to_owned()))?;
-        let (dir, filter_cwd) = if let Some(dir) = session_dir {
-            (dir.to_path_buf(), !paths::paths_equal(dir, &default_dir))
-        } else {
-            if let Err(error) = fs::create_dir_all(&default_dir) {
-                return Err(OpenError::Write {
-                    path: default_dir.clone(),
-                    source: error,
-                });
-            }
-            (default_dir.clone(), false)
-        };
         let resolved_cwd =
             paths::resolve(cwd).map_err(|_| OpenError::RelativePath(cwd.to_owned()))?;
+        let dir = self.discovery_dir(&resolved_cwd, session_dir)?;
         let mut candidates: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
         if let Ok(read_dir) = fs::read_dir(&dir) {
             for entry in read_dir {
@@ -548,36 +603,19 @@ impl SessionStore {
             let Some(header) = read_session_header(&candidate) else {
                 continue;
             };
-            if filter_cwd {
-                let header_cwd = header.as_map().get("cwd").and_then(Value::as_str);
-                let matches = header_cwd
-                    .filter(|cwd| !cwd.is_empty())
-                    .and_then(|cwd| paths::resolve(cwd).ok())
-                    .is_some_and(|resolved| paths::paths_equal(&resolved, &resolved_cwd));
-                if !matches {
-                    continue;
-                }
+            if !matches_project(header.as_map().get("cwd"), &resolved_cwd) {
+                continue;
             }
-            return self.open(
-                &candidate,
-                OpenOptions {
-                    session_dir: session_dir.map(Path::to_path_buf),
-                    cwd: Some(cwd.to_owned()),
-                },
-            );
+            let result = self.open_file(&candidate, session_dir, OpenTarget::Recent(&resolved_cwd));
+            if !matches!(result, Err(OpenError::NotASession { .. })) {
+                return result;
+            }
         }
-        self.create(
-            cwd,
-            CreateOptions {
-                session_dir: session_dir.map(Path::to_path_buf),
-                id: None,
-                parent_session: None,
-            },
-        )
-        .map_err(|error| match error {
-            CreateError::InvalidSessionId => OpenError::MissingCwd { path: dir },
-            CreateError::RelativePath(cwd) => OpenError::RelativePath(cwd),
-        })
+        self.fresh(cwd, NewSessionOptions::default(), session_dir)
+            .map_err(|error| match error {
+                NewSessionError::InvalidSessionId => OpenError::MissingCwd { path: dir },
+                NewSessionError::RelativeCwd(cwd) => OpenError::RelativePath(cwd),
+            })
     }
 
     /// Fork a session from another project into `target_cwd`: a new file
@@ -614,22 +652,21 @@ impl SessionStore {
         };
         let text = String::from_utf8_lossy(&bytes);
         let records = parse_session_lines(&text);
-        if records.is_empty() || !records.first().is_some_and(is_header) {
-            return Err(ForkError::EmptySource {
+        let Some(header) = records.first().filter(|header| is_header(header)) else {
+            return Err(ForkError::EmptySource { path: source });
+        };
+        crate::session::check_version(header.get("version")).map_err(|load_error| {
+            ForkError::UnsupportedVersion {
                 path: source.clone(),
-            });
-        }
-        if !text.is_empty() && !text.ends_with('\n') {
-            append_bytes(&source, b"\n").map_err(|source_error| ForkError::Write {
+                source: load_error,
+            }
+        })?;
+        if !text.ends_with('\n') {
+            append_bytes(&source, b"\n").map_err(|(_, source_error)| ForkError::Write {
                 path: source.clone(),
                 source: source_error,
             })?;
         }
-        let header = records.first().cloned().unwrap_or(Value::Null);
-        check_records_version(&header).map_err(|load_error| ForkError::UnsupportedVersion {
-            path: source.clone(),
-            source: load_error,
-        })?;
 
         let default_dir =
             paths::default_session_dir(&self.agent_dir, &resolved_target.to_string_lossy());
@@ -666,7 +703,7 @@ impl SessionStore {
         let header_line =
             ovo_ai::json::to_string(&new_header).map_err(|error| ForkError::Write {
                 path: file.clone(),
-                source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+                source: invalid_data(error),
             })?;
         buffer.extend_from_slice(header_line.as_bytes());
         buffer.push(b'\n');
@@ -677,7 +714,7 @@ impl SessionStore {
             if let Value::Object(_) = record {
                 let line = ovo_ai::json::to_string(record).map_err(|error| ForkError::Write {
                     path: file.clone(),
-                    source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+                    source: invalid_data(error),
                 })?;
                 buffer.extend_from_slice(line.as_bytes());
                 buffer.push(b'\n');
@@ -698,18 +735,12 @@ impl SessionStore {
         .map_err(ForkError::Open)
     }
 
-    /// Find an exact session id without loading transcript bodies. Blocking;
+    /// Find an exact session id in this project without loading bodies. Blocking;
     /// best effort, any error yields `None`.
     #[must_use]
     pub fn find_by_id(&self, cwd: &str, id: &str, session_dir: Option<&Path>) -> Option<PathBuf> {
-        let default_dir = self.default_session_dir(cwd).ok()?;
-        let (dir, filter_cwd) = if let Some(dir) = session_dir {
-            (dir.to_path_buf(), !paths::paths_equal(dir, &default_dir))
-        } else {
-            fs::create_dir_all(&default_dir).ok()?;
-            (default_dir.clone(), false)
-        };
         let resolved_cwd = paths::resolve(cwd).ok()?;
+        let dir = self.discovery_dir(&resolved_cwd, session_dir).ok()?;
         let read_dir = fs::read_dir(&dir).ok()?;
         for entry in read_dir {
             let Ok(entry) = entry else {
@@ -721,27 +752,14 @@ impl SessionStore {
             let Some(header) = read_session_header(&entry.path()) else {
                 continue;
             };
-            if header.id() != id {
-                continue;
+            if header.id() == id && matches_project(header.as_map().get("cwd"), &resolved_cwd) {
+                return Some(entry.path());
             }
-            if filter_cwd {
-                let matches = header
-                    .as_map()
-                    .get("cwd")
-                    .and_then(Value::as_str)
-                    .filter(|cwd| !cwd.is_empty())
-                    .and_then(|cwd| paths::resolve(cwd).ok())
-                    .is_some_and(|resolved| paths::paths_equal(&resolved, &resolved_cwd));
-                if !matches {
-                    continue;
-                }
-            }
-            return Some(entry.path());
         }
         None
     }
 
-    /// List the sessions of a directory, best effort. Blocking.
+    /// List sessions whose header cwd resolves to this project, best effort. Blocking.
     ///
     /// # Errors
     /// Returns [`ListError::Cancelled`] when the progress callback breaks.
@@ -751,20 +769,12 @@ impl SessionStore {
         session_dir: Option<&Path>,
         progress: Option<&mut ListProgressFn<'_>>,
     ) -> Result<Vec<SessionInfo>, ListError> {
-        let default_dir = self
-            .default_session_dir(cwd)
-            .map_err(|_| ListError::RelativePath(cwd.to_owned()))?;
-        let (dir, filter_cwd) = if let Some(dir) = session_dir {
-            (dir.to_path_buf(), !paths::paths_equal(dir, &default_dir))
-        } else {
-            if fs::create_dir_all(&default_dir).is_err() {
-                return Ok(Vec::new());
-            }
-            (default_dir.clone(), false)
-        };
         let resolved_cwd =
             paths::resolve(cwd).map_err(|_| ListError::RelativePath(cwd.to_owned()))?;
-        crate::list::list_sessions(&dir, filter_cwd.then_some(resolved_cwd), progress)
+        let Ok(dir) = self.discovery_dir(&resolved_cwd, session_dir) else {
+            return Ok(Vec::new());
+        };
+        crate::list::list_sessions(&dir, Some(resolved_cwd), progress)
     }
 
     /// List all sessions across every project directory. Blocking.
@@ -780,48 +790,64 @@ impl SessionStore {
     }
 }
 
-fn check_records_version(header: &Value) -> Result<(), LoadError> {
-    let version = header.get("version");
-    let ok =
-        matches!(version, Some(Value::Number(number)) if number.as_f64().is_some_and(|v| v >= 3.0));
-    if ok {
-        return Ok(());
-    }
-    let version_text = match version {
-        None | Some(Value::Null) => "1 (no version field)".to_owned(),
-        Some(value) => ovo_ai::json::to_string(value).unwrap_or_else(|_| "unknown".to_owned()),
-    };
-    Err(LoadError::UnsupportedVersion {
-        version: version_text,
-    })
+fn invalid_data(error: ovo_ai::json::JsonError) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, error)
 }
 
-fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+// `write_all` discards the progress needed to distinguish refusal from a torn record.
+fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), (usize, std::io::Error)> {
+    use std::io::ErrorKind;
     let mut file = fs::OpenOptions::new()
         .append(true)
-        .create(true)
-        .open(path)?;
-    file.write_all(bytes)
-}
-
-fn write_truncated(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        .open(path)
+        .map_err(|error| (0, error))?;
+    #[cfg(test)]
+    let mut file = crate::storage_tests::fault_writer(&mut file);
+    let mut written = 0;
+    while let Some(rest) = bytes.get(written..).filter(|rest| !rest.is_empty()) {
+        match file.write(rest) {
+            Ok(0) => return Err((written, ErrorKind::WriteZero.into())),
+            Ok(count) => written += count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err((written, error)),
+        }
     }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .create(true)
-        .open(path)?;
-    file.write_all(bytes)
+    Ok(())
 }
 
-fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
-    file.write_all(bytes)
+fn first_flush(path: &Path, session: &Session) -> std::io::Result<FileStatus> {
+    if !session.has_conversation() {
+        return Ok(FileStatus::Pending);
+    }
+    let jsonl = session.to_jsonl().map_err(invalid_data)?;
+    write_new_file(path, jsonl.as_bytes())?;
+    Ok(FileStatus::Flushed)
+}
+
+fn write_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    let temporary = stage(parent, bytes)?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn stage(directory: &Path, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+    #[cfg(windows)]
+    let mut temporary =
+        tempfile::Builder::new().make_in(directory, clack_private_fs::create_new_file)?;
+    #[cfg(not(windows))]
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    {
+        let file = temporary.as_file_mut();
+        #[cfg(test)]
+        let mut file = crate::storage_tests::fault_writer(file);
+        file.write_all(bytes)?;
+    }
+    temporary.as_file().sync_all()?;
+    Ok(temporary)
 }
 
 fn export_io(path: &Path, source: std::io::Error) -> BranchExportError {
@@ -928,7 +954,8 @@ impl<'a> ExportDestination<'a> {
         match fs::metadata(&source.file) {
             Ok(meta) if meta.is_file() => drop(fs::File::open(&source.file)?),
             Ok(_) => return Err(ErrorKind::InvalidInput.into()),
-            Err(error) if !source.flushed && error.kind() == ErrorKind::NotFound => {}
+            Err(error)
+                if source.status == FileStatus::Pending && error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
 
@@ -1020,14 +1047,7 @@ fn publish_export(
     }
     fs::create_dir_all(parent).map_err(fail)?;
     let directory = fs::canonicalize(parent).map_err(fail)?;
-    #[cfg(windows)]
-    let mut temporary = tempfile::Builder::new()
-        .make_in(&directory, clack_private_fs::create_new_file)
-        .map_err(fail)?;
-    #[cfg(not(windows))]
-    let mut temporary = tempfile::NamedTempFile::new_in(&directory).map_err(fail)?;
-    temporary.write_all(bytes).map_err(fail)?;
-    temporary.as_file().sync_all().map_err(fail)?;
+    let temporary = stage(&directory, bytes).map_err(fail)?;
     #[cfg(test)]
     crate::storage_tests::interrupt_export(output);
     temporary
@@ -1045,6 +1065,10 @@ fn default_export_file_name(timestamp: &str) -> String {
 }
 
 /// A session plus, when persisted, its file (upstream `SessionManager`).
+///
+/// After a partial append, this manager refuses further writes and session
+/// switches. Reopen the file with [`SessionStore::open`] to recover the
+/// actual on-disk history before deciding whether to retry.
 ///
 /// Blocking: every method performing I/O uses blocking `std::fs` calls on
 /// the calling thread.
@@ -1094,7 +1118,7 @@ impl SessionManager {
         if file.file == path {
             return Ok(true);
         }
-        if !file.flushed || !file.file.try_exists()? || !path.try_exists()? {
+        if file.status == FileStatus::Pending || !file.file.try_exists()? || !path.try_exists()? {
             return Ok(false);
         }
         is_same_file(&file.file, path)
@@ -1159,6 +1183,10 @@ impl SessionManager {
         output: Option<&Path>,
         trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
     ) -> Result<PathBuf, BranchExportError> {
+        if let Some(file) = &self.file {
+            file.ensure_writable()
+                .map_err(|source| export_io(&file.file, source))?;
+        }
         let serialization = self.session.serialize_branch_with_timestamp(trailing)?;
         let requested = output.map_or_else(
             || PathBuf::from(default_export_file_name(&serialization.timestamp)),
@@ -1173,66 +1201,30 @@ impl SessionManager {
     /// Append an entry and persist it. Blocking.
     ///
     /// The file is created only once the session holds a user or assistant
-    /// message (`_persist`); on a write failure the in-memory append —
-    /// including label map changes — is rolled back (issue #10166).
+    /// message (`_persist`). A missing flushed file is never recreated.
+    /// On a write failure the in-memory append, including label map changes,
+    /// is rolled back. A partial append requires reopening before further writes.
     ///
     /// # Errors
     /// Returns [`AppendError`] for validation and write failures.
     pub fn append(&mut self, entry: NewEntry) -> Result<String, AppendError> {
+        let Some(file) = &mut self.file else {
+            return self.session.append(entry);
+        };
+        file.ensure_writable()
+            .map_err(|source| AppendError::Write {
+                path: file.file.clone(),
+                source,
+            })?;
         let previous_leaf = self.session.leaf_id().map(str::to_owned);
         let labels = self.session.labels_snapshot();
         let id = self.session.append(entry)?;
-        let Some(file) = &mut self.file else {
-            return Ok(id);
-        };
-        let write_result = if file.flushed {
-            let line = self
-                .session
-                .raw_lines()
-                .last()
-                .and_then(|map| ovo_ai::json::to_string(map).ok())
-                .map(|mut line| {
-                    line.push('\n');
-                    line.into_bytes()
-                });
-            match line {
-                Some(bytes) => append_bytes(&file.file, &bytes),
-                None => Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "entry serialization failed",
-                )),
-            }
-        } else if self.session.has_conversation() {
-            let jsonl = self
-                .session
-                .to_jsonl()
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error));
-            match jsonl {
-                Ok(jsonl) => {
-                    if let Some(parent) = file.file.parent() {
-                        if let Err(error) = fs::create_dir_all(parent) {
-                            Err(error)
-                        } else {
-                            write_new_file(&file.file, jsonl.as_bytes())
-                        }
-                    } else {
-                        write_new_file(&file.file, jsonl.as_bytes())
-                    }
-                }
-                Err(error) => Err(error),
-            }
-        } else {
-            Ok(())
-        };
-        if let Err(source) = write_result {
-            let path = self.file.as_ref().map_or_default(|file| file.file.clone());
+        if let Err(source) = file.persist_append(&self.session) {
             self.session.rollback_append(&id, previous_leaf, labels);
-            return Err(AppendError::Write { path, source });
-        }
-        if let Some(file) = &mut self.file {
-            if !file.flushed && self.session.has_conversation() {
-                file.flushed = true;
-            }
+            return Err(AppendError::Write {
+                path: file.file.clone(),
+                source,
+            });
         }
         Ok(id)
     }
@@ -1254,11 +1246,18 @@ impl SessionManager {
     /// file in the session directory.
     ///
     /// # Errors
-    /// Returns [`NewSessionError::InvalidSessionId`] for an invalid id.
+    /// Returns [`CreateError`] for an invalid id or after a partial write.
     pub fn new_session(
         &mut self,
         options: NewSessionOptions,
-    ) -> Result<Option<PathBuf>, NewSessionError> {
+    ) -> Result<Option<PathBuf>, CreateError> {
+        if self
+            .file
+            .as_ref()
+            .is_some_and(|file| file.status == FileStatus::Poisoned)
+        {
+            return Err(CreateError::ReopenRequired);
+        }
         self.session.new_session(options)?;
         if let Some(file) = &mut self.file {
             let timestamp = self.session.header().timestamp().unwrap_or_default();
@@ -1266,7 +1265,7 @@ impl SessionManager {
                 .session_dir
                 .join(paths::file_name(timestamp, self.session.session_id()));
             file.file = path.clone();
-            file.flushed = false;
+            file.status = FileStatus::Pending;
             return Ok(Some(path));
         }
         Ok(None)
@@ -1274,6 +1273,7 @@ impl SessionManager {
 
     /// Create a new session file containing only the path from the root to
     /// `leaf_id`. Blocking; returns the new file path when persisted.
+    /// A failed write leaves the original session active.
     ///
     /// # Errors
     /// Returns [`CreateBranchedSessionError`] when the leaf is unknown or
@@ -1282,38 +1282,29 @@ impl SessionManager {
         &mut self,
         leaf_id: &str,
     ) -> Result<Option<PathBuf>, CreateBranchedSessionError> {
-        let Some(file) = &self.file else {
-            self.session
-                .create_branched_session(leaf_id)
-                .map_err(CreateBranchedSessionError::from)?;
+        let Some(file) = &mut self.file else {
+            self.session.create_branched_session(leaf_id)?;
             return Ok(None);
         };
-        let parent = file.file.to_string_lossy().into_owned();
-        self.session
-            .create_branched_session_with_parent(leaf_id, Some(&parent))
-            .map_err(CreateBranchedSessionError::from)?;
-        let timestamp = self.session.header().timestamp().unwrap_or_default();
-        let session_dir = file.session_dir.clone();
-        let path = session_dir.join(paths::file_name(timestamp, self.session.session_id()));
-        if self.session.has_conversation() {
-            let jsonl =
-                self.session
-                    .to_jsonl()
-                    .map_err(|error| CreateBranchedSessionError::Write {
-                        path: path.clone(),
-                        source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
-                    })?;
-            write_truncated(&path, jsonl.as_bytes()).map_err(|source| {
-                CreateBranchedSessionError::Write {
-                    path: path.clone(),
-                    source,
-                }
+        file.ensure_writable()
+            .map_err(|source| CreateBranchedSessionError::Write {
+                path: file.file.clone(),
+                source,
             })?;
-        }
-        if let Some(file) = &mut self.file {
-            file.file = path.clone();
-            file.flushed = self.session.has_conversation();
-        }
+        let parent = file.file.to_string_lossy().into_owned();
+        let branch = self.session.branched_session(leaf_id, Some(parent))?;
+        let timestamp = branch.header().timestamp().unwrap_or_default();
+        let path = file
+            .session_dir
+            .join(paths::file_name(timestamp, branch.session_id()));
+        let status =
+            first_flush(&path, &branch).map_err(|source| CreateBranchedSessionError::Write {
+                path: path.clone(),
+                source,
+            })?;
+        self.session = branch;
+        file.file = path.clone();
+        file.status = status;
         Ok(Some(path))
     }
 }
