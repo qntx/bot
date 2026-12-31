@@ -335,8 +335,7 @@ mod stream {
             return Err(format!("No API key for provider: {}", model.provider).into());
         }
         let signal = base.signal.clone().unwrap_or_default();
-        let normalized = crate::transcript::collapse_system_messages(context);
-        let request = build_request(model, &normalized, options)?;
+        let request = build_request(model, context, options)?;
         // `onPayload` at upstream's call site: the hook's replacement
         // becomes the params whole (`params = nextParams`).
         let mut params = Value::Object(request.params.clone());

@@ -487,13 +487,12 @@ mod stream {
             if key.is_none() && scoped.location.as_deref().is_none_or(str::is_empty) {
                 scoped.location = Some(resolve_location(options, self.env.as_ref())?);
             }
-            let normalized = crate::transcript::collapse_system_messages(context);
             // The SDK validates and transforms the payload before its lazy auth
             // token acquisition. Keep that order here: request-shape and abort
             // errors win over credential-file and token-exchange errors.
             let params_map = build_params(
                 model,
-                &normalized,
+                context,
                 &scoped.base,
                 scoped.tool_choice.as_deref(),
                 scoped.thinking.as_ref(),

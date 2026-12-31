@@ -177,18 +177,22 @@ fn build_params(
 ) -> Result<Map<String, Value>, String> {
     let base = &options.base;
     let messages = transcript.messages();
-    let request_tools =
-        resolve_transcript_tools(messages, convert::tool_support(compat)).request_tools;
-    let mut converted =
-        convert::convert_messages(model, transcript, compat, grammar_tool_input_properties)?;
+    let resolved_tools = resolve_transcript_tools(messages, convert::tool_support(compat));
+    let mut converted = convert::convert_messages(
+        model,
+        messages,
+        compat,
+        resolved_tools.folded_system_messages,
+        grammar_tool_input_properties,
+    )?;
     let long = retention == CacheRetention::Long && compat.supports_long_cache_retention;
 
-    let mut tools = if request_tools.is_empty() {
+    let mut tools = if resolved_tools.request_tools.is_empty() {
         // `requiresToolsWithToolHistory`: Anthropic behind a proxy requires
         // `tools` when the conversation has tool calls or results.
         (compat.requires_tools_with_tool_history && has_tool_history(messages)).then(Vec::new)
     } else {
-        Some(convert::convert_tools(&request_tools, compat)?)
+        Some(convert::convert_tools(&resolved_tools.request_tools, compat)?)
     };
     if let Some(cache_control) = cache_control(compat, retention, long) {
         apply_cache_control(&mut converted, tools.as_mut(), &cache_control);

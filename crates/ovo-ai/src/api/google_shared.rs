@@ -374,14 +374,15 @@ fn convert_assistant_block(
 #[must_use]
 pub fn convert_messages(model: &Model, context: &TranscriptContext) -> Vec<Value> {
     let collapsed = collapse_system_messages(context);
-    let conversation = without_initial_system_message(collapsed.messages());
+    convert_collapsed_messages(model, collapsed.messages())
+}
+
+fn convert_collapsed_messages(model: &Model, messages: &[Message]) -> Vec<Value> {
+    let conversation = without_initial_system_message(messages);
     let mut contents: Vec<Value> = Vec::new();
     let requires_id = requires_tool_call_id(&model.id);
     let normalize =
-        move |id: &str, _model: &Model, _assistant: &crate::types::message::AssistantMessage| {
-            if !requires_id {
-                return id.to_owned();
-            }
+        |id: &str, _model: &Model, _assistant: &crate::types::message::AssistantMessage| {
             let replaced: String = id
                 .chars()
                 .map(|c| {
@@ -394,7 +395,11 @@ pub fn convert_messages(model: &Model, context: &TranscriptContext) -> Vec<Value
                 .collect();
             crate::text::owned_slice(&replaced, 0, 64)
         };
-    let transformed = crate::transform::transform_messages(conversation, model, Some(&normalize));
+    let transformed = crate::transform::transform_messages(
+        conversation,
+        model,
+        requires_id.then_some(&normalize as crate::transform::NormalizeToolCallId<'_>),
+    );
 
     for msg in &transformed {
         match msg {
@@ -857,9 +862,11 @@ pub fn build_params(
     tool_choice: Option<&str>,
     thinking: Option<&GoogleThinking>,
 ) -> Result<Map<String, Value>, String> {
-    let contents = convert_messages(model, context);
-    let initial_system = get_initial_system_message(context.messages());
-    let current_tools = get_current_tools(context.messages());
+    let collapsed = collapse_system_messages(context);
+    let messages = collapsed.messages();
+    let contents = convert_collapsed_messages(model, messages);
+    let initial_system = get_initial_system_message(messages);
+    let current_tools = get_current_tools(messages);
 
     let mut generation = Map::new();
     if let Some(temperature) = options.temperature {
