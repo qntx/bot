@@ -14,12 +14,13 @@
     clippy::needless_pass_by_value,
     clippy::redundant_clone,
     clippy::collapsible_if,
-    clippy::needless_collect,
     clippy::too_many_lines,
     clippy::unwrap_in_result,
     clippy::if_not_else,
     reason = "fixture-producing subprocess test"
 )]
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -397,52 +398,6 @@ fn interop_fixtures() {
     }
 }
 
-fn short_json(value: &serde_json::Value) -> String {
-    let text = value.to_string();
-    if text.len() > 220 {
-        format!("{}…", &text[..220])
-    } else {
-        text
-    }
-}
-
-fn compare_json(
-    path: &str,
-    actual: &serde_json::Value,
-    expected: &serde_json::Value,
-    diffs: &mut Vec<String>,
-) {
-    if actual == expected {
-        return;
-    }
-    match (actual, expected) {
-        (serde_json::Value::Object(a), serde_json::Value::Object(e)) => {
-            for key in a
-                .keys()
-                .chain(e.keys())
-                .collect::<std::collections::BTreeSet<_>>()
-            {
-                compare_json(
-                    &format!("{path}.{key}"),
-                    a.get(key).unwrap_or(&serde_json::Value::Null),
-                    e.get(key).unwrap_or(&serde_json::Value::Null),
-                    diffs,
-                );
-            }
-        }
-        (serde_json::Value::Array(a), serde_json::Value::Array(e)) if a.len() == e.len() => {
-            for (i, (x, y)) in a.iter().zip(e).enumerate() {
-                compare_json(&format!("{path}[{i}]"), x, y, diffs);
-            }
-        }
-        _ => diffs.push(format!(
-            "{path}: actual {} expected {}",
-            short_json(actual),
-            short_json(expected)
-        )),
-    }
-}
-
 /// The wall-clock mask (design §5), same shape as the print replay.
 fn mask_clock(value: &mut serde_json::Value, inside_masked_message: bool) {
     match value {
@@ -693,14 +648,14 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
     );
     let mut actual_messages_normalised = actual_messages;
     normalize_strings(&mut actual_messages_normalised, &root, &encoded);
-    compare_json(
+    common::compare(
         &format!("{name}.piContext.messages"),
         &masked(&actual_messages_normalised),
         &masked(&expected["piContext"]["messages"]),
         &mut diffs,
     );
     let actual_thinking = serde_json::Value::String(context.thinking_level.clone());
-    compare_json(
+    common::compare(
         &format!("{name}.piContext.thinkingLevel"),
         &actual_thinking,
         &expected["piContext"]["thinkingLevel"],
@@ -710,7 +665,7 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
         serde_json::Value::Null,
         |m| serde_json::json!({"provider": m.provider, "modelId": m.model_id}),
     );
-    compare_json(
+    common::compare(
         &format!("{name}.piContext.model"),
         &actual_model,
         &expected["piContext"]["model"],
@@ -722,7 +677,7 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
         .map_or(serde_json::Value::Null, |id| {
             serde_json::Value::String(id.to_owned())
         });
-    compare_json(
+    common::compare(
         &format!("{name}.leafId"),
         &actual_leaf,
         &expected["leafId"],
@@ -762,19 +717,19 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
         .collect();
     let (stdout, stderr, exit_code, requests) =
         run_ovo(&root, &argv, &script, t0, faux_key.as_deref());
-    compare_json(
+    common::compare(
         &format!("{name}.continuation.stdout"),
         &serde_json::Value::String(stdout.replace(&root_text, "$ROOT")),
         &continuation["stdout"],
         &mut diffs,
     );
-    compare_json(
+    common::compare(
         &format!("{name}.continuation.stderr"),
         &serde_json::Value::String(stderr.replace(&root_text, "$ROOT")),
         &continuation["stderr"],
         &mut diffs,
     );
-    compare_json(
+    common::compare(
         &format!("{name}.continuation.exitCode"),
         &serde_json::json!(exit_code),
         &continuation["exitCode"],
@@ -782,7 +737,7 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
     );
     let mut actual_requests = serde_json::Value::Array(requests);
     normalize_strings(&mut actual_requests, &root, &encoded);
-    compare_json(
+    common::compare(
         &format!("{name}.continuation.requests"),
         &masked(&actual_requests),
         &masked(&continuation["requests"]),
@@ -790,7 +745,7 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
     );
     let mut actual_sessions = serde_json::Value::Object(collect_sessions(&root));
     normalize_strings(&mut actual_sessions, &root, &encoded);
-    compare_json(
+    common::compare(
         &format!("{name}.continuation.sessions"),
         &masked(&actual_sessions),
         &masked(&continuation["sessions"]),
@@ -904,4 +859,55 @@ fn interop_pi_continuation() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn interop_requires_null_field_presence() {
+    let base = ovo_testkit::support::vector_cases("vectors/harness/interop.json")
+        .into_iter()
+        .find(|case| case["name"].as_str() == Some("thinking"))
+        .expect("thinking case");
+    let session_key = base["expected"]["continuation"]["sessions"]
+        .as_object()
+        .expect("sessions")
+        .keys()
+        .next()
+        .expect("session key")
+        .clone();
+    let lines = base["expected"]["continuation"]["sessions"][&session_key]
+        .as_array()
+        .expect("session lines");
+    assert!(
+        lines[0].get("parentId").is_none(),
+        "header must omit parentId"
+    );
+    assert_eq!(
+        lines[1].get("parentId"),
+        Some(&serde_json::Value::Null),
+        "first entry must carry parentId: null"
+    );
+
+    let mut dropped_parent = base.clone();
+    dropped_parent["expected"]["continuation"]["sessions"][&session_key][0]
+        .as_object_mut()
+        .expect("header object")
+        .insert("parentId".to_owned(), serde_json::Value::Null);
+    let dropped_err = interop_case(&dropped_parent).expect_err("must reject missing parentId");
+    assert!(
+        dropped_err.contains("continuation.sessions")
+            && dropped_err.contains(".parentId: missing field"),
+        "unexpected error for missing parentId: {dropped_err}"
+    );
+
+    let mut extra_null = base;
+    extra_null["expected"]["continuation"]["sessions"][&session_key][1]
+        .as_object_mut()
+        .expect("entry object")
+        .shift_remove("parentId");
+    let extra_err = interop_case(&extra_null).expect_err("must reject unexpected null parentId");
+    assert!(
+        extra_err.contains("continuation.sessions")
+            && extra_err.contains(".parentId: unexpected field"),
+        "unexpected error for extra null field: {extra_err}"
+    );
 }

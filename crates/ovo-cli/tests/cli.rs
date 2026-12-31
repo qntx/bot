@@ -11,9 +11,10 @@
     clippy::items_after_statements,
     clippy::excessive_nesting,
     clippy::cast_possible_truncation,
-    clippy::needless_collect,
     reason = "subprocess integration tests"
 )]
+
+mod common;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -908,9 +909,8 @@ fn interop_pi_compacted_to_ovo() {
             .collect();
     let mut actual_requests = serde_json::Value::Array(std::mem::take(&mut requests));
     normalize_placeholders(&mut actual_requests, &root);
-    if let Some(diff) = first_difference("requests", &actual_requests, &step2["requests"]) {
-        panic!("{diff}");
-    }
+    let mut diffs = Vec::new();
+    common::compare("requests", &actual_requests, &step2["requests"], &mut diffs);
 
     let mut actual_sessions = serde_json::Map::new();
     for path in root.session_files() {
@@ -929,59 +929,8 @@ fn interop_pi_compacted_to_ovo() {
     }
     let mut sessions = serde_json::Value::Object(actual_sessions);
     normalize_placeholders(&mut sessions, &root);
-    if let Some(diff) = first_difference("sessions", &sessions, &step2["sessions"]) {
-        panic!("{diff}");
-    }
-}
-
-fn first_difference(
-    path: &str,
-    actual: &serde_json::Value,
-    expected: &serde_json::Value,
-) -> Option<String> {
-    if actual == expected {
-        return None;
-    }
-    match (actual, expected) {
-        (serde_json::Value::Object(a), serde_json::Value::Object(e)) => {
-            for key in a
-                .keys()
-                .chain(e.keys())
-                .collect::<std::collections::BTreeSet<_>>()
-            {
-                if let Some(diff) = first_difference(
-                    &format!("{path}.{key}"),
-                    a.get(key).unwrap_or(&serde_json::Value::Null),
-                    e.get(key).unwrap_or(&serde_json::Value::Null),
-                ) {
-                    return Some(diff);
-                }
-            }
-            None
-        }
-        (serde_json::Value::Array(a), serde_json::Value::Array(e)) if a.len() == e.len() => {
-            for (i, (x, y)) in a.iter().zip(e).enumerate() {
-                if let Some(diff) = first_difference(&format!("{path}[{i}]"), x, y) {
-                    return Some(diff);
-                }
-            }
-            None
-        }
-        _ => Some(format!(
-            "{path}: actual {} expected {}",
-            concise_json(actual),
-            concise_json(expected)
-        )),
-    }
-}
-
-fn concise_json(value: &serde_json::Value) -> String {
-    let text = value.to_string();
-    if text.len() > 500 {
-        format!("{}…", &text[..500])
-    } else {
-        text
-    }
+    common::compare("sessions", &sessions, &step2["sessions"], &mut diffs);
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
 
 fn substitute_placeholders_in_value(value: &mut serde_json::Value, root: &str, encoded: &str) {
