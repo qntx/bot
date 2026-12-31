@@ -176,7 +176,8 @@ async fn summary_pressure(navigate: bool, drain_first: bool) {
     assert!(
         tokio::task::unconstrained(shell.as_mut())
             .now_or_never()
-            .is_none()
+            .is_none(),
+        "shell finished before route capacity waited"
     );
     for index in 0..257 {
         assert!(
@@ -620,6 +621,7 @@ async fn shell_output_waits_until_cancelled() {
             super::sources(),
         )
         .await;
+        let path = session.session_file().expect("session file");
         let mut unread = session.subscribe();
         let shell = fill_shell(&session).await;
         if close {
@@ -639,6 +641,334 @@ async fn shell_output_waits_until_cancelled() {
         if !close {
             session.close().await;
         }
+        let (prompt_err, shell_failures) = session.take_history_failures();
+        assert!(
+            prompt_err.is_none() && shell_failures == 0,
+            "close={close}: unexpected history failure: prompt={prompt_err:?}, shells={shell_failures}"
+        );
+        let store =
+            ovo_session::SessionStore::new(path.parent().expect("parent"), super::sources());
+        let manager = store
+            .open(&path, ovo_session::OpenOptions::default())
+            .expect("reopen");
+        let cancelled_records = manager
+            .session()
+            .entries()
+            .filter(|entry| {
+                entry.entry_type() == Some("message")
+                    && entry.as_map().get("message").is_some_and(|message| {
+                        message.get("role").and_then(Value::as_str) == Some("bashExecution")
+                            && message.get("command").and_then(Value::as_str) == Some("output")
+                            && message.get("cancelled").and_then(Value::as_bool) == Some(true)
+                    })
+            })
+            .count();
+        assert_eq!(
+            cancelled_records, 1,
+            "close={close}: expected exactly one persisted cancelled shell record"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_shell_retires_only_its_token() {
+    #[derive(Default)]
+    struct ControlledShell {
+        tokens: Mutex<Vec<CancellationToken>>,
+        releases: Mutex<Vec<CancellationToken>>,
+        started: Notify,
+    }
+
+    impl ControlledShell {
+        fn push_release(&self) -> CancellationToken {
+            let release = CancellationToken::new();
+            self.releases
+                .lock()
+                .expect("releases")
+                .push(release.clone());
+            release
+        }
+
+        fn token(&self, index: usize) -> CancellationToken {
+            self.tokens.lock().expect("tokens")[index].clone()
+        }
+
+        fn started_count(&self) -> usize {
+            self.tokens.lock().expect("tokens").len()
+        }
+    }
+
+    impl Executor for ControlledShell {
+        fn exec(&self, request: ExecRequest) -> ExecRun {
+            let release = self.releases.lock().expect("releases").remove(0);
+            self.tokens
+                .lock()
+                .expect("tokens")
+                .push(request.signal.clone());
+            self.started.notify_waiters();
+            futures::stream::once(async move {
+                tokio::select! {
+                    () = request.signal.cancelled() => {
+                        ExecEvent::Exit(Err(ovo_tools::ExecError::Aborted))
+                    }
+                    () = release.cancelled() => {
+                        ExecEvent::Exit(Ok(ExecExit::new(Some(0))))
+                    }
+                }
+            })
+            .boxed()
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let executor = Arc::new(ControlledShell::default());
+    let workers = Arc::new(Workers::default());
+    let session = scripted(
+        temp.path(),
+        super::models_with(&provider()),
+        executor.clone(),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
+
+    let _release1 = executor.push_release();
+    let mut shell1 = Box::pin(session.execute_bash(
+        "first".to_owned(),
+        ovo_harness::BashExecutionOptions::default(),
+    ));
+    assert!(shell1.as_mut().now_or_never().is_none());
+    while executor.started_count() < 1 {
+        tokio::select! {
+            () = executor.started.notified() => {}
+            () = step(&session) => {}
+        }
+    }
+
+    let release2 = executor.push_release();
+    let mut shell2 = Box::pin(session.execute_bash(
+        "second".to_owned(),
+        ovo_harness::BashExecutionOptions::default(),
+    ));
+    assert!(shell2.as_mut().now_or_never().is_none());
+    while executor.started_count() < 2 {
+        tokio::select! {
+            () = executor.started.notified() => {}
+            () = step(&session) => {}
+        }
+    }
+    assert!(session.is_bash_running());
+
+    drop(shell1);
+    assert!(executor.token(0).is_cancelled(), "dropped shell1 cancelled");
+    assert!(
+        !executor.token(1).is_cancelled(),
+        "dropping shell1 must not cancel shell2"
+    );
+    assert!(
+        session.is_bash_running(),
+        "shell2 is still running after shell1 dropped"
+    );
+
+    release2.cancel();
+    let result2 = bounded(&session, shell2).await.expect("shell2 result");
+    assert!(!result2.cancelled, "shell2 completed uncancelled");
+    assert!(!session.is_bash_running(), "last shell finished");
+
+    let _release3 = executor.push_release();
+    let mut shell3 = Box::pin(session.execute_bash(
+        "third".to_owned(),
+        ovo_harness::BashExecutionOptions::default(),
+    ));
+    assert!(shell3.as_mut().now_or_never().is_none());
+    while executor.started_count() < 3 {
+        tokio::select! {
+            () = executor.started.notified() => {}
+            () = step(&session) => {}
+        }
+    }
+    assert!(session.is_bash_running());
+
+    drop(shell3);
+    assert!(executor.token(2).is_cancelled(), "dropped shell3 cancelled");
+    assert!(
+        !session.is_bash_running(),
+        "dropping last shell clears is_bash_running"
+    );
+
+    session.close().await;
+    bounded(&session, workers.join()).await;
+    let (prompt_err, shell_failures) = session.take_history_failures();
+    assert!(prompt_err.is_none() && shell_failures == 0);
+}
+
+#[tokio::test]
+async fn failed_shell_batch_preserves_unrecorded_suffix() {
+    struct FailAtSources {
+        armed: std::sync::atomic::AtomicBool,
+        calls: AtomicUsize,
+        target: usize,
+        append: Pause,
+    }
+
+    impl Sources for FailAtSources {
+        fn now_ms(&self) -> i64 {
+            1_700_000_001_000
+        }
+
+        fn random_uuid(&self) -> String {
+            if self.armed.load(Ordering::SeqCst) {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == self.target {
+                    self.append.hit();
+                }
+            }
+            SystemSources.random_uuid()
+        }
+
+        fn uuid_v7(&self) -> String {
+            SystemSources.uuid_v7()
+        }
+    }
+
+    fn bash_commands_in(messages: &[ovo_agent::AgentMessage]) -> Vec<String> {
+        messages
+            .iter()
+            .filter_map(|message| {
+                let value = serde_json::to_value(message).ok()?;
+                if value.get("role").and_then(Value::as_str) == Some("bashExecution") {
+                    value
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    for fail_at in [0_usize, 1] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let faux = provider();
+        faux.set_responses(vec![text_message("done")]);
+        let gate = Arc::new(Gate::default());
+        gate.release.cancel();
+        let sources = Arc::new(FailAtSources {
+            armed: std::sync::atomic::AtomicBool::new(false),
+            calls: AtomicUsize::new(0),
+            target: fail_at,
+            append: Pause::default(),
+        });
+        let workers = Arc::new(Workers::default());
+        let session = scripted(
+            temp.path(),
+            super::models_with(&faux),
+            gate.clone(),
+            workers.clone(),
+            sources.clone(),
+        )
+        .await;
+        let path = session.session_file().expect("session file");
+
+        let post_run = workers.hold_after(1);
+        let run = support::prompt_run(&session, "start".to_owned(), Vec::new()).await;
+        workers.join_driver().await;
+
+        for command in ["first", "second", "third"] {
+            session
+                .execute_bash(
+                    command.to_owned(),
+                    ovo_harness::BashExecutionOptions::default(),
+                )
+                .await
+                .expect("bash");
+        }
+        assert_eq!(gate.starts.load(Ordering::Relaxed), 3);
+        assert!(session.has_pending_bash_messages());
+
+        let (entered, release) = sources.append.arm();
+        sources.armed.store(true, Ordering::SeqCst);
+        post_run.release();
+
+        entered.await.expect("append entered");
+        block_append(&path).await;
+        release.send(()).expect("release append");
+
+        let Err(ovo_harness::PromptError::Persist(ovo_harness::WriteError::Append(error))) =
+            run.outcome().await
+        else {
+            panic!("fail_at={fail_at}: expected Persist(Append) error");
+        };
+        workers.join().await;
+
+        assert!(
+            session.has_pending_bash_messages(),
+            "fail_at={fail_at}: unrecorded suffix must remain pending"
+        );
+        assert_eq!(
+            sources.calls.load(Ordering::SeqCst),
+            fail_at + 1,
+            "fail_at={fail_at}: unsubmitted suffix must not be sent to writer"
+        );
+        assert_eq!(
+            gate.starts.load(Ordering::Relaxed),
+            3,
+            "fail_at={fail_at}: failed batch must not re-execute commands"
+        );
+
+        let expected: Vec<String> = if fail_at == 0 {
+            Vec::new()
+        } else {
+            vec!["first".to_owned()]
+        };
+        let persisted = session
+            .read_session(|manager| {
+                manager
+                    .session()
+                    .entries()
+                    .filter_map(|entry| {
+                        let message = entry.as_map().get("message")?;
+                        (message.get("role").and_then(Value::as_str) == Some("bashExecution")).then(
+                            || {
+                                message
+                                    .get("command")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned()
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .expect("read persisted");
+        assert_eq!(
+            persisted, expected,
+            "fail_at={fail_at}: persisted bash commands"
+        );
+        assert_eq!(
+            bash_commands_in(&session.messages()),
+            expected,
+            "fail_at={fail_at}: live bash commands"
+        );
+        let (prompt_err, shell_failures) = session.take_history_failures();
+        assert!(
+            prompt_err.is_none() && shell_failures == u64::try_from(3 - fail_at).expect("fit"),
+            "fail_at={fail_at}: expected ({}, {}), got ({prompt_err:?}, {shell_failures})",
+            "None",
+            3 - fail_at
+        );
+        let Err(ovo_harness::PromptError::Persist(ovo_harness::WriteError::Append(sticky))) =
+            session
+                .prompt("next".to_owned(), PromptOptions::default())
+                .await
+        else {
+            panic!("fail_at={fail_at}: next prompt must surface sticky error");
+        };
+        assert!(Arc::ptr_eq(&error, &sticky), "same sticky append error");
+        assert_eq!(gate.starts.load(Ordering::Relaxed), 3);
+        session.close().await;
     }
 }
 

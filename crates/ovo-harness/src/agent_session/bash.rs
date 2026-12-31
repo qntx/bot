@@ -83,44 +83,76 @@ pub(super) async fn record_bash_result(
     // result recorded while `post_run_loop` flushes must either join the
     // pending list before the flush re-checks it or take the direct path
     // after `active` cleared, never strand in between.
-    {
+    let batch = {
         let mut state = shared.lock();
-        if state.active {
-            state.pending_bash_messages.push(message);
-            drop(state);
+        state.pending_bash_messages.push(message);
+        if state.persist_error.is_some() {
+            state.bash_recording_failures = state.bash_recording_failures.saturating_add(1);
             return;
         }
-        drop(state);
-    }
-    flush_bash_messages(shared, vec![message]).await;
+        if state.active {
+            return;
+        }
+        std::mem::take(&mut state.pending_bash_messages)
+    };
+    drop(flush_bash_messages(shared, batch).await);
 }
 
 /// `_flushPendingBashMessages` (agent-session.ts L4176-L4184): append the
 /// queued messages in order and rebuild the model context from the session
 /// projection once.
-pub(super) async fn flush_bash_messages(shared: &Arc<Shared>, messages: Vec<AgentMessage>) {
+pub(super) async fn flush_bash_messages(
+    shared: &Arc<Shared>,
+    messages: Vec<AgentMessage>,
+) -> Result<(), crate::writer::WriteError> {
     if messages.is_empty() {
-        return;
+        return Ok(());
     }
-    append_bash_messages(shared, messages).await;
+    let result = append_bash_messages(shared, messages).await;
     refresh_finalized_context(shared).await;
+    result
 }
 
-pub(super) async fn append_bash_messages(shared: &Arc<Shared>, messages: Vec<AgentMessage>) {
-    for message in messages {
-        drop(
-            shared
-                .append(AppendSource::Shell, message_entry(&message))
-                .await,
-        );
+pub(super) async fn append_bash_messages(
+    shared: &Arc<Shared>,
+    messages: Vec<AgentMessage>,
+) -> Result<(), crate::writer::WriteError> {
+    let mut pending = messages.into_iter();
+    while let Some(message) = pending.next() {
+        if let Err(error) = shared
+            .append(AppendSource::Shell, message_entry(&message))
+            .await
+        {
+            let mut state = shared.lock();
+            state.bash_recording_failures = state
+                .bash_recording_failures
+                .saturating_add(u64::try_from(pending.len()).unwrap_or(u64::MAX));
+            let mut remaining =
+                Vec::with_capacity(1 + pending.len() + state.pending_bash_messages.len());
+            remaining.push(message);
+            remaining.extend(pending);
+            remaining.append(&mut state.pending_bash_messages);
+            state.pending_bash_messages = remaining;
+            drop(state);
+            return Err(error);
+        }
     }
+    Ok(())
 }
 
 /// Drain the pending list and flush it; the upstream flush points
 /// (agent-session.ts L2012/L2019/L2045) call this.
-pub(super) async fn flush_pending_bash_messages(shared: &Arc<Shared>) {
-    let messages = std::mem::take(&mut shared.lock().pending_bash_messages);
-    flush_bash_messages(shared, messages).await;
+pub(super) async fn flush_pending_bash_messages(
+    shared: &Arc<Shared>,
+) -> Result<(), crate::writer::WriteError> {
+    let messages = {
+        let mut state = shared.lock();
+        if let Some(error) = &state.persist_error {
+            return Err(error.clone());
+        }
+        std::mem::take(&mut state.pending_bash_messages)
+    };
+    flush_bash_messages(shared, messages).await
 }
 
 /// `_refreshFinalizedContext` (agent-session.ts L1026-L1032): rebuild the
@@ -131,5 +163,138 @@ pub(super) async fn refresh_finalized_context(shared: &Arc<Shared>) {
     };
     if let Some(agent) = shared.agent() {
         agent.replace_messages(messages);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use ovo_agent::AgentMessage;
+    use ovo_session::{BashExecutionMessage, SessionMessage, Sources, SystemSources};
+    use serde_json::Value;
+
+    use super::append_bash_messages;
+    use crate::agent_session::Shared;
+    use crate::writer::SessionWriter;
+
+    struct FailAtSources {
+        calls: AtomicUsize,
+        target: usize,
+        path: Arc<OnceLock<std::path::PathBuf>>,
+    }
+
+    impl Sources for FailAtSources {
+        fn now_ms(&self) -> i64 {
+            1_700_000_001_000
+        }
+
+        fn random_uuid(&self) -> String {
+            if let Some(path) = self.path.get()
+                && self.calls.fetch_add(1, Ordering::SeqCst) == self.target
+            {
+                std::fs::rename(path, path.with_extension("original")).expect("rename");
+                std::fs::create_dir(path).expect("block append");
+            }
+            SystemSources.random_uuid()
+        }
+
+        fn uuid_v7(&self) -> String {
+            SystemSources.uuid_v7()
+        }
+    }
+
+    fn bash_message(command: &str) -> AgentMessage {
+        SessionMessage::BashExecution(BashExecutionMessage {
+            command: command.to_owned(),
+            output: String::new(),
+            exit_code: Some(0),
+            cancelled: false,
+            truncated: false,
+            full_output_path: None,
+            full_output_error: None,
+            timestamp: 0,
+            exclude_from_context: Some(false),
+        })
+        .to_agent_message()
+        .expect("bash message")
+    }
+
+    fn pending_commands(shared: &Shared) -> Vec<String> {
+        shared
+            .lock()
+            .pending_bash_messages
+            .iter()
+            .filter_map(|message| {
+                let raw = ovo_ai::json::to_string(message).ok()?;
+                let value: Value = ovo_ai::json::from_str(&raw).ok()?;
+                value
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn append_bash_messages_preserves_suffix_order() {
+        for (fail_at, expected) in [
+            (0_usize, &["first", "second", "third", "fourth"][..]),
+            (1_usize, &["second", "third", "fourth"][..]),
+        ] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let root = temp.path().to_path_buf();
+            let block_path = Arc::new(OnceLock::new());
+            let sources: Arc<dyn Sources> = Arc::new(FailAtSources {
+                calls: AtomicUsize::new(0),
+                target: fail_at,
+                path: Arc::clone(&block_path),
+            });
+            let store = ovo_session::SessionStore::new(root.join("agent"), Arc::clone(&sources));
+            let mut session = store
+                .create(
+                    &root.join("work").to_string_lossy(),
+                    ovo_session::CreateOptions::default(),
+                )
+                .expect("session");
+            session
+                .append(ovo_session::NewEntry::Message(bash_message("seed")))
+                .expect("seed");
+            block_path
+                .set(session.session_file().expect("path").to_path_buf())
+                .expect("arm path");
+            let writer = Arc::new(SessionWriter::spawn(session).expect("writer"));
+            let shared = Arc::new(Shared {
+                writer,
+                state: Arc::default(),
+                agent: OnceLock::new(),
+                settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
+                    serde_json::Map::new(),
+                ))),
+                stream_fn: Mutex::new(None),
+                base_stream_options: Mutex::new(None),
+                sources,
+            });
+            shared
+                .lock()
+                .pending_bash_messages
+                .push(bash_message("fourth"));
+            let batch = vec![
+                bash_message("first"),
+                bash_message("second"),
+                bash_message("third"),
+            ];
+            assert!(
+                append_bash_messages(&shared, batch).await.is_err(),
+                "fail_at={fail_at}: expected error"
+            );
+            assert_eq!(pending_commands(&shared), expected, "fail_at={fail_at}");
+            assert_eq!(
+                shared.lock().bash_recording_failures,
+                u64::try_from(expected.len()).expect("fit"),
+                "fail_at={fail_at}: failure count"
+            );
+        }
     }
 }

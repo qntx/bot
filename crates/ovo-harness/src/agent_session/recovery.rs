@@ -334,7 +334,7 @@ fn advance(
         }
         *decision = Err(PromptError::Agent);
     }
-    if !state.pending_bash_messages.is_empty() {
+    if state.persist_error.is_none() && !state.pending_bash_messages.is_empty() {
         return Next::Append(std::mem::take(&mut state.pending_bash_messages));
     }
     match projection {
@@ -370,7 +370,7 @@ pub(super) async fn post_run_loop(
                     continue 'runs;
                 }
                 Next::Append(batch) => {
-                    bash::append_bash_messages(&shared, batch).await;
+                    drop(bash::append_bash_messages(&shared, batch).await);
                     projection = BashProjection::NeedsRead;
                 }
                 Next::Refresh => {
