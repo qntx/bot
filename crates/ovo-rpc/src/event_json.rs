@@ -514,6 +514,7 @@ mod tests {
         .expect("projection");
         let error_text = json(&error_projection);
         let error_record: serde_json::Value = serde_json::from_str(&error_text).expect("wire JSON");
+        assert_eq!(key_set(&error_record), key_set(&record));
         let error = &error_record["assistantMessageEvent"];
         assert_eq!(error["type"], json!("error"));
         assert_eq!(error["reason"], json!("error"));

@@ -413,7 +413,9 @@ pub enum Startup {
 /// A queued signal takes priority over [`Startup`], even if it arrives during
 /// the final startup poll. The loop disposes a late session without accepting
 /// requests, discards a late listing and preserves the signal status on late
-/// failure. Without a signal, startup failure returns 1.
+/// failure. Neither a startup failure nor an already queued signal starts
+/// the stdout writer or flushes the sink. Without a signal, startup failure
+/// returns 1.
 ///
 /// If the reply queue cannot accept another rejection, service stops
 /// after the current read, cancels live work, drains and returns 1.
@@ -462,17 +464,16 @@ pub async fn run_rpc_mode(
         // only to drop it. A session handed off under a signal is disposed
         // without accepting requests.
         let pending = *shutdown.borrow();
-        let service = match started {
-            Startup::Failure => return Ok(pending.map_or(1, ShutdownSignal::code)),
-            Startup::Listing(text) if pending.is_none() => Service::Listing(text),
-            Startup::Session(runtime, refresh) if pending.is_none() => {
-                Service::Session(runtime, refresh)
-            }
-            Startup::Listing(_) => return Ok(pending.map_or(0, ShutdownSignal::code)),
-            Startup::Session(runtime, _) => {
+        if let Some(signal) = pending {
+            if let Startup::Session(runtime, _) = started {
                 runtime.dispose().await;
-                return Ok(pending.map_or(0, ShutdownSignal::code));
             }
+            return Ok(signal.code());
+        }
+        let service = match started {
+            Startup::Failure => return Ok(1),
+            Startup::Listing(text) => Service::Listing(text),
+            Startup::Session(runtime, refresh) => Service::Session(runtime, refresh),
         };
         let mut writer = match StdoutWriter::spawn(output, &handle) {
             Ok(writer) => writer,
@@ -584,8 +585,8 @@ mod tests {
 
     fn no_writer_thread(captured: &crate::testutil::Captured) {
         assert_ne!(
-            captured.drop_thread().as_deref(),
-            Some("ovo-stdout"),
+            captured.drop_thread().expect("output sink released"),
+            "ovo-stdout",
             "the writer thread must not have taken the output sink"
         );
     }
