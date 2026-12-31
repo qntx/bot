@@ -1,20 +1,22 @@
 // Ported from earendil-works/pi packages/coding-agent/src/core/auth-storage.ts (MIT).
 //! Blocking auth.json storage and API-key resolution.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use ovo_ai::auth::{
-    ApiKeyCredential, Credential, CredentialInfo, Env, OAuthCredential, OverlayEnv,
-    get_missing_config_value_env_var_names, is_command_config_value, parse_config_value_template,
-    resolve_template,
+    ApiKeyCredential, Credential, CredentialInfo, Env, OAuthCredential, OverlayEnv, TemplatePart,
+    env_get, is_command_config_value, parse_config_value_template,
 };
 use ovo_ai::json::{from_str, to_string_pretty};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value};
 
 use crate::storage::{
-    Create, DirMode, FileLock, LockError, LockOptions, auth_lock_options, ensure_dir, read_text,
-    write_atomic,
+    Create, FileLock, LockError, LockOptions, auth_lock_options, create_file_if_missing,
+    read_text_strict, write_atomic,
 };
 
 /// OAuth usability for a point in time.
@@ -94,6 +96,8 @@ pub enum AuthStoreError {
 }
 
 /// Blocking `auth.json` store. Values are returned unresolved.
+/// First access creates a private file without replacing an existing entry.
+/// Invalid UTF-8 is rejected before any credential is read or rewritten.
 pub struct AuthStore {
     path: PathBuf,
     lock_options: LockOptions,
@@ -217,7 +221,7 @@ pub(crate) fn insert_credential(
 pub(crate) fn serialize_document(
     document: &Map<String, Value>,
 ) -> Result<String, ovo_ai::json::JsonError> {
-    to_string_pretty(&Value::Object(document.clone()))
+    to_string_pretty(document)
 }
 
 impl AuthStore {
@@ -245,25 +249,16 @@ impl AuthStore {
         }
     }
 
-    fn ensure_file(&self) -> Result<(), AuthStoreError> {
-        if let Some(parent) = self.path.parent() {
-            ensure_dir(parent, DirMode::Private).map_err(|source| self.io(source))?;
-        }
-        if !self.path.exists() {
-            write_atomic(&self.path, "{}", Create::Private).map_err(|source| self.io(source))?;
-        }
-        Ok(())
-    }
-
     fn load_locked(&self) -> Result<(Map<String, Value>, FileLock), AuthStoreError> {
-        self.ensure_file()?;
+        create_file_if_missing(&self.path, "{}", Create::Private)
+            .map_err(|source| self.io(source))?;
         let lock = FileLock::acquire(&self.path, &self.lock_options).map_err(|source| {
             AuthStoreError::Lock {
                 path: self.path.clone(),
                 source,
             }
         })?;
-        let text = read_text(&self.path)
+        let text = read_text_strict(&self.path)
             .map_err(|source| self.io(source))?
             .unwrap_or_default();
         let document = parse_document(&self.path, &text)?;
@@ -321,10 +316,7 @@ impl AuthStore {
         f: impl FnOnce(Option<Credential>) -> Option<Credential>,
     ) -> Result<Option<Credential>, AuthStoreError> {
         let (mut document, lock) = self.load_locked()?;
-        let current = document
-            .get(provider)
-            .map(|value| credential(provider, value))
-            .transpose()?;
+        let current = read_credential(&document, provider)?;
         let Some(next) = f(current.clone()) else {
             return Ok(current);
         };
@@ -567,19 +559,33 @@ fn resolve_value(raw: &str, env: &dyn Env, source: KeySource) -> KeyResolution {
             source,
         };
     }
-    let missing = get_missing_config_value_env_var_names(raw, env);
-    if !missing.is_empty() {
-        return KeyResolution::Unresolved { source, missing };
+    let mut key = String::new();
+    let mut missing = Vec::new();
+    // Reuse spans of the result rather than keeping another copy of each secret.
+    let mut spans = HashMap::<_, Range<usize>>::new();
+    for part in parse_config_value_template(raw) {
+        match part {
+            TemplatePart::Literal(text) => key.push_str(&text),
+            TemplatePart::Env(name) => match spans.entry(name) {
+                Entry::Occupied(entry) => key.extend_from_within(entry.get().clone()),
+                Entry::Vacant(entry) => {
+                    let start = key.len();
+                    match env_get(env, entry.key()) {
+                        Some(value) => key.push_str(&value),
+                        None => missing.push(entry.key().clone()),
+                    }
+                    entry.insert(start..key.len());
+                }
+            },
+        }
     }
-    match resolve_template(&parse_config_value_template(raw), env) {
-        Some(key) => KeyResolution::Resolved {
+    if missing.is_empty() {
+        KeyResolution::Resolved {
             key: SecretString::from(key),
             source,
-        },
-        None => KeyResolution::Unresolved {
-            source,
-            missing: Vec::new(),
-        },
+        }
+    } else {
+        KeyResolution::Unresolved { source, missing }
     }
 }
 
@@ -589,7 +595,7 @@ fn environment_key<'a>(
     source: KeySource,
 ) -> KeyResolution {
     for name in names {
-        if let Some(key) = ovo_ai::auth::env_get(env, name) {
+        if let Some(key) = env_get(env, name) {
             return KeyResolution::Resolved {
                 key: SecretString::from(key),
                 source,
@@ -600,6 +606,7 @@ fn environment_key<'a>(
 }
 
 /// Resolves API-key input in upstream runtime/stored/models/env order.
+/// Each distinct template variable is read once per resolution.
 #[must_use]
 #[expect(
     clippy::excessive_nesting,
@@ -639,7 +646,7 @@ pub fn resolve_api_key(input: &KeyResolutionInput<'_>, env: &dyn Env) -> KeyReso
         return resolve_value(raw, env, KeySource::ModelsJson);
     }
     for name in input.env_vars {
-        if let Some(key) = ovo_ai::auth::env_get(env, name) {
+        if let Some(key) = env_get(env, name) {
             return KeyResolution::Resolved {
                 key: SecretString::from(key),
                 source: KeySource::Environment((*name).to_owned()),
@@ -740,6 +747,51 @@ mod tests {
     }
 
     #[test]
+    fn templates_observe_each_variable_once_in_first_use_order() {
+        #[derive(Debug, Default)]
+        struct ChangingEnv(std::sync::Mutex<Vec<String>>);
+
+        impl Env for ChangingEnv {
+            fn get(&self, name: &str) -> Option<String> {
+                let mut calls = self.0.lock().unwrap();
+                calls.push(name.to_owned());
+                match name {
+                    "A" if calls.len() == 1 => Some("π".to_owned()),
+                    "B" => Some("b".to_owned()),
+                    "EMPTY" => Some(String::new()),
+                    _ => None,
+                }
+            }
+        }
+
+        for repetitions in 1..=4 {
+            let env = ChangingEnv::default();
+            let raw = format!("$!$A/$B{}$$", "-${A}".repeat(repetitions));
+            let input = KeyResolutionInput::new("p").models_json_key(Some(&raw));
+            assert_eq!(
+                resolve_api_key(&input, &env),
+                KeyResolution::Resolved {
+                    key: SecretString::from(format!("!π/b{}$", "-π".repeat(repetitions))),
+                    source: KeySource::ModelsJson,
+                }
+            );
+            assert_eq!(env.0.into_inner().unwrap(), ["A", "B"]);
+
+            let stored_env = ChangingEnv::default();
+            let stored = api_key(&"$A:$Z:${EMPTY}:$Z:$A".repeat(repetitions));
+            let stored_input = KeyResolutionInput::new("p").stored(Some(&stored));
+            assert_eq!(
+                resolve_api_key(&stored_input, &stored_env),
+                KeyResolution::Unresolved {
+                    source: KeySource::Stored,
+                    missing: vec![String::from("Z"), String::from("EMPTY")],
+                }
+            );
+            assert_eq!(stored_env.0.into_inner().unwrap(), ["A", "Z", "EMPTY"]);
+        }
+    }
+
+    #[test]
     fn command_resolution_strips_the_shell_marker_and_error_pluralizes() {
         let input = KeyResolutionInput::new("p").models_json_key(Some("!printf key"));
         let env = MapEnv::new([]);
@@ -828,6 +880,61 @@ mod tests {
         }
     }
 
+    fn api_key(template: &str) -> Credential {
+        Credential::ApiKey(ApiKeyCredential {
+            key: Some(SecretString::from(template)),
+            env: None,
+        })
+    }
+
+    #[test]
+    fn concurrent_first_init_never_clobbers_credentials() {
+        use crate::storage::BEFORE_WRITE_TARGET;
+
+        fn save(path: &Path) {
+            AuthStore::new(path).set("p", api_key("$SAVED")).unwrap();
+        }
+
+        fn read(path: &Path) {
+            AuthStore::new(path).read("p").unwrap();
+        }
+
+        // Suspend each first caller at the storage boundary while the other finishes.
+        type Operation = fn(&Path);
+        let orders: [(Operation, Operation); 2] = [(read, save), (save, read)];
+        for (first, second) in orders {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("auth.json");
+            BEFORE_WRITE_TARGET.set(Some(second));
+            first(&path);
+            assert!(BEFORE_WRITE_TARGET.take().is_none());
+            assert_eq!(
+                AuthStore::new(&path).read("p").unwrap(),
+                Some(api_key("$SAVED"))
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlink_is_not_replaced_by_ensure_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let missing = temp.path().join("missing.json");
+        std::os::unix::fs::symlink(&missing, &path).unwrap();
+
+        let result = AuthStore::new(&path).read("p");
+        assert_eq!(std::fs::read_link(&path).unwrap(), missing);
+        assert!(!missing.exists());
+        assert!(matches!(
+            result,
+            Err(AuthStoreError::Lock {
+                source: LockError::Io { .. },
+                ..
+            })
+        ));
+    }
+
     #[cfg(unix)]
     #[test]
     fn creates_private_file_and_directory() {
@@ -844,6 +951,75 @@ mod tests {
         assert_eq!(
             std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
             0o700
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restrictive_umask_keeps_private_auth_writable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD: &str = "OVO_AUTH_UMASK_PATH";
+        if let Some(path) = std::env::var_os(CHILD) {
+            AuthStore::new(Path::new(&path)).list().unwrap();
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agent/auth.json");
+        let status = std::process::Command::new("sh")
+            .args(["-c", "umask 0200; exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "auth::tests::restrictive_umask_keeps_private_auth_writable",
+            ])
+            .env(CHILD, &path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn undecodable_auth_is_refused_and_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let store = AuthStore::new(&path);
+        store.list().unwrap();
+        let bytes = b"{\"other\":{\"type\":\"api_key\",\"key\":\"\xff\"}}";
+        std::fs::write(&path, bytes).unwrap();
+        let permissions = std::fs::metadata(&path).unwrap().permissions();
+        assert!(matches!(
+            store.remove("p"),
+            Err(AuthStoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions(), permissions);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_replacement_preserves_unrelated_js_integer_bounds() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let store = AuthStore::new(&path);
+        store.list().unwrap();
+        let bounds = [-9_007_199_254_740_991_i64, 9_007_199_254_740_991];
+        let other = serde_json::json!({"type": "api_key", "bounds": bounds});
+        let input = serde_json::json!({"other": other, "p": {"type": "api_key"}});
+        std::fs::write(&path, format!("\u{feff}{input}")).unwrap();
+        store.remove("p").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let saved = from_str::<Value>(&text).unwrap();
+        assert_eq!(saved, serde_json::json!({"other": other}));
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
         );
     }
 
@@ -891,12 +1067,6 @@ mod tests {
         let path = temp.path().join("auth.json");
         let store_a = AuthStore::new(&path);
         let store_b = AuthStore::new(&path);
-        let key = |name: &str| {
-            Credential::ApiKey(ApiKeyCredential {
-                key: Some(SecretString::from(name)),
-                env: None,
-            })
-        };
         let expected = to_string_pretty(&serde_json::json!({
             "second": {"type": "api_key", "key": "$SECOND"}
         }))
@@ -908,7 +1078,7 @@ mod tests {
             let publish = move |_| {
                 ready_tx.send(()).unwrap();
                 release_rx.recv_timeout(WAIT).unwrap();
-                Some(key("$SECOND"))
+                Some(api_key("$SECOND"))
             };
             let writer = scope.spawn(move || store.modify("second", publish));
             if let Err(error) = ready_rx.recv_timeout(WAIT) {
@@ -925,11 +1095,11 @@ mod tests {
             let lock = crate::storage::lock_path(&std::fs::canonicalize(&path).unwrap());
             crate::storage::set_epoch_time(&lock).unwrap();
             match order {
-                ResumeOrder::AfterBRelease => store_b.set("second", key("$SECOND")).unwrap(),
+                ResumeOrder::AfterBRelease => store_b.set("second", api_key("$SECOND")).unwrap(),
                 ResumeOrder::BeforeBRelease => paused = Some(pause_b(store_b, lock)),
             }
             snapshot = std::fs::read(&path).unwrap();
-            Some(key("$FIRST"))
+            Some(api_key("$FIRST"))
         });
 
         assert_eq!(
@@ -956,7 +1126,7 @@ mod tests {
             "not a lost-lock error in {order:?}: {error:?}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes());
-        store_a.set("next", key("$NEXT")).unwrap();
+        store_a.set("next", api_key("$NEXT")).unwrap();
     }
 
     #[cfg(unix)]

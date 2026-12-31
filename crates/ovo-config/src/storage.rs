@@ -22,14 +22,15 @@ pub(crate) fn read_text(path: &Path) -> io::Result<Option<String>> {
 /// Read a text file that will be rewritten: invalid UTF-8 is an error
 /// because lossy decoding would silently replace the bytes on write.
 pub(crate) fn read_text_strict(path: &Path) -> io::Result<Option<String>> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let mut text = match fs::read_to_string(path) {
+        Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let text = String::from_utf8(bytes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(Some(text.trim_prefix('\u{feff}').to_owned()))
+    if text.starts_with('\u{feff}') {
+        text.remove(0);
+    }
+    Ok(Some(text))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,7 +107,17 @@ pub(crate) fn ensure_dir(path: &Path, mode: DirMode) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static BEFORE_WRITE_TARGET: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn write_target(path: &Path) -> PathBuf {
+    #[cfg(test)]
+    if let Some(interleave) = BEFORE_WRITE_TARGET.take() {
+        interleave(path);
+    }
     if let Ok(real) = fs::canonicalize(path) {
         return real;
     }
@@ -252,6 +263,12 @@ pub(crate) fn create_file_if_missing(path: &Path, text: &str, create: Create) ->
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
         Err(error) => return Err(error),
     };
+    #[cfg(unix)]
+    if create != Create::Default {
+        use std::os::unix::fs::PermissionsExt;
+
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     drop(file);
