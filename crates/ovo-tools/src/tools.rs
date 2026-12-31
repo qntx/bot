@@ -9,6 +9,7 @@ mod ls;
 mod powershell;
 mod read;
 mod search;
+mod shell_tool;
 mod write;
 
 use core::future::Future;

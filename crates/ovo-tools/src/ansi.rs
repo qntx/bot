@@ -164,23 +164,22 @@ fn osc_unfinished_reaches_end(chars: &[char], start: usize) -> bool {
     true
 }
 
-/// The first scalar boundary at or after a UTF-16 unit offset. JavaScript
-/// can slice through a surrogate pair; Rust cannot represent the resulting
-/// lone surrogate. Rounding forward preserves every ANSI-relevant position:
-/// the skipped scalar is not ESC or C1 CSI, and the match's split point is
-/// the later escape byte in both representations.
-fn utf16_to_byte_offset_after(text: &str, units: usize) -> usize {
-    let mut position = 0usize;
-    for (byte, ch) in text.char_indices() {
-        if position >= units {
-            return byte;
+/// The earliest scalar boundary whose suffix fits within `max_units`
+/// UTF-16 code units. A boundary that would split a surrogate pair rounds
+/// forward so the returned slice stays valid UTF-8 and preserves every
+/// ANSI-relevant escape byte.
+fn trailing_utf16_window_start(text: &str, max_units: usize) -> usize {
+    let mut units = 0usize;
+    let mut start = text.len();
+    for (byte, ch) in text.char_indices().rev() {
+        let next = units + ch.len_utf16();
+        if next > max_units {
+            break;
         }
-        position += ch.len_utf16();
-        if position >= units {
-            return byte + ch.len_utf8();
-        }
+        units = next;
+        start = byte;
     }
-    text.len()
+    start
 }
 
 /// `splitIncompleteAnsiSuffix` (utils/ansi.ts): split streamed text into a
@@ -188,13 +187,11 @@ fn utf16_to_byte_offset_after(text: &str, units: usize) -> usize {
 /// should be prepended to the next chunk.
 #[must_use]
 pub fn split_incomplete_ansi_suffix(value: &str) -> (String, String) {
-    if !value.contains(ESC) && !value.contains(C1_CSI) {
+    let window_byte_start = trailing_utf16_window_start(value, MAX_PENDING_ANSI_LENGTH);
+    let window = value.get(window_byte_start..).unwrap_or_default();
+    if !window.contains(ESC) && !window.contains(C1_CSI) {
         return (value.to_owned(), String::new());
     }
-    let total_units: usize = value.encode_utf16().count();
-    let window_start_units = total_units.saturating_sub(MAX_PENDING_ANSI_LENGTH);
-    let window_byte_start = utf16_to_byte_offset_after(value, window_start_units);
-    let window = &value[window_byte_start..];
     let chars: Vec<char> = window.chars().collect();
     for (index, ch) in chars.iter().enumerate() {
         if !matches!(*ch, ESC | C1_CSI) {
@@ -205,9 +202,10 @@ pub fn split_incomplete_ansi_suffix(value: &str) -> (String, String) {
                 .char_indices()
                 .nth(index)
                 .map_or(window.len(), |(byte, _)| byte);
+            let split = window_byte_start + byte_index;
             return (
-                value[..window_byte_start + byte_index].to_owned(),
-                value[window_byte_start + byte_index..].to_owned(),
+                value.get(..split).unwrap_or_default().to_owned(),
+                value.get(split..).unwrap_or_default().to_owned(),
             );
         }
     }
@@ -355,6 +353,14 @@ mod tests {
         let (complete, pending) = split_incomplete_ansi_suffix(&value);
         assert_eq!(complete, prefix);
         assert_eq!(pending, "\x1b[12");
+    }
+
+    #[test]
+    fn split_ignores_escape_before_256_unit_window() {
+        let value = format!("\x1b[{}", "a".repeat(256));
+        let (complete, pending) = split_incomplete_ansi_suffix(&value);
+        assert_eq!(complete, value);
+        assert_eq!(pending, "");
     }
 
     #[test]
