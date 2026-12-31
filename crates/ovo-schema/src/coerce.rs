@@ -13,7 +13,9 @@ use std::collections::HashMap;
 use ovo_ai::text::js_trim;
 use serde_json::{Map, Value};
 
-use super::{ToolSchemaValidator, is_schema_object, js_object_is, js_strict_eq};
+use super::{
+    ToolSchemaValidator, is_schema_object, js_object_is, js_strict_eq, matches_type, node_key,
+};
 
 const CHARS_UNDEFINED: &str = "undefined";
 
@@ -26,7 +28,7 @@ pub(crate) struct Coercer<'v> {
     /// How often a re-entry was cut short in this `coerce` call.
     cuts: u32,
     /// Results of `$ref` targets by (node ptr, value) within one call.
-    memo: HashMap<(usize, u64), Value>,
+    memo: HashMap<(usize, usize), Value>,
 }
 
 impl<'v> Coercer<'v> {
@@ -42,18 +44,20 @@ impl<'v> Coercer<'v> {
 
     /// `coerce(value)`: all three passes in order.
     pub(crate) fn coerce(&mut self, value: &Value) -> Value {
-        let base = self.validator.root_base().to_owned();
-        let schema = self.validator.original().clone();
-        let without_nulls = self.drop_optional_nulls(value, &schema, &base);
+        let validator = self.validator;
+        let base = validator.root_base().to_owned();
+        let schema = validator.original();
+        let without_nulls = self.drop_optional_nulls(value, schema, &base);
         let converted = self.convert_only(&without_nulls);
-        self.coerce_types(&converted, &schema, &base).into_owned()
+        self.coerce_types(&converted, schema, &base).into_owned()
     }
 
     /// `convertOnly`: pass 2 alone (conversion rules).
     pub(crate) fn convert_only(&mut self, value: &Value) -> Value {
-        let base = self.validator.root_base().to_owned();
-        let schema = self.validator.original().clone();
-        let out = self.convert(&schema, &base, value).into_owned();
+        let validator = self.validator;
+        let base = validator.root_base().to_owned();
+        let schema = validator.original();
+        let out = self.convert(schema, &base, value).into_owned();
         self.memo.clear();
         self.cuts = 0;
         out
@@ -81,14 +85,14 @@ impl<'v> Coercer<'v> {
         value: &'a Value,
         memoize: bool,
     ) -> Cow<'a, Value> {
-        let key = std::ptr::from_ref(node) as usize;
+        let key = node_key(node);
         for (k, v) in &self.entered {
             if *k == key && js_object_is(v, value) {
                 self.cuts += 1;
                 return Cow::Borrowed(value);
             }
         }
-        if memoize && let Some(result) = self.memo.get(&(key, value_key(value))) {
+        if memoize && let Some(result) = self.memo.get(&(key, node_key(value))) {
             return Cow::Owned(result.clone());
         }
         let cuts = self.cuts;
@@ -96,7 +100,7 @@ impl<'v> Coercer<'v> {
         let result = self.convert(node, base, value).into_owned();
         self.entered.pop();
         if memoize && self.cuts == cuts {
-            self.memo.insert((key, value_key(value)), result.clone());
+            self.memo.insert((key, node_key(value)), result.clone());
         }
         if js_object_is(&result, value) {
             Cow::Borrowed(value)
@@ -140,7 +144,7 @@ impl<'v> Coercer<'v> {
             return Cow::Borrowed(value);
         };
         let properties = schema.get("properties").filter(|v| v.is_object());
-        let patterns = pattern_entries(schema);
+        let patterns = self.validator.pattern_entries(schema);
         let additional = schema.get("additionalProperties").filter(|v| v.is_object());
         if patterns.is_empty() && additional.is_none() && properties.is_none() {
             return Cow::Borrowed(value);
@@ -206,17 +210,14 @@ impl<'v> Coercer<'v> {
         }
         let b = self.base_of(node, base);
         if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
-            let Ok(resolved) = self.validator.resolve(reference, &b) else {
+            let Some(resolved) = self.validator.resolve(reference, &b) else {
                 return Cow::Borrowed(value);
             };
-            let Some(target) = self.validator.node_at_ptr(&resolved.ptr) else {
-                return Cow::Borrowed(value);
-            };
-            return if is_schema_object(target) {
-                // The target may live in `self.validator`'s schema; the
+            return if is_schema_object(resolved.node) {
+                // The target lives in `self.validator`'s schema; the
                 // re-entered value's identity is the pointer's value.
                 let out = self
-                    .reenter(target, &resolved.base, value, true)
+                    .reenter(resolved.node, &resolved.base, value, true)
                     .into_owned();
                 if js_object_is(&out, value) {
                     Cow::Borrowed(value)
@@ -398,17 +399,20 @@ impl<'v> Coercer<'v> {
             return Cow::Borrowed(value);
         };
         let properties = node.get("properties").and_then(Value::as_object);
-        let patterns = pattern_entries(node);
         let additional = node.get("additionalProperties").filter(|v| v.is_object());
+        if properties.is_none() && additional.is_none() && node.get("patternProperties").is_none() {
+            return Cow::Borrowed(value);
+        }
+        let patterns = self.validator.pattern_entries(node);
         let mut out = value.as_object().cloned().unwrap_or_default();
-        for (key, old) in out.clone() {
+        for (key, old) in value.as_object().into_iter().flatten() {
             let mut next = old.clone();
-            let mut matched = properties.is_some_and(|m| m.contains_key(&key));
-            if let Some(property) = properties.and_then(|m| m.get(&key)) {
-                next = self.convert(property, b, &old).into_owned();
+            let mut matched = properties.is_some_and(|m| m.contains_key(key));
+            if let Some(property) = properties.and_then(|m| m.get(key)) {
+                next = self.convert(property, b, old).into_owned();
             }
             for (pattern, schema) in &patterns {
-                if pattern.is_match(&key) {
+                if pattern.is_match(key) {
                     matched = true;
                     next = self.convert(schema, b, &next).into_owned();
                 }
@@ -416,8 +420,8 @@ impl<'v> Coercer<'v> {
             if !matched && let Some(add) = additional {
                 next = self.convert(add, b, &next).into_owned();
             }
-            if !js_strict_eq(&next, &old) {
-                out.insert(key, next);
+            if !js_strict_eq(&next, old) {
+                out.insert(key.clone(), next);
             }
         }
         if same_object(&out, value) {
@@ -486,8 +490,12 @@ impl<'v> Coercer<'v> {
             return value.clone();
         };
         let properties = schema.get("properties").and_then(Value::as_object);
-        let patterns = pattern_entries(schema);
         let additional = schema.get("additionalProperties").filter(|v| v.is_object());
+        if properties.is_none() && additional.is_none() && schema.get("patternProperties").is_none()
+        {
+            return value.clone();
+        }
+        let patterns = self.validator.pattern_entries(schema);
         let mut out = map.clone();
         for (key, property) in properties.into_iter().flatten() {
             if let Some(old) = out.get(key) {
@@ -539,14 +547,6 @@ impl<'v> Coercer<'v> {
     }
 }
 
-fn value_key(value: &Value) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    format!("{value:p}").hash(&mut hasher);
-    hasher.finish()
-}
-
 fn same_array(out: &[Value], orig: &[Value]) -> bool {
     out.len() == orig.len() && out.iter().zip(orig).all(|(a, b)| js_strict_eq(a, b))
 }
@@ -567,20 +567,6 @@ fn item_schema_at(schema: &Value, index: usize) -> Option<&Value> {
         }
     }
     schema.get("items").filter(|v| !v.is_array())
-}
-
-/// The `[regex, schema]` pairs of `patternProperties` (JS-`u` regexes;
-/// the `regex` crate covers what tool schemas use).
-fn pattern_entries(node: &Value) -> Vec<(regex::Regex, &Value)> {
-    node.get("patternProperties")
-        .and_then(Value::as_object)
-        .map_or_default(|map| {
-            map.iter()
-                .filter_map(|(pattern, schema)| {
-                    regex::Regex::new(pattern).ok().map(|re| (re, schema))
-                })
-                .collect()
-        })
 }
 
 // TypeBox's conversions of one value --------------------------------------
@@ -638,19 +624,19 @@ fn try_number(value: &Value) -> Cow<'_, Value> {
 
 /// `TypeBox`'s `TryBigInt` of a string, as `f64` (JSON has no `BigInt`;
 /// values beyond the safe-integer range keep JS `Number` precision).
+/// Only the `n`-suffixed integer form is reachable: plain and fraction
+/// digits already parse through `js_number_from_str`.
 fn big_int_of_string(value: &str) -> Option<f64> {
-    let re_int = regex::Regex::new(r"^-?(0|[1-9]\d*)n$").ok()?;
-    let re_frac = regex::Regex::new(r"^-?(0|[1-9]\d*)\.\d+$").ok()?;
-    let re_plain = regex::Regex::new(r"^-?(0|[1-9]\d*)$").ok()?;
-    let digits = if re_int.is_match(value) {
-        &value[..value.len() - 1]
-    } else if re_frac.is_match(value) {
-        value.split('.').next()?
-    } else if re_plain.is_match(value) {
-        value
-    } else {
-        return None;
+    let digits = value.strip_suffix('n')?;
+    let unsigned = digits.strip_prefix('-').unwrap_or(digits);
+    let valid = match unsigned.as_bytes() {
+        [b'0'] => true,
+        [b'1'..=b'9', rest @ ..] => rest.iter().all(u8::is_ascii_digit),
+        _ => false,
     };
+    if !valid {
+        return None;
+    }
     digits
         .parse::<f64>()
         .ok()
@@ -711,21 +697,6 @@ fn types_of(schema: &Value) -> Vec<&str> {
         Some(Value::String(t)) => vec![t.as_str()],
         Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
-    }
-}
-
-fn matches_type(value: &Value, type_name: &str) -> bool {
-    match type_name {
-        "number" => value.is_number(),
-        "integer" => value
-            .as_f64()
-            .is_some_and(|v| v.fract() == 0.0 && v.is_finite()),
-        "boolean" => value.is_boolean(),
-        "string" => value.is_string(),
-        "null" => value.is_null(),
-        "array" => value.is_array(),
-        "object" => value.is_object(),
-        _ => false,
     }
 }
 

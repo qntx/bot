@@ -13,7 +13,9 @@ use std::collections::HashMap;
 use ovo_ai::text::js_len;
 use serde_json::{Map, Value};
 
-use super::{ToolSchemaValidator, ValidationError, annotations, deep_equal, is_schema_object};
+use super::{
+    ToolSchemaValidator, ValidationError, annotations, deep_equal, is_schema_object, matches_type,
+};
 
 const LISTED_VALUES: usize = 20;
 
@@ -35,9 +37,10 @@ impl<'v> Explainer<'v> {
     /// `errors(value)`: every failing keyword's error.
     pub(crate) fn errors(mut self, value: &Value) -> Vec<ValidationError> {
         let mut out = Vec::new();
-        let schema = self.validator.original().clone();
-        let base = self.validator.root_base().to_owned();
-        self.walk(&schema, &base, value, "", &mut out);
+        let validator = self.validator;
+        let schema = validator.original();
+        let base = validator.root_base().to_owned();
+        self.walk(schema, &base, value, "", &mut out);
         self.memo.clear();
         if out.is_empty() {
             out.push(ValidationError {
@@ -101,7 +104,7 @@ impl<'v> Explainer<'v> {
                 Value::String(t) => vec![t.clone()],
                 _ => Vec::new(),
             };
-            if !types.iter().any(|t| type_check(v, t)) {
+            if !types.iter().any(|t| matches_type(v, t)) {
                 out.push(err_with_params(
                     path,
                     "type",
@@ -121,7 +124,7 @@ impl<'v> Explainer<'v> {
             push!("const", format!("expected {literal}"));
         }
         if v.is_string() && node.get("type").and_then(Value::as_str) != Some("bytes") {
-            Self::walk_string(node, v, &mut |kw, m, params| {
+            self.walk_string(node, v, &mut |kw, m, params| {
                 out.push(err_with_params(path, kw, m, params));
             });
         }
@@ -187,49 +190,32 @@ impl<'v> Explainer<'v> {
         path: &str,
         out: &mut Vec<ValidationError>,
     ) {
-        match self.validator.resolve(reference, base) {
-            Err(()) => {
-                out.push(err(
-                    path,
-                    "$ref",
-                    format!("unresolved reference {reference}"),
-                ));
-            }
-            Ok(resolved) => {
-                let Some(target) = self.validator.node_at_ptr(&resolved.ptr) else {
-                    out.push(err(
-                        path,
-                        "$ref",
-                        format!("unresolved reference {reference}"),
-                    ));
-                    return;
-                };
-                if target == &Value::Bool(false) && self.validator.is_unresolved(reference, base) {
-                    out.push(err(
-                        path,
-                        "$ref",
-                        format!("unresolved reference {reference}"),
-                    ));
-                    return;
-                }
-                if !is_schema_object(target) || !(v.is_object() || v.is_array()) {
-                    self.walk(target, &resolved.base, v, path, out);
-                    return;
-                }
-                let key = (std::ptr::from_ref(target) as usize, path.to_owned());
-                if let Some(errors) = self.memo.get(&key) {
-                    out.extend(errors.iter().cloned());
-                    return;
-                }
-                let mut errors = Vec::new();
-                self.walk(target, &resolved.base, v, path, &mut errors);
-                self.memo.insert(key, errors.clone());
-                out.extend(errors);
-            }
+        let Some(resolved) = self.validator.resolve(reference, base) else {
+            out.push(err(
+                path,
+                "$ref",
+                format!("unresolved reference {reference}"),
+            ));
+            return;
+        };
+        let target = resolved.node;
+        if !is_schema_object(target) || !(v.is_object() || v.is_array()) {
+            self.walk(target, &resolved.base, v, path, out);
+            return;
         }
+        let key = (std::ptr::from_ref(target) as usize, path.to_owned());
+        if let Some(errors) = self.memo.get(&key) {
+            out.extend(errors.iter().cloned());
+            return;
+        }
+        let mut errors = Vec::new();
+        self.walk(target, &resolved.base, v, path, &mut errors);
+        self.memo.insert(key, errors.clone());
+        out.extend(errors);
     }
 
     fn walk_string(
+        &self,
         node: &Value,
         v: &Value,
         push: &mut dyn FnMut(&'static str, String, Map<String, Value>),
@@ -255,7 +241,10 @@ impl<'v> Explainer<'v> {
             }
         }
         if let Some(pattern) = node.get("pattern").and_then(Value::as_str)
-            && regex::Regex::new(pattern).is_ok_and(|re| !re.is_match(text))
+            && self
+                .validator
+                .pattern(pattern)
+                .is_some_and(|re| !re.is_match(text))
         {
             push(
                 "pattern",
@@ -348,7 +337,7 @@ impl<'v> Explainer<'v> {
                 self.walk(property, b, val, &pointer(path, k), out);
             }
         }
-        let patterns = pattern_entries(node);
+        let patterns = self.validator.pattern_entries(node);
         for (k, val) in &map {
             let mut matched = properties.is_some_and(|m| m.contains_key(k));
             for (re, schema) in &patterns {
@@ -551,8 +540,7 @@ impl<'v> Explainer<'v> {
                     }
                     Some(i) => {
                         if let Some(branch) = branches.get(i) {
-                            let branch = branch.clone();
-                            self.walk(&branch, b, v, path, out);
+                            self.walk(branch, b, v, path, out);
                         }
                     }
                 }
@@ -564,13 +552,12 @@ impl<'v> Explainer<'v> {
         let mut best: Option<(Vec<ValidationError>, usize)> = None;
         for s in branches {
             let mut errors = Vec::new();
-            let s = s.clone();
-            self.walk(&s, b, v, path, &mut errors);
+            self.walk(s, b, v, path, &mut errors);
             if errors.is_empty() {
                 continue;
             }
             let declared = if v.is_object() {
-                self.declared_keys(&s, b, v)
+                self.declared_keys(s, b, v)
             } else {
                 0
             };
@@ -592,64 +579,67 @@ impl<'v> Explainer<'v> {
     /// `tagOf`: a union of objects tagged by a `const` on a shared
     /// `properties` key — the key and its per-branch values.
     fn tag_of(&self, branches: &[Value], b: &str) -> Option<(String, Vec<Value>)> {
-        let resolved: Vec<Value> = branches.iter().map(|s| self.resolve_branch(s, b)).collect();
-        let first = resolved.first()?;
-        let props = first.get("properties").and_then(Value::as_object)?;
-        for key in props.keys() {
+        let keys = self.with_branch(branches.first()?, b, |first| {
+            first
+                .get("properties")
+                .and_then(Value::as_object)
+                .map(|props| props.keys().cloned().collect::<Vec<String>>())
+        })?;
+        for key in keys {
             let mut values = Vec::new();
             let mut primitive = true;
-            for s in &resolved {
-                let tag = s
-                    .get("properties")
-                    .and_then(Value::as_object)
-                    .and_then(|m| m.get(key));
-                let Some(tag) = tag else {
-                    primitive = false;
-                    break;
-                };
-                let Some(lit) = tag.get("const") else {
-                    primitive = false;
-                    break;
-                };
-                if lit.is_object() || lit.is_array() {
+            for s in branches {
+                let lit = self.with_branch(s, b, |node| {
+                    node.get("properties")
+                        .and_then(Value::as_object)
+                        .and_then(|m| m.get(&key))
+                        .and_then(|tag| tag.get("const"))
+                        .filter(|lit| !(lit.is_object() || lit.is_array()))
+                        .cloned()
+                });
+                if let Some(lit) = lit {
+                    values.push(lit);
+                } else {
                     primitive = false;
                     break;
                 }
-                values.push(lit.clone());
             }
             if primitive {
                 let mut seen = std::collections::HashSet::new();
                 if values.iter().all(|v| seen.insert(format!("{v:?}")))
-                    && values.len() == resolved.len()
+                    && values.len() == branches.len()
                 {
-                    return Some((key.clone(), values));
+                    return Some((key, values));
                 }
             }
         }
         None
     }
 
-    fn resolve_branch(&self, s: &Value, b: &str) -> Value {
-        if let Some(reference) = s.get("$ref").and_then(Value::as_str) {
-            if let Ok(resolved) = self.validator.resolve(reference, b) {
-                if let Some(node) = self.validator.node_at_ptr(&resolved.ptr) {
-                    return node.clone();
-                }
-            }
+    /// Reads `s` as its `$ref` target when it is a resolvable `$ref`,
+    /// as itself otherwise — the resolve step upstream's `tagOf` and
+    /// `declaredKeys` share.
+    fn with_branch<R>(&self, s: &Value, b: &str, f: impl FnOnce(&Value) -> R) -> R {
+        if let Some(reference) = s.get("$ref").and_then(Value::as_str)
+            && let Some(resolved) = self.validator.resolve(reference, b)
+        {
+            return f(resolved.node);
         }
-        s.clone()
+        f(s)
     }
 
     /// `declaredKeys`: how many of `v`'s keys the branch declares in
     /// `properties` (through a `$ref`).
     fn declared_keys(&self, s: &Value, b: &str, v: &Value) -> usize {
-        let node = self.resolve_branch(s, b);
-        let properties = node.get("properties").and_then(Value::as_object);
         let Some(map) = v.as_object() else { return 0 };
-        properties.map_or(0, |props| {
-            map.keys()
-                .filter(|k| props.contains_key(k.as_str()))
-                .count()
+        self.with_branch(s, b, |node| {
+            node.get("properties")
+                .and_then(Value::as_object)
+                .map_or(0, |props| {
+                    map.keys()
+                        .filter(|k| props.contains_key(k.as_str()))
+                        .count()
+                })
         })
     }
 
@@ -719,11 +709,10 @@ impl<'v> Explainer<'v> {
             r.as_str().and_then(|reference| {
                 self.validator
                     .resolve(reference, b.as_str())
-                    .ok()
-                    .and_then(|res| self.validator.node_at_ptr(&res.ptr))
+                    .map(|res| res.node)
             })
         };
-        annotations::annotate(node, v, a, &ok, &resolve);
+        annotations::annotate(self.validator, node, v, a, &ok, &resolve);
     }
 }
 
@@ -796,22 +785,7 @@ fn numeric_param(value: f64) -> Value {
 }
 
 fn pointer(path: &str, key: &str) -> String {
-    format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
-}
-
-fn type_check(v: &Value, name: &str) -> bool {
-    match name {
-        "string" => v.is_string(),
-        "number" => v.is_number(),
-        "integer" => v
-            .as_f64()
-            .is_some_and(|n| n.fract() == 0.0 && n.is_finite()),
-        "boolean" => v.is_boolean(),
-        "null" => v.is_null(),
-        "array" => v.is_array(),
-        "object" => v.is_object(),
-        _ => false,
-    }
+    format!("{path}/{}", super::escape_segment(key))
 }
 
 fn type_name(v: &Value) -> &'static str {
@@ -880,14 +854,4 @@ fn unique(items: &[Value]) -> bool {
         }
     }
     true
-}
-
-fn pattern_entries(node: &Value) -> Vec<(regex::Regex, &Value)> {
-    node.get("patternProperties")
-        .and_then(Value::as_object)
-        .map_or_default(|map| {
-            map.iter()
-                .filter_map(|(p, s)| regex::Regex::new(p).ok().map(|re| (re, s)))
-                .collect()
-        })
 }
