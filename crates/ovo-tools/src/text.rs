@@ -81,11 +81,6 @@ pub(crate) fn utf16_slice(text: &str, start: usize, end: usize) -> &str {
     text.get(from.min(to)..to).unwrap_or_default()
 }
 
-/// `text.split("\n")`.
-pub(crate) fn split_lf(text: &str) -> Vec<String> {
-    text.split('\n').map(str::to_owned).collect()
-}
-
 /// `Buffer.byteLength(text, "utf8")`.
 pub(crate) const fn utf8_len(text: &str) -> usize {
     text.len()
