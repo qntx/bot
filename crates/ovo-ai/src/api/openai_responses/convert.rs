@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 
 use crate::api::constrained_sampling::{
-    GrammarFormat, grammar_tool_input, json_schema_tool_parameters,
-    resolve_grammar_constrained_sampling, resolve_json_schema_strict_sampling,
+    GrammarFormat, grammar_tool_input, resolve_grammar_constrained_sampling,
+    resolve_tool_parameters,
 };
 use crate::hash::short_hash;
 use crate::text::{
@@ -670,20 +670,20 @@ pub(crate) fn convert_tools(
                 }
                 return Ok(Value::Object(converted));
             }
-            let strict =
-                resolve_json_schema_strict_sampling(tool, options.supports_strict_mode, None)
-                    .map_err(|error| error.to_string())?;
-            let parameters =
-                json_schema_tool_parameters(tool, strict).map_err(|error| error.to_string())?;
+            let resolved = resolve_tool_parameters(tool, options.supports_strict_mode, None)
+                .map_err(|error| error.to_string())?;
             converted.insert("type".into(), Value::from("function"));
             converted.insert("name".into(), Value::from(tool.name.clone()));
             converted.insert("description".into(), Value::from(tool.description.clone()));
-            converted.insert("parameters".into(), Value::Object(parameters));
+            converted.insert("parameters".into(), Value::Object(resolved.parameters));
             if tool_search_result {
                 converted.insert("defer_loading".into(), Value::Bool(true));
             }
             if options.supports_strict_mode {
-                converted.insert("strict".into(), Value::from(strict.or(options.default_strict)));
+                converted.insert(
+                    "strict".into(),
+                    Value::from(resolved.strict.or(options.default_strict)),
+                );
             }
             Ok(Value::Object(converted))
         })

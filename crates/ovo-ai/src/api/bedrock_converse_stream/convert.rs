@@ -8,8 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::{BedrockPrepareError, MalformedBedrockPayload};
 use crate::api::constrained_sampling::{
-    json_schema_tool_parameters, prefers_json_schema_strict_sampling,
-    resolve_json_schema_strict_sampling,
+    prefers_json_schema_strict_sampling, resolve_tool_parameters,
 };
 use crate::auth::env::Env;
 use crate::options::CacheRetention;
@@ -49,15 +48,15 @@ pub(super) fn convert_tool_config(
     let mut bedrock_tools = Vec::with_capacity(tools.len());
     for tool in tools {
         let preferred = prefers_json_schema_strict_sampling(tool);
-        let strict = if disable_preferred_strict_tools && preferred {
-            None
+        let (strict, parameters) = if disable_preferred_strict_tools && preferred {
+            (None, tool.parameters.clone())
         } else {
-            resolve_json_schema_strict_sampling(tool, supports_strict_mode, None)?
+            let resolved = resolve_tool_parameters(tool, supports_strict_mode, None)?;
+            (resolved.strict, resolved.parameters)
         };
         if strict == Some(true) && preferred {
             has_preferred_strict_tools = true;
         }
-        let parameters = json_schema_tool_parameters(tool, strict)?;
         let mut tool_spec = Map::new();
         tool_spec.insert("name".into(), Value::from(tool.name.clone()));
         tool_spec.insert("description".into(), Value::from(tool.description.clone()));

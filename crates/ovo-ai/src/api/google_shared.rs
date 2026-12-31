@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 use serde_json::{Map, Value, json};
 
 use crate::api::constrained_sampling::{
-    json_schema_tool_parameters, resolve_json_schema_strict_sampling,
+    resolve_json_schema_strict_sampling, resolve_tool_parameters,
 };
 use crate::text::{js_trim, sanitize_surrogates};
 use crate::transcript::{
@@ -665,34 +665,46 @@ pub fn convert_tools(
     use_parameters: bool,
     supports_strict_mode: bool,
 ) -> Result<Option<Value>, String> {
+    convert_tools_with_strict(tools, use_parameters, supports_strict_mode)
+        .map(|converted| converted.map(|(value, _)| value))
+}
+
+fn convert_tools_with_strict(
+    tools: &[Tool],
+    use_parameters: bool,
+    supports_strict_mode: bool,
+) -> Result<Option<(Value, bool)>, String> {
     if tools.is_empty() {
         return Ok(None);
     }
     let mut declarations = Vec::with_capacity(tools.len());
+    let mut use_strict = false;
     for tool in tools {
-        let strict = resolve_json_schema_strict_sampling(tool, supports_strict_mode, None)
+        let resolved = resolve_tool_parameters(tool, supports_strict_mode, None)
             .map_err(|error| error.to_string())?;
-        let parameters =
-            json_schema_tool_parameters(tool, strict).map_err(|error| error.to_string())?;
+        if resolved.strict == Some(true) {
+            use_strict = true;
+        }
         let mut declaration = Map::new();
         declaration.insert("name".into(), Value::from(tool.name.clone()));
         declaration.insert("description".into(), Value::from(tool.description.clone()));
         if use_parameters {
             declaration.insert(
                 "parameters".into(),
-                sanitize_for_open_api(&Value::Object(parameters)),
+                sanitize_for_open_api(&Value::Object(resolved.parameters)),
             );
         } else {
             declaration.insert(
                 "parametersJsonSchema".into(),
-                rewrite_const_as_enum(&Value::Object(parameters), false),
+                rewrite_const_as_enum(&Value::Object(resolved.parameters), false),
             );
         }
         declarations.push(Value::Object(declaration));
     }
-    Ok(Some(Value::from(vec![
-        json!({ "functionDeclarations": declarations }),
-    ])))
+    Ok(Some((
+        Value::from(vec![json!({ "functionDeclarations": declarations })]),
+        use_strict,
+    )))
 }
 
 /// `supportsGoogleStrictToolSampling`.
@@ -717,6 +729,16 @@ pub fn map_tool_choice(choice: &str) -> &'static str {
     }
 }
 
+fn function_calling_mode(tool_choice: Option<&str>, use_strict: bool) -> Option<&'static str> {
+    if tool_choice == Some("none") || tool_choice == Some("any") {
+        return Some(map_tool_choice(tool_choice.unwrap_or_default()));
+    }
+    if use_strict {
+        return Some("VALIDATED");
+    }
+    tool_choice.map(map_tool_choice)
+}
+
 /// `resolveGoogleFunctionCallingMode`: `VALIDATED` when a strict tool is
 /// present, else the choice or no config.
 ///
@@ -737,13 +759,7 @@ pub fn resolve_google_function_calling_mode(
             use_strict = true;
         }
     }
-    if tool_choice == Some("none") || tool_choice == Some("any") {
-        return Ok(Some(map_tool_choice(tool_choice.unwrap_or_default())));
-    }
-    if use_strict {
-        return Ok(Some("VALIDATED"));
-    }
-    Ok(tool_choice.map(map_tool_choice))
+    Ok(function_calling_mode(tool_choice, use_strict))
 }
 
 /// `formatGooglePromptBlockError`.
@@ -854,11 +870,10 @@ pub fn build_params(
     }
 
     let supports_strict_mode = supports_google_strict_tool_sampling(model);
-    let function_calling_mode = if current_tools.is_empty() {
-        None
-    } else {
-        resolve_google_function_calling_mode(&current_tools, tool_choice, supports_strict_mode)?
-    };
+    let converted_tools = convert_tools_with_strict(&current_tools, false, supports_strict_mode)?;
+    let function_calling_mode = converted_tools
+        .as_ref()
+        .and_then(|(_, use_strict)| function_calling_mode(tool_choice, *use_strict));
     let system_instruction = initial_system.map_or_default(crate::text::get_system_message_text);
 
     let mut config = Map::new();
@@ -871,9 +886,7 @@ pub fn build_params(
             Value::from(sanitize_surrogates(&system_instruction)),
         );
     }
-    if !current_tools.is_empty()
-        && let Some(tools) = convert_tools(&current_tools, false, supports_strict_mode)?
-    {
+    if let Some((tools, _)) = converted_tools {
         config.insert("tools".into(), tools);
     }
     if let Some(mode) = function_calling_mode {

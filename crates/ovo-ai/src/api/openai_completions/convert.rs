@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 
 use super::compat::OpenAiCompletionsCompat;
 use crate::api::constrained_sampling::{
-    GrammarFormat, grammar_tool_input, json_schema_tool_parameters,
-    resolve_grammar_constrained_sampling, resolve_json_schema_strict_sampling,
+    GrammarFormat, grammar_tool_input, resolve_grammar_constrained_sampling,
+    resolve_tool_parameters,
 };
 use crate::hash::short_hash;
 use crate::text::{
@@ -105,19 +105,19 @@ pub(crate) fn convert_tools(
                     },
                 }));
             }
-            let strict =
-                resolve_json_schema_strict_sampling(tool, compat.supports_strict_mode, None)
-                    .map_err(|error| error.to_string())?;
-            let parameters =
-                json_schema_tool_parameters(tool, strict).map_err(|error| error.to_string())?;
+            let resolved = resolve_tool_parameters(tool, compat.supports_strict_mode, None)
+                .map_err(|error| error.to_string())?;
             let mut function = Map::new();
             function.insert("name".into(), Value::from(tool.name.clone()));
             function.insert("description".into(), Value::from(tool.description.clone()));
-            function.insert("parameters".into(), Value::Object(parameters));
+            function.insert("parameters".into(), Value::Object(resolved.parameters));
             // Some providers reject unknown fields, so `strict` is only sent
             // where supported.
             if compat.supports_strict_mode {
-                function.insert("strict".into(), Value::from(strict.unwrap_or(false)));
+                function.insert(
+                    "strict".into(),
+                    Value::from(resolved.strict.unwrap_or(false)),
+                );
             }
             Ok(json!({ "type": "function", "function": function }))
         })
