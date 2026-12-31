@@ -135,15 +135,15 @@ fn snapshot_details(snapshot: &OutputSnapshot) -> Value {
     Value::Object(details)
 }
 
-fn update_result(snapshot: &OutputSnapshot) -> AgentToolResult {
-    let mut result = AgentToolResult::text(snapshot.content.clone());
-    result.details = Some(snapshot_details(snapshot));
+fn update_result(snapshot: OutputSnapshot) -> AgentToolResult {
+    let details = snapshot_details(&snapshot);
+    let mut result = AgentToolResult::text(snapshot.truncation.content);
+    result.details = Some(details);
     result
 }
 
-async fn emit_output(output: &mut OutputAccumulator, sender: &mpsc::UnboundedSender<ToolRunEvent>) {
-    let snapshot = output.snapshot(true).await;
-    drop(sender.send(ToolRunEvent::Update(update_result(&snapshot))));
+fn emit_output(output: &OutputAccumulator, sender: &mpsc::UnboundedSender<ToolRunEvent>) {
+    drop(sender.send(ToolRunEvent::Update(update_result(output.snapshot()))));
 }
 
 fn format_output(
@@ -152,10 +152,10 @@ fn format_output(
     empty_text: &str,
 ) -> (String, Option<Value>) {
     let truncation = &snapshot.truncation;
-    let mut text = if snapshot.content.is_empty() {
+    let mut text = if truncation.content.is_empty() {
         empty_text.to_owned()
     } else {
-        snapshot.content.clone()
+        truncation.content.clone()
     };
     if !truncation.truncated {
         return (text, None);
@@ -299,14 +299,14 @@ impl ThrottleState {
         }
     }
 
-    async fn flush(
+    fn flush(
         &mut self,
-        output: &mut OutputAccumulator,
+        output: &OutputAccumulator,
         sender: &mpsc::UnboundedSender<ToolRunEvent>,
         now: Instant,
     ) {
         self.timer = None;
-        emit_output(output, sender).await;
+        emit_output(output, sender);
         self.dirty = false;
         self.last_update = Some(now);
     }
@@ -324,7 +324,7 @@ impl ThrottleState {
             .last_update
             .is_none_or(|last| now.duration_since(last) >= THROTTLE);
         if due {
-            self.flush(output, sender, now).await;
+            self.flush(output, sender, now);
         } else if self.timer.is_none() {
             let last = self.last_update.unwrap_or(now);
             self.timer = Some(Box::pin(tokio::time::sleep_until(last + THROTTLE)));
@@ -354,13 +354,13 @@ async fn drive_exec(
                     std::future::pending::<()>().await
                 }
             }, if throttle.dirty => {
-                throttle.flush(output, sender, Instant::now()).await;
+                throttle.flush(output, sender, Instant::now());
             }
         }
     };
     output.finish().await;
     if throttle.dirty {
-        emit_output(output, sender).await;
+        emit_output(output, sender);
     }
     output.close_temp_file().await;
     exit
@@ -466,7 +466,7 @@ pub(super) fn execute_shell(spec: ShellExecution, call: ToolCallRequest) -> Tool
         let started_at = Instant::now();
         let mut exec = executor.exec(request);
         let exit = drive_exec(&mut exec, &mut output, &sender).await;
-        let snapshot = output.snapshot(true).await;
+        let snapshot = output.snapshot();
         let outcome = match exit {
             Err(error) => Err(ToolError::new(format_exec_error(
                 error,

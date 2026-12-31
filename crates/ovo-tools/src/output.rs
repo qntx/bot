@@ -6,11 +6,8 @@ use std::path::{Path, PathBuf};
 
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-use crate::text::{Utf8StreamDecoder, utf8_len};
-use crate::truncate::{
-    DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, TruncatedBy, TruncationOptions, TruncationResult,
-    truncate_tail,
-};
+use crate::text::Utf8StreamDecoder;
+use crate::truncate::{TruncatedBy, TruncationOptions, TruncationResult, truncate_tail};
 
 /// Where streamed full output ended up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +20,6 @@ pub(crate) struct OutputFileStream {
     path: PathBuf,
     file: Option<tokio::fs::File>,
     result: OutputFileResult,
-    opened: bool,
 }
 
 impl OutputFileStream {
@@ -40,14 +36,9 @@ impl OutputFileStream {
         }
         match options.open(&path).await {
             Ok(file) => Self {
+                result: OutputFileResult::Saved { path: path.clone() },
                 path,
                 file: Some(file),
-                result: OutputFileResult::Saved {
-                    path: dir
-                        .join(format!("{prefix}-{}", &random[..16]))
-                        .with_extension("log"),
-                },
-                opened: true,
             },
             Err(error) => {
                 let message =
@@ -56,7 +47,6 @@ impl OutputFileStream {
                     path,
                     file: None,
                     result: OutputFileResult::Failed { error: message },
-                    opened: false,
                 }
             }
         }
@@ -81,19 +71,23 @@ impl OutputFileStream {
     }
 
     pub(crate) async fn close(mut self) -> OutputFileResult {
-        if let Some(mut file) = self.file.take()
-            && let Err(error) = file.flush().await
-            && matches!(self.result, OutputFileResult::Saved { .. })
-        {
-            self.result = OutputFileResult::Failed {
-                error: crate::node_error::fs_error_with_path(
-                    &error,
-                    "close",
-                    &self.path.to_string_lossy(),
-                ),
-            };
-        }
-        if matches!(self.result, OutputFileResult::Failed { .. }) && self.opened {
+        let opened = if let Some(mut file) = self.file.take() {
+            if matches!(self.result, OutputFileResult::Saved { .. })
+                && let Err(error) = file.flush().await
+            {
+                self.result = OutputFileResult::Failed {
+                    error: crate::node_error::fs_error_with_path(
+                        &error,
+                        "close",
+                        &self.path.to_string_lossy(),
+                    ),
+                };
+            }
+            true
+        } else {
+            false
+        };
+        if opened && matches!(self.result, OutputFileResult::Failed { .. }) {
             drop(tokio::fs::remove_file(&self.path).await);
         }
         self.result
@@ -106,7 +100,6 @@ fn decode_whole_output(bytes: &[u8]) -> String {
 }
 
 pub(crate) struct OutputSnapshot {
-    pub content: String,
     pub truncation: TruncationResult,
     pub full_output_file: Option<OutputFileResult>,
 }
@@ -126,12 +119,10 @@ pub(crate) struct OutputAccumulator {
     decoder: Utf8StreamDecoder,
     raw_chunks: Vec<Vec<u8>>,
     tail_text: String,
-    tail_bytes: usize,
     tail_starts_at_line_boundary: bool,
     total_raw_bytes: usize,
     total_decoded_bytes: usize,
     completed_lines: usize,
-    total_lines: usize,
     current_line_bytes: usize,
     has_open_line: bool,
     finished: bool,
@@ -155,12 +146,10 @@ impl OutputAccumulator {
             decoder: Utf8StreamDecoder::stripping_bom(),
             raw_chunks: Vec::new(),
             tail_text: String::new(),
-            tail_bytes: 0,
             tail_starts_at_line_boundary: true,
             total_raw_bytes: 0,
             total_decoded_bytes: 0,
             completed_lines: 0,
-            total_lines: 0,
             current_line_bytes: 0,
             has_open_line: false,
             finished: false,
@@ -169,10 +158,14 @@ impl OutputAccumulator {
         }
     }
 
+    const fn total_lines(&self) -> usize {
+        self.completed_lines + usize::from(self.has_open_line)
+    }
+
     const fn should_use_temp_file(&self) -> bool {
         self.total_raw_bytes > self.max_bytes
             || self.total_decoded_bytes > self.max_bytes
-            || self.total_lines > self.max_lines
+            || self.total_lines() > self.max_lines
     }
 
     async fn ensure_temp_file(&mut self) {
@@ -219,16 +212,16 @@ impl OutputAccumulator {
         }
     }
 
-    pub(crate) async fn snapshot(&mut self, persist_if_truncated: bool) -> OutputSnapshot {
+    pub(crate) fn snapshot(&self) -> OutputSnapshot {
         let tail_truncation = truncate_tail(
-            &self.retained_text(),
+            self.retained_text(),
             TruncationOptions {
                 max_lines: Some(self.max_lines),
                 max_bytes: Some(self.max_bytes),
             },
         );
-        let truncated =
-            self.total_lines > self.max_lines || self.total_decoded_bytes > self.max_bytes;
+        let total_lines = self.total_lines();
+        let truncated = total_lines > self.max_lines || self.total_decoded_bytes > self.max_bytes;
         let truncated_by = if truncated {
             tail_truncation
                 .truncated_by
@@ -241,10 +234,10 @@ impl OutputAccumulator {
             None
         };
         let truncation = TruncationResult {
-            content: tail_truncation.content.clone(),
+            content: tail_truncation.content,
             truncated,
             truncated_by,
-            total_lines: self.total_lines,
+            total_lines,
             total_bytes: self.total_decoded_bytes,
             output_lines: tail_truncation.output_lines,
             output_bytes: tail_truncation.output_bytes,
@@ -253,11 +246,7 @@ impl OutputAccumulator {
             max_lines: self.max_lines,
             max_bytes: self.max_bytes,
         };
-        if persist_if_truncated && truncation.truncated {
-            self.ensure_temp_file().await;
-        }
         OutputSnapshot {
-            content: truncation.content.clone(),
             truncation,
             full_output_file: self.current_file_result(),
         }
@@ -341,11 +330,10 @@ impl OutputAccumulator {
         if text.is_empty() {
             return;
         }
-        let bytes = utf8_len(text);
+        let bytes = text.len();
         self.total_decoded_bytes += bytes;
         self.tail_text.push_str(text);
-        self.tail_bytes += bytes;
-        if self.tail_bytes > self.max_rolling_bytes * 2 {
+        if self.tail_text.len() > self.max_rolling_bytes * 2 {
             self.trim_tail();
         }
         let newline_count = text.matches('\n').count();
@@ -356,30 +344,24 @@ impl OutputAccumulator {
             self.completed_lines += newline_count;
             let last_newline = text.rfind('\n').unwrap_or(0);
             let tail = text.get(last_newline + 1..).unwrap_or_default();
-            self.current_line_bytes = utf8_len(tail);
+            self.current_line_bytes = tail.len();
             self.has_open_line = !tail.is_empty();
         }
-        self.total_lines = self.completed_lines + usize::from(self.has_open_line);
     }
 
     fn trim_tail(&mut self) {
-        let bytes = self.tail_text.as_bytes();
-        if bytes.len() <= self.max_rolling_bytes {
-            self.tail_bytes = bytes.len();
+        if self.tail_text.len() <= self.max_rolling_bytes {
             return;
         }
-        let mut start = bytes.len() - self.max_rolling_bytes;
-        while start < bytes.len() && bytes.get(start).is_some_and(|byte| byte & 0xc0 == 0x80) {
+        let mut start = self.tail_text.len() - self.max_rolling_bytes;
+        while start < self.tail_text.len() && !self.tail_text.is_char_boundary(start) {
             start += 1;
         }
-        self.tail_starts_at_line_boundary = if start == 0 {
-            self.tail_starts_at_line_boundary
-        } else {
-            bytes.get(start.wrapping_sub(1)) == Some(&b'\n')
-        };
-        self.tail_text =
-            String::from_utf8_lossy(bytes.get(start..).unwrap_or_default()).into_owned();
-        self.tail_bytes = utf8_len(&self.tail_text);
+        if start > 0 {
+            self.tail_starts_at_line_boundary =
+                self.tail_text.as_bytes().get(start - 1) == Some(&b'\n');
+            self.tail_text.drain(..start);
+        }
     }
 
     fn snapshot_text(&self) -> &str {
@@ -393,29 +375,30 @@ impl OutputAccumulator {
             })
     }
 
-    fn retained_text(&self) -> String {
+    fn retained_text(&self) -> &str {
         let clipped = self.snapshot_text();
         if clipped.trim().is_empty() {
-            self.tail_text.clone()
+            &self.tail_text
         } else {
-            clipped.to_owned()
+            clipped
         }
     }
 
     fn read_retained_output(&self, max_bytes: usize) -> FullOutput {
-        let mut bytes = self.retained_text().into_bytes();
-        if bytes.len() > max_bytes {
-            let mut start = bytes.len() - max_bytes;
-            while start < bytes.len() && bytes.get(start).is_some_and(|byte| byte & 0xc0 == 0x80) {
+        let retained = self.retained_text();
+        let tail = if retained.len() > max_bytes {
+            let mut start = retained.len() - max_bytes;
+            while start < retained.len() && !retained.is_char_boundary(start) {
                 start += 1;
             }
-            bytes = bytes.get(start..).unwrap_or_default().to_vec();
-        }
-        let tail = String::from_utf8_lossy(&bytes).into_owned();
-        let omitted = self.total_decoded_bytes.saturating_sub(bytes.len());
+            retained.get(start..).unwrap_or_default()
+        } else {
+            retained
+        };
+        let omitted = self.total_decoded_bytes.saturating_sub(tail.len());
         if omitted == 0 {
             return FullOutput {
-                content: tail,
+                content: tail.to_owned(),
                 truncated: false,
             };
         }
@@ -426,13 +409,43 @@ impl OutputAccumulator {
     }
 }
 
-impl Default for OutputAccumulator {
-    fn default() -> Self {
-        Self::new(
-            DEFAULT_MAX_LINES,
-            DEFAULT_MAX_BYTES,
-            std::env::temp_dir(),
-            String::from("pi-output"),
-        )
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_tail_drains_on_utf8_boundary_and_tracks_line_boundary() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut acc = OutputAccumulator::new(10, 4, temp.path().to_path_buf(), String::from("t"));
+        acc.append_decoded_text("abcd\n😀efg\nhijkl");
+        assert!(
+            acc.tail_text.len() <= acc.max_rolling_bytes * 2,
+            "tail should be trimmed"
+        );
+        acc.trim_tail();
+        assert!(
+            acc.tail_text.len() <= acc.max_rolling_bytes,
+            "tail should fit max_rolling_bytes"
+        );
+        assert_eq!(acc.total_lines(), 3);
+        let snap = acc.snapshot();
+        assert!(snap.truncation.truncated, "snapshot should be truncated");
+    }
+
+    #[tokio::test]
+    async fn output_file_stream_removes_file_on_write_failure() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut stream = OutputFileStream::create(temp.path(), "fail").await;
+        let path = stream.path.clone();
+        assert!(path.exists(), "created spill file should exist");
+        stream.result = OutputFileResult::Failed {
+            error: String::from("simulated failure"),
+        };
+        let result = stream.close().await;
+        assert!(
+            matches!(result, OutputFileResult::Failed { .. }),
+            "failure result should be preserved"
+        );
+        assert!(!path.exists(), "failed spill file should be removed");
     }
 }
