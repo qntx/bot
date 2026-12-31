@@ -249,6 +249,68 @@ fn format_find_result(state: &FindState, effective_limit: usize) -> AgentToolRes
     result
 }
 
+async fn run_find(context: ToolContext, call: ToolCallRequest) -> Result<AgentToolResult, String> {
+    if call.signal.is_cancelled() {
+        return Err(String::from("Operation aborted"));
+    }
+    let pattern = search::value_string(&call.params, "pattern").unwrap_or_default();
+    let search_path = search::resolve_tool_path(
+        &context,
+        search::value_string(&call.params, "path").as_deref(),
+    )?;
+    let effective_limit =
+        search::effective_limit(search::value_number(&call.params, "limit"), DEFAULT_LIMIT);
+    let Some(fd) = search::find_tool(&context, "fd") else {
+        return Err(String::from(
+            "fd is not available and could not be downloaded",
+        ));
+    };
+    if call.signal.is_cancelled() {
+        return Err(String::from("Operation aborted"));
+    }
+    let in_git_repo = inside_git_repo(&search_path).await;
+    if call.signal.is_cancelled() {
+        return Err(String::from("Operation aborted"));
+    }
+    let args = build_fd_args(pattern, &search_path, effective_limit, in_git_repo);
+    let mut state = FindState {
+        search_path,
+        effective_limit,
+        stored_results: Vec::new(),
+        output_bytes: 0,
+        result_count: 0,
+        result_limit_reached: false,
+    };
+    let (code, stderr) = search::run_program_killable(
+        &context,
+        fd,
+        args,
+        context.cwd.clone(),
+        call.signal,
+        |line| {
+            state.line(line);
+            false
+        },
+    )
+    .await
+    .map_err(|error| {
+        if error.starts_with("spawn ") {
+            format!("Failed to run fd: {error}")
+        } else {
+            error
+        }
+    })?;
+    if code != 0 && state.result_count == 0 {
+        let trimmed = stderr.trim();
+        return Err(if trimmed.is_empty() {
+            format!("fd exited with code {code}")
+        } else {
+            trimmed.to_owned()
+        });
+    }
+    Ok(format_find_result(&state, effective_limit))
+}
+
 impl AgentTool for FindTool {
     fn tool(&self) -> &Tool {
         &self.declaration
@@ -259,68 +321,7 @@ impl AgentTool for FindTool {
     }
 
     fn execute(&self, call: ToolCallRequest) -> ToolRun {
-        let context = self.context.clone();
-        super::single_run(async move {
-            if call.signal.is_cancelled() {
-                return Err(String::from("Operation aborted"));
-            }
-            let pattern = search::value_string(&call.params, "pattern").unwrap_or_default();
-            let search_path = search::resolve_tool_path(
-                &context,
-                search::value_string(&call.params, "path").as_deref(),
-            )?;
-            let effective_limit =
-                search::effective_limit(search::value_number(&call.params, "limit"), DEFAULT_LIMIT);
-            let Some(fd) = search::find_tool(&context, "fd") else {
-                return Err(String::from(
-                    "fd is not available and could not be downloaded",
-                ));
-            };
-            if call.signal.is_cancelled() {
-                return Err(String::from("Operation aborted"));
-            }
-            let in_git_repo = inside_git_repo(&search_path).await;
-            if call.signal.is_cancelled() {
-                return Err(String::from("Operation aborted"));
-            }
-            let args = build_fd_args(pattern, &search_path, effective_limit, in_git_repo);
-            let mut state = FindState {
-                search_path,
-                effective_limit,
-                stored_results: Vec::new(),
-                output_bytes: 0,
-                result_count: 0,
-                result_limit_reached: false,
-            };
-            let (code, stderr) = search::run_program_killable(
-                &context,
-                fd,
-                args,
-                context.cwd.clone(),
-                call.signal,
-                |line| {
-                    state.line(line);
-                    false
-                },
-            )
-            .await
-            .map_err(|error| {
-                if error.starts_with("spawn ") {
-                    format!("Failed to run fd: {error}")
-                } else {
-                    error
-                }
-            })?;
-            if code != 0 && state.result_count == 0 {
-                let trimmed = stderr.trim();
-                return Err(if trimmed.is_empty() {
-                    format!("fd exited with code {code}")
-                } else {
-                    trimmed.to_owned()
-                });
-            }
-            Ok(format_find_result(&state, effective_limit))
-        })
+        super::single_run(run_find(self.context.clone(), call))
     }
 }
 

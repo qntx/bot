@@ -54,6 +54,58 @@ impl WriteTool {
     }
 }
 
+async fn run_write(context: ToolContext, call: ToolCallRequest) -> Result<AgentToolResult, String> {
+    let path = call
+        .params
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let content = call
+        .params
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let home = context
+        .home_dir
+        .as_ref()
+        .map(|home_path| home_path.to_string_lossy().into_owned());
+    let absolute = resolve_to_cwd(&path, &context.cwd.to_string_lossy(), home.as_deref())
+        .map_err(|error| error.to_string())?;
+    let parent = std::path::Path::new(&absolute).parent().map_or_else(
+        || String::from("/"),
+        |parent_path| parent_path.to_string_lossy().into_owned(),
+    );
+    context
+        .mutation_queue
+        .run(std::path::Path::new(&absolute), async {
+            if call.signal.is_cancelled() {
+                return Err(String::from("Operation aborted"));
+            }
+            if let Err(error) = tokio::fs::create_dir_all(&parent).await {
+                return Err(node_error::fs_error_with_path(&error, "mkdir", &parent));
+            }
+            if call.signal.is_cancelled() {
+                return Err(String::from("Operation aborted"));
+            }
+            if let Err(error) = tokio::fs::write(&absolute, content.as_bytes()).await {
+                return Err(node_error::fs_error_with_path(&error, "open", &absolute));
+            }
+            if call.signal.is_cancelled() {
+                return Err(String::from("Operation aborted"));
+            }
+            Ok(format!("Successfully wrote to {path}"))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|text| {
+            let mut result = AgentToolResult::text(text);
+            result.details = None;
+            result
+        })
+}
+
 impl AgentTool for WriteTool {
     fn tool(&self) -> &Tool {
         &self.declaration
@@ -64,57 +116,6 @@ impl AgentTool for WriteTool {
     }
 
     fn execute(&self, call: ToolCallRequest) -> ToolRun {
-        let context = self.context.clone();
-        super::single_run(async move {
-            let path = call
-                .params
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let content = call
-                .params
-                .get("content")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let home = context
-                .home_dir
-                .as_ref()
-                .map(|home_path| home_path.to_string_lossy().into_owned());
-            let absolute = resolve_to_cwd(&path, &context.cwd.to_string_lossy(), home.as_deref())
-                .map_err(|error| error.to_string())?;
-            let parent = std::path::Path::new(&absolute).parent().map_or_else(
-                || String::from("/"),
-                |parent_path| parent_path.to_string_lossy().into_owned(),
-            );
-            context
-                .mutation_queue
-                .run(std::path::Path::new(&absolute), async {
-                    if call.signal.is_cancelled() {
-                        return Err(String::from("Operation aborted"));
-                    }
-                    if let Err(error) = tokio::fs::create_dir_all(&parent).await {
-                        return Err(node_error::fs_error_with_path(&error, "mkdir", &parent));
-                    }
-                    if call.signal.is_cancelled() {
-                        return Err(String::from("Operation aborted"));
-                    }
-                    if let Err(error) = tokio::fs::write(&absolute, content.as_bytes()).await {
-                        return Err(node_error::fs_error_with_path(&error, "open", &absolute));
-                    }
-                    if call.signal.is_cancelled() {
-                        return Err(String::from("Operation aborted"));
-                    }
-                    Ok(format!("Successfully wrote to {path}"))
-                })
-                .await
-                .map_err(|error| error.to_string())?
-                .map(|text| {
-                    let mut result = AgentToolResult::text(text);
-                    result.details = None;
-                    result
-                })
-        })
+        super::single_run(run_write(self.context.clone(), call))
     }
 }

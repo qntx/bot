@@ -159,7 +159,11 @@ impl OutputAccumulator {
     }
 
     const fn total_lines(&self) -> usize {
-        self.completed_lines + usize::from(self.has_open_line)
+        if self.has_open_line {
+            self.completed_lines + 1
+        } else {
+            self.completed_lines
+        }
     }
 
     const fn should_use_temp_file(&self) -> bool {

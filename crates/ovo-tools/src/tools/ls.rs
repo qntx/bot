@@ -99,6 +99,67 @@ fn format_ls_result(
     result
 }
 
+async fn run_ls(context: ToolContext, call: ToolCallRequest) -> Result<AgentToolResult, String> {
+    if call.signal.is_cancelled() {
+        return Err(String::from("Operation aborted"));
+    }
+    let dir_path = search::resolve_tool_path(
+        &context,
+        search::value_string(&call.params, "path").as_deref(),
+    )?;
+    let effective_limit =
+        search::effective_limit(search::value_number(&call.params, "limit"), DEFAULT_LIMIT);
+    let metadata = tokio::fs::metadata(&dir_path)
+        .await
+        .map_err(|_| format!("Path not found: {dir_path}"))?;
+    if !metadata.is_dir() {
+        return Err(format!("Not a directory: {dir_path}"));
+    }
+    let mut read_dir = tokio::fs::read_dir(&dir_path).await.map_err(|error| {
+        format!(
+            "Cannot read directory: {}",
+            node_error::fs_error_with_path(&error, "scandir", &dir_path)
+        )
+    })?;
+    let mut entries = Vec::new();
+    while let Some(entry) = read_dir.next_entry().await.map_err(|error| {
+        format!(
+            "Cannot read directory: {}",
+            node_error::fs_error_with_path(&error, "scandir", &dir_path)
+        )
+    })? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_lowercase();
+        entries.push((name, lower));
+    }
+    entries.sort_by(|(_, a), (_, b)| crate::locale_compare(a, b));
+    if call.signal.is_cancelled() {
+        return Err(String::from("Operation aborted"));
+    }
+    let mut results = Vec::new();
+    let mut entry_limit_reached = false;
+    for (entry, _) in entries {
+        if results.len() >= effective_limit {
+            entry_limit_reached = true;
+            break;
+        }
+        let full = std::path::Path::new(&dir_path).join(&entry);
+        let Ok(stat) = tokio::fs::metadata(&full).await else {
+            continue;
+        };
+        results.push(if stat.is_dir() {
+            format!("{entry}/")
+        } else {
+            entry
+        });
+    }
+    Ok(format_ls_result(
+        &results,
+        entry_limit_reached,
+        effective_limit,
+    ))
+}
+
 impl AgentTool for LsTool {
     fn tool(&self) -> &Tool {
         &self.declaration
@@ -109,66 +170,6 @@ impl AgentTool for LsTool {
     }
 
     fn execute(&self, call: ToolCallRequest) -> ToolRun {
-        let context = self.context.clone();
-        super::single_run(async move {
-            if call.signal.is_cancelled() {
-                return Err(String::from("Operation aborted"));
-            }
-            let dir_path = search::resolve_tool_path(
-                &context,
-                search::value_string(&call.params, "path").as_deref(),
-            )?;
-            let effective_limit =
-                search::effective_limit(search::value_number(&call.params, "limit"), DEFAULT_LIMIT);
-            let metadata = tokio::fs::metadata(&dir_path)
-                .await
-                .map_err(|_| format!("Path not found: {dir_path}"))?;
-            if !metadata.is_dir() {
-                return Err(format!("Not a directory: {dir_path}"));
-            }
-            let mut read_dir = tokio::fs::read_dir(&dir_path).await.map_err(|error| {
-                format!(
-                    "Cannot read directory: {}",
-                    node_error::fs_error_with_path(&error, "scandir", &dir_path)
-                )
-            })?;
-            let mut entries = Vec::new();
-            while let Some(entry) = read_dir.next_entry().await.map_err(|error| {
-                format!(
-                    "Cannot read directory: {}",
-                    node_error::fs_error_with_path(&error, "scandir", &dir_path)
-                )
-            })? {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let lower = name.to_lowercase();
-                entries.push((name, lower));
-            }
-            entries.sort_by(|(_, a), (_, b)| crate::locale_compare(a, b));
-            if call.signal.is_cancelled() {
-                return Err(String::from("Operation aborted"));
-            }
-            let mut results = Vec::new();
-            let mut entry_limit_reached = false;
-            for (entry, _) in entries {
-                if results.len() >= effective_limit {
-                    entry_limit_reached = true;
-                    break;
-                }
-                let full = std::path::Path::new(&dir_path).join(&entry);
-                let Ok(stat) = tokio::fs::metadata(&full).await else {
-                    continue;
-                };
-                results.push(if stat.is_dir() {
-                    format!("{entry}/")
-                } else {
-                    entry
-                });
-            }
-            Ok(format_ls_result(
-                &results,
-                entry_limit_reached,
-                effective_limit,
-            ))
-        })
+        super::single_run(run_ls(self.context.clone(), call))
     }
 }

@@ -313,6 +313,79 @@ fn format_grep_result(state: &GrepState, effective_limit: usize) -> AgentToolRes
     result
 }
 
+async fn run_grep(context: ToolContext, call: ToolCallRequest) -> Result<AgentToolResult, String> {
+    if call.signal.is_cancelled() {
+        return Err(String::from("Operation aborted"));
+    }
+    let Some(rg) = search::find_tool(&context, "rg") else {
+        return Err(String::from(
+            "ripgrep (rg) is not available and could not be downloaded",
+        ));
+    };
+    let pattern = search::value_string(&call.params, "pattern").unwrap_or_default();
+    let search_path = search::resolve_tool_path(
+        &context,
+        search::value_string(&call.params, "path").as_deref(),
+    )?;
+    let metadata = tokio::fs::metadata(&search_path)
+        .await
+        .map_err(|_| format!("Path not found: {search_path}"))?;
+    let is_directory = metadata.is_dir();
+    let context_value = parse_context_value(&call.params);
+    let effective_limit =
+        search::effective_limit(search::value_number(&call.params, "limit"), DEFAULT_LIMIT);
+    let args = build_rg_args(
+        &call.params,
+        pattern,
+        &search_path,
+        is_directory,
+        context_value,
+    );
+    let cwd = if is_directory {
+        PathBuf::from(&search_path)
+    } else {
+        context.cwd.clone()
+    };
+    let mut state = GrepState {
+        search_path,
+        is_directory,
+        effective_limit,
+        context_value,
+        output_lines: Vec::new(),
+        output_bytes: 0,
+        output_line_count: 0,
+        match_count: 0,
+        match_limit_reached: false,
+        done: false,
+        lines_truncated: false,
+        limit_hit: false,
+        trailing_context_end: 0,
+        last_file: None,
+    };
+    let (code, stderr) =
+        search::run_program_killable(&context, rg, args, cwd, call.signal, |line| {
+            state.line(line);
+            state.done
+        })
+        .await
+        .map_err(|error| {
+            if error.starts_with("spawn ") {
+                format!("Failed to run ripgrep: {error}")
+            } else {
+                error
+            }
+        })?;
+    if !state.match_limit_reached && code != 0 && code != 1 {
+        let trimmed = stderr.trim();
+        return Err(if trimmed.is_empty() {
+            format!("ripgrep exited with code {code}")
+        } else {
+            trimmed.to_owned()
+        });
+    }
+    Ok(format_grep_result(&state, effective_limit))
+}
+
 impl AgentTool for GrepTool {
     fn tool(&self) -> &Tool {
         &self.declaration
@@ -323,79 +396,7 @@ impl AgentTool for GrepTool {
     }
 
     fn execute(&self, call: ToolCallRequest) -> ToolRun {
-        let context = self.context.clone();
-        super::single_run(async move {
-            if call.signal.is_cancelled() {
-                return Err(String::from("Operation aborted"));
-            }
-            let Some(rg) = search::find_tool(&context, "rg") else {
-                return Err(String::from(
-                    "ripgrep (rg) is not available and could not be downloaded",
-                ));
-            };
-            let pattern = search::value_string(&call.params, "pattern").unwrap_or_default();
-            let search_path = search::resolve_tool_path(
-                &context,
-                search::value_string(&call.params, "path").as_deref(),
-            )?;
-            let metadata = tokio::fs::metadata(&search_path)
-                .await
-                .map_err(|_| format!("Path not found: {search_path}"))?;
-            let is_directory = metadata.is_dir();
-            let context_value = parse_context_value(&call.params);
-            let effective_limit =
-                search::effective_limit(search::value_number(&call.params, "limit"), DEFAULT_LIMIT);
-            let args = build_rg_args(
-                &call.params,
-                pattern,
-                &search_path,
-                is_directory,
-                context_value,
-            );
-            let cwd = if is_directory {
-                PathBuf::from(&search_path)
-            } else {
-                context.cwd.clone()
-            };
-            let mut state = GrepState {
-                search_path,
-                is_directory,
-                effective_limit,
-                context_value,
-                output_lines: Vec::new(),
-                output_bytes: 0,
-                output_line_count: 0,
-                match_count: 0,
-                match_limit_reached: false,
-                done: false,
-                lines_truncated: false,
-                limit_hit: false,
-                trailing_context_end: 0,
-                last_file: None,
-            };
-            let (code, stderr) =
-                search::run_program_killable(&context, rg, args, cwd, call.signal, |line| {
-                    state.line(line);
-                    state.done
-                })
-                .await
-                .map_err(|error| {
-                    if error.starts_with("spawn ") {
-                        format!("Failed to run ripgrep: {error}")
-                    } else {
-                        error
-                    }
-                })?;
-            if !state.match_limit_reached && code != 0 && code != 1 {
-                let trimmed = stderr.trim();
-                return Err(if trimmed.is_empty() {
-                    format!("ripgrep exited with code {code}")
-                } else {
-                    trimmed.to_owned()
-                });
-            }
-            Ok(format_grep_result(&state, effective_limit))
-        })
+        super::single_run(run_grep(self.context.clone(), call))
     }
 }
 

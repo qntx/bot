@@ -301,6 +301,21 @@ mod tests {
         abort_on_cancel: bool,
     }
 
+    fn map_chunk_event(
+        event: ExecEvent,
+        signal: &CancellationToken,
+        cancelled: &AtomicBool,
+        abort_on_cancel: bool,
+    ) -> ExecEvent {
+        if signal.is_cancelled() {
+            cancelled.store(true, Ordering::SeqCst);
+            if abort_on_cancel && matches!(event, ExecEvent::Exit(_)) {
+                return ExecEvent::Exit(Err(ExecError::Aborted));
+            }
+        }
+        event
+    }
+
     impl Executor for ChunkExecutor {
         fn open_stdio(&self, _: ExecRequest) -> BoxFuture<'static, Result<StdioRun, ExecError>> {
             Box::pin(async { Err(ExecError::Backend(String::from("unsupported"))) })
@@ -317,15 +332,7 @@ mod tests {
             let abort_on_cancel = self.abort_on_cancel;
             events.push(ExecEvent::Exit(Ok(ExecExit::new(Some(0)))));
             futures::stream::iter(events)
-                .map(move |event| {
-                    if signal.is_cancelled() {
-                        cancelled.store(true, Ordering::SeqCst);
-                        if abort_on_cancel && matches!(event, ExecEvent::Exit(_)) {
-                            return ExecEvent::Exit(Err(ExecError::Aborted));
-                        }
-                    }
-                    event
-                })
+                .map(move |event| map_chunk_event(event, &signal, &cancelled, abort_on_cancel))
                 .boxed()
         }
     }
