@@ -283,120 +283,155 @@ fn split_patch_lines(text: &str) -> Vec<String> {
     result
 }
 
-/// jsdiff `structuredPatch` with default line equality.
-#[expect(
-    clippy::cast_possible_wrap,
-    reason = "hunk positions and line counts are bounded by the two input line counts"
-)]
-#[expect(
-    clippy::excessive_nesting,
-    reason = "hunk positions and line counts are bounded by the two input line counts"
-)]
-pub(crate) fn structured_patch(
+struct HunkBuilder {
+    context: usize,
+    total_parts: usize,
+    hunks: Vec<Hunk>,
+    old_range_start: isize,
+    new_range_start: isize,
+    cur_range: Vec<String>,
+    old_line: isize,
+    new_line: isize,
+    previous_lines: Vec<String>,
+}
+
+impl HunkBuilder {
+    const fn new(context: usize, total_parts: usize) -> Self {
+        Self {
+            context,
+            total_parts,
+            hunks: Vec::new(),
+            old_range_start: 0,
+            new_range_start: 0,
+            cur_range: Vec::new(),
+            old_line: 1,
+            new_line: 1,
+            previous_lines: Vec::new(),
+        }
+    }
+
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "hunk positions and line counts are bounded by the two input line counts"
+    )]
+    fn push_change(&mut self, index: usize, added: bool, lines: Vec<String>) {
+        if self.old_range_start == 0 {
+            self.old_range_start = self.old_line;
+            self.new_range_start = self.new_line;
+            if index > 0 && self.context > 0 {
+                let skip = self.previous_lines.len().saturating_sub(self.context);
+                self.cur_range = self
+                    .previous_lines
+                    .iter()
+                    .skip(skip)
+                    .map(|entry| format!(" {entry}"))
+                    .collect();
+                self.old_range_start -= self.cur_range.len() as isize;
+                self.new_range_start -= self.cur_range.len() as isize;
+            }
+        }
+        let prefix = if added { '+' } else { '-' };
+        for line in &lines {
+            self.cur_range.push(format!("{prefix}{line}"));
+        }
+        if added {
+            self.new_line += lines.len() as isize;
+        } else {
+            self.old_line += lines.len() as isize;
+        }
+        self.previous_lines = lines;
+    }
+
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "hunk positions and line counts are bounded by the two input line counts"
+    )]
+    fn push_unchanged(&mut self, index: usize, lines: Vec<String>) {
+        if self.old_range_start == 0 {
+            self.old_line += lines.len() as isize;
+            self.new_line += lines.len() as isize;
+            self.previous_lines = lines;
+            return;
+        }
+        if lines.len() <= self.context * 2 && index < self.total_parts.saturating_sub(2) {
+            for line in &lines {
+                self.cur_range.push(format!(" {line}"));
+            }
+        } else {
+            let context_size = lines.len().min(self.context);
+            for line in lines.iter().take(context_size) {
+                self.cur_range.push(format!(" {line}"));
+            }
+            self.hunks.push(Hunk {
+                old_start: self.old_range_start,
+                old_lines: usize::try_from(self.old_line - self.old_range_start).unwrap_or(0)
+                    + context_size,
+                new_start: self.new_range_start,
+                new_lines: usize::try_from(self.new_line - self.new_range_start).unwrap_or(0)
+                    + context_size,
+                lines: std::mem::take(&mut self.cur_range),
+            });
+            self.old_range_start = 0;
+            self.new_range_start = 0;
+        }
+        self.old_line += lines.len() as isize;
+        self.new_line += lines.len() as isize;
+        self.previous_lines = lines;
+    }
+}
+
+fn finalize_hunk_lines(hunk: &mut Hunk) {
+    let mut index = 0usize;
+    while index < hunk.lines.len() {
+        if hunk
+            .lines
+            .get(index)
+            .is_some_and(|line| line.ends_with('\n'))
+        {
+            if let Some(line) = hunk.lines.get_mut(index) {
+                line.pop();
+            }
+        } else {
+            hunk.lines
+                .insert(index + 1, String::from("\\ No newline at end of file"));
+            index += 1;
+        }
+        index += 1;
+    }
+}
+
+/// jsdiff `structuredPatch` from a precomputed [`diff_lines`] result.
+pub(crate) fn structured_patch_from_diff(
     old_file_name: &str,
     new_file_name: &str,
-    old_text: &str,
-    new_text: &str,
+    diff: &[Change],
     context: usize,
 ) -> Patch {
-    let mut diff = diff_lines(old_text, new_text);
-    diff.push(Change {
+    let sentinel = Change {
         value: String::new(),
         added: false,
         removed: false,
-    });
-    let mut hunks = Vec::new();
-    let mut old_range_start = 0isize;
-    let mut new_range_start = 0isize;
-    let mut cur_range = Vec::<String>::new();
-    let mut old_line = 1isize;
-    let mut new_line = 1isize;
-    let mut previous_lines = Vec::<String>::new();
-    for (index, current) in diff.iter().enumerate() {
+    };
+    let mut builder = HunkBuilder::new(context, diff.len() + 1);
+    for (index, current) in diff.iter().chain(std::iter::once(&sentinel)).enumerate() {
         let lines = if current.value.is_empty() {
             Vec::new()
         } else {
             split_patch_lines(&current.value)
         };
         if current.added || current.removed {
-            if old_range_start == 0 {
-                old_range_start = old_line;
-                new_range_start = new_line;
-                if index > 0 {
-                    cur_range = if context > 0 {
-                        previous_lines
-                            .iter()
-                            .skip(previous_lines.len().saturating_sub(context))
-                            .map(|entry| format!(" {entry}"))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    old_range_start -= cur_range.len() as isize;
-                    new_range_start -= cur_range.len() as isize;
-                }
-            }
-            for line in &lines {
-                cur_range.push(format!("{}{line}", if current.added { '+' } else { '-' }));
-            }
-            if current.added {
-                new_line += lines.len() as isize;
-            } else {
-                old_line += lines.len() as isize;
-            }
+            builder.push_change(index, current.added, lines);
         } else {
-            if old_range_start != 0 {
-                if lines.len() <= context * 2 && index < diff.len().saturating_sub(2) {
-                    for line in &lines {
-                        cur_range.push(format!(" {line}"));
-                    }
-                } else {
-                    let context_size = lines.len().min(context);
-                    for line in lines.iter().take(context_size) {
-                        cur_range.push(format!(" {line}"));
-                    }
-                    hunks.push(Hunk {
-                        old_start: old_range_start,
-                        old_lines: usize::try_from(old_line - old_range_start).unwrap_or(0)
-                            + context_size,
-                        new_start: new_range_start,
-                        new_lines: usize::try_from(new_line - new_range_start).unwrap_or(0)
-                            + context_size,
-                        lines: std::mem::take(&mut cur_range),
-                    });
-                    old_range_start = 0;
-                    new_range_start = 0;
-                }
-            }
-            old_line += lines.len() as isize;
-            new_line += lines.len() as isize;
+            builder.push_unchanged(index, lines);
         }
-        previous_lines = lines;
     }
-
-    for hunk in &mut hunks {
-        let mut index = 0usize;
-        while index < hunk.lines.len() {
-            if hunk
-                .lines
-                .get(index)
-                .is_some_and(|line| line.ends_with('\n'))
-            {
-                if let Some(line) = hunk.lines.get_mut(index) {
-                    line.pop();
-                }
-            } else {
-                hunk.lines
-                    .insert(index + 1, String::from("\\ No newline at end of file"));
-                index += 1;
-            }
-            index += 1;
-        }
+    for hunk in &mut builder.hunks {
+        finalize_hunk_lines(hunk);
     }
     Patch {
         old_file_name: old_file_name.to_owned(),
         new_file_name: new_file_name.to_owned(),
-        hunks,
+        hunks: builder.hunks,
     }
 }
 
@@ -433,5 +468,6 @@ pub(crate) fn create_two_files_patch(
     new_text: &str,
     context: usize,
 ) -> String {
-    format_patch_file_headers_only(&structured_patch(path, path, old_text, new_text, context))
+    let diff = diff_lines(old_text, new_text);
+    format_patch_file_headers_only(&structured_patch_from_diff(path, path, &diff, context))
 }

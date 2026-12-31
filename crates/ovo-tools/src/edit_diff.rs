@@ -1,11 +1,15 @@
 // Ported from earendil-works/pi packages/coding-agent/src/core/tools/edit-diff.ts (MIT).
 //! Exact-edit matching, line-ending preservation, and edit-scoped diffs.
 
+use std::borrow::Cow;
+
 use ovo_ai::text::{js_len, js_trim_end};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::diff::format_display_diff;
-use crate::jsdiff::{Hunk, Patch, diff_lines, format_patch_file_headers_only, structured_patch};
+use crate::diff::{count_lines, format_display_diff};
+use crate::jsdiff::{
+    Hunk, Patch, diff_lines, format_patch_file_headers_only, structured_patch_from_diff,
+};
 use crate::text::{utf16_index_of, utf16_last_index_of, utf16_slice};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,18 +19,23 @@ pub(crate) struct Edit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TextReplacement {
-    pub(crate) edit_index: Option<usize>,
-    pub(crate) match_index: usize,
-    pub(crate) match_length: usize,
-    pub(crate) new_text: String,
+struct TextReplacement {
+    edit_index: Option<usize>,
+    match_index: usize,
+    match_length: usize,
+    new_text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AppliedEdits {
-    pub(crate) base_content: String,
+struct AppliedEdits {
+    new_content: String,
+    replacements: Vec<TextReplacement>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AppliedEditWithDiff {
     pub(crate) new_content: String,
-    pub(crate) replacements: Vec<TextReplacement>,
+    pub(crate) diff: EditDiff,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +45,7 @@ pub(crate) struct EditDiff {
     pub(crate) first_changed_line: Option<usize>,
 }
 
-pub(crate) fn normalize_to_lf(text: &str) -> String {
+fn normalize_to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
@@ -52,38 +61,30 @@ fn utf16_char_at(text: &str, index: usize) -> Option<char> {
     None
 }
 
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "replacement UTF-16 offsets are produced inside the normalized input and CRLF adjustments are bounded by preceding CRLF pairs"
-)]
-pub(crate) fn apply_replacements_to_original(
-    original: &str,
-    replacements: &[TextReplacement],
-) -> String {
+fn apply_replacements_to_original(original: &str, replacements: &[TextReplacement]) -> String {
     let mut crlf_before = 0usize;
-    let mut next_crlf =
-        utf16_index_of(original, "\r\n", 0).map_or(-1isize, |v| isize::try_from(v).unwrap_or(-1));
+    let mut next_crlf = utf16_index_of(original, "\r\n", 0);
     let mut to_original = |offset: usize| -> usize {
-        while next_crlf != -1 && (next_crlf as usize).saturating_sub(crlf_before) < offset {
+        while let Some(crlf) = next_crlf
+            && crlf.saturating_sub(crlf_before) < offset
+        {
             crlf_before += 1;
-            let from = usize::try_from(next_crlf).unwrap_or(0).saturating_add(2);
-            next_crlf = utf16_index_of(original, "\r\n", from)
-                .map_or(-1isize, |v| isize::try_from(v).unwrap_or(-1));
+            next_crlf = utf16_index_of(original, "\r\n", crlf.saturating_add(2));
         }
         offset + crlf_before
     };
 
-    let mut parts = Vec::<String>::new();
+    let mut output = String::with_capacity(original.len());
     let mut ends_with_cr = false;
-    let push = |part: String, output_parts: &mut Vec<String>, output_ends_with_cr: &mut bool| {
+    let push = |part: &str, buffer: &mut String, output_ends_with_cr: &mut bool| {
         if part.is_empty() {
             return;
         }
         if *output_ends_with_cr && part.starts_with('\n') {
-            output_parts.push(String::from("\n"));
+            buffer.push('\n');
         }
         *output_ends_with_cr = part.ends_with('\r');
-        output_parts.push(part);
+        buffer.push_str(part);
     };
 
     let mut position = 0usize;
@@ -91,40 +92,35 @@ pub(crate) fn apply_replacements_to_original(
         let start = to_original(replacement.match_index);
         push(
             utf16_slice(original, position, start),
-            &mut parts,
+            &mut output,
             &mut ends_with_cr,
         );
         let ending = line_ending_at(original, start);
-        push(
-            if ending == "\n" {
-                replacement.new_text.clone()
-            } else {
-                replacement.new_text.replace('\n', ending)
-            },
-            &mut parts,
-            &mut ends_with_cr,
-        );
+        if ending == "\n" {
+            push(&replacement.new_text, &mut output, &mut ends_with_cr);
+        } else {
+            push(
+                &replacement.new_text.replace('\n', ending),
+                &mut output,
+                &mut ends_with_cr,
+            );
+        }
         position = to_original(replacement.match_index + replacement.match_length);
     }
     push(
-        utf16_slice(original, position, js_len(original)),
-        &mut parts,
+        utf16_slice(original, position, usize::MAX),
+        &mut output,
         &mut ends_with_cr,
     );
-    parts.concat()
+    output
 }
 
 fn line_ending_at(content: &str, offset: usize) -> &'static str {
-    let mut line_feed =
-        utf16_index_of(content, "\n", offset).map_or(-1isize, |v| isize::try_from(v).unwrap_or(-1));
-    if line_feed == -1 {
-        line_feed = utf16_last_index_of(content, "\n", offset)
-            .map_or(-1isize, |v| isize::try_from(v).unwrap_or(-1));
-    }
-    if line_feed == -1 {
+    let line_feed = utf16_index_of(content, "\n", offset)
+        .or_else(|| utf16_last_index_of(content, "\n", offset));
+    let Some(index) = line_feed else {
         return if content.contains('\r') { "\r" } else { "\n" };
-    }
-    let index = usize::try_from(line_feed).unwrap_or(0);
+    };
     if index > 0 && utf16_char_at(content, index - 1) == Some('\r') {
         "\r\n"
     } else {
@@ -132,7 +128,7 @@ fn line_ending_at(content: &str, offset: usize) -> &'static str {
     }
 }
 
-pub(crate) fn normalize_for_fuzzy_match(text: &str) -> String {
+fn normalize_for_fuzzy_match(text: &str) -> String {
     let normalized = text.nfkc().collect::<String>();
     normalized
         .split('\n')
@@ -215,7 +211,7 @@ fn apply_replacements(content: &str, replacements: &[TextReplacement], offset: u
             "{}{}{}",
             utf16_slice(&result, 0, index),
             replacement.new_text,
-            utf16_slice(&result, end, js_len(&result))
+            utf16_slice(&result, end, usize::MAX)
         );
     }
     result
@@ -268,7 +264,7 @@ fn widen_replacements_to_lines(
             match_index: original_start_line.start,
             match_length: original_end_line.end - original_start_line.start,
             new_text: apply_replacements(
-                &utf16_slice(base, group_start, group_end),
+                utf16_slice(base, group_start, group_end),
                 &group_replacements,
                 group_start,
             ),
@@ -284,8 +280,8 @@ struct FuzzyMatch {
     used_fuzzy: bool,
 }
 
-fn fuzzy_find_text(content: &str, old_text: &str) -> FuzzyMatch {
-    if let Some(index) = utf16_index_of(content, old_text, 0) {
+fn fuzzy_find_in_normalized(fuzzy_content: &str, old_text: &str) -> FuzzyMatch {
+    if let Some(index) = utf16_index_of(fuzzy_content, old_text, 0) {
         return FuzzyMatch {
             found: true,
             index,
@@ -293,9 +289,8 @@ fn fuzzy_find_text(content: &str, old_text: &str) -> FuzzyMatch {
             used_fuzzy: false,
         };
     }
-    let fuzzy_content = normalize_for_fuzzy_match(content);
     let fuzzy_old = normalize_for_fuzzy_match(old_text);
-    if let Some(index) = utf16_index_of(&fuzzy_content, &fuzzy_old, 0) {
+    if let Some(index) = utf16_index_of(fuzzy_content, &fuzzy_old, 0) {
         return FuzzyMatch {
             found: true,
             index,
@@ -311,11 +306,41 @@ fn fuzzy_find_text(content: &str, old_text: &str) -> FuzzyMatch {
     }
 }
 
-fn count_occurrences(content: &str, old_text: &str) -> usize {
-    let fuzzy_content = normalize_for_fuzzy_match(content);
+fn fuzzy_find_text(
+    content: &str,
+    fuzzy_content: &mut Option<String>,
+    old_text: &str,
+) -> FuzzyMatch {
+    if let Some(index) = utf16_index_of(content, old_text, 0) {
+        return FuzzyMatch {
+            found: true,
+            index,
+            match_length: js_len(old_text),
+            used_fuzzy: false,
+        };
+    }
+    let normalized = fuzzy_content.get_or_insert_with(|| normalize_for_fuzzy_match(content));
+    let fuzzy_old = normalize_for_fuzzy_match(old_text);
+    if let Some(index) = utf16_index_of(normalized, &fuzzy_old, 0) {
+        return FuzzyMatch {
+            found: true,
+            index,
+            match_length: js_len(&fuzzy_old),
+            used_fuzzy: true,
+        };
+    }
+    FuzzyMatch {
+        found: false,
+        index: 0,
+        match_length: 0,
+        used_fuzzy: false,
+    }
+}
+
+fn count_occurrences(fuzzy_content: &str, old_text: &str) -> usize {
     let fuzzy_old = normalize_for_fuzzy_match(old_text);
     if fuzzy_old.is_empty() {
-        return js_len(&fuzzy_content).saturating_sub(1);
+        return js_len(fuzzy_content).saturating_sub(1);
     }
     fuzzy_content.split(&fuzzy_old).count().saturating_sub(1)
 }
@@ -344,11 +369,7 @@ fn duplicate_error(path: &str, index: usize, total: usize, occurrences: usize) -
     }
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "match indexes are found in the normalized content and every slice endpoint is advanced within that same string"
-)]
-pub(crate) fn apply_edits_to_normalized_content(
+fn apply_edits_to_normalized_content(
     normalized_content: &str,
     edits: &[Edit],
     path: &str,
@@ -370,24 +391,27 @@ pub(crate) fn apply_edits_to_normalized_content(
         }
     }
 
+    let mut fuzzy_base: Option<String> = None;
     let initial = normalized_edits
         .iter()
-        .map(|edit| fuzzy_find_text(normalized_content, &edit.old_text))
+        .map(|edit| fuzzy_find_text(normalized_content, &mut fuzzy_base, &edit.old_text))
         .collect::<Vec<_>>();
     let used_fuzzy = initial.iter().any(|result| result.used_fuzzy);
-    let replacement_base = if used_fuzzy {
-        normalize_for_fuzzy_match(normalized_content)
-    } else {
-        normalized_content.to_owned()
-    };
 
     let mut matched = Vec::new();
-    for (index, edit) in normalized_edits.iter().enumerate() {
-        let result = fuzzy_find_text(&replacement_base, &edit.old_text);
+    for (index, (edit, init)) in normalized_edits.iter().zip(initial).enumerate() {
+        let result = if used_fuzzy {
+            let base =
+                fuzzy_base.get_or_insert_with(|| normalize_for_fuzzy_match(normalized_content));
+            fuzzy_find_in_normalized(base, &edit.old_text)
+        } else {
+            init
+        };
         if !result.found {
             return Err(not_found_error(path, index, normalized_edits.len()));
         }
-        let occurrences = count_occurrences(&replacement_base, &edit.old_text);
+        let fuzzy = fuzzy_base.get_or_insert_with(|| normalize_for_fuzzy_match(normalized_content));
+        let occurrences = count_occurrences(fuzzy, &edit.old_text);
         if occurrences > 1 {
             return Err(duplicate_error(
                 path,
@@ -407,10 +431,10 @@ pub(crate) fn apply_edits_to_normalized_content(
         ));
     }
     matched.sort_by_key(|(_, replacement)| replacement.match_index);
-    for index in 1..matched.len() {
-        let previous = &matched[index - 1];
-        let current = &matched[index];
-        if previous.1.match_index + previous.1.match_length > current.1.match_index {
+    for pair in matched.windows(2) {
+        if let [previous, current] = pair
+            && previous.1.match_index + previous.1.match_length > current.1.match_index
+        {
             return Err(format!(
                 "edits[{}] and edits[{}] overlap in {path}. Merge them into one edit or target disjoint regions.",
                 previous.0, current.0
@@ -422,13 +446,13 @@ pub(crate) fn apply_edits_to_normalized_content(
         .map(|(_, replacement)| replacement)
         .collect::<Vec<_>>();
     let replacements = if used_fuzzy {
-        widen_replacements_to_lines(normalized_content, &replacement_base, &replacements_only)?
+        let base = fuzzy_base.as_deref().unwrap_or(normalized_content);
+        widen_replacements_to_lines(normalized_content, base, &replacements_only)?
     } else {
         replacements_only
     };
-    let base_content = normalized_content.to_owned();
-    let new_content = apply_replacements(&base_content, &replacements, 0);
-    if base_content == new_content {
+    let new_content = apply_replacements(normalized_content, &replacements, 0);
+    if normalized_content == new_content {
         return Err(if normalized_edits.len() == 1 {
             format!(
                 "No changes made to {path}. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected."
@@ -438,18 +462,39 @@ pub(crate) fn apply_edits_to_normalized_content(
         });
     }
     Ok(AppliedEdits {
-        base_content,
         new_content,
         replacements,
     })
 }
 
-fn count_line_feeds_utf16(text: &str, start: usize, end: usize) -> usize {
-    utf16_slice(text, start, end).matches('\n').count()
+pub(crate) fn apply_edits_with_diff(
+    path: &str,
+    content: &str,
+    edits: &[Edit],
+) -> Result<AppliedEditWithDiff, String> {
+    let has_cr = content.contains('\r');
+    let normalized = if has_cr {
+        Cow::Owned(normalize_to_lf(content))
+    } else {
+        Cow::Borrowed(content)
+    };
+    let applied = apply_edits_to_normalized_content(&normalized, edits, path)?;
+    let diff = generate_edit_diff(
+        path,
+        &normalized,
+        &applied.new_content,
+        &applied.replacements,
+    );
+    let new_content = if has_cr {
+        apply_replacements_to_original(content, &applied.replacements)
+    } else {
+        applied.new_content
+    };
+    Ok(AppliedEditWithDiff { new_content, diff })
 }
 
-fn count_lines(text: &str) -> usize {
-    text.matches('\n').count() + 1
+fn count_line_feeds_utf16(text: &str, start: usize, end: usize) -> usize {
+    utf16_slice(text, start, end).matches('\n').count()
 }
 
 const DIFF_WINDOW_MARGIN_LINES: usize = 32;
@@ -539,7 +584,7 @@ fn diff_windows(base: &str, replacements: &[TextReplacement]) -> Vec<DiffWindow>
     clippy::cast_possible_wrap,
     reason = "line numbers and deltas are bounded by the base and replacement line counts"
 )]
-pub(crate) fn generate_edit_diff(
+fn generate_edit_diff(
     path: &str,
     base_content: &str,
     new_content: &str,
@@ -556,7 +601,7 @@ pub(crate) fn generate_edit_diff(
     for window in diff_windows(base_content, replacements) {
         let old_text = utf16_slice(base_content, window.old_start, window.old_end);
         let new_text = utf16_slice(new_content, window.new_start, window.new_end);
-        let parts = diff_lines(&old_text, &new_text);
+        let parts = diff_lines(old_text, new_text);
         let (mut shown, shown_first) =
             format_display_diff(&parts, window.old_line + 1, window.new_line + 1, width, 4);
         if first_changed.is_none() {
@@ -566,7 +611,7 @@ pub(crate) fn generate_edit_diff(
             shown.remove(0);
         }
         output.extend(shown);
-        let patch = structured_patch(path, path, &old_text, &new_text, 4);
+        let patch = structured_patch_from_diff(path, path, &parts, 4);
         for hunk in patch.hunks {
             hunks.push(Hunk {
                 old_start: hunk.old_start + window.old_line as isize,
@@ -671,24 +716,20 @@ mod vector_tests {
                     String::from("editDiff"),
                     edit_diff_json(generate_edit_diff(
                         "f.txt",
-                        &applied.base_content,
+                        content,
                         &applied.new_content,
                         &applied.replacements,
                     )),
                 );
                 object.insert(
                     String::from("diffString"),
-                    diff_json(generate_diff_string(
-                        &applied.base_content,
-                        &applied.new_content,
-                        4,
-                    )),
+                    diff_json(generate_diff_string(content, &applied.new_content, 4)),
                 );
                 object.insert(
                     String::from("patch"),
                     json!(generate_unified_patch(
                         "f.txt",
-                        &applied.base_content,
+                        content,
                         &applied.new_content,
                         4
                     )),
