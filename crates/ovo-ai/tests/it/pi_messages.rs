@@ -7,13 +7,15 @@ use std::sync::{Arc, Mutex};
 use ovo_ai::api::pi_messages::{PiMessagesApi, PiMessagesOptions};
 use ovo_ai::auth::env::{Env, MapEnv};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig, RequestPolicy};
-use ovo_ai::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
+use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::ChatApi;
 use ovo_ai::transcript::normalize_context;
-use ovo_testkit::support::{js_value_eq, vector_cases};
-use serde_json::{Map, Value};
+use ovo_testkit::support::vector_cases;
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+use super::support::{assert_hook_seen, expected_header_pairs, header_pairs, stream_options};
 
 fn vectors() -> Vec<Value> {
     vector_cases("vectors/ai/pi-messages-request.json")
@@ -21,33 +23,6 @@ fn vectors() -> Vec<Value> {
 
 fn http() -> Arc<HttpClient> {
     Arc::new(HttpClient::new(HttpClientConfig::default()))
-}
-
-/// The stream option fields the vectors set.
-fn stream_options(options: &Value) -> StreamOptions {
-    let mut value = StreamOptions::default();
-    value.api_key = options["apiKey"]
-        .as_str()
-        .map(|key| secrecy::SecretString::from(key.to_owned()));
-    value.temperature = options["temperature"].as_f64();
-    value.max_tokens = options["maxTokens"].as_u64();
-    value.cache_retention = options["cacheRetention"]
-        .as_str()
-        .map(|retention| match retention {
-            "long" => CacheRetention::Long,
-            "none" => CacheRetention::None,
-            _ => CacheRetention::Short,
-        });
-    value.session_id = options["sessionId"].as_str().map(str::to_owned);
-    value.env = options["env"].as_object().cloned();
-    value.headers = options["headers"].as_object().cloned();
-    value.identity = options
-        .get("identity")
-        .filter(|identity| !identity.is_null())
-        .map(|identity| {
-            serde_json::from_value(identity.clone()).unwrap_or_else(|e| panic!("identity: {e}"))
-        });
-    value
 }
 
 fn decoded<T: serde::de::DeserializeOwned>(options: &Value, key: &str) -> Option<T> {
@@ -98,53 +73,6 @@ fn install_payload_hook(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<
     seen
 }
 
-/// Object keys are part of the object a hook can observe (`Object.keys` and
-/// spread order), so the pre-hook comparison checks order recursively even
-/// though equality of the values themselves is order-insensitive.
-fn same_json_key_order(got: &Value, want: &Value) -> bool {
-    match (got, want) {
-        (Value::Object(got), Value::Object(want)) => {
-            got.keys().eq(want.keys())
-                && got.iter().all(|(key, value)| {
-                    want.get(key)
-                        .is_some_and(|want| same_json_key_order(value, want))
-                })
-        }
-        (Value::Array(got), Value::Array(want)) => {
-            got.len() == want.len()
-                && got
-                    .iter()
-                    .zip(want.iter())
-                    .all(|(got, want)| same_json_key_order(got, want))
-        }
-        _ => true,
-    }
-}
-
-fn assert_hook_seen(case: &Value, hook_seen: &Arc<Mutex<Vec<Value>>>) {
-    let name = case["name"].as_str().unwrap_or("?");
-    let seen = hook_seen
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let expected = case
-        .get("hookSeen")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(seen.len(), expected.len(), "{name}: hook call count");
-    for (index, (got, want)) in seen.iter().zip(expected.iter()).enumerate() {
-        assert!(
-            js_value_eq(got, want),
-            "{name}: pre-hook payload {index}\n  got:  {got}\n  want: {want}"
-        );
-        assert!(
-            same_json_key_order(got, want),
-            "{name}: pre-hook key order {index}\n  got:  {got}\n  want: {want}"
-        );
-    }
-}
-
 fn ambient(case: &Value) -> Arc<dyn Env> {
     Arc::new(MapEnv::new(
         case["ambientEnv"]
@@ -153,32 +81,6 @@ fn ambient(case: &Value) -> Arc<dyn Env> {
             .flatten()
             .map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned())),
     ))
-}
-
-fn header_pairs(headers: &Map<String, Value>, keep_user_agent: bool) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = headers
-        .iter()
-        .filter(|(name, _)| keep_user_agent || !name.eq_ignore_ascii_case("user-agent"))
-        .map(|(name, value)| {
-            (
-                name.to_lowercase(),
-                value.as_str().unwrap_or_default().to_owned(),
-            )
-        })
-        .collect();
-    pairs.sort();
-    pairs
-}
-
-fn expected_header_pairs(request: &Value) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = request["headers"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(name, value)| (name.clone(), value.as_str().unwrap_or_default().to_owned()))
-        .collect();
-    pairs.sort();
-    pairs
 }
 
 /// parity: AI-API-PI-MESSAGES

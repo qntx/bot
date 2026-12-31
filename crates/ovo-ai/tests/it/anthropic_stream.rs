@@ -9,7 +9,6 @@ use futures::StreamExt;
 use ovo_ai::api::anthropic_messages::AnthropicMessagesApi;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::StreamOptions;
-use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::message::Message;
@@ -19,34 +18,7 @@ use serde_json::Value;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// An event as the generator records it: terminal events keep type and reason.
-fn recorded(
-    event: &AssistantMessageEvent,
-    partial: &ovo_ai::types::message::AssistantMessage,
-) -> Value {
-    let mut value: Value = ovo_ai::json::to_string(event)
-        .and_then(|text| ovo_ai::json::from_str(&text))
-        .unwrap_or_else(|e| panic!("event: {e}"));
-    match event {
-        AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
-            serde_json::json!({ "type": value["type"], "reason": value["reason"] })
-        }
-        AssistantMessageEvent::ToolcallStart { .. } => {
-            let mut partial: Value =
-                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
-                    .and_then(|text| ovo_ai::json::from_str(&text))
-                    .unwrap_or_else(|e| panic!("partial: {e}"));
-            if let Some(object) = partial.as_object_mut() {
-                object.shift_remove("timestamp");
-            }
-            if let Some(object) = value.as_object_mut() {
-                object.insert(String::from("partial"), partial);
-            }
-            value
-        }
-        _ => value,
-    }
-}
+use super::support::recorded;
 
 async fn serve(case: &Value) -> MockServer {
     let server = MockServer::start().await;
