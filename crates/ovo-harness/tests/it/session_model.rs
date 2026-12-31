@@ -993,6 +993,109 @@ async fn failed_shell_batch_preserves_unrecorded_suffix() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn execute_bash_after_close_does_not_record_or_poison() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("done")]);
+    let gate = Arc::new(Gate::default());
+    gate.release.cancel();
+    let workers = Arc::new(Workers::default());
+    let session = scripted(
+        temp.path(),
+        super::models_with(&faux),
+        gate.clone(),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
+    let path = session.session_file().expect("session file");
+
+    let post_run = workers.hold_after(1);
+    let _run = support::prompt_run(&session, "start".to_owned(), Vec::new()).await;
+    workers.join_driver().await;
+
+    let mut closing = Box::pin(session.close());
+    assert!(
+        closing.as_mut().now_or_never().is_none(),
+        "close must park on held settlement"
+    );
+    assert!(
+        matches!(
+            session
+                .execute_bash(
+                    "during-close".to_owned(),
+                    ovo_harness::BashExecutionOptions::default(),
+                )
+                .await,
+            Err(ovo_tools::UserBashError::Exec(
+                ovo_tools::ExecError::Aborted
+            ))
+        ),
+        "execute_bash during close must abort without spawning"
+    );
+    post_run.release();
+    closing.await;
+    workers.join().await;
+
+    assert!(
+        matches!(
+            session
+                .execute_bash(
+                    "after-close".to_owned(),
+                    ovo_harness::BashExecutionOptions::default(),
+                )
+                .await,
+            Err(ovo_tools::UserBashError::Exec(
+                ovo_tools::ExecError::Aborted
+            ))
+        ),
+        "execute_bash after close must abort without spawning"
+    );
+    let mut cb_called = false;
+    assert!(
+        matches!(
+            session
+                .execute_bash_with_callback(
+                    "after-close-cb".to_owned(),
+                    ovo_harness::BashExecutionOptions::default(),
+                    |_| {
+                        cb_called = true;
+                    },
+                )
+                .await,
+            Err(ovo_tools::UserBashError::Exec(
+                ovo_tools::ExecError::Aborted
+            ))
+        ),
+        "execute_bash_with_callback after close must abort without spawning"
+    );
+    assert!(!cb_called, "closed bash must not invoke callback");
+    workers.join().await;
+
+    assert_eq!(gate.starts.load(Ordering::Relaxed), 0);
+    assert!(matches!(session.take_history_failures(), (None, 0)));
+    assert!(!session.has_pending_bash_messages());
+    let store = ovo_session::SessionStore::new(path.parent().expect("parent"), super::sources());
+    let manager = store
+        .open(&path, ovo_session::OpenOptions::default())
+        .expect("reopen");
+    let bash_records = manager
+        .session()
+        .entries()
+        .filter(|entry| {
+            entry.entry_type() == Some("message")
+                && entry
+                    .as_map()
+                    .get("message")
+                    .and_then(|message| message.get("role"))
+                    .and_then(Value::as_str)
+                    == Some("bashExecution")
+        })
+        .count();
+    assert_eq!(bash_records, 0, "closed bash must not persist records");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_end_is_last_during_shell_output() {
     tokio::time::timeout(Duration::from_secs(10), async {

@@ -2365,8 +2365,14 @@ impl AgentSession {
         command: String,
         options: BashExecutionOptions,
     ) -> Result<ovo_tools::UserBashResult, ovo_tools::UserBashError> {
-        self.execute_bash_with_callback(command, options, |_| {})
+        let (mut guard, result_rx) = self.spawn_bash(command, options, None)?;
+        let result = result_rx
             .await
+            .unwrap_or(Err(ovo_tools::UserBashError::Exec(
+                ovo_tools::ExecError::Aborted,
+            )));
+        guard.disarm();
+        result
     }
 
     /// `executeBash` with its streaming output callback. The callback runs
@@ -2385,22 +2391,35 @@ impl AgentSession {
     where
         OnChunk: FnMut(&str),
     {
+        let (chunks_tx, mut chunks_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mut guard, mut result_rx) = self.spawn_bash(command, options, Some(chunks_tx))?;
+        let result = drain_bash_chunks(&mut chunks_rx, &mut result_rx, &mut on_chunk).await;
+        guard.disarm();
+        result
+    }
+
+    fn spawn_bash(
+        &self,
+        command: String,
+        options: BashExecutionOptions,
+        chunks_tx: Option<BashChunkSender>,
+    ) -> Result<(BashRegistration, oneshot::Receiver<BashResult>), ovo_tools::UserBashError> {
         let token = CancellationToken::new();
         let (id, track) = {
             let mut state = self.shared.lock();
+            if matches!(state.admission, Admission::Closed) {
+                return Err(ovo_tools::UserBashError::Exec(
+                    ovo_tools::ExecError::Aborted,
+                ));
+            }
             state.bash_token_seq += 1;
             let id = state.bash_token_seq;
-            let track = if state.closing() {
-                token.cancel();
-                None
-            } else {
-                state.bash_tokens.push((id, token.clone()));
-                Some(self.bash_tasks.token())
-            };
+            state.bash_tokens.push((id, token.clone()));
+            let track = self.bash_tasks.token();
             drop(state);
             (id, track)
         };
-        let mut guard = BashRegistration {
+        let guard = BashRegistration {
             shared: Arc::clone(&self.shared),
             id,
             token: Some(token.clone()),
@@ -2440,12 +2459,9 @@ impl AgentSession {
                 _track: track,
             },
         };
-        let (chunks_tx, mut chunks_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (result_tx, mut result_rx) = oneshot::channel();
+        let (result_tx, result_rx) = oneshot::channel();
         self.spawner.spawn(Box::pin(task.run(chunks_tx, result_tx)));
-        let result = drain_bash_chunks(&mut chunks_rx, &mut result_rx, &mut on_chunk).await;
-        guard.disarm();
-        result
+        Ok((guard, result_rx))
     }
 
     /// Record one externally produced shell result (`recordBashResult`,
@@ -2630,6 +2646,10 @@ impl Drop for BashRegistration {
     }
 }
 
+type BashResult = Result<ovo_tools::UserBashResult, ovo_tools::UserBashError>;
+type BashChunkSender = tokio::sync::mpsc::UnboundedSender<(String, oneshot::Sender<()>)>;
+type BashChunkReceiver = tokio::sync::mpsc::UnboundedReceiver<(String, oneshot::Sender<()>)>;
+
 struct BashTask {
     shared: Arc<Shared>,
     executor: Arc<dyn Executor>,
@@ -2641,19 +2661,13 @@ struct BashTask {
 }
 
 impl BashTask {
-    async fn run(
-        self,
-        chunks_tx: tokio::sync::mpsc::UnboundedSender<(String, oneshot::Sender<()>)>,
-        result_tx: oneshot::Sender<Result<ovo_tools::UserBashResult, ovo_tools::UserBashError>>,
-    ) {
+    async fn run(self, chunks_tx: Option<BashChunkSender>, result_tx: oneshot::Sender<BashResult>) {
+        let shared = &self.shared;
+        let token = &self.token;
+        let id = &self.options.id;
+        let chunks = chunks_tx.as_ref();
         let result = ovo_tools::execute_user_bash(self.executor.as_ref(), self.request, |chunk| {
-            forward_bash_chunk(
-                chunks_tx.clone(),
-                Arc::clone(&self.shared),
-                self.token.clone(),
-                self.options.id.clone(),
-                chunk,
-            )
+            forward_bash_chunk(chunks, shared, token, id.clone(), chunk)
         })
         .await;
         if let Ok(result) = &result {
@@ -2672,13 +2686,15 @@ impl BashTask {
 }
 
 async fn forward_bash_chunk(
-    chunks_tx: tokio::sync::mpsc::UnboundedSender<(String, oneshot::Sender<()>)>,
-    shared: Arc<Shared>,
-    token: CancellationToken,
+    chunks_tx: Option<&BashChunkSender>,
+    shared: &Shared,
+    token: &CancellationToken,
     id: Option<String>,
     delta: String,
 ) {
-    if !token.is_cancelled() {
+    if let Some(chunks_tx) = chunks_tx
+        && !token.is_cancelled()
+    {
         let (ack_tx, ack_rx) = oneshot::channel();
         if chunks_tx.send((delta.clone(), ack_tx)).is_ok() {
             tokio::select! {
@@ -2689,15 +2705,15 @@ async fn forward_bash_chunk(
         }
     }
     shared
-        .emit_output(SessionEvent::BashExecutionUpdate { id, delta }, &token)
+        .emit_output(SessionEvent::BashExecutionUpdate { id, delta }, token)
         .await;
 }
 
 async fn drain_bash_chunks<OnChunk>(
-    chunks_rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, oneshot::Sender<()>)>,
-    result_rx: &mut oneshot::Receiver<Result<ovo_tools::UserBashResult, ovo_tools::UserBashError>>,
+    chunks_rx: &mut BashChunkReceiver,
+    result_rx: &mut oneshot::Receiver<BashResult>,
     on_chunk: &mut OnChunk,
-) -> Result<ovo_tools::UserBashResult, ovo_tools::UserBashError>
+) -> BashResult
 where
     OnChunk: FnMut(&str),
 {
@@ -2731,7 +2747,7 @@ struct BashWorkerGuard {
     shared: Arc<Shared>,
     _agent: Arc<Agent>,
     id: u64,
-    _track: Option<tokio_util::task::task_tracker::TaskTrackerToken>,
+    _track: tokio_util::task::task_tracker::TaskTrackerToken,
 }
 
 impl Drop for BashWorkerGuard {
