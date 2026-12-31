@@ -351,6 +351,23 @@ fn list_models_missing_env_key_is_unavailable() {
 }
 
 #[test]
+fn list_models_keeps_nel_inside_token() {
+    let root = Root::new();
+    let faux = script("ok");
+    let (stdout, stderr, code) = root.run(&["--list-models", "faux\u{0085}1"], Some(&faux), "");
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(stdout, "No models matching \"faux\u{0085}1\"\n");
+
+    let (stdout, stderr, code) =
+        root.run(&["--list-models", "\u{feff}faux\u{feff}1"], Some(&faux), "");
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stderr, "");
+    assert!(stdout.contains("faux-1"), "{stdout}");
+    assert!(!stdout.contains("faux-think"), "{stdout}");
+}
+
+#[test]
 fn rpc_rejects_files_before_expansion_but_metadata_wins() {
     let root = Root::new();
     let (stdout, stderr, code) = root.run(&["--mode", "rpc", "@missing"], None, "");
