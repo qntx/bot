@@ -2,6 +2,7 @@
 // Ported from earendil-works/pi packages/coding-agent/src/utils/shell.ts (MIT).
 //! Local shell-process executor.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -451,7 +452,9 @@ fn finish(
     Ok(ExecExit::new(Some(exit_code(status))))
 }
 
-async fn prepare(request: &ExecRequest) -> Result<(super::ShellConfig, String, String), ExecError> {
+async fn prepare(
+    request: &ExecRequest,
+) -> Result<(super::ShellConfig, Cow<'_, str>, Cow<'_, str>), ExecError> {
     if request.signal.is_cancelled() {
         return Err(ExecError::Aborted);
     }
@@ -471,48 +474,50 @@ async fn prepare(request: &ExecRequest) -> Result<(super::ShellConfig, String, S
     if request.policy.sandbox.is_some() {
         return Err(ExecError::SandboxUnavailable);
     }
-    Ok(match request.command.clone() {
+    Ok(match &request.command {
         crate::exec::ExecCommand::Shell { shell, command } => {
             // Shell lookup uses synchronous `which`/`git` subprocesses upstream.
             // Running it in spawn_blocking keeps those short blocking calls off the
             // async worker while this future is being polled.
             let is_powershell = matches!(shell, Shell::PowerShell);
-            let result = match shell {
-                Shell::Bash { path } => (
-                    tokio::task::spawn_blocking(move || resolve_shell_config(path.as_deref()))
-                        .await,
-                    "bash",
-                ),
+            let (resolved, name) = match shell {
+                Shell::Bash { path } => {
+                    let path = path.clone();
+                    (
+                        tokio::task::spawn_blocking(move || resolve_shell_config(path.as_deref()))
+                            .await,
+                        "bash",
+                    )
+                }
                 Shell::PowerShell => (
                     tokio::task::spawn_blocking(resolve_powershell_config).await,
                     "powershell",
                 ),
             };
-            let (resolved, name) = result;
             let config = match resolved {
                 Ok(Ok(config)) => config,
                 Ok(Err(error)) => return Err(ExecError::Shell(error)),
                 Err(error) => return Err(ExecError::Backend(error.to_string())),
             };
             let command = if is_powershell {
-                crate::exec::shell::powershell_command(&config.shell, &command)
+                Cow::Owned(crate::exec::shell::powershell_command(
+                    &config.shell,
+                    command,
+                ))
             } else {
-                command
+                Cow::Borrowed(command.as_str())
             };
-            (config, command, String::from(name))
+            (config, command, Cow::Borrowed(name))
         }
-        crate::exec::ExecCommand::Program { program, args } => {
-            let name = program.to_string_lossy().into_owned();
-            (
-                crate::exec::ShellConfig {
-                    shell: program,
-                    args,
-                    transport: CommandTransport::Argv,
-                },
-                String::new(),
-                name,
-            )
-        }
+        crate::exec::ExecCommand::Program { program, args } => (
+            crate::exec::ShellConfig {
+                shell: program.clone(),
+                args: args.clone(),
+                transport: CommandTransport::Argv,
+            },
+            Cow::Borrowed(""),
+            program.to_string_lossy(),
+        ),
     })
 }
 
@@ -520,7 +525,7 @@ async fn launch(
     request: &ExecRequest,
     tracked: Arc<StdMutex<HashSet<u32>>>,
     interactive: bool,
-) -> Result<(Option<KillGuard>, Child, String), ExecError> {
+) -> Result<(Option<KillGuard>, Child, Option<String>), ExecError> {
     let (config, command, shell_name) = prepare(request).await?;
     #[cfg(target_os = "macos")]
     let mut process = match &request.policy.sandbox {
@@ -529,33 +534,32 @@ async fn launch(
     };
     #[cfg(not(target_os = "macos"))]
     let mut process = Command::new(&config.shell);
-    let cwd_text = request.policy.cwd.to_string_lossy().into_owned();
+    let cwd_text = request.policy.cwd.to_string_lossy();
     if crate::fs_access::access_exists(&cwd_text).await.is_err() {
         return Err(ExecError::WorkingDirectoryMissing {
             cwd: request.policy.cwd.clone(),
-            shell_name,
+            shell_name: shell_name.into_owned(),
         });
     }
     process.args(&config.args);
-    if config.transport == CommandTransport::Argv
+    let transport = config.transport;
+    if transport == CommandTransport::Argv
         && matches!(request.command, crate::ExecCommand::Shell { .. })
     {
-        process.arg(&command);
+        process.arg(&*command);
     }
-    process.stdin(
-        if interactive || config.transport == CommandTransport::Stdin {
-            std::process::Stdio::piped()
-        } else {
-            std::process::Stdio::null()
-        },
-    );
+    process.stdin(if interactive || transport == CommandTransport::Stdin {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    });
     process
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .current_dir(&request.policy.cwd);
     request.policy.env.apply(process.as_std_mut());
-    if config.transport == CommandTransport::Env {
-        process.env(crate::exec::shell::SHELL_COMMAND_ENV_VAR, &command);
+    if transport == CommandTransport::Env {
+        process.env(crate::exec::shell::SHELL_COMMAND_ENV_VAR, &*command);
     }
     #[cfg(unix)]
     process.process_group(0);
@@ -605,7 +609,8 @@ async fn launch(
         )
     )))]
     let (guard, child) = spawn()?;
-    Ok((guard, child, command))
+    let stdin_command = (transport == CommandTransport::Stdin).then(|| command.into_owned());
+    Ok((guard, child, stdin_command))
 }
 
 async fn run_local(
@@ -613,16 +618,18 @@ async fn run_local(
     sender: mpsc::UnboundedSender<PipeBytes>,
     tracked: Arc<StdMutex<HashSet<u32>>>,
 ) -> Result<ExecExit, ExecError> {
-    let (mut guard, mut child, command) = launch(&request, tracked, false).await?;
-    let stdin_pipe = child.stdin.take();
+    let (mut guard, mut child, stdin_command) = launch(&request, tracked, false).await?;
     let mut streams = pipes(&mut child, None)?;
     let mut ended = false;
-    let mut stdin_write = Box::pin(async move {
-        if let Some(mut pipe) = stdin_pipe {
-            drop(pipe.write_all(command.as_bytes()).await);
-        }
-    });
-    let mut stdin_done = false;
+    let mut stdin_write = child
+        .stdin
+        .take()
+        .zip(stdin_command)
+        .map(|(mut pipe, command)| {
+            Box::pin(async move {
+                drop(pipe.write_all(command.as_bytes()).await);
+            })
+        });
     let mut wait = Box::pin(child.wait());
 
     let started = tokio::time::Instant::now();
@@ -662,8 +669,14 @@ async fn run_local(
                     if status.is_some() { break; }
                 }
             }
-            () = &mut stdin_write, if !stdin_done => {
-                stdin_done = true;
+            () = async {
+                if let Some(write) = &mut stdin_write {
+                    write.as_mut().await
+                } else {
+                    std::future::pending::<()>().await
+                }
+            }, if stdin_write.is_some() => {
+                stdin_write = None;
             }
             () = &mut cancel, if !cancelled => {
                 cancelled = true;

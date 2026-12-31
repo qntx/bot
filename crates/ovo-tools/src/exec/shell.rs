@@ -101,10 +101,11 @@ fn git_bash_from_git_shell(git_shell: &str) -> Option<PathBuf> {
     const SUFFIX: &str = "\\usr\\bin\\sh.exe";
 
     let normalized = git_shell.replace('/', "\\");
-    if !normalized.to_lowercase().ends_with(SUFFIX) {
+    let split = normalized.len().checked_sub(SUFFIX.len())?;
+    if !normalized.get(split..)?.eq_ignore_ascii_case(SUFFIX) {
         return None;
     }
-    let root = normalized[..normalized.len() - SUFFIX.len()].trim_end_matches('\\');
+    let root = normalized.get(..split)?.trim_end_matches('\\');
     if root.is_empty() {
         return None;
     }
@@ -186,9 +187,15 @@ fn is_legacy_wsl_bash_path(path: &Path) -> bool {
 
 fn is_windows_bash_path(path: &Path) -> bool {
     let normalized = normalize_windows_literal(&path.to_string_lossy());
-    let segments = normalized.split('\\').collect::<Vec<_>>();
-    let name = segments.last().copied().unwrap_or_default();
-    (name == "bash.exe" || name == "bash") && !segments.contains(&"windowsapps")
+    let mut last = "";
+    let mut in_windowsapps = false;
+    for segment in normalized.split('\\') {
+        if segment == "windowsapps" {
+            in_windowsapps = true;
+        }
+        last = segment;
+    }
+    (last == "bash.exe" || last == "bash") && !in_windowsapps
 }
 
 fn bash_config_for(shell: PathBuf, legacy_wsl: bool, windows: bool) -> ShellConfig {
@@ -238,11 +245,7 @@ where
     if let Some(path) = bash_on_path() {
         return Ok(path);
     }
-    Err(windows_no_bash(searched))
-}
-
-const fn windows_no_bash(searched: Vec<String>) -> ShellError {
-    ShellError::NoBash { searched }
+    Err(ShellError::NoBash { searched })
 }
 
 fn windows_shell_config() -> Result<ShellConfig, ShellError> {
@@ -351,9 +354,6 @@ pub(crate) fn select_powershell_shell(
     reason = "the Windows branch performs environment and executable lookups; only the non-Windows compilation is trivially const"
 )]
 pub(crate) fn resolve_powershell_config() -> Result<ShellConfig, ShellError> {
-    if !cfg!(windows) {
-        return Err(ShellError::PowerShellUnavailable);
-    }
     #[cfg(not(windows))]
     {
         Err(ShellError::PowerShellUnavailable)

@@ -63,10 +63,6 @@ impl AgentTool for WriteTool {
         "write"
     }
 
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "tool execution keeps upstream's nested validation, cancellation, filesystem, and result branches in one operation"
-    )]
     fn execute(&self, call: ToolCallRequest) -> ToolRun {
         let context = self.context.clone();
         super::single_run(async move {
@@ -94,26 +90,23 @@ impl AgentTool for WriteTool {
             );
             context
                 .mutation_queue
-                .run(std::path::Path::new(&absolute), {
-                    let absolute = absolute.clone();
-                    async move {
-                        if call.signal.is_cancelled() {
-                            return Err(String::from("Operation aborted"));
-                        }
-                        if let Err(error) = tokio::fs::create_dir_all(&parent).await {
-                            return Err(node_error::fs_error_with_path(&error, "mkdir", &parent));
-                        }
-                        if call.signal.is_cancelled() {
-                            return Err(String::from("Operation aborted"));
-                        }
-                        if let Err(error) = tokio::fs::write(&absolute, content.as_bytes()).await {
-                            return Err(node_error::fs_error_with_path(&error, "open", &absolute));
-                        }
-                        if call.signal.is_cancelled() {
-                            return Err(String::from("Operation aborted"));
-                        }
-                        Ok(format!("Successfully wrote to {path}"))
+                .run(std::path::Path::new(&absolute), async {
+                    if call.signal.is_cancelled() {
+                        return Err(String::from("Operation aborted"));
                     }
+                    if let Err(error) = tokio::fs::create_dir_all(&parent).await {
+                        return Err(node_error::fs_error_with_path(&error, "mkdir", &parent));
+                    }
+                    if call.signal.is_cancelled() {
+                        return Err(String::from("Operation aborted"));
+                    }
+                    if let Err(error) = tokio::fs::write(&absolute, content.as_bytes()).await {
+                        return Err(node_error::fs_error_with_path(&error, "open", &absolute));
+                    }
+                    if call.signal.is_cancelled() {
+                        return Err(String::from("Operation aborted"));
+                    }
+                    Ok(format!("Successfully wrote to {path}"))
                 })
                 .await
                 .map_err(|error| error.to_string())?

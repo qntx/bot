@@ -11,6 +11,7 @@
 //! `DEFAULT_MAX_BYTES` every further sanitized chunk is also written to a
 //! spill file that receives the earlier chunks first.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::path::PathBuf;
 
@@ -61,7 +62,7 @@ fn sanitize_piece(raw: &str) -> String {
 /// The output accumulation of one run: rolling chunks, rolling UTF-16 unit
 /// count, the spill file, and the raw input byte count that opens it.
 struct Accumulation {
-    chunks: Vec<String>,
+    chunks: VecDeque<String>,
     chunk_units: usize,
     discarded_output: bool,
     temp_file: Option<OutputFileStream>,
@@ -89,12 +90,13 @@ impl Accumulation {
             file.write(text.as_bytes()).await;
         }
         let units = js_len(&text);
-        self.chunks.push(text.clone());
+        self.chunks.push_back(text.clone());
         self.chunk_units += units;
         while self.chunk_units > self.max_output_units && self.chunks.len() > 1 {
-            let removed = self.chunks.remove(0);
-            self.chunk_units -= js_len(&removed);
-            self.discarded_output = true;
+            if let Some(removed) = self.chunks.pop_front() {
+                self.chunk_units -= js_len(&removed);
+                self.discarded_output = true;
+            }
         }
         Some(text)
     }
@@ -195,7 +197,7 @@ where
 {
     let cancellation = request.signal.clone();
     let mut accumulation = Accumulation {
-        chunks: Vec::new(),
+        chunks: VecDeque::new(),
         chunk_units: 0,
         discarded_output: false,
         temp_file: None,
@@ -234,7 +236,11 @@ where
         on_chunk(chunk).await;
     }
 
-    let full_output = accumulation.chunks.join("");
+    let mut full_output =
+        String::with_capacity(accumulation.chunks.iter().map(String::len).sum());
+    for chunk in &accumulation.chunks {
+        full_output.push_str(chunk);
+    }
     let truncation = truncate_tail(&full_output, TruncationOptions::default());
     if truncation.truncated && accumulation.temp_file.is_none() {
         // `ensureTempFile` after truncation, for output that never crossed
@@ -248,24 +254,20 @@ where
     let truncated = accumulation.discarded_output || truncation.truncated;
     let mut full_output_path = None;
     let mut full_output_error = None;
-    match &saved {
+    match saved {
         Some(OutputFileResult::Saved { path }) => {
-            full_output_path = Some(path.clone());
+            full_output_path = Some(path);
         }
         // The file opens on raw bytes, before ANSI codes and carriage
         // returns are stripped, so it can fail for output that turns out
         // not to be truncated; nothing is missing then.
         Some(OutputFileResult::Failed { error }) if truncated => {
-            full_output_error = Some(error.clone());
+            full_output_error = Some(error);
         }
         _ => {}
     }
     Ok(UserBashResult {
-        output: if truncation.truncated {
-            truncation.content
-        } else {
-            full_output
-        },
+        output: truncation.content,
         exit_code: if cancelled { None } else { end.exit },
         cancelled,
         truncated,
