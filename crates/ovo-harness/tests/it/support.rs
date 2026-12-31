@@ -21,16 +21,43 @@ use tokio::sync::oneshot;
 /// `scenarioRoot` in generate-harness.ts: the scenario root is exactly 128
 /// characters long on every machine (a padding directory inside the mkdtemp
 /// dir), because faux prompt-token usage counts the cwd characters inside
-/// the system prompt.
+/// the system prompt. The count is upstream's `String.prototype.length` —
+/// UTF-16 code units, not bytes — so non-ASCII tempdir paths pad short when
+/// measured in bytes.
 pub(super) fn padded_root(temp: &Path) -> PathBuf {
-    let dir_len = temp.to_string_lossy().len();
+    let dir_len = ovo_ai::text::js_len(&temp.to_string_lossy());
     let padding = 128usize
         .checked_sub(dir_len + 1)
         .filter(|p| *p >= 1)
-        .expect("scenario root base is too long for 128 characters");
+        .expect("scenario root base is too long for 128 UTF-16 units");
     let root = temp.join("r".repeat(padding));
     std::fs::create_dir(&root).expect("padding dir");
     root
+}
+
+/// Concurrent subscription drain: upstream's listener records every event
+/// synchronously, but ovo's routes apply a 256-event backpressure to a
+/// subscriber nobody polls. Every monolithic await of the replay (a prompt
+/// step, a shell resolution, a chained compaction) pumps the subscription
+/// through this helper instead, so producers never stall and events land in
+/// emission order.
+pub(super) async fn concurrently<T>(
+    subscription: &mut ovo_harness::SessionEvents,
+    events: &mut Vec<SessionEvent>,
+    work: impl Future<Output = T>,
+) -> T {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            event = subscription.next() => {
+                match event {
+                    Some(event) => events.push(event),
+                    None => return (&mut work).await,
+                }
+            }
+            output = &mut work => return output,
+        }
+    }
 }
 
 /// Drive one prompt that must start; the replay scenarios never queue or
@@ -95,7 +122,7 @@ struct Hold {
 
 pub(super) struct HeldTask {
     pub(super) entered: oneshot::Receiver<()>,
-    release: oneshot::Sender<()>,
+    pub(super) release: oneshot::Sender<()>,
 }
 
 impl HeldTask {
@@ -113,7 +140,9 @@ impl ovo_agent::Spawn for Workers {
             .expect("hold")
             .take_if(|hold| hold.index == tasks.len());
         let handle = if let Some(hold) = hold {
-            hold.entered.send(()).expect("held task");
+            // `entered` is a notification, not a handshake: a replay that
+            // never checkpoints on the parked worker drops its receiver.
+            let _dropped = hold.entered.send(());
             tokio::spawn(async move {
                 hold.release.await.expect("release held task");
                 task.await;
@@ -164,6 +193,31 @@ impl ovo_agent::Spawn for TokioSpawn {
     fn spawn(&self, task: BoxFuture<'static, ()>) {
         tokio::spawn(task);
     }
+}
+
+pub(super) fn provider() -> FauxProvider {
+    faux_provider(FauxOptions::default()).expect("faux provider")
+}
+
+pub(super) fn text_message(text: &str) -> FauxResponseStep {
+    FauxResponseStep::Message(Box::new(ovo_testkit::faux::faux_assistant_message_with(
+        vec![ovo_testkit::faux::faux_text(text)],
+        &ovo_testkit::faux::FauxMessageOptions::default(),
+    )))
+}
+
+pub(super) fn system_sources() -> Arc<dyn ovo_session::Sources> {
+    Arc::new(ovo_session::SystemSources)
+}
+
+/// Drive one prompt to exhaustion and assert its post-run outcome: a
+/// post-run error (for example an invalid compaction setting surfacing at
+/// the compaction decision) is a failure of the scenario, not a detail a
+/// drain-only loop may drop.
+pub(super) async fn prompt_to_end(session: &Arc<AgentSession>, text: &str) {
+    let mut run = prompt_run(session, text.to_owned(), Vec::new()).await;
+    while run.next().await.is_some() {}
+    run.outcome().await.expect("prompt post-run outcome");
 }
 
 pub(super) struct VectorSources {
@@ -307,37 +361,67 @@ pub(super) fn normalize_root(value: &Value, root: &str) -> Value {
     }
 }
 
+fn is_duration_owner(object: &Map<String, Value>) -> bool {
+    matches!(
+        object.get("role").and_then(Value::as_str),
+        Some("assistant" | "toolResult")
+    ) || object.get("type").and_then(Value::as_str) == Some("tool_execution_end")
+}
+
+fn tool_args_key(object: &Map<String, Value>) -> Option<&'static str> {
+    match object.get("type").and_then(Value::as_str) {
+        Some("toolCall") => Some("arguments"),
+        Some("tool_execution_start") => Some("args"),
+        _ => None,
+    }
+}
+
 /// durationMs presence is itself wall-clock dependent (lazy.ts L71 stamps
 /// the message before event-stream.ts L98 creates the stream clock whose
 /// L127 gate decides whether durationMs is written): when the expected side
-/// carries a numeric durationMs and the actual side omits it, insert the
-/// value the mask will zero anyway.
+/// carries a numeric durationMs on a real timing owner and the actual side
+/// omits it, insert the value the mask will zero anyway. Never touch tool
+/// call `arguments`/`args` or non-timing objects.
 pub(super) fn align_duration_presence(actual: &mut Value, expected: &Value) {
+    align_duration_presence_inner(actual, expected, false);
+}
+
+fn align_duration_presence_inner(actual: &mut Value, expected: &Value, in_tool_args: bool) {
+    if in_tool_args {
+        return;
+    }
     match (actual, expected) {
         (Value::Object(actual_map), Value::Object(expected_map)) => {
-            if expected_map.get("durationMs").is_some_and(Value::is_number)
-                && !actual_map.contains_key("durationMs")
-            {
-                actual_map.insert(String::from("durationMs"), Value::from(0));
+            if is_duration_owner(expected_map) && is_duration_owner(actual_map) {
+                if expected_map.get("durationMs").is_some_and(Value::is_number)
+                    && !actual_map.contains_key("durationMs")
+                {
+                    actual_map.insert(String::from("durationMs"), Value::from(0));
+                }
+                // The reverse direction is the same wall-clock presence: when
+                // the actual side carries a numeric durationMs the vector does
+                // not have, drop it (the mask would zero it anyway).
+                if actual_map.get("durationMs").is_some_and(Value::is_number)
+                    && !expected_map.contains_key("durationMs")
+                {
+                    actual_map.shift_remove("durationMs");
+                }
             }
-            // The reverse direction is the same wall-clock presence: when
-            // the actual side carries a numeric durationMs the vector does
-            // not have, drop it (the mask would zero it anyway).
-            if actual_map.get("durationMs").is_some_and(Value::is_number)
-                && !expected_map.contains_key("durationMs")
-            {
-                actual_map.shift_remove("durationMs");
-            }
+            let args_key = tool_args_key(actual_map);
             for (key, actual_child) in actual_map.iter_mut() {
                 if let Some(expected_child) = expected_map.get(key) {
-                    align_duration_presence(actual_child, expected_child);
+                    align_duration_presence_inner(
+                        actual_child,
+                        expected_child,
+                        args_key == Some(key.as_str()),
+                    );
                 }
             }
         }
         (Value::Array(actual_items), Value::Array(expected_items)) => {
             for (actual_child, expected_child) in actual_items.iter_mut().zip(expected_items.iter())
             {
-                align_duration_presence(actual_child, expected_child);
+                align_duration_presence_inner(actual_child, expected_child, false);
             }
         }
         _ => {}
@@ -345,19 +429,35 @@ pub(super) fn align_duration_presence(actual: &mut Value, expected: &Value) {
 }
 
 pub(super) fn mask_wall_clock(value: &Value) -> Value {
+    mask_wall_clock_inner(value, None, false)
+}
+
+fn mask_wall_clock_inner(value: &Value, parent_key: Option<&str>, in_tool_args: bool) -> Value {
+    if in_tool_args {
+        return value.clone();
+    }
     match value {
-        Value::Array(items) => Value::Array(items.iter().map(mask_wall_clock).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| mask_wall_clock_inner(item, parent_key, false))
+                .collect(),
+        ),
         Value::Object(object) => {
             let role = object.get("role").and_then(Value::as_str);
             let stop = object.get("stopReason").and_then(Value::as_str);
             let mask_timestamp = role == Some("toolResult")
                 || (role == Some("assistant") && matches!(stop, Some("aborted" | "error")))
                 || (role == Some("system") && !object.contains_key("sections"));
+            let duration_owner = is_duration_owner(object);
+            let wall_time_owner = parent_key == Some("structuredContent");
+            let args_key = tool_args_key(object);
             let mut out = Map::new();
             for (key, item) in object {
-                let masked = if key == "durationMs" && item.is_number() {
+                let child_in_args = args_key == Some(key.as_str());
+                let masked = if duration_owner && key == "durationMs" && item.is_number() {
                     Value::from(0)
-                } else if key == "wall_time_seconds" && item.is_number() {
+                } else if wall_time_owner && key == "wall_time_seconds" && item.is_number() {
                     // Same wall-clock parity class: ovo-tools measures with a
                     // tokio Instant (bash.rs started_at.elapsed), which paused
                     // test time does not advance.
@@ -365,7 +465,7 @@ pub(super) fn mask_wall_clock(value: &Value) -> Value {
                 } else if key == "timestamp" && item.is_number() && mask_timestamp {
                     Value::from(0)
                 } else {
-                    mask_wall_clock(item)
+                    mask_wall_clock_inner(item, Some(key.as_str()), child_in_args)
                 };
                 out.insert(key.clone(), masked);
             }
@@ -376,8 +476,17 @@ pub(super) fn mask_wall_clock(value: &Value) -> Value {
 }
 
 pub(super) fn has_masked_field(value: &Value) -> bool {
+    has_masked_field_inner(value, None, false)
+}
+
+fn has_masked_field_inner(value: &Value, parent_key: Option<&str>, in_tool_args: bool) -> bool {
+    if in_tool_args {
+        return false;
+    }
     match value {
-        Value::Array(items) => items.iter().any(has_masked_field),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| has_masked_field_inner(item, parent_key, false)),
         Value::Object(object) => {
             let role = object.get("role").and_then(Value::as_str);
             let stop = object.get("stopReason").and_then(Value::as_str);
@@ -385,11 +494,18 @@ pub(super) fn has_masked_field(value: &Value) -> bool {
                 && (role == Some("toolResult")
                     || (role == Some("assistant") && matches!(stop, Some("aborted" | "error")))
                     || (role == Some("system") && !object.contains_key("sections")));
+            let duration_owner = is_duration_owner(object);
+            let wall_time_owner = parent_key == Some("structuredContent");
+            let args_key = tool_args_key(object);
             object_timestamp
                 || object.iter().any(|(key, item)| {
-                    (key == "durationMs" && item.is_number())
-                        || (key == "wall_time_seconds" && item.is_number())
-                        || has_masked_field(item)
+                    (duration_owner && key == "durationMs" && item.is_number())
+                        || (wall_time_owner && key == "wall_time_seconds" && item.is_number())
+                        || has_masked_field_inner(
+                            item,
+                            Some(key.as_str()),
+                            args_key == Some(key.as_str()),
+                        )
                 })
         }
         _ => false,
@@ -407,12 +523,16 @@ pub(super) fn json_diff_path(left: &Value, right: &Value, path: &str) -> Option<
                 .chain(b.keys())
                 .collect::<std::collections::BTreeSet<_>>();
             for key in keys {
-                if let Some(found) = json_diff_path(
-                    a.get(key).unwrap_or(&Value::Null),
-                    b.get(key).unwrap_or(&Value::Null),
-                    &format!("{path}.{key}"),
-                ) {
-                    return Some(found);
+                let child = format!("{path}.{key}");
+                let found = match (a.get(key), b.get(key)) {
+                    (Some(x), Some(y)) => json_diff_path(x, y, &child),
+                    // One side lacks the key: the first differing path is the
+                    // key itself, even when the present side is null — absent
+                    // and null are different values.
+                    _ => Some(child),
+                };
+                if found.is_some() {
+                    return found;
                 }
             }
             Some(path.to_owned())
@@ -433,18 +553,34 @@ pub(super) fn json_diff_path(left: &Value, right: &Value, path: &str) -> Option<
 }
 
 pub(super) fn get_path<'a>(mut value: &'a Value, path: &str) -> Option<&'a Value> {
-    for part in path.split('.').skip(1) {
-        let (name, index) = part.split_once('[').map_or((part, None), |(name, rest)| {
-            (name, rest.trim_end_matches(']').parse::<usize>().ok())
-        });
-        if !name.is_empty() {
-            value = value.get(name)?;
-        }
-        if let Some(index) = index {
+    let mut rest = path.strip_prefix('$')?;
+    while !rest.is_empty() {
+        if let Some(after_dot) = rest.strip_prefix('.') {
+            let end = after_dot.find(['.', '[']).unwrap_or(after_dot.len());
+            value = value.get(&after_dot[..end])?;
+            rest = &after_dot[end..];
+        } else {
+            let after_bracket = rest.strip_prefix('[')?;
+            let close = after_bracket.find(']')?;
+            let index = after_bracket[..close].parse::<usize>().ok()?;
             value = value.get(index)?;
+            rest = &after_bracket[close + 1..];
         }
     }
     Some(value)
+}
+
+fn inline_diff(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return "<absent>".to_owned();
+    };
+    let text = ovo_ai::json::to_string(value).unwrap_or_else(|_| value.to_string());
+    if text.len() > 2_000 {
+        let end = text.floor_char_boundary(2_000);
+        format!("{}…", &text[..end])
+    } else {
+        text
+    }
 }
 
 pub(super) fn assert_json_equal(case: &str, actual: &Value, expected: &Value) {
@@ -452,20 +588,11 @@ pub(super) fn assert_json_equal(case: &str, actual: &Value, expected: &Value) {
         return;
     }
     let path = json_diff_path(actual, expected, "$").unwrap_or_else(|| "$".to_owned());
-    let report = json!({
-        "case": case,
-        "path": path,
-        "actual": get_path(actual, &path).cloned().unwrap_or(Value::Null),
-        "expected": get_path(expected, &path).cloned().unwrap_or(Value::Null),
-        "actualFull": actual,
-        "expectedFull": expected,
-    });
-    std::fs::write(
-        "/tmp/ovo-harness-vector-mismatch.json",
-        ovo_ai::json::to_string_pretty(&report).expect("report"),
-    )
-    .expect("write report");
-    panic!("{case}: mismatch at {path}; report /tmp/ovo-harness-vector-mismatch.json");
+    panic!(
+        "{case}: mismatch at {path}\n  actual:   {}\n  expected: {}",
+        inline_diff(get_path(actual, &path)),
+        inline_diff(get_path(expected, &path)),
+    );
 }
 
 pub(super) fn record_event(event: &SessionEvent) -> Option<Value> {
@@ -724,7 +851,13 @@ pub(super) fn perform(
                                 });
                             }
                         }
-                        result_object(Value::Null)
+                        // Upstream's `prompt` promise rejects when the post-run
+                        // compaction check throws; the run outcome carries that
+                        // rejection — draining events alone returns a silent null.
+                        match run.outcome().await {
+                            Ok(()) => result_object(Value::Null),
+                            Err(error) => error_object(error),
+                        }
                     }
                     Ok(_) => panic!("vector prompts without streamingBehavior never queue"),
                     Err(error) => error_object(error),
@@ -940,4 +1073,165 @@ pub(super) async fn leaf_id(runtime: &AgentSession) -> Value {
         .await
         .expect("read leaf");
     leaf.map_or(Value::Null, Value::String)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    /// An absent key and a null key are different values: the first
+    /// differing path of `{"a": null}` against `{}` is `$.a`, not `$`.
+    /// `assert_json_equal` reports the case, that path and both sides inline
+    /// — and writes no diagnostic file.
+    #[test]
+    fn missing_null_path() {
+        let with_null = json!({"a": null});
+        let empty = json!({});
+        assert_eq!(
+            super::json_diff_path(&with_null, &empty, "$").as_deref(),
+            Some("$.a"),
+            "null on the actual side"
+        );
+        assert_eq!(
+            super::json_diff_path(&empty, &with_null, "$").as_deref(),
+            Some("$.a"),
+            "null on the expected side"
+        );
+        assert_eq!(super::json_diff_path(&with_null, &with_null, "$"), None);
+
+        let mismatch_file = std::path::Path::new("/tmp/ovo-harness-vector-mismatch.json");
+        drop(std::fs::remove_file(mismatch_file));
+        let panic = std::panic::catch_unwind(|| {
+            super::assert_json_equal("case-x", &with_null, &empty);
+        })
+        .expect_err("a mismatch panics");
+        let message = panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+            .expect("panic message");
+        assert!(message.contains("case-x"), "case name inline: {message}");
+        assert!(message.contains("$.a"), "first path inline: {message}");
+        assert!(
+            message.contains("<absent>"),
+            "absent side inline: {message}"
+        );
+        assert!(message.contains("null"), "null side inline: {message}");
+        assert!(
+            !mismatch_file.exists(),
+            "no /tmp/ovo-harness-vector-mismatch.json report"
+        );
+    }
+
+    /// `padded_root` reproduces upstream's exactly-128-**UTF-16-unit**
+    /// scenario root (`String.prototype.length` in generate-harness.ts): the
+    /// faux token usage counts prompt characters by UTF-16 units, so a root
+    /// padded by bytes is too short once the tempdir path holds non-ASCII.
+    #[test]
+    fn padded_root_uses_js_units() {
+        for marker in ["ascii", "\u{6771}\u{4eac}", "\u{1f408}"] {
+            let temp_root = std::fs::canonicalize(std::env::temp_dir()).expect("canonical tempdir");
+            let temp = tempfile::Builder::new()
+                .prefix(&format!("ovo-pad-{marker}-"))
+                .tempdir_in(temp_root)
+                .expect("tempdir");
+            let root = super::padded_root(temp.path());
+            assert_eq!(
+                ovo_ai::text::js_len(&root.to_string_lossy()),
+                128,
+                "{marker}: the scenario root is exactly 128 UTF-16 code units"
+            );
+        }
+    }
+
+    /// Wall-clock masking zeroes `durationMs` only on timing owners
+    /// (`assistant`/`toolResult` messages and `tool_execution_end` events) and
+    /// `wall_time_seconds` only inside `structuredContent` — never inside tool
+    /// call `arguments` / `args` or arbitrary non-timing payloads.
+    #[test]
+    fn timing_mask_preserves_arguments() {
+        let value = json!({
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "durationMs": 42,
+            "timestamp": 1_767_323_045_678_i64,
+            "content": [
+                {
+                    "type": "toolCall",
+                    "id": "call-1",
+                    "name": "custom_tool",
+                    "arguments": {
+                        "durationMs": 1234,
+                        "wall_time_seconds": 9.5,
+                        "structuredContent": {"wall_time_seconds": 7.2},
+                        "nested": {"role": "assistant", "durationMs": 55, "stopReason": "error", "timestamp": 999}
+                    }
+                }
+            ],
+            "events": [
+                {
+                    "type": "tool_execution_start",
+                    "toolCallId": "call-1",
+                    "toolName": "custom_tool",
+                    "args": {"durationMs": 321, "wall_time_seconds": 3.4}
+                },
+                {
+                    "type": "tool_execution_end",
+                    "toolCallId": "call-1",
+                    "toolName": "bash",
+                    "durationMs": 88,
+                    "result": {
+                        "structuredContent": {"output": "ok", "exit_code": 0, "truncated": false, "wall_time_seconds": 1.2}
+                    }
+                }
+            ],
+            "unrelated": {"durationMs": 77, "wall_time_seconds": 2.5}
+        });
+
+        let masked = super::mask_wall_clock(&value);
+        // Real timing owners are zeroed.
+        assert_eq!(masked["durationMs"], json!(0));
+        assert_eq!(masked["events"][1]["durationMs"], json!(0));
+        assert_eq!(
+            masked["events"][1]["result"]["structuredContent"]["wall_time_seconds"],
+            json!(0)
+        );
+        // Tool arguments, tool_execution_start args, and unrelated objects keep their numbers.
+        assert_eq!(
+            masked["content"][0]["arguments"], value["content"][0]["arguments"],
+            "toolCall arguments must never be altered by wall-clock masking"
+        );
+        assert_eq!(
+            masked["events"][0]["args"], value["events"][0]["args"],
+            "tool_execution_start args must never be altered by wall-clock masking"
+        );
+        assert_eq!(
+            masked["unrelated"], value["unrelated"],
+            "non-owner objects must keep numeric durationMs and wall_time_seconds"
+        );
+        // `has_masked_field` agrees with `mask_wall_clock`: arguments alone do not count as masked.
+        let args_only = json!({
+            "type": "toolCall",
+            "id": "c1",
+            "name": "t",
+            "arguments": {"durationMs": 1234, "wall_time_seconds": 9.5}
+        });
+        assert!(
+            !super::has_masked_field(&args_only),
+            "tool arguments alone must not count as masked fields"
+        );
+
+        // `align_duration_presence` must not synthesize or drop `durationMs` inside arguments.
+        let mut actual_args = json!({
+            "type": "toolCall",
+            "id": "c1",
+            "name": "t",
+            "arguments": {}
+        });
+        super::align_duration_presence(&mut actual_args, &args_only);
+        assert!(
+            actual_args["arguments"].get("durationMs").is_none(),
+            "align_duration_presence must not inject durationMs into tool arguments"
+        );
+    }
 }

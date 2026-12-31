@@ -15,24 +15,13 @@
     reason = "subprocess integration tests"
 )]
 
+mod common;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
-
-/// `scenarioRoot` in generate-harness.ts: the scenario root is exactly 128
-/// characters long on every machine (a padding directory inside the mkdtemp
-/// dir), because faux prompt-token usage counts the cwd characters inside
-/// the system prompt.
-fn padded_root(temp: &Path) -> PathBuf {
-    let dir_len = temp.to_string_lossy().len();
-    let padding = 128usize
-        .checked_sub(dir_len + 1)
-        .filter(|p| *p >= 1)
-        .expect("scenario root base is too long for 128 characters");
-    let root = temp.join("r".repeat(padding));
-    std::fs::create_dir(&root).expect("padding dir");
-    root
-}
 use std::process::{Command, Stdio};
+
+use common::padded_root;
 
 fn script(text: &str) -> String {
     let message = |text: &str| {
@@ -177,6 +166,27 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
                 out.push(path);
             }
         }
+    }
+}
+
+/// `padded_root` reproduces upstream's exactly-128-**UTF-16-unit** scenario
+/// root (`String.prototype.length` in generate-harness.ts): faux token usage
+/// counts prompt characters by UTF-16 units, so a root padded by bytes is
+/// too short once the tempdir path holds non-ASCII.
+#[test]
+fn padded_root_uses_js_units() {
+    for marker in ["ascii", "\u{6771}\u{4eac}", "\u{1f408}"] {
+        let temp_root = std::fs::canonicalize(std::env::temp_dir()).expect("canonical tempdir");
+        let temp = tempfile::Builder::new()
+            .prefix(&format!("ovo-pad-{marker}-"))
+            .tempdir_in(temp_root)
+            .expect("tempdir");
+        let root = padded_root(temp.path());
+        assert_eq!(
+            ovo_ai::text::js_len(&root.to_string_lossy()),
+            128,
+            "{marker}: the scenario root is exactly 128 UTF-16 code units"
+        );
     }
 }
 

@@ -30,23 +30,54 @@ use serde_json::Value;
 /// `scenarioRoot` in generate-harness.ts: the scenario root is exactly 128
 /// characters long on every machine (a padding directory inside the mkdtemp
 /// dir), because faux prompt-token usage counts the cwd characters inside
-/// the system prompt.
+/// the system prompt. The count is upstream's `String.prototype.length` —
+/// UTF-16 code units, not bytes — so non-ASCII tempdir paths pad short when
+/// measured in bytes.
 pub fn padded_root(temp: &Path) -> PathBuf {
-    let dir_len = temp.to_string_lossy().len();
+    let dir_len = ovo_ai::text::js_len(&temp.to_string_lossy());
     let padding = 128usize
         .checked_sub(dir_len + 1)
         .filter(|p| *p >= 1)
-        .expect("scenario root base is too long for 128 characters");
+        .expect("scenario root base is too long for 128 UTF-16 units");
     let root = temp.join("r".repeat(padding));
     std::fs::create_dir(&root).expect("padding dir");
     root
 }
 
-/// The wall-clock mask (design §5): numeric `durationMs` and
-/// `wall_time_seconds` zeroed, numeric `timestamp` zeroed only inside
-/// toolResult messages, error/aborted assistants, and declaration-only
-/// system messages.
+fn is_duration_owner(map: &serde_json::Map<String, Value>) -> bool {
+    matches!(
+        map.get("role").and_then(Value::as_str),
+        Some("assistant" | "toolResult")
+    ) || map.get("type").and_then(Value::as_str) == Some("tool_execution_end")
+}
+
+fn tool_args_key(map: &serde_json::Map<String, Value>) -> Option<&'static str> {
+    match map.get("type").and_then(Value::as_str) {
+        Some("toolCall") => Some("arguments"),
+        Some("tool_execution_start") => Some("args"),
+        _ => None,
+    }
+}
+
+/// The wall-clock mask (design §5): numeric `durationMs` zeroed only on
+/// timing owners (`assistant`/`toolResult` messages and `tool_execution_end`),
+/// numeric `wall_time_seconds` zeroed only inside `structuredContent`, and
+/// numeric `timestamp` zeroed only inside toolResult messages, error/aborted
+/// assistants, and declaration-only system messages. Tool call `arguments` /
+/// `args` are never altered.
 pub fn mask(value: &mut Value, inside_masked_message: bool) {
+    mask_inner(value, None, inside_masked_message, false);
+}
+
+fn mask_inner(
+    value: &mut Value,
+    parent_key: Option<&str>,
+    inside_masked_message: bool,
+    in_tool_args: bool,
+) {
+    if in_tool_args {
+        return;
+    }
     match value {
         Value::Object(map) => {
             let role = map.get("role").and_then(Value::as_str).unwrap_or("");
@@ -55,9 +86,16 @@ pub fn mask(value: &mut Value, inside_masked_message: bool) {
                 || role == "toolResult"
                 || (role == "assistant" && (stop == "aborted" || stop == "error"))
                 || (role == "system" && !map.contains_key("sections"));
+            let duration_owner = is_duration_owner(map);
+            let wall_time_owner = parent_key == Some("structuredContent");
+            let args_key = tool_args_key(map);
             let keys: Vec<String> = map.keys().cloned().collect();
             for key in keys {
-                if (key == "durationMs" || key == "wall_time_seconds") && map[&key].is_number() {
+                let child_in_args = args_key == Some(key.as_str());
+                if ((duration_owner && key == "durationMs")
+                    || (wall_time_owner && key == "wall_time_seconds"))
+                    && map[&key].is_number()
+                {
                     map.insert(key.clone(), Value::from(0));
                     continue;
                 }
@@ -66,13 +104,13 @@ pub fn mask(value: &mut Value, inside_masked_message: bool) {
                     continue;
                 }
                 if let Some(child) = map.get_mut(&key) {
-                    mask(child, message_masked);
+                    mask_inner(child, Some(key.as_str()), message_masked, child_in_args);
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                mask(item, inside_masked_message);
+                mask_inner(item, parent_key, inside_masked_message, false);
             }
         }
         _ => {}
@@ -82,27 +120,41 @@ pub fn mask(value: &mut Value, inside_masked_message: bool) {
 /// durationMs presence is itself wall-clock dependent (lazy.ts L71 stamps
 /// the message before event-stream.ts L98 creates the stream clock whose
 /// L127 gate decides whether durationMs is written): when the expected side
-/// carries a numeric durationMs and the actual side omits it, insert the
-/// value the mask will zero anyway. The asymmetric direction (actual
-/// numeric, expected absent) stays a mismatch.
+/// carries a numeric durationMs on a real timing owner and the actual side
+/// omits it, insert the value the mask will zero anyway. The asymmetric
+/// direction (actual numeric, expected absent) stays a mismatch.
 pub fn align_duration_presence(actual: &mut Value, expected: &Value) {
+    align_duration_presence_inner(actual, expected, false);
+}
+
+fn align_duration_presence_inner(actual: &mut Value, expected: &Value, in_tool_args: bool) {
+    if in_tool_args {
+        return;
+    }
     match (actual, expected) {
         (Value::Object(actual_map), Value::Object(expected_map)) => {
-            if expected_map.get("durationMs").is_some_and(Value::is_number)
+            if is_duration_owner(expected_map)
+                && is_duration_owner(actual_map)
+                && expected_map.get("durationMs").is_some_and(Value::is_number)
                 && !actual_map.contains_key("durationMs")
             {
                 actual_map.insert(String::from("durationMs"), Value::from(0));
             }
+            let args_key = tool_args_key(actual_map);
             for (key, actual_child) in actual_map.iter_mut() {
                 if let Some(expected_child) = expected_map.get(key) {
-                    align_duration_presence(actual_child, expected_child);
+                    align_duration_presence_inner(
+                        actual_child,
+                        expected_child,
+                        args_key == Some(key.as_str()),
+                    );
                 }
             }
         }
         (Value::Array(actual_items), Value::Array(expected_items)) => {
             for (actual_child, expected_child) in actual_items.iter_mut().zip(expected_items.iter())
             {
-                align_duration_presence(actual_child, expected_child);
+                align_duration_presence_inner(actual_child, expected_child, false);
             }
         }
         _ => {}

@@ -21,8 +21,12 @@
     reason = "fixture-producing subprocess test"
 )]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use common::padded_root;
 
 const T0: i64 = 1_767_323_045_678;
 const MODELS: &str = r#"[{"id":"faux-1"},{"id":"faux-think","reasoning":true}]"#;
@@ -178,21 +182,6 @@ fn scenario(
         ),
         _ => panic!("unknown scenario"),
     }
-}
-
-/// `scenarioRoot` in generate-harness.ts: the scenario root is exactly 128
-/// characters long on every machine (a padding directory inside the mkdtemp
-/// dir), because faux prompt-token usage counts the cwd characters inside
-/// the system prompt.
-fn padded_root(temp: &Path) -> PathBuf {
-    let dir_len = temp.to_string_lossy().len();
-    let padding = 128usize
-        .checked_sub(dir_len + 1)
-        .filter(|p| *p >= 1)
-        .expect("scenario root base is too long for 128 characters");
-    let root = temp.join("r".repeat(padding));
-    std::fs::create_dir(&root).expect("padding dir");
-    root
 }
 
 fn encoded_inner(root: &Path) -> String {
@@ -443,46 +432,6 @@ fn compare_json(
     }
 }
 
-/// The wall-clock mask (design §5), same shape as the print replay.
-fn mask_clock(value: &mut serde_json::Value, inside_masked_message: bool) {
-    match value {
-        serde_json::Value::Object(map) => {
-            let role = map
-                .get("role")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let stop = map
-                .get("stopReason")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let message_masked = inside_masked_message
-                || role == "toolResult"
-                || (role == "assistant" && (stop == "aborted" || stop == "error"))
-                || (role == "system" && !map.contains_key("sections"));
-            let keys: Vec<String> = map.keys().cloned().collect();
-            for key in keys {
-                if (key == "durationMs" || key == "wall_time_seconds") && map[&key].is_number() {
-                    map.insert(key.clone(), serde_json::Value::from(0));
-                    continue;
-                }
-                if key == "timestamp" && message_masked && map[&key].is_number() {
-                    map.insert(key.clone(), serde_json::Value::from(0));
-                    continue;
-                }
-                if let Some(child) = map.get_mut(&key) {
-                    mask_clock(child, message_masked);
-                }
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                mask_clock(item, inside_masked_message);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn normalize_strings(value: &mut serde_json::Value, root: &Path, encoded_root: &str) {
     let root_string = root.to_string_lossy().into_owned();
     match value {
@@ -622,7 +571,7 @@ fn collect_sessions(root: &Path) -> serde_json::Map<String, serde_json::Value> {
 
 fn masked(value: &serde_json::Value) -> serde_json::Value {
     let mut clone = value.clone();
-    mask_clock(&mut clone, false);
+    common::mask(&mut clone, false);
     clone
 }
 

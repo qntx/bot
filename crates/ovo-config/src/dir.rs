@@ -515,4 +515,13 @@ mod tests {
         assert!(text.contains("/agent/oauth.json"));
         assert!(text.contains("/agent/commands"));
     }
+
+    #[test]
+    fn models_store_path_is_the_pi_agent_file() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            AgentDir::new(temp.path().join("agent")).models_store_path(),
+            temp.path().join("agent/models-store.json")
+        );
+    }
 }

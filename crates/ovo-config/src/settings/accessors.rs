@@ -990,12 +990,28 @@ mod tests {
     fn tool_list_error_messages_match_upstream() {
         assert_eq!(super::super::tool_list_error(&["read".to_owned()]), None);
         assert_eq!(
+            super::super::tool_list_error(&["+read".to_owned(), "-bash".to_owned()]),
+            None
+        );
+        assert_eq!(
             super::super::tool_list_error(&["read".to_owned(), "+grep".to_owned()]).as_deref(),
             Some("tool names cannot be mixed with +name or -name entries")
         );
         assert_eq!(
             super::super::tool_list_error(&["+*".to_owned()]).as_deref(),
             Some("+name and -name entries take exact tool names, not patterns: +*")
+        );
+    }
+
+    #[test]
+    fn tool_modifiers_apply_in_order() {
+        let base = vec!["read".to_owned(), "bash".to_owned()];
+        assert_eq!(
+            super::super::apply_tool_modifiers(
+                &base,
+                &["-bash".to_owned(), "+write".to_owned(), "+read".to_owned()]
+            ),
+            vec!["read".to_owned(), "write".to_owned()]
         );
     }
 }

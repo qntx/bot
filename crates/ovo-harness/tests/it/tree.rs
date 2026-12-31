@@ -13,7 +13,10 @@ use ovo_testkit::faux::{
 };
 use serde_json::{Value, json};
 
-use super::{assistant_message, provider, runtime_for, sources, user_message};
+use super::{
+    RecordedContexts, assistant_message, provider, recording_step, runtime_for, sources,
+    user_message,
+};
 
 fn summarize_options() -> NavigateTreeOptions {
     let mut options = NavigateTreeOptions::default();
@@ -21,20 +24,14 @@ fn summarize_options() -> NavigateTreeOptions {
     options
 }
 
-fn recording_summary(requests: &Arc<Mutex<Vec<Value>>>) -> FauxResponseStep {
-    let message = faux_assistant_message_with(
-        vec![faux_text("## Goal\nBranch summary.")],
-        &FauxMessageOptions::default(),
-    );
-    let requests = Arc::clone(requests);
-    FauxResponseStep::Factory(Box::new(move |context, _options, _state, _model| {
-        requests
-            .lock()
-            .expect("requests")
-            .push(json!({"messages": context.messages()}));
-        let message = message.clone();
-        Box::pin(async move { Ok(message) })
-    }))
+fn recording_summary(requests: &RecordedContexts) -> FauxResponseStep {
+    recording_step(
+        faux_assistant_message_with(
+            vec![faux_text("## Goal\nBranch summary.")],
+            &FauxMessageOptions::default(),
+        ),
+        requests,
+    )
 }
 
 async fn runtime_with_seed(
@@ -87,7 +84,7 @@ fn summary_parent(result: &TreeNavigation) -> Value {
         .expect("summary parent")
 }
 
-fn requests_text(requests: &Arc<Mutex<Vec<Value>>>) -> String {
+fn requests_text(requests: &RecordedContexts) -> String {
     ovo_ai::json::to_string(&requests.lock().expect("requests").clone()).expect("requests json")
 }
 
@@ -117,7 +114,7 @@ async fn duplicate_id_receipt() {
 async fn selected_user_message_is_included_in_branch_summary() {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
-    let requests = Arc::new(Mutex::new(Vec::new()));
+    let requests: RecordedContexts = Arc::new(Mutex::new(Vec::new()));
     let runtime = runtime_with_seed(temp.path(), &faux, |session| {
         seed_chain(session, "request text");
     })
@@ -147,7 +144,7 @@ async fn selected_user_message_is_included_in_branch_summary() {
 async fn selected_first_user_message_is_included_when_navigating_to_root() {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
-    let requests = Arc::new(Mutex::new(Vec::new()));
+    let requests: RecordedContexts = Arc::new(Mutex::new(Vec::new()));
     let runtime = runtime_with_seed(temp.path(), &faux, |session| {
         seed_chain(session, "request text");
     })
@@ -179,7 +176,7 @@ async fn selected_first_user_message_is_included_when_navigating_to_root() {
 async fn selected_custom_message_is_included_in_branch_summary() {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
-    let requests = Arc::new(Mutex::new(Vec::new()));
+    let requests: RecordedContexts = Arc::new(Mutex::new(Vec::new()));
     let runtime = runtime_with_seed(temp.path(), &faux, |session| {
         seed_user(session, "before", 1_700_000_000_000);
         seed_assistant(session, "answer", 1_700_000_000_001);
@@ -220,7 +217,7 @@ async fn selected_custom_message_is_included_in_branch_summary() {
 async fn leaf_user_message_moves_to_editor_and_is_summarized() {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
-    let requests = Arc::new(Mutex::new(Vec::new()));
+    let requests: RecordedContexts = Arc::new(Mutex::new(Vec::new()));
     let runtime = runtime_with_seed(temp.path(), &faux, |session| {
         seed_user(session, "first user", 1_700_000_000_000);
         seed_assistant(session, "first answer", 1_700_000_000_001);
@@ -253,7 +250,7 @@ async fn leaf_user_message_moves_to_editor_and_is_summarized() {
 async fn nested_user_summary_attaches_to_the_same_parent_as_the_user() {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
-    let requests = Arc::new(Mutex::new(Vec::new()));
+    let requests: RecordedContexts = Arc::new(Mutex::new(Vec::new()));
     let runtime = runtime_with_seed(temp.path(), &faux, |session| {
         seed_chain(session, "nested request");
     })
@@ -337,6 +334,55 @@ async fn navigate_summarize_without_model_returns_no_model() {
     let error = run.outcome().await.expect_err("no model");
 
     assert!(matches!(error, NavigateTreeError::NoModel));
+    runtime.close().await;
+}
+
+/// The tree/lifecycle vector performer reports the post-run outcome of a
+/// `prompt` step: upstream's `prompt` promise rejects when the compaction
+/// check after the run throws, so an invalid compaction setting surfaces as
+/// the step's `error`, never as a silent `{"result": null}`.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn prompt_step_reports_post_run_error() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![super::support::text_message("answer")]);
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let options = ovo_harness::AgentSessionOptions::new(
+        temp.path().to_path_buf(),
+        super::models_with(&faux),
+        ovo_config::SettingsManager::in_memory(
+            serde_json::json!({"compaction": {"reserveTokens": -1}})
+                .as_object()
+                .expect("settings object")
+                .clone(),
+        ),
+        Arc::new(ovo_tools::LocalExecutor::new()),
+        Arc::new(super::support::TokioSpawn),
+        sources,
+        temp.path().to_path_buf(),
+    );
+    let runtime = Arc::new(AgentSession::new(options, session).await.expect("runtime"));
+
+    let recorded = super::support::perform(
+        Arc::clone(&runtime),
+        json!({"op": "prompt", "text": "hi"}),
+        Arc::new(std::collections::HashMap::new()),
+    )
+    .await;
+
+    assert_eq!(
+        recorded.get("error").and_then(Value::as_str),
+        Some("Invalid compaction.reserveTokens setting: -1. Expected a non-negative safe integer."),
+        "the post-run compaction-settings failure is the step error: {recorded:?}"
+    );
+    assert!(
+        recorded.get("result").is_none(),
+        "a rejected prompt outcome reports no result: {recorded:?}"
+    );
     runtime.close().await;
 }
 

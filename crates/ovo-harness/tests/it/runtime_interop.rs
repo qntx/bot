@@ -7,7 +7,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_config::SettingsManager;
@@ -23,7 +22,7 @@ use ovo_testkit::faux::{
 use ovo_tools::LocalExecutor;
 use serde_json::{Map, Value, json};
 
-use super::support::{TokioSpawn, padded_root};
+use super::support::{TokioSpawn, padded_root, prompt_to_end};
 
 const T0: i64 = 1_767_323_045_678;
 
@@ -119,11 +118,6 @@ fn response_json(text: &str) -> Value {
         "stopReason": "stop",
         "timestamp": T0,
     })
-}
-
-async fn prompt_to_end(session: &Arc<AgentSession>, text: &str) {
-    let mut run = super::support::prompt_run(session, text.to_owned(), Vec::new()).await;
-    while run.next().await.is_some() {}
 }
 
 fn encoded_inner(root: &Path) -> String {
@@ -250,21 +244,29 @@ fn check_fixture(name: &str, content: &str) {
     }
 }
 
-fn write_next(name: &str, prompt: &str, answer: &str) {
+/// The continuation script pi will run against the ovo-written fixture is
+/// part of the fixture surface: build it on every run and compare, writing
+/// only under `OVO_UPDATE_FIXTURES` — a source-only edit of the continuation
+/// (prompt, models or answer) is a drift exactly like a session-line drift.
+fn check_next(name: &str, prompt: &str, answer: &str) {
+    let next = json!({
+        "prompt": prompt,
+        "models": [{"id": "faux-1"}],
+        "responses": [response_json(answer)],
+    });
+    let content = format!(
+        "{}\n",
+        ovo_ai::json::to_string_pretty(&next).expect("next json")
+    );
+    let fixture = fixtures_dir().join(format!("{name}.next.json"));
     if std::env::var("OVO_UPDATE_FIXTURES").is_ok() {
-        let next = json!({
-            "prompt": prompt,
-            "models": [{"id": "faux-1"}],
-            "responses": [response_json(answer)],
-        });
-        std::fs::write(
-            fixtures_dir().join(format!("{name}.next.json")),
-            format!(
-                "{}\n",
-                ovo_ai::json::to_string_pretty(&next).expect("next json")
-            ),
-        )
-        .expect("write next");
+        std::fs::write(&fixture, &content).expect("rewrite next fixture");
+    } else {
+        let expected = std::fs::read_to_string(&fixture).expect("committed next fixture");
+        assert_eq!(
+            content, expected,
+            "{name}.next.json: continuation drifted (OVO_UPDATE_FIXTURES=1 to rewrite)"
+        );
     }
 }
 
@@ -310,7 +312,7 @@ async fn scenario_runtime_fork(root: &Path) {
     let content = final_file_content(&run.runtime, root);
     run.runtime.dispose().await;
     check_fixture("runtime-fork", &content);
-    write_next(
+    check_next(
         "runtime-fork",
         "What did you answer first?",
         "First answer.",
@@ -343,7 +345,7 @@ async fn scenario_runtime_clone(root: &Path) {
     let content = final_file_content(&run.runtime, root);
     run.runtime.dispose().await;
     check_fixture("runtime-clone", &content);
-    write_next("runtime-clone", "What did you answer second?", "Two.");
+    check_next("runtime-clone", "What did you answer second?", "Two.");
 }
 
 /// `runtime-new-child`: one turn, `new_session` with the first file as
@@ -369,7 +371,7 @@ async fn scenario_runtime_new_child(root: &Path) {
     let content = final_file_content(&run.runtime, root);
     run.runtime.dispose().await;
     check_fixture("runtime-new-child", &content);
-    write_next(
+    check_next(
         "runtime-new-child",
         "What did you answer in the child?",
         "Child answer.",
