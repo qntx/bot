@@ -226,11 +226,12 @@ mod stream {
     use serde_json::Value;
 
     use super::{GoogleOptions, build_request, wire_request};
-    use crate::api::stream_support::{STREAM_CAPACITY, finish, initial_message};
+    use crate::api::stream_support::{STREAM_CAPACITY, finish_provider, initial_message};
     use crate::http::client::HttpClient;
     use crate::options::{SimpleStreamOptions, StreamOptions};
     use crate::provider::ChatApi;
     use crate::stream::AssistantStream;
+    use crate::stream::publication::ProviderFailure;
     use crate::transcript::TranscriptContext;
     use crate::types::model::Model;
 
@@ -279,7 +280,7 @@ mod stream {
                     &mut sender,
                 )
                 .await;
-                finish(sender, outcome, signal.is_cancelled()).await;
+                finish_provider(sender, outcome, signal.is_cancelled()).await;
             })
             .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
         }
@@ -323,7 +324,7 @@ mod stream {
         context: &TranscriptContext,
         options: &GoogleOptions,
         sender: &mut crate::stream::AssistantStreamSender,
-    ) -> Result<crate::stream::DoneReason, String> {
+    ) -> Result<crate::stream::DoneReason, ProviderFailure> {
         let base = &options.base;
         if base
             .api_key
@@ -331,7 +332,7 @@ mod stream {
             .map_or_default(secrecy::ExposeSecret::expose_secret)
             .is_empty()
         {
-            return Err(format!("No API key for provider: {}", model.provider));
+            return Err(format!("No API key for provider: {}", model.provider).into());
         }
         let signal = base.signal.clone().unwrap_or_default();
         let normalized = crate::transcript::collapse_system_messages(context);

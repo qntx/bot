@@ -8,6 +8,43 @@ mod fetch;
 pub(crate) use fetch::FetchHeaders;
 use serde_json::{Map, Value};
 
+/// Fetch's HTTP/1 status text preserves one Unicode character per byte.
+#[cfg(feature = "http")]
+pub(crate) fn response_status_text(response: &reqwest::Response) -> String {
+    response
+        .extensions()
+        .get::<hyper::ext::ReasonPhrase>()
+        .map(|phrase| phrase.as_bytes().iter().copied().map(char::from).collect())
+        .or_else(|| response.status().canonical_reason().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Fetch's byte-string response projection, before adapter-specific masking.
+#[cfg(feature = "http")]
+pub(crate) fn fetch_metadata(response: &reqwest::Response) -> crate::options::ResponseMetadata {
+    let headers = response.headers();
+    let mut metadata = crate::options::ResponseMetadata {
+        status: response.status().as_u16(),
+        ..crate::options::ResponseMetadata::default()
+    };
+    for name in headers.keys() {
+        let mut value = String::new();
+        for (index, part) in headers.get_all(name).iter().enumerate() {
+            // Headers.entries exposes Set-Cookie separately; the last record wins.
+            if name == reqwest::header::SET_COOKIE {
+                value.clear();
+            } else if index != 0 {
+                value.push_str(", ");
+            }
+            value.extend(part.as_bytes().iter().copied().map(char::from));
+        }
+        metadata
+            .headers
+            .insert(name.as_str().into(), Value::String(value));
+    }
+    metadata
+}
+
 /// `Record<string, string>` as upstream sees it (`Headers` already
 /// folds case; lookup is case-insensitive).
 #[derive(Clone, Debug, Default)]
