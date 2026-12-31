@@ -166,13 +166,35 @@ pub fn provider_retry_decision(
     now_ms: f64,
     rand: &dyn Fn() -> f64,
 ) -> RetryDecision {
-    if retries_remaining == 0 || !is_retryable_status(status, headers) {
-        return RetryDecision::GiveUp;
-    }
     if status.is_some_and(|s| no_retry_statuses.contains(&s)) {
         return RetryDecision::GiveUp;
     }
-    if let Some(delay) = server_delay_ms(headers, now_ms) {
+    provider_retry_with_delay(
+        status,
+        headers,
+        retry_index,
+        retries_remaining,
+        max_retry_delay_ms,
+        || server_delay_ms(headers, now_ms),
+        rand,
+    )
+}
+
+/// Fetch and SDK callers decode different header grammars. Apply eligibility,
+/// cap and jitter once, without round-tripping a delay through synthetic headers.
+pub(crate) fn provider_retry_with_delay(
+    status: Option<u32>,
+    headers: &HeaderRecord,
+    retry_index: u32,
+    retries_remaining: u32,
+    max_retry_delay_ms: Option<f64>,
+    server_delay: impl FnOnce() -> Option<f64>,
+    rand: &dyn Fn() -> f64,
+) -> RetryDecision {
+    if retries_remaining == 0 || !is_retryable_status(status, headers) {
+        return RetryDecision::GiveUp;
+    }
+    if let Some(delay) = server_delay() {
         let cap = max_retry_delay_ms.unwrap_or(DEFAULT_MAX_RETRY_DELAY_MS);
         if cap > 0.0 && delay > cap {
             return RetryDecision::FailOverCap {

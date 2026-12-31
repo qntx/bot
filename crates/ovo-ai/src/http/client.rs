@@ -89,17 +89,50 @@ pub type ErrorResponseObserver = Arc<
     dyn Fn(u16, HeaderRecord) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
 >;
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Redirects {
+    Manual,
+    Sdk,
+    Fetch,
+}
+
 /// Pooled HTTP clients, one per proxy decision, so connections are reused
 /// across requests.
 #[derive(Default)]
 pub struct HttpClient {
     config: HttpClientConfig,
-    clients: Mutex<HashMap<(Option<url::Url>, bool), reqwest::Client>>,
+    clients: Mutex<HashMap<(Option<url::Url>, Redirects), reqwest::Client>>,
 }
 
 struct Route {
     client: reqwest::Client,
     proxy: Option<url::Url>,
+}
+
+/// A fetch request replayed with the same route, body and effective headers.
+pub(crate) struct FetchPost {
+    client: reqwest::Client,
+    url: String,
+    body: Bytes,
+    headers: HeaderMap,
+}
+
+impl FetchPost {
+    pub(crate) async fn send(
+        &self,
+        timeout: Option<Duration>,
+        token: &CancellationToken,
+    ) -> Result<reqwest::Response, SendError> {
+        send_once(
+            &self.client,
+            &self.url,
+            &self.body,
+            self.headers.clone(),
+            timeout,
+            token,
+        )
+        .await
+    }
 }
 
 /// Adapter requests also bind the selected proxy to their stream snapshot.
@@ -307,7 +340,7 @@ impl HttpClient {
         redactor: &mut CredentialRedactor,
         token: &CancellationToken,
     ) -> Result<reqwest::Response, SendError> {
-        let route = self.client_for(url, true)?;
+        let route = self.client_for(url, Redirects::Manual)?;
         redactor.add_proxy(route.proxy.as_ref());
         let request_headers = plain_headers(headers)?;
         let send = route.client.get(url).headers(request_headers).send();
@@ -326,6 +359,25 @@ impl HttpClient {
         }
     }
 
+    /// Follow up to twenty same-origin redirects without inventing a Referer.
+    pub(crate) fn fetch_post(
+        &self,
+        url: String,
+        body: Bytes,
+        headers: &[(&str, Vec<u8>)],
+        redactor: &mut CredentialRedactor,
+    ) -> Result<FetchPost, SendError> {
+        let headers = request_headers(headers)?;
+        let route = self.client_for(&url, Redirects::Fetch)?;
+        redactor.add_proxy(route.proxy.as_ref());
+        Ok(FetchPost {
+            client: route.client,
+            url,
+            body,
+            headers,
+        })
+    }
+
     /// One POST without redirects or retries. An optional deadline covers headers only.
     /// All statuses leave the body unread for the adapter's response hook.
     pub(crate) async fn send_single(
@@ -337,7 +389,7 @@ impl HttpClient {
         timeout: Option<Duration>,
         token: &CancellationToken,
     ) -> Result<reqwest::Response, SendError> {
-        let route = self.client_for(url, true)?;
+        let route = self.client_for(url, Redirects::Manual)?;
         redactor.add_proxy(route.proxy.as_ref());
         send_once(
             &route.client,
@@ -521,7 +573,14 @@ impl HttpClient {
                 || name.eq_ignore_ascii_case("cf-aig-authorization")
         });
         Ok(PreparedPost {
-            route: self.client_for(url, disable_redirects)?,
+            route: self.client_for(
+                url,
+                if disable_redirects {
+                    Redirects::Manual
+                } else {
+                    Redirects::Sdk
+                },
+            )?,
             headers: request_headers(pairs)?,
         })
     }
@@ -529,13 +588,13 @@ impl HttpClient {
     /// The pooled client for `url`'s proxy decision and redirect mode,
     /// built on first use. Setup errors must not retain sources: providers
     /// render the cause chain and it can include the proxy credentials.
-    fn client_for(&self, url: &str, disable_redirects: bool) -> Result<Route, SendError> {
+    fn client_for(&self, url: &str, redirects: Redirects) -> Result<Route, SendError> {
         let proxy = match &self.config.env {
             Some(env) => resolve_http_proxy_url_for_target(url, env)
                 .map_err(|_| SendError::ProxyResolution)?,
             None => None,
         };
-        let key = (proxy.clone(), disable_redirects);
+        let key = (proxy.clone(), redirects);
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(client) = clients.get(&key) {
             return Ok(Route {
@@ -544,9 +603,24 @@ impl HttpClient {
             });
         }
         let mut builder = reqwest::Client::builder().http1_only();
-        if disable_redirects {
-            builder = builder.redirect(reqwest::redirect::Policy::none());
-        }
+        builder = match redirects {
+            Redirects::Sdk => builder,
+            Redirects::Manual => builder.redirect(reqwest::redirect::Policy::none()),
+            Redirects::Fetch => builder
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    // A 307 or 308 replays the transcript even if credentials are stripped.
+                    if attempt
+                        .previous()
+                        .first()
+                        .is_some_and(|original| original.origin() == attempt.url().origin())
+                    {
+                        reqwest::redirect::Policy::limited(20).redirect(attempt)
+                    } else {
+                        attempt.stop()
+                    }
+                }))
+                .referer(false),
+        };
         if let Some(timeout) = self.config.idle_timeout {
             builder = builder.read_timeout(timeout);
         }
@@ -634,15 +708,21 @@ async fn send_once(
     }
 }
 
-/// The backoff sleep, cancelled by `token`.
-async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendError> {
-    let delay = delay_ms.max(0.0);
-    if !delay.is_finite() {
-        return Ok(());
+/// Node truncates valid delays to whole milliseconds and uses 1 ms outside the timer range.
+pub(crate) fn node_timer(delay_ms: f64) -> Duration {
+    if (1.0..=2_147_483_647.0).contains(&delay_ms) {
+        Duration::from_secs_f64(delay_ms.trunc() / 1000.0)
+    } else {
+        Duration::from_millis(1)
     }
+}
+
+/// The backoff sleep, cancelled by `token`.
+pub(crate) async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendError> {
     tokio::select! {
-        () = tokio::time::sleep(Duration::from_secs_f64(delay / 1000.0)) => Ok(()),
+        biased;
         () = token.cancelled() => Err(SendError::Aborted),
+        () = tokio::time::sleep(node_timer(delay_ms)) => Ok(()),
     }
 }
 
@@ -882,5 +962,34 @@ impl Observation<'_> {
             content_type,
             retry_delay_cap,
         })
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn backoff_uses_node_timer_minimum() {
+        let signal = CancellationToken::new();
+        for delay in [
+            -1.0,
+            0.0,
+            0.5,
+            1.0,
+            f64::NAN,
+            f64::INFINITY,
+            2_147_483_648.0,
+        ] {
+            let start = tokio::time::Instant::now();
+            let result = backoff(delay, &signal).await;
+            assert!(result.is_ok(), "unexpected cancellation at {delay}");
+            assert_eq!(start.elapsed(), Duration::from_millis(1), "delay {delay}");
+        }
+        assert_eq!(
+            node_timer(2_147_483_647.0),
+            Duration::from_millis(2_147_483_647),
+            "inclusive upper bound"
+        );
     }
 }

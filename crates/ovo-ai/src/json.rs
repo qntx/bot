@@ -19,6 +19,7 @@ pub mod repair;
 pub mod streaming;
 mod surrogates;
 
+use std::borrow::Cow;
 use std::io;
 use std::rc::Rc;
 
@@ -42,6 +43,26 @@ pub fn is_truthy(value: &serde_json::Value) -> bool {
         Value::String(text) => !text.is_empty(),
         Value::Array(_) | Value::Object(_) => true,
     }
+}
+
+#[cfg(feature = "http")]
+pub(crate) const PRIMITIVE_ERROR: &str = "Cannot convert object to primitive value";
+
+/// JSON cannot supply a callable replacement for Object.prototype.toString.
+/// Array.join implicitly converts every non-null element in turn.
+#[cfg(feature = "http")]
+pub(crate) fn try_js_string(value: &serde_json::Value) -> Result<String, &'static str> {
+    fn throws(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Array(items) => items.iter().any(throws),
+            serde_json::Value::Object(object) => object.contains_key("toString"),
+            _ => false,
+        }
+    }
+    if throws(value) {
+        return Err(PRIMITIVE_ERROR);
+    }
+    Ok(js_string(value))
 }
 
 /// Render a JSON value like `String(value)` with the built-in object methods.
@@ -240,12 +261,21 @@ pub fn to_string_pretty_exact<T: ?Sized + Serialize>(value: &T) -> Result<String
 /// with `\ufffd` the parse is retried once, otherwise the original error is
 /// returned unchanged.
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, JsonError> {
+    from_str_with_source(text).map(|(value, _)| value)
+}
+
+/// Keep the accepted source for consumers that need exact numeric tokens.
+/// Surrogate repair changes string escapes, never number spellings.
+pub(crate) fn from_str_with_source<T: DeserializeOwned>(
+    text: &str,
+) -> Result<(T, Cow<'_, str>), JsonError> {
     match serde_json::from_str(text) {
-        Ok(value) => Ok(value),
-        Err(error) => surrogates::repair_lone_surrogates(text).map_or_else(
-            || Err(JsonError(error)),
-            |repaired| serde_json::from_str(&repaired).map_err(JsonError),
-        ),
+        Ok(value) => Ok((value, Cow::Borrowed(text))),
+        Err(error) => {
+            let repaired = surrogates::repair_lone_surrogates(text).ok_or(JsonError(error))?;
+            let value = serde_json::from_str(&repaired).map_err(JsonError)?;
+            Ok((value, Cow::Owned(repaired)))
+        }
     }
 }
 
