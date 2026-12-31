@@ -585,17 +585,7 @@ impl<'a> ThinkingLevelMapConfig<'a> {
     /// The mapping for one thinking level; absent and unsupported stay distinct.
     #[must_use]
     pub fn value(self, level: ModelThinkingLevel) -> Option<ThinkingLevelValueConfig<'a>> {
-        let key = match level {
-            ModelThinkingLevel::Off => "off",
-            ModelThinkingLevel::Minimal => "minimal",
-            ModelThinkingLevel::Low => "low",
-            ModelThinkingLevel::Medium => "medium",
-            ModelThinkingLevel::High => "high",
-            ModelThinkingLevel::Xhigh => "xhigh",
-            ModelThinkingLevel::Max => "max",
-            _ => return None,
-        };
-        self.raw.get(key).map(|value| {
+        self.raw.get(level.as_str()).map(|value| {
             value.as_str().map_or(
                 ThinkingLevelValueConfig::Unsupported,
                 ThinkingLevelValueConfig::Value,
@@ -615,17 +605,7 @@ impl<'a> SamplingParamsByLevelConfig<'a> {
     /// The raw parameter object for one level.
     #[must_use]
     pub fn params(self, level: ModelThinkingLevel) -> Option<&'a Map<String, Value>> {
-        let key = match level {
-            ModelThinkingLevel::Off => "off",
-            ModelThinkingLevel::Minimal => "minimal",
-            ModelThinkingLevel::Low => "low",
-            ModelThinkingLevel::Medium => "medium",
-            ModelThinkingLevel::High => "high",
-            ModelThinkingLevel::Xhigh => "xhigh",
-            ModelThinkingLevel::Max => "max",
-            _ => return None,
-        };
-        self.raw.get(key).and_then(Value::as_object)
+        self.raw.get(level.as_str()).and_then(Value::as_object)
     }
 }
 

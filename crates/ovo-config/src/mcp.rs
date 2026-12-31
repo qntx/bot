@@ -492,20 +492,6 @@ fn namespace(name: &str) -> String {
     format!("mcp__{}", name.replace('-', "_"))
 }
 
-fn array_index(key: &str) -> Option<u32> {
-    key.parse::<u32>()
-        .ok()
-        .filter(|index| *index != u32::MAX && index.to_string() == key)
-}
-
-fn js_entries(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
-    let (mut indexed, named): (Vec<_>, Vec<_>) =
-        map.iter().partition(|(key, _)| array_index(key).is_some());
-    indexed.sort_by_key(|(key, _)| array_index(key));
-    indexed.extend(named);
-    indexed
-}
-
 fn resolve_alias(value: &mut Value) {
     if let Value::String(text) = value
         && text == "codemode-deferred"
@@ -822,7 +808,7 @@ fn validate_exposures(
         None => Vec::new(),
         Some(Value::Object(entries)) => {
             let mut out = Vec::new();
-            for (tool, value) in js_entries(entries) {
+            for (tool, value) in ovo_ai::json::js_entries(entries) {
                 let Some(value) = value.as_str().and_then(exposure) else {
                     return Err(format!("toolExposure \"{tool}\" must be one of {values}"));
                 };
@@ -1125,7 +1111,7 @@ fn read_config_file(path: &Path, project: bool, state: &mut LoadState) {
     let Some(servers) = document.get("mcpServers").and_then(Value::as_object) else {
         return;
     };
-    for (name, value) in js_entries(servers) {
+    for (name, value) in ovo_ai::json::js_entries(servers) {
         if project
             && let Some(object) = value.as_object().filter(|object| is_override_entry(object))
         {

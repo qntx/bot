@@ -103,7 +103,7 @@ pub fn resolve_sampling_params(
     let level_params = model
         .sampling_params_by_thinking_level
         .as_ref()
-        .and_then(|levels| levels.get(thinking_level_name(effective_level)))
+        .and_then(|levels| levels.get(effective_level.as_str()))
         .and_then(Value::as_object);
     if model.sampling_params.is_none() && level_params.is_none() && request_params.is_none() {
         return None;
@@ -120,18 +120,6 @@ pub fn resolve_sampling_params(
         );
     }
     Some(merged)
-}
-
-const fn thinking_level_name(level: ModelThinkingLevel) -> &'static str {
-    match level {
-        ModelThinkingLevel::Off => "off",
-        ModelThinkingLevel::Minimal => "minimal",
-        ModelThinkingLevel::Low => "low",
-        ModelThinkingLevel::Medium => "medium",
-        ModelThinkingLevel::High => "high",
-        ModelThinkingLevel::Xhigh => "xhigh",
-        ModelThinkingLevel::Max => "max",
-    }
 }
 
 /// `clampReasoning`: `xhigh`/`max` map to `high`.
