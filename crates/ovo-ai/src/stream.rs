@@ -14,6 +14,8 @@ pub mod accumulator;
 pub mod event;
 #[cfg(feature = "http")]
 pub(crate) mod publication;
+#[cfg(feature = "http")]
+pub(crate) mod recovery;
 pub mod sender;
 mod timing;
 

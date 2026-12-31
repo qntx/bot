@@ -47,8 +47,16 @@ where
     S: AsRef<str>,
 {
     CredentialRedactor::new(secrets.into_iter().enumerate())
-        .checked_text(text.as_ref())
+        .checked_text(text.as_ref(), |_| ())
         .unwrap_or_else(|| "<redacted>".into())
+}
+
+/// Whether an open replay field may be published before its final fragment.
+#[cfg(feature = "http")]
+pub(crate) enum ReplayFragment {
+    Safe,
+    Pending,
+    Withhold,
 }
 
 /// Only the credential spellings of the current outgoing request survive.
@@ -301,23 +309,62 @@ impl CredentialRedactor {
     /// Commit only after checking the intact field and its proposed display.
     pub(crate) fn redact_field(&self, text: &mut String) {
         *text = self
-            .checked_field(text)
+            .checked_field(text, |_| ())
             .unwrap_or_else(|| "<redacted>".into());
     }
 
     /// A replay signature must stay byte-for-byte intact or be withheld.
     pub(crate) fn safe_to_replay(&self, text: &str) -> bool {
-        self.checked_field(text).as_deref() == Some(text)
+        self.checked_field(text, |_| ()).as_deref() == Some(text)
     }
 
-    fn checked_field(&self, text: &str) -> Option<String> {
-        let masked = self.checked_text(text)?;
+    /// Inspect the same decoded, JSON and Debug views as the complete-field
+    /// check. A later fragment can complete an echo in any of those views.
+    pub(crate) fn replay_fragment(&self, text: &str) -> ReplayFragment {
+        let mut pending = false;
+        let checked = self.checked_field(text, |view| {
+            pending = pending || self.ends_with_credential_prefix(view);
+        });
+        if checked.as_deref() != Some(text) {
+            ReplayFragment::Withhold
+        } else if pending {
+            ReplayFragment::Pending
+        } else {
+            ReplayFragment::Safe
+        }
+    }
+
+    fn ends_with_credential_prefix(&self, text: &str) -> bool {
+        // A split inside an escape leaves its preceding text visible until
+        // the next fragment makes the escape decodable.
+        let before_escape = text.rsplit_once('\\').and_then(|(before, tail)| {
+            let unfinished = tail.is_empty()
+                || tail.strip_prefix('u').is_some_and(|digits| {
+                    digits.len() < 4 && digits.bytes().all(|b| b.is_ascii_hexdigit())
+                });
+            unfinished.then_some(before)
+        });
+        self.forms().iter().any(|(secret, _)| {
+            let form = secret.expose_secret();
+            form.char_indices()
+                .skip(1)
+                .take_while(|&(end, _)| end <= text.len())
+                .any(|(end, _)| {
+                    let prefix = &form[..end];
+                    text.ends_with(prefix) || before_escape.is_some_and(|s| s.ends_with(prefix))
+                })
+        })
+    }
+
+    fn checked_field(&self, text: &str, mut inspect: impl FnMut(&str)) -> Option<String> {
+        let masked = self.checked_text(text, &mut inspect)?;
         if self.forms().is_empty() {
             return Some(masked);
         }
-        let check = |before: &str, after: &str| {
-            self.agrees(quoted_payload(before)?, quoted_payload(after)?)
-                .then_some(())
+        let mut check = |before: &str, after: &str| {
+            let original = quoted_payload(before)?;
+            inspect(original);
+            self.agrees(original, quoted_payload(after)?).then_some(())
         };
         check(
             &crate::json::to_string(text).ok()?,
@@ -327,7 +374,8 @@ impl CredentialRedactor {
         Some(masked)
     }
 
-    fn checked_text(&self, text: &str) -> Option<String> {
+    fn checked_text(&self, text: &str, mut inspect: impl FnMut(&str)) -> Option<String> {
+        inspect(text);
         let masked = self.literals(text)?;
         if !text.contains('\\') {
             return Some(masked);
@@ -340,6 +388,7 @@ impl CredentialRedactor {
                 return Some(masked);
             }
             original = next.into();
+            inspect(&original);
             probe = unescape_json_level(&probe).into();
             if !self.agrees(&original, &probe) {
                 return None;
