@@ -50,7 +50,7 @@ fn vertex_options(options: &Value) -> ovo_ai::api::google_vertex::GoogleVertexOp
 /// set keys in their frozen order.
 fn payload_hook(case: &Value) -> Option<ovo_ai::options::OnPayload> {
     if case["payloadUndefined"].as_bool() == Some(true) {
-        return Some(Arc::new(|_, _| Box::pin(async { None })));
+        return Some(Arc::new(|_, _| Box::pin(async { Ok(None) })));
     }
     let patch = case.get("payloadPatch")?.as_object()?;
     let deletes: Vec<String> = patch
@@ -74,7 +74,7 @@ fn payload_hook(case: &Value) -> Option<ovo_ai::options::OnPayload> {
         for (key, value) in &set {
             next.insert(key.clone(), value.clone());
         }
-        Box::pin(async move { Some(Value::Object(next)) })
+        Box::pin(async move { Ok(Some(Value::Object(next))) })
     }))
 }
 

@@ -1283,6 +1283,25 @@
       }
     },
     {
+      "id": "EXT-COMPOSE",
+      "upstream": [
+        "packages/coding-agent/src/core/extensions/runner.ts",
+        "packages/coding-agent/src/core/project-trust.ts"
+      ],
+      "vectors": [],
+      "rust": [
+        "crates/ovo-harness/tests/it/extensions.rs",
+        "crates/ovo-host/tests/it/start.rs",
+        "crates/ovo-ai/tests/it/models.rs"
+      ],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "TOOLS-GREP",
       "upstream": [
         "packages/coding-agent/src/core/tools/grep.ts",

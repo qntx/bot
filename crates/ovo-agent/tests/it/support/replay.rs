@@ -779,14 +779,14 @@ impl AgentHooks for VectorHooks {
         &'a self,
         messages: &'a [AgentMessage],
         _signal: &'a CancellationToken,
-    ) -> BoxFuture<'a, Option<Vec<AgentMessage>>> {
+    ) -> BoxFuture<'a, Result<Option<Vec<AgentMessage>>, ovo_agent::RunFailure>> {
         Box::pin(async move {
             let keep = self
                 .spec
                 .get("transformContext")
                 .and_then(|v| v.get("keepLast"))
                 .and_then(Value::as_u64);
-            keep.map(|keep| {
+            Ok(keep.map(|keep| {
                 let keep = keep as usize;
                 let start = messages.len().saturating_sub(keep);
                 let out = messages[start..].to_vec();
@@ -794,7 +794,7 @@ impl AgentHooks for VectorHooks {
                     json!({"hook":"transformContext","roles":roles(messages),"out":roles(&out)}),
                 );
                 out
-            })
+            }))
         })
     }
 

@@ -185,6 +185,7 @@ fn enabled(name: &str, fields: &mut HashMap<String, Field>) -> Result<bool, Comm
 enum PromptDisposition {
     Started,
     Queued,
+    Handled,
 }
 
 #[derive(Serialize)]
@@ -258,6 +259,7 @@ impl From<PromptError> for CommandError {
             PromptError::Cancelled | PromptError::AlreadyRunning | PromptError::Compacting => {
                 error.to_string()
             }
+            PromptError::Extension(message) => message,
             PromptError::AuthProbe(_) => "Authentication check failed".into(),
             PromptError::NoAuth { .. } => "No API key configured for the selected provider".into(),
             PromptError::NoModel { .. } => "No model selected".into(),
@@ -666,6 +668,7 @@ impl Replies {
             result = async {
                 let outcome = session.prompt(input.message, options).await?;
                 match outcome {
+                    PromptOutcome::Handled => Ok(PromptDisposition::Handled),
                     PromptOutcome::Queued { .. } => Ok(PromptDisposition::Queued),
                     PromptOutcome::Started(mut run) => {
                         while run.next().await.is_some() {}

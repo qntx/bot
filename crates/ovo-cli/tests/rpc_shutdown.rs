@@ -52,9 +52,12 @@ mod tests {
             (Serving(Hup), &[Term], 143, 0),
             (Serving(Term), &[Hup], 129, 0),
         ] {
-            tokio::time::timeout(TIMEOUT, controlled_order(first, later, code, flushes))
-                .await
-                .expect("shutdown hung");
+            Box::pin(tokio::time::timeout(
+                TIMEOUT,
+                controlled_order(first, later, code, flushes),
+            ))
+            .await
+            .expect("shutdown hung");
         }
         for (trigger, code) in [
             (Trigger::AbortBash, 0),

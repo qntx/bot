@@ -633,19 +633,11 @@ impl AgentSessionRuntime {
         })
     }
 
-    /// Fork the session (`fork`): `Before` a user message moves the leaf to
-    /// its parent and returns the message text; `At` clones the branch at
-    /// the entry itself.
-    ///
-    /// # Errors
-    /// Returns [`RuntimeError::InvalidForkEntry`] for a missing entry or a
-    /// non-user target of `Before`, [`RuntimeError::Unsaved`] when the
-    /// persisted session was never flushed, or the gate/session/factory failure.
-    pub async fn fork(
-        &mut self,
+    async fn read_fork_entry(
+        &self,
         entry_id: &str,
         position: ForkPosition,
-    ) -> Result<TransitionOutcome<Option<String>>, RuntimeError> {
+    ) -> Result<(Option<String>, Option<String>), RuntimeError> {
         let entry_id_owned = entry_id.to_owned();
         let selected = self
             .session
@@ -678,15 +670,31 @@ impl AgentSessionRuntime {
         let Some((entry_type, role, parent_id, user_text)) = selected else {
             return Err(RuntimeError::InvalidForkEntry);
         };
-        let (target, selected_text) = match position {
-            ForkPosition::At => (Some(entry_id.to_owned()), None),
+        match position {
+            ForkPosition::At => Ok((Some(entry_id.to_owned()), None)),
             ForkPosition::Before => {
                 if entry_type.as_deref() != Some("message") || role.as_deref() != Some("user") {
                     return Err(RuntimeError::InvalidForkEntry);
                 }
-                (parent_id, Some(user_text))
+                Ok((parent_id, Some(user_text)))
             }
-        };
+        }
+    }
+
+    /// Fork the session (`fork`): `Before` a user message moves the leaf to
+    /// its parent and returns the message text; `At` clones the branch at
+    /// the entry itself.
+    ///
+    /// # Errors
+    /// Returns [`RuntimeError::InvalidForkEntry`] for a missing entry or a
+    /// non-user target of `Before`, [`RuntimeError::Unsaved`] when the
+    /// persisted session was never flushed, or the gate/session/factory failure.
+    pub async fn fork(
+        &mut self,
+        entry_id: &str,
+        position: ForkPosition,
+    ) -> Result<TransitionOutcome<Option<String>>, RuntimeError> {
+        let (target, selected_text) = self.read_fork_entry(entry_id, position).await?;
 
         let gate_position = match position {
             ForkPosition::Before => ovo_ext::ForkGatePosition::Before,

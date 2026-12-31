@@ -20,9 +20,7 @@ use ovo_session::{SessionManager, SessionStore};
 use ovo_tools::{ExecError, ExecEvent, ExecRequest, ExecRun, Executor, SandboxPolicy};
 
 use crate::settings::project_trust;
-use crate::{
-    HostError, HostOptions, custom_session_dir, home_dir, load_startup_settings, package_dir,
-};
+use crate::{HostError, HostOptions, custom_session_dir, home_dir, package_dir};
 
 type Report = Arc<dyn Fn(Diagnostic) + Send + Sync>;
 
@@ -565,15 +563,64 @@ async fn start_inner(
     let store = SessionStore::new(options.agent_dir.path(), Arc::clone(&options.sources));
     let cwd_string = options.working_dir.to_string_lossy().into_owned();
 
-    let startup = load_startup_settings(
-        &options.agent_dir,
-        &options.working_dir,
-        options.trust_override,
-    )?;
-    let trusted = startup.trusted;
-    let policy = startup.policy;
-    let mut startup_settings = startup.settings;
-    let mut startup_diagnostics = collect_settings_diagnostics(&mut startup_settings);
+    let disabled: Vec<&str> = options
+        .disabled_extensions
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let extensions =
+        Arc::new(ovo_ext::Runner::load_with_disabled(options.extensions.clone(), &disabled).await);
+    let mut startup_diagnostics: Vec<Diagnostic> = extensions
+        .diagnostics()
+        .iter()
+        .map(|error| Diagnostic::warning(error.to_string()))
+        .collect();
+
+    let trust_store = ovo_config::TrustStore::new(&options.agent_dir);
+    let bootstrap =
+        ovo_config::SettingsManager::load(&options.agent_dir, &options.working_dir, false);
+    let policy = bootstrap.default_project_trust();
+    let home = home_dir();
+    let trusted = if options.trust_override.is_none()
+        && ovo_config::trust::has_trust_requiring_project_resources(&options.working_dir, &home)
+    {
+        match extensions
+            .project_trust(&ovo_ext::ProjectTrustEvent {
+                cwd: options.working_dir.clone(),
+            })
+            .await
+        {
+            Ok(ovo_ext::TrustDecision::Yes { remember }) => {
+                if remember {
+                    trust_store.set_if_undecided(&options.working_dir, true)?;
+                }
+                true
+            }
+            Ok(ovo_ext::TrustDecision::No { remember }) => {
+                if remember {
+                    trust_store.set_if_undecided(&options.working_dir, false)?;
+                }
+                false
+            }
+            Ok(ovo_ext::TrustDecision::Undecided) => {
+                project_trust(&options.working_dir, None, &trust_store, policy)?
+            }
+            Err(error) => {
+                startup_diagnostics.push(Diagnostic::warning(error.to_string()));
+                false
+            }
+        }
+    } else {
+        project_trust(
+            &options.working_dir,
+            options.trust_override,
+            &trust_store,
+            policy,
+        )?
+    };
+    let mut startup_settings =
+        ovo_config::SettingsManager::load(&options.agent_dir, &options.working_dir, trusted);
+    startup_diagnostics.extend(collect_settings_diagnostics(&mut startup_settings));
 
     let session_dir = custom_session_dir(
         options.session.directory.as_deref(),
@@ -597,17 +644,6 @@ async fn start_inner(
 
     if let Err(missing) = ovo_session::assert_session_cwd_exists(&manager, &cwd_string) {
         return Err(missing.into());
-    }
-
-    let disabled: Vec<&str> = options
-        .disabled_extensions
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let extensions =
-        Arc::new(ovo_ext::Runner::load_with_disabled(options.extensions.clone(), &disabled).await);
-    for error in extensions.diagnostics() {
-        startup_diagnostics.push(Diagnostic::warning(error.to_string()));
     }
 
     let factory = Arc::new(HostSessionFactory {

@@ -483,7 +483,7 @@ async fn mutate_navigation(
     context
         .shared
         .extensions
-        .publish_observed(ovo_ext::ObservedEvent::SessionTree {
+        .publish_observed(&ovo_ext::ObservedEvent::SessionTree {
             new_leaf_id: context.new_leaf.clone(),
             old_leaf_id: old_leaf,
             from_extension,
@@ -740,7 +740,7 @@ impl AgentSession {
         let session_name = self.session_name().await?;
         self.shared
             .extensions
-            .publish_observed(ovo_ext::ObservedEvent::SessionInfoChanged {
+            .publish_observed(&ovo_ext::ObservedEvent::SessionInfoChanged {
                 name: session_name.clone(),
             });
         self.shared

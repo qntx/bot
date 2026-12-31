@@ -128,7 +128,7 @@ fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptio
             let replacement = replacement.clone();
             Box::pin(async move {
                 *lock(&captured) += 1;
-                replacement
+                Ok(replacement)
             })
         }));
     }

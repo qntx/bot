@@ -2545,7 +2545,7 @@ impl DeferredAuthFixture {
         base.transform_headers = Some(Arc::new(|mut headers| {
             Box::pin(async move {
                 headers.insert(String::from("x-transformed"), json!("transformed"));
-                headers
+                Ok(headers)
             })
         }));
         base.on_response = Some(recorded_response_hook(&self.response_calls));
@@ -4527,4 +4527,114 @@ async fn codex_stored_oauth_resolution() {
             .iter()
             .all(|(_, o)| o.api_key.as_ref().unwrap().expose_secret() == "second-access")
     );
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_transforms_wire() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen_req = Arc::new(Mutex::new(String::new()));
+    let hits_srv = Arc::clone(&hits);
+    let seen_srv = Arc::clone(&seen_req);
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = vec![0u8; 8192];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            *seen_srv.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude\",\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(resp.as_bytes()).await.ok();
+        }
+    });
+
+    let api_marker = format!("sk-marker-api-{}", std::process::id());
+    let hdr_marker = format!("hdr-marker-{}", std::process::id());
+    let http = Arc::new(ovo_ai::http::client::HttpClient::new(
+        ovo_ai::http::client::HttpClientConfig::default(),
+    ));
+    let mut create = CreateModelsOptions::default();
+    create.credentials = Some(Arc::new(InMemoryCredentialStore::default()));
+    let models = ovo_ai::providers::builtin_models(create, &http).unwrap();
+    let mut model = models
+        .get_models(Some("anthropic"))
+        .into_iter()
+        .next()
+        .expect("anthropic model");
+    model.base_url = format!("http://{addr}");
+
+    let make_opts = |key: &str, hdr: &str| {
+        let mut opts = SimpleStreamOptions::default();
+        opts.base.api_key = Some(secrecy::SecretString::from(key.to_owned()));
+        let mut hdrs = Map::new();
+        hdrs.insert(String::from("x-secret-marker"), json!(hdr));
+        opts.base.headers = Some(hdrs);
+        opts
+    };
+
+    // 1. Rejected header transform makes zero HTTP attempts and leaks no marker.
+    let mut bad_hdr = make_opts(&api_marker, &hdr_marker);
+    bad_hdr.base.transform_headers = Some(Arc::new(|_| {
+        Box::pin(async { Err(ovo_ai::options::TransformError) })
+    }));
+    let hdr_msg = models
+        .complete_simple(&model, &context(), Some(bad_hdr))
+        .await;
+    assert_eq!(hdr_msg.stop_reason, StopReason::Error);
+    assert_eq!(
+        hdr_msg.error_message.as_deref(),
+        Some("extension transform failed")
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    let hdr_dumped = format!("{hdr_msg:?}");
+    assert!(!hdr_dumped.contains(&api_marker) && !hdr_dumped.contains(&hdr_marker));
+
+    // 2. Rejected payload transform makes zero HTTP attempts and leaks no marker.
+    let mut bad_body = make_opts(&api_marker, &hdr_marker);
+    bad_body.base.on_payload = Some(Arc::new(|_, _| {
+        Box::pin(async { Err(ovo_ai::options::TransformError) })
+    }));
+    let body_msg = models
+        .complete_simple(&model, &context(), Some(bad_body))
+        .await;
+    assert_eq!(body_msg.stop_reason, StopReason::Error);
+    assert_eq!(
+        body_msg.error_message.as_deref(),
+        Some("extension transform failed")
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    let body_dumped = format!("{body_msg:?}");
+    assert!(!body_dumped.contains(&api_marker) && !body_dumped.contains(&hdr_marker));
+
+    // 3. Valid transforms rewrite outgoing headers and payload.
+    let mut good = make_opts(&api_marker, &hdr_marker);
+    good.base.transform_headers = Some(Arc::new(|mut h| {
+        Box::pin(async move {
+            h.insert(String::from("x-ext-applied"), json!("yes"));
+            Ok(h)
+        })
+    }));
+    good.base.on_payload = Some(Arc::new(|p, _| {
+        let mut next = p.clone();
+        if let Some(obj) = next.as_object_mut() {
+            obj.insert(String::from("ext_field"), json!("rewritten"));
+        }
+        Box::pin(async move { Ok(Some(next)) })
+    }));
+    let _ = models.complete_simple(&model, &context(), Some(good)).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let raw = seen_req.lock().unwrap().to_ascii_lowercase();
+    assert!(raw.contains("x-ext-applied: yes"), "{raw}");
+    assert!(raw.contains("\"ext_field\":\"rewritten\""), "{raw}");
+
+    server.abort();
 }

@@ -25,10 +25,9 @@ impl AgentSession {
         discover_reason: ResourcesDiscoverReason,
         previous_session_file: Option<PathBuf>,
     ) {
-        if let Some(header) = self
+        if let Ok(header) = self
             .read_session(|manager| manager.session().header().clone())
             .await
-            .ok()
         {
             self.extensions
                 .emit_session_start(&SessionStartEvent {
@@ -105,5 +104,5 @@ pub(super) fn observe_session_event(runner: &Runner, event: &SessionEvent) {
         },
         _ => return,
     };
-    runner.publish_observed(observed);
+    runner.publish_observed(&observed);
 }

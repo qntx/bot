@@ -340,7 +340,9 @@ mod stream {
         // becomes the params whole (`params = nextParams`).
         let mut params = Value::Object(request.params.clone());
         if let Some(hook) = &base.on_payload
-            && let Some(next) = hook(&params, model).await
+            && let Some(next) = hook(&params, model)
+                .await
+                .map_err(|error| error.to_string())?
         {
             params = next;
         }

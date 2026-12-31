@@ -263,6 +263,9 @@ pub enum PromptError {
     /// it as "no key" (model-runtime.ts hasConfiguredAuth never swallows).
     #[error("{0}")]
     AuthProbe(String),
+    /// An extension input or start hook rejected the prompt.
+    #[error("{0}")]
+    Extension(String),
 }
 
 #[derive(Default)]
@@ -827,12 +830,12 @@ impl Listener {
                 aborted,
                 self.shared.retry_config(),
             );
-            let event = SessionEvent::AgentEnd {
+            let session_event = SessionEvent::AgentEnd {
                 messages: messages.clone(),
                 will_retry,
             };
-            extensions::observe_session_event(&self.shared.extensions, &event);
-            self.shared.emit_output(event, &token).await;
+            extensions::observe_session_event(&self.shared.extensions, &session_event);
+            self.shared.emit_output(session_event, &token).await;
         } else if let Some(mut forwarded) = SessionEvent::from_agent(event) {
             if let Some(message) = &substituted {
                 substitute_event_message(&mut forwarded, message);
@@ -915,6 +918,8 @@ pub enum PromptOutcome {
         /// Skill expansion failure, carried like the started case.
         expansion_error: Option<crate::resources::expand::ExpansionError>,
     },
+    /// An extension handled the prompt without sending a provider request.
+    Handled,
 }
 
 impl std::fmt::Debug for PromptOutcome {
@@ -922,6 +927,7 @@ impl std::fmt::Debug for PromptOutcome {
         match self {
             Self::Started(_) => formatter.write_str("PromptOutcome::Started"),
             Self::Queued { .. } => formatter.write_str("PromptOutcome::Queued"),
+            Self::Handled => formatter.write_str("PromptOutcome::Handled"),
         }
     }
 }
@@ -1554,12 +1560,44 @@ fn stream_retry_values(
 
 /// Capture the live settings, writer status and models, never `Shared`:
 /// `Shared` stores the closure itself.
+fn attach_extension_transforms(
+    extensions: &Arc<ovo_ext::Runner>,
+    base: &mut ovo_ai::options::StreamOptions,
+) {
+    if extensions.has_header_transforms() {
+        let runner = Arc::clone(extensions);
+        base.transform_headers = Some(Arc::new(move |headers| {
+            let runner = Arc::clone(&runner);
+            Box::pin(async move {
+                runner
+                    .before_provider_headers(headers)
+                    .await
+                    .map_err(|_| ovo_ai::options::TransformError)
+            })
+        }));
+    }
+    if extensions.has_payload_transforms() {
+        let runner = Arc::clone(extensions);
+        base.on_payload = Some(Arc::new(move |payload, _| {
+            let runner = Arc::clone(&runner);
+            let payload = payload.clone();
+            Box::pin(async move {
+                runner
+                    .before_provider_request(&payload)
+                    .await
+                    .map_err(|_| ovo_ai::options::TransformError)
+            })
+        }));
+    }
+}
+
 fn build_stream_fn(
     shared: &Arc<Shared>,
     models: &Arc<ovo_ai::models::Models>,
 ) -> Arc<dyn ovo_agent::StreamFn> {
     let settings = Arc::clone(&shared.settings);
     let poison = shared.writer.poison.clone();
+    let extensions = Arc::clone(&shared.extensions);
     let models = Arc::clone(models);
     Arc::new(
         move |model: &Model,
@@ -1583,6 +1621,7 @@ fn build_stream_fn(
                     .max_retry_delay_ms
                     .get_or_insert(max_retry_delay_ms);
             }
+            attach_extension_transforms(&extensions, &mut per_call_options.base);
             let mut messages = context.into_messages();
             crate::system_prompt::bind_request_model(&mut messages, model);
             // Recheck each turn, summary stage and provider retry at dispatch.
@@ -2011,6 +2050,112 @@ impl AgentSession {
             .await?
     }
 
+    async fn prepare_starting_messages(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+    ) -> Result<Vec<AgentMessage>, PromptError> {
+        let start_edits = self
+            .extensions
+            .before_agent_start(&ovo_ext::BeforeAgentStartEvent {
+                prompt: text.clone(),
+                images: images.clone(),
+                system_prompt: self.system_prompt(),
+            })
+            .await
+            .map_err(|error| PromptError::Extension(error.to_string()))?;
+        self.apply_prompt_edits(
+            start_edits
+                .system_prompt
+                .or(start_edits.edits.custom_prompt),
+            start_edits.edits.append_system_prompt,
+            start_edits.edits.sections,
+        );
+        let mut starting = self.starting_messages(text, images);
+        if !start_edits.messages.is_empty() {
+            let now = self.sources.now_ms();
+            let extra = start_edits.messages.into_iter().filter_map(|draft| {
+                ovo_session::SessionMessage::Custom(ovo_session::CustomRoleMessage {
+                    custom_type: draft.custom_type,
+                    content: TextOrBlocksWithImages::Text(draft.content),
+                    display: draft.display,
+                    details: draft.details,
+                    timestamp: now,
+                })
+                .to_agent_message()
+                .ok()
+            });
+            starting.extend(extra);
+        }
+        Ok(starting)
+    }
+
+    fn apply_prompt_edits(
+        &self,
+        custom_prompt: Option<String>,
+        append_system_prompt: Option<String>,
+        sections: Vec<(String, String)>,
+    ) {
+        if custom_prompt.is_none() && append_system_prompt.is_none() && sections.is_empty() {
+            return;
+        }
+        let mut base = self
+            .system_base
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(custom) = custom_prompt {
+            base.custom_prompt = Some(custom);
+        }
+        if let Some(append) = append_system_prompt {
+            if !base.append_system_prompt.is_empty() {
+                base.append_system_prompt.push_str("\n\n");
+            }
+            base.append_system_prompt.push_str(&append);
+        }
+        for (name, body) in sections {
+            if let Some(slot) = base.extra_sections.iter_mut().find(|(k, _)| k == &name) {
+                slot.1 = body;
+            } else {
+                base.extra_sections.push((name, body));
+            }
+        }
+    }
+
+    async fn prepare_prompt_text(
+        &self,
+        text: String,
+        options: &mut PromptOptions,
+    ) -> Result<Option<(String, Option<crate::resources::expand::ExpansionError>)>, PromptError>
+    {
+        let images = std::mem::take(&mut options.images);
+        let input_event = ovo_ext::InputEvent {
+            text: text.clone(),
+            images: images.clone(),
+            source: ovo_ext::InputSource::Interactive,
+        };
+        let input_action = self
+            .extensions
+            .input(input_event)
+            .await
+            .map_err(|error| PromptError::Extension(error.to_string()))?;
+        let (text, next_images) = match input_action {
+            ovo_ext::InputAction::Handled => return Ok(None),
+            ovo_ext::InputAction::Transform {
+                text: next_text,
+                images: next_images,
+            } => (next_text, next_images),
+            ovo_ext::InputAction::Continue => (text, images),
+        };
+        options.images = next_images;
+        let (expanded, mut expansion_error) = self.expand_command_text(&text).await;
+        if let Some(report) = options.on_expansion_error.take()
+            && let Some(error) = expansion_error.take()
+        {
+            report(error).await;
+        }
+        Ok(Some((expanded, expansion_error)))
+    }
+
     /// Start one prompt, or queue it into the active run when
     /// `options.streaming_behavior` says where it goes (agent-session.ts
     /// `prompt`, L2224-L2353).
@@ -2039,18 +2184,12 @@ impl AgentSession {
             }
         };
 
-        // `_preparePrompt` runs before the streaming check (agent-session.ts
-        // L2313-L2319): input handlers are extension surface, so only the
-        // skill command and template expansions happen here. A skill
-        // read/parse failure keeps the original text and surfaces as an
-        // expansion error the caller prints (print mode writes it like an
-        // extension error).
-        let (text, mut expansion_error) = self.expand_command_text(&text).await;
-        if let Some(report) = options.on_expansion_error.take()
-            && let Some(error) = expansion_error.take()
-        {
-            report(error).await;
-        }
+        // `_preparePrompt` runs before the streaming check: extension `input`
+        // runs first, then skill command and template expansions.
+        let Some((text, expansion_error)) = self.prepare_prompt_text(text, &mut options).await?
+        else {
+            return Ok(PromptOutcome::Handled);
+        };
 
         {
             let mut state = self.shared.lock();
@@ -2129,7 +2268,14 @@ impl AgentSession {
             on_started.await?;
         }
         // Compaction and the start acknowledgement can both span a model switch.
-        let starting = self.starting_messages(text, options.images);
+        let starting = match self.prepare_starting_messages(text, options.images).await {
+            Ok(messages) => messages,
+            Err(error) => {
+                drop(startup);
+                settled.wait().await;
+                return Err(error);
+            }
+        };
         let admission = {
             let state = self.shared.lock();
             if state.run_token.is_cancelled() || self.shared.writer.persist_error().is_some() {
@@ -2385,42 +2531,90 @@ impl AgentSession {
             id
         };
 
-        // The prefix and shell path read at call time (agent-session.ts
-        // L4101-L4104); the recorded command is the unresolved one.
-        let (prefix, shell_path) = {
-            let settings = self.shared.settings();
-            (
-                settings.shell_command_prefix(),
-                settings
-                    .shell_path(&self.home)
-                    .filter(|path| !path.is_empty())
-                    .map(PathBuf::from),
-            )
-        };
-        // JavaScript's `if (shellCommandPrefix)` treats the empty string as absent.
-        let resolved = prefix
-            .filter(|prefix| !prefix.is_empty())
-            .map_or_else(|| command.clone(), |prefix| format!("{prefix}\n{command}"));
-        let request = bash::bash_request(
-            resolved,
-            shell_path,
-            self.cwd.clone(),
-            self.bash_exec_env(),
-            self.shell_environment().temp_dir,
-            token.clone(),
-        );
-        let result =
-            ovo_tools::execute_user_bash(self.session_executor().as_ref(), request, |chunk| {
-                on_chunk(&chunk);
-                self.shared.emit_output(
-                    SessionEvent::BashExecutionUpdate {
-                        id: options.id.clone(),
-                        delta: chunk,
-                    },
-                    &token,
-                )
+        let decision = self
+            .extensions
+            .user_bash(&ovo_ext::UserBashEvent {
+                command: command.clone(),
+                exclude_from_context: options.exclude_from_context.unwrap_or(false),
+                cwd: self.cwd.clone(),
             })
             .await;
+        let synthetic_output = match decision {
+            Err(_) => {
+                self.shared
+                    .lock()
+                    .bash_tokens
+                    .retain(|(running, _)| *running != token_id);
+                return Err(ovo_tools::UserBashError::Exec(
+                    ovo_tools::ExecError::Backend("user_bash rejected by extension".to_owned()),
+                ));
+            }
+            Ok(ovo_ext::BashDecision::Result(out)) => Some(out),
+            Ok(ovo_ext::BashDecision::Operations(ops)) => Some(
+                ops.exec(ovo_ext::ShellDispatch {
+                    command: command.clone(),
+                    cwd: self.cwd.clone(),
+                })
+                .await
+                .map_err(|_| {
+                    self.shared
+                        .lock()
+                        .bash_tokens
+                        .retain(|(running, _)| *running != token_id);
+                    ovo_tools::UserBashError::Exec(ovo_tools::ExecError::Backend(
+                        "user_bash operations failed".to_owned(),
+                    ))
+                })?,
+            ),
+            Ok(ovo_ext::BashDecision::Continue) => None,
+        };
+        let mut emit = |chunk: String| {
+            on_chunk(&chunk);
+            self.shared.emit_output(
+                SessionEvent::BashExecutionUpdate {
+                    id: options.id.clone(),
+                    delta: chunk,
+                },
+                &token,
+            )
+        };
+        let result = if let Some(out) = synthetic_output {
+            let request = bash::bash_request(
+                command.clone(),
+                None,
+                self.cwd.clone(),
+                self.bash_exec_env(),
+                self.shell_environment().temp_dir,
+                token.clone(),
+            );
+            bash::execute_synthetic_output(out, request, emit).await
+        } else {
+            // The prefix and shell path read at call time (agent-session.ts
+            // L4101-L4104); the recorded command is the unresolved one.
+            let (prefix, shell_path) = {
+                let settings = self.shared.settings();
+                (
+                    settings.shell_command_prefix(),
+                    settings
+                        .shell_path(&self.home)
+                        .filter(|path| !path.is_empty())
+                        .map(PathBuf::from),
+                )
+            };
+            // JavaScript's `if (shellCommandPrefix)` treats the empty string as absent.
+            let resolved = prefix
+                .filter(|prefix| !prefix.is_empty())
+                .map_or_else(|| command.clone(), |prefix| format!("{prefix}\n{command}"));
+            let request = bash::bash_request(
+                resolved,
+                shell_path,
+                self.cwd.clone(),
+                self.bash_exec_env(),
+                self.shell_environment().temp_dir,
+                token.clone(),
+            );
+            ovo_tools::execute_user_bash(self.session_executor().as_ref(), request, &mut emit).await
+        };
         if let Ok(result) = &result {
             bash::record_bash_result(&self.shared, &command, result, options.exclude_from_context)
                 .await;

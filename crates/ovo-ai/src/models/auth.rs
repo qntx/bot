@@ -333,7 +333,11 @@ impl Models {
         );
         let headers = match options.and_then(|o| o.transform_headers.as_ref()) {
             Some(transform) => {
-                let headers = transform(headers.unwrap_or_default()).await;
+                let headers = transform(headers.unwrap_or_default())
+                    .await
+                    .map_err(|error| {
+                        ModelsError::new(ModelsErrorCode::Stream, error.to_string())
+                    })?;
                 Some(headers)
             }
             None => headers,

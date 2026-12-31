@@ -125,7 +125,7 @@ impl Registrar {
 
     /// Subscribe in registration order. Dropping the handle keeps the listener active.
     pub fn on(&mut self, handler: Handler) -> Subscription {
-        let (listener, subscription) = Listener::new(self.owner.clone(), handler);
+        let (listener, subscription) = Listener::new(self.owner.clone(), self.source, handler);
         self.batch.listeners.push(listener);
         subscription
     }

@@ -122,12 +122,12 @@ fn install_payload_hook(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<
                         next.insert(key.clone(), value.clone());
                     }
                 }
-                return Some(Value::Object(next));
+                return Ok(Some(Value::Object(next)));
             }
             if has_replacement {
-                return replacement;
+                return Ok(replacement);
             }
-            None
+            Ok(None)
         })
     }));
     seen
@@ -388,7 +388,7 @@ async fn mistral_prepare_state_is_request_local_and_debug_redacts() {
             let barrier = Arc::clone(&barrier);
             Box::pin(async move {
                 barrier.wait().await;
-                None
+                Ok(None)
             })
         }));
         options

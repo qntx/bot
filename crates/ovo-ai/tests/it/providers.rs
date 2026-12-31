@@ -623,7 +623,7 @@ async fn models_transform_headers_receive_model_headers() {
                 .lock()
                 .unwrap_or_else(|e| panic!("transform recording: {e}"))
                 .push(input.clone());
-            input
+            Ok(input)
         })
     });
     let mut options = StreamOptions::default();

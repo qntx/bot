@@ -382,8 +382,15 @@ impl AgentHooks for HooksWrapper {
         &'a self,
         messages: &'a [AgentMessage],
         signal: &'a CancellationToken,
-    ) -> BoxFuture<'a, Option<Vec<AgentMessage>>> {
+    ) -> BoxFuture<'a, Result<Option<Vec<AgentMessage>>, RunFailure>> {
         self.user.transform_context(messages, signal)
+    }
+    fn finalize_message<'a>(
+        &'a self,
+        message: &'a AgentMessage,
+        signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<AgentMessage>, RunFailure>> {
+        self.user.finalize_message(message, signal)
     }
     fn get_api_key<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Option<String>> {
         self.user.get_api_key(provider)

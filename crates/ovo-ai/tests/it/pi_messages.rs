@@ -92,7 +92,7 @@ fn install_payload_hook(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(payload.clone());
-            replacement
+            Ok(replacement)
         })
     }));
     seen

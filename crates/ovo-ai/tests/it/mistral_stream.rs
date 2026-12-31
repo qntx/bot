@@ -52,7 +52,7 @@ fn capture_hooks(options: &mut StreamOptions) -> Arc<Mutex<Vec<Value>>> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(payload.clone());
-        Box::pin(async { None })
+        Box::pin(async { Ok(None) })
     }));
     let responses = Arc::clone(&hooks);
     options.on_response = Some(Arc::new(move |response, _| {

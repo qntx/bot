@@ -318,13 +318,13 @@ fn with_azure_deployment_name(
         let payload_model = payload_model.clone();
         Box::pin(async move {
             let replacement = match &caller {
-                Some(caller) => caller(&params, &payload_model).await,
+                Some(caller) => caller(&params, &payload_model).await?,
                 None => None,
             };
-            match replacement {
+            Ok(match replacement {
                 None | Some(Value::Null) => Some(params),
                 Some(value) => Some(value),
-            }
+            })
         })
     }));
     wrapped

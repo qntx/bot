@@ -9,12 +9,15 @@ pub use registrar::{
     Command, CommandHandler, Contribution, Flag, FlagKind, Registrar, Renderer, View,
 };
 pub use runner::{
-    BeforeForkDecision, Bus, CompactDecision, CompactGateReason, CompactOverride, ExtensionEvent,
-    ForkGatePosition, Handler, ObserveItem, ObservedEvent, Observer, ResourcesDiscoverEvent,
-    ResourcesDiscoverReason, ResourcesDiscovery, Runner, SessionBeforeCompactEvent,
-    SessionBeforeForkEvent, SessionBeforeSwitchEvent, SessionBeforeTreeEvent, SessionShutdownEvent,
-    SessionShutdownReason, SessionStartEvent, SessionStartReason, Subscription, SwitchReason,
-    TransitionGate, TreeDecision, TreeSummaryOverride,
+    BashDecision, BashOperations, BeforeAgentStartEvent, BeforeAgentStartResult,
+    BeforeForkDecision, Bus, CompactDecision, CompactGateReason, CompactOverride,
+    CustomMessageDraft, ExtensionEvent, ForkGatePosition, Handler, InputAction, InputEvent,
+    InputSource, ObserveItem, ObservedEvent, Observer, ProjectTrustEvent, PromptEdits,
+    ResourcesDiscoverEvent, ResourcesDiscoverReason, ResourcesDiscovery, Runner,
+    SessionBeforeCompactEvent, SessionBeforeForkEvent, SessionBeforeSwitchEvent,
+    SessionBeforeTreeEvent, SessionShutdownEvent, SessionShutdownReason, SessionStartEvent,
+    SessionStartReason, ShellDispatch, ShellOutput, Subscription, SwitchReason, TransitionGate,
+    TreeDecision, TreeSummaryOverride, TrustDecision, UserBashEvent,
 };
 
 /// A statically linked factory. Start background work only on session start.
@@ -68,6 +71,9 @@ pub enum ExtensionError {
     /// The handler declined the operation.
     #[error("operation vetoed")]
     Veto,
+    /// A rewrite attempted to change a message's role.
+    #[error("message role cannot be changed")]
+    RoleChange,
     /// The handler did not finish before the host deadline.
     #[error("handler timed out")]
     Timeout,

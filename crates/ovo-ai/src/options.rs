@@ -17,8 +17,14 @@ use crate::transcript::TranscriptContext;
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevel};
 use crate::types::tool::ToolChoice;
 
+/// Fixed, value-free failure returned when a header or payload transform rejects a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("extension transform failed")]
+pub struct TransformError;
+
 /// The future a `transformHeaders` callback returns.
-pub type TransformHeadersFuture = std::pin::Pin<Box<dyn Future<Output = ProviderHeaders> + Send>>;
+pub type TransformHeadersFuture =
+    std::pin::Pin<Box<dyn Future<Output = Result<ProviderHeaders, TransformError>> + Send>>;
 /// The future `onResponse` returns.
 pub type OnResponseFuture = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -29,8 +35,9 @@ pub type OnResponseFuture = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 /// upstream.
 pub type OnResponse = Arc<dyn Fn(&ResponseMetadata, &Model) -> OnResponseFuture + Send + Sync>;
 
-/// The future `onPayload` returns — `undefined` keeps the params.
-pub type OnPayloadFuture = std::pin::Pin<Box<dyn Future<Output = Option<Value>> + Send>>;
+/// The future `onPayload` returns — `Ok(None)` keeps the params.
+pub type OnPayloadFuture =
+    std::pin::Pin<Box<dyn Future<Output = Result<Option<Value>, TransformError>> + Send>>;
 
 /// `onPayload`: request-side callback that may replace the request
 /// params (`undefined` keeps them).

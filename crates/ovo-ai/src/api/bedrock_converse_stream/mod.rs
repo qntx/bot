@@ -68,6 +68,9 @@ pub enum BedrockPrepareError {
     /// ECMAScript-byte serialization failed.
     #[error(transparent)]
     Json(#[from] crate::json::JsonError),
+    /// A payload transform rejected the request.
+    #[error(transparent)]
+    Transform(#[from] crate::options::TransformError),
 }
 
 /// Claude thinking display control (`BedrockThinkingDisplay`).
@@ -380,7 +383,7 @@ pub async fn prepare_payload(
 
     let mut input = Value::Object(input);
     if let Some(hook) = &options.base.on_payload
-        && let Some(next) = hook(&input, model).await
+        && let Some(next) = hook(&input, model).await?
     {
         input = next;
     }

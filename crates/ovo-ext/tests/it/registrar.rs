@@ -7,7 +7,7 @@ use ovo_ai::provider::BoxFuture;
 use ovo_ai::types::tool::Tool;
 use ovo_ext::{
     Command, Extension, ExtensionError, ExtensionEvent, ExtensionKind, Flag, FlagKind, Handler,
-    Registrar, Runner, SessionStartEvent, SessionStartReason, Subscription, View,
+    InputAction, Registrar, Runner, SessionStartEvent, SessionStartReason, Subscription, View,
 };
 use ovo_session::{NewSessionOptions, Session, SystemSources};
 use proptest::prelude::*;
@@ -270,7 +270,14 @@ proptest! {
 fn input(
     f: impl Fn(String) -> BoxFuture<'static, Result<String, ExtensionError>> + Send + Sync + 'static,
 ) -> Handler {
-    Handler::Input(Box::new(f))
+    Handler::Input(Box::new(move |event| {
+        let fut = f(event.text);
+        let images = event.images;
+        Box::pin(async move {
+            fut.await
+                .map(|text| InputAction::Transform { text, images })
+        })
+    }))
 }
 
 fn edit(suffix: &'static str) -> Handler {

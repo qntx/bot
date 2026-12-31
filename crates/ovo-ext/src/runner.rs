@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ovo_agent::AgentTool;
+use ovo_agent::{AgentMessage, AgentTool};
 use ovo_ai::provider::BoxFuture;
+use ovo_ai::types::content::ImageContent;
 use ovo_session::SessionHeader;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::{Notify, watch};
 use tokio::time::{self, Instant};
 
@@ -178,7 +179,7 @@ pub struct SessionBeforeCompactEvent {
 }
 
 /// Extension-supplied compaction summary that suppresses LLM generation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompactOverride {
     /// Replacement summary text.
     pub summary: String,
@@ -191,7 +192,7 @@ pub struct CompactOverride {
 }
 
 /// Outcome returned by a `session_before_compact` handler.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CompactDecision {
     /// Proceed with standard summarization.
     Continue,
@@ -219,7 +220,7 @@ pub struct SessionBeforeTreeEvent {
 }
 
 /// Extension-supplied branch summary that suppresses LLM generation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TreeSummaryOverride {
     /// Replacement summary text.
     pub summary: String,
@@ -228,7 +229,7 @@ pub struct TreeSummaryOverride {
 }
 
 /// Outcome returned by a `session_before_tree` handler.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TreeDecision {
     /// Continue tree navigation with optional overrides.
     Continue {
@@ -412,6 +413,7 @@ impl ObserverSlot {
             return false;
         }
         state.queue.push_back(event);
+        drop(state);
         self.notify.notify_one();
         true
     }
@@ -422,6 +424,7 @@ impl ObserverSlot {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.closed = true;
+        drop(state);
         self.notify.notify_one();
     }
 }
@@ -440,7 +443,32 @@ impl fmt::Debug for Observer {
     }
 }
 
+enum TakeResult {
+    Item(ObserveItem),
+    Closed,
+    Pending,
+}
+
 impl Observer {
+    fn try_take(slot: &ObserverSlot, lag_emitted: &mut bool) -> TakeResult {
+        let mut state = slot
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.lagged {
+            *lag_emitted = true;
+            return TakeResult::Item(ObserveItem::Lagged);
+        }
+        if let Some(event) = state.queue.pop_front() {
+            return TakeResult::Item(ObserveItem::Event(event));
+        }
+        if state.closed {
+            TakeResult::Closed
+        } else {
+            TakeResult::Pending
+        }
+    }
+
     /// Wait for the next observed item. Returns `None` after lag EOF or runner drop.
     pub async fn next(&mut self) -> Option<ObserveItem> {
         if self.lag_emitted {
@@ -448,26 +476,180 @@ impl Observer {
         }
         loop {
             let notified = self.slot.notify.notified();
-            {
-                let mut state = self
-                    .slot
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if state.lagged {
-                    self.lag_emitted = true;
-                    return Some(ObserveItem::Lagged);
-                }
-                if let Some(event) = state.queue.pop_front() {
-                    return Some(ObserveItem::Event(event));
-                }
-                if state.closed {
-                    return None;
-                }
+            match Self::try_take(&self.slot, &mut self.lag_emitted) {
+                TakeResult::Item(item) => return Some(item),
+                TakeResult::Closed => return None,
+                TakeResult::Pending => notified.await,
             }
-            notified.await;
         }
     }
+}
+
+/// Payload for `project_trust`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectTrustEvent {
+    /// Working directory being evaluated.
+    pub cwd: PathBuf,
+}
+
+/// Decision returned by a `project_trust` handler.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrustDecision {
+    /// Trust the project.
+    Yes {
+        /// Persist the decision if none is stored yet.
+        remember: bool,
+    },
+    /// Deny trust for the project.
+    No {
+        /// Persist the decision if none is stored yet.
+        remember: bool,
+    },
+    /// Defer to subsequent handlers or the host default.
+    Undecided,
+}
+
+/// Payload for `user_bash`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UserBashEvent {
+    /// Raw command text.
+    pub command: String,
+    /// Whether the command output should be excluded from model context.
+    pub exclude_from_context: bool,
+    /// Working directory of the session.
+    pub cwd: PathBuf,
+}
+
+/// Process-free dispatch passed to [`BashOperations::exec`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShellDispatch {
+    /// Command text.
+    pub command: String,
+    /// Working directory.
+    pub cwd: PathBuf,
+}
+
+/// Process-free shell result returned by [`BashOperations`] or `user_bash`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ShellOutput {
+    /// Combined command output.
+    pub output: String,
+    /// Exit status code when exited normally.
+    pub exit_code: Option<i32>,
+    /// Whether execution was cancelled.
+    pub cancelled: bool,
+    /// Whether output was truncated.
+    pub truncated: bool,
+}
+
+/// Extension-supplied executor for user shell commands.
+pub trait BashOperations: Send + Sync {
+    /// Execute `dispatch` without spawning through the host's default shell.
+    fn exec(&self, dispatch: ShellDispatch) -> Response<'_, ShellOutput>;
+}
+
+/// Decision returned by a `user_bash` handler.
+pub enum BashDecision {
+    /// Proceed with the default shell executor.
+    Continue,
+    /// Execute through the provided operations.
+    Operations(Arc<dyn BashOperations>),
+    /// Record the supplied output without executing any command.
+    Result(ShellOutput),
+}
+
+impl fmt::Debug for BashDecision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Continue => "Continue",
+            Self::Operations(_) => "Operations",
+            Self::Result(_) => "Result",
+        })
+    }
+}
+
+/// Origin of a user prompt entering `input` hooks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputSource {
+    /// Interactive client input.
+    Interactive,
+    /// RPC command input.
+    Rpc,
+    /// Extension-originated input.
+    Extension,
+}
+
+/// Payload for `input`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InputEvent {
+    /// Prompt text.
+    pub text: String,
+    /// Attached images.
+    pub images: Vec<ImageContent>,
+    /// Input origin.
+    pub source: InputSource,
+}
+
+/// Result returned by an `input` handler.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InputAction {
+    /// Keep the current text and images unchanged.
+    Continue,
+    /// Replace text and images for downstream handlers and execution.
+    Transform {
+        /// Rewritten prompt text.
+        text: String,
+        /// Rewritten images.
+        images: Vec<ImageContent>,
+    },
+    /// Stop processing immediately with zero provider requests.
+    Handled,
+}
+
+/// Generic system-prompt edits contributed during `before_agent_start`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PromptEdits {
+    /// Optional replacement preamble/custom prompt.
+    pub custom_prompt: Option<String>,
+    /// Optional appended system prompt text.
+    pub append_system_prompt: Option<String>,
+    /// Generic named system-prompt sections applied in order.
+    pub sections: Vec<(String, String)>,
+}
+
+/// Draft custom message injected before the agent loop starts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CustomMessageDraft {
+    /// Extension-defined message type.
+    pub custom_type: String,
+    /// Message text content.
+    pub content: String,
+    /// Whether the message is displayed to users.
+    pub display: bool,
+    /// Optional structured details.
+    pub details: Option<Value>,
+}
+
+/// Payload for `before_agent_start`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BeforeAgentStartEvent {
+    /// Expanded user prompt text.
+    pub prompt: String,
+    /// Attached images.
+    pub images: Vec<ImageContent>,
+    /// Current rendered system prompt.
+    pub system_prompt: String,
+}
+
+/// Contributions returned by a `before_agent_start` handler.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BeforeAgentStartResult {
+    /// Prompt edits applied for this run.
+    pub edits: PromptEdits,
+    /// Custom messages injected into the run.
+    pub messages: Vec<CustomMessageDraft>,
+    /// Optional full system prompt override (last wins).
+    pub system_prompt: Option<String>,
 }
 
 /// A host notification, an input rewrite or a runner-local message.
@@ -495,10 +677,23 @@ type BeforeCompactHandler =
     dyn Fn(&SessionBeforeCompactEvent) -> Response<'_, CompactDecision> + Send + Sync;
 type BeforeTreeHandler =
     dyn Fn(&SessionBeforeTreeEvent) -> Response<'_, TreeDecision> + Send + Sync;
+type ProjectTrustHandler = dyn Fn(&ProjectTrustEvent) -> Response<'_, TrustDecision> + Send + Sync;
+type UserBashHandler = dyn Fn(&UserBashEvent) -> Response<'_, BashDecision> + Send + Sync;
+type InputHandler = dyn Fn(InputEvent) -> Response<'static, InputAction> + Send + Sync;
+type BeforeAgentStartHandler =
+    dyn Fn(&BeforeAgentStartEvent) -> Response<'_, BeforeAgentStartResult> + Send + Sync;
+type ContextHandler =
+    dyn Fn(&[AgentMessage]) -> Response<'_, Option<Vec<AgentMessage>>> + Send + Sync;
+type HeadersHandler =
+    dyn Fn(Map<String, Value>) -> Response<'static, Map<String, Value>> + Send + Sync;
+type PayloadHandler = dyn Fn(&Value) -> Response<'_, Option<Value>> + Send + Sync;
+type MessageEndHandler = dyn Fn(&AgentMessage) -> Response<'_, Option<AgentMessage>> + Send + Sync;
 type BusHandler = dyn Fn(&Value) -> Response<'_, ()> + Send + Sync;
 
 /// Callbacks are awaited sequentially. They must yield cooperatively.
 pub enum Handler {
+    /// Decide project trust before loading project-local resources.
+    ProjectTrust(Box<ProjectTrustHandler>),
     /// Start session work with a scoped bus publisher.
     SessionStart(Box<StartHandler>),
     /// Clean up session resources before teardown or exit.
@@ -513,8 +708,20 @@ pub enum Handler {
     SessionBeforeCompact(Box<BeforeCompactHandler>),
     /// Gate or override tree navigation and branch summaries.
     SessionBeforeTree(Box<BeforeTreeHandler>),
-    /// Return the next input text or an error, including [`ExtensionError::Veto`].
-    Input(Box<dyn Fn(String) -> Response<'static, String> + Send + Sync>),
+    /// Intercept or replace user shell commands.
+    UserBash(Box<UserBashHandler>),
+    /// Rewrite, handle, or veto user input before template expansion.
+    Input(Box<InputHandler>),
+    /// Inject messages or prompt edits before the agent loop starts.
+    BeforeAgentStart(Box<BeforeAgentStartHandler>),
+    /// Transform agent messages before conversion to LLM format.
+    Context(Box<ContextHandler>),
+    /// Rewrite or reject outgoing provider request headers.
+    BeforeProviderHeaders(Box<HeadersHandler>),
+    /// Rewrite or reject outgoing provider request payloads.
+    BeforeProviderRequest(Box<PayloadHandler>),
+    /// Rewrite a finished message while preserving its role.
+    MessageEnd(Box<MessageEndHandler>),
     /// Receive messages only on this channel.
     Bus(String, Box<BusHandler>),
 }
@@ -522,6 +729,7 @@ pub enum Handler {
 impl fmt::Debug for Handler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::ProjectTrust(_) => "ProjectTrust",
             Self::SessionStart(_) => "SessionStart",
             Self::SessionShutdown(_) => "SessionShutdown",
             Self::ResourcesDiscover(_) => "ResourcesDiscover",
@@ -529,7 +737,13 @@ impl fmt::Debug for Handler {
             Self::SessionBeforeFork(_) => "SessionBeforeFork",
             Self::SessionBeforeCompact(_) => "SessionBeforeCompact",
             Self::SessionBeforeTree(_) => "SessionBeforeTree",
+            Self::UserBash(_) => "UserBash",
             Self::Input(_) => "Input",
+            Self::BeforeAgentStart(_) => "BeforeAgentStart",
+            Self::Context(_) => "Context",
+            Self::BeforeProviderHeaders(_) => "BeforeProviderHeaders",
+            Self::BeforeProviderRequest(_) => "BeforeProviderRequest",
+            Self::MessageEnd(_) => "MessageEnd",
             Self::Bus(..) => "Bus",
         })
     }
@@ -548,16 +762,22 @@ impl Subscription {
 
 pub(super) struct Listener {
     owner: String,
+    source: ExtensionKind,
     handler: Handler,
     active: Subscription,
 }
 
 impl Listener {
-    pub(super) fn new(owner: String, handler: Handler) -> (Self, Subscription) {
+    pub(super) fn new(
+        owner: String,
+        source: ExtensionKind,
+        handler: Handler,
+    ) -> (Self, Subscription) {
         let active = Subscription(Arc::new(AtomicBool::new(true)));
         (
             Self {
                 owner,
+                source,
                 handler,
                 active: active.clone(),
             },
@@ -681,7 +901,7 @@ impl Runner {
 
     /// Deliver one notification to active observers, coalescing adjacent
     /// progress events and detaching only observers that exceed capacity.
-    pub fn publish_observed(&self, event: ObservedEvent) {
+    pub fn publish_observed(&self, event: &ObservedEvent) {
         let mut observers = self
             .observers
             .lock()
@@ -717,7 +937,7 @@ impl Runner {
     /// Dispatch `session_start` sequentially in load and registration order.
     /// Notification errors are isolated into [`Self::notification_errors`].
     pub async fn emit_session_start(&self, event: &SessionStartEvent) {
-        self.publish_observed(ObservedEvent::SessionStart(event.reason));
+        self.publish_observed(&ObservedEvent::SessionStart(event.reason));
         for listener in self.snapshot() {
             if let Handler::SessionStart(start) = &listener.handler
                 && let Err(error) =
@@ -731,7 +951,7 @@ impl Runner {
     /// Dispatch `session_shutdown` sequentially in load and registration order.
     /// Notification errors are isolated into [`Self::notification_errors`].
     pub async fn emit_session_shutdown(&self, event: &SessionShutdownEvent) {
-        self.publish_observed(ObservedEvent::SessionShutdown(event.reason));
+        self.publish_observed(&ObservedEvent::SessionShutdown(event.reason));
         for listener in self.snapshot() {
             if let Handler::SessionShutdown(shutdown) = &listener.handler
                 && let Err(error) =
@@ -745,18 +965,19 @@ impl Runner {
     /// Dispatch `resources_discover` and accumulate contributed paths in order.
     /// Notification errors are isolated into [`Self::notification_errors`].
     pub async fn discover_resources(&self, event: &ResourcesDiscoverEvent) -> ResourcesDiscovery {
-        self.publish_observed(ObservedEvent::ResourcesDiscover(event.reason));
+        self.publish_observed(&ObservedEvent::ResourcesDiscover(event.reason));
         let mut combined = ResourcesDiscovery::default();
         for listener in self.snapshot() {
-            if let Handler::ResourcesDiscover(discover) = &listener.handler {
-                match timed(&listener.owner, "resources_discover", || discover(event)).await {
-                    Ok(found) => {
-                        combined.skill_paths.extend(found.skill_paths);
-                        combined.prompt_paths.extend(found.prompt_paths);
-                    }
-                    Err(error) => {
-                        self.errors.send_replace(Some(error));
-                    }
+            let Handler::ResourcesDiscover(discover) = &listener.handler else {
+                continue;
+            };
+            match timed(&listener.owner, "resources_discover", || discover(event)).await {
+                Ok(found) => {
+                    combined.skill_paths.extend(found.skill_paths);
+                    combined.prompt_paths.extend(found.prompt_paths);
+                }
+                Err(error) => {
+                    self.errors.send_replace(Some(error));
                 }
             }
         }
@@ -794,13 +1015,14 @@ impl Runner {
     ) -> Result<BeforeForkDecision, ExtensionError> {
         let mut skip_conversation_restore = false;
         for listener in self.snapshot() {
-            if let Handler::SessionBeforeFork(gate) = &listener.handler {
-                match timed(&listener.owner, "session_before_fork", || gate(event)).await? {
-                    BeforeForkDecision::Cancel => return Ok(BeforeForkDecision::Cancel),
-                    BeforeForkDecision::Allow {
-                        skip_conversation_restore: skip,
-                    } => skip_conversation_restore |= skip,
-                }
+            let Handler::SessionBeforeFork(gate) = &listener.handler else {
+                continue;
+            };
+            match timed(&listener.owner, "session_before_fork", || gate(event)).await? {
+                BeforeForkDecision::Cancel => return Ok(BeforeForkDecision::Cancel),
+                BeforeForkDecision::Allow {
+                    skip_conversation_restore: skip,
+                } => skip_conversation_restore |= skip,
             }
         }
         Ok(BeforeForkDecision::Allow {
@@ -818,11 +1040,12 @@ impl Runner {
         event: &SessionBeforeCompactEvent,
     ) -> Result<CompactDecision, ExtensionError> {
         for listener in self.snapshot() {
-            if let Handler::SessionBeforeCompact(gate) = &listener.handler {
-                match timed(&listener.owner, "session_before_compact", || gate(event)).await? {
-                    CompactDecision::Continue => {}
-                    decision => return Ok(decision),
-                }
+            let Handler::SessionBeforeCompact(gate) = &listener.handler else {
+                continue;
+            };
+            let decision = timed(&listener.owner, "session_before_compact", || gate(event)).await?;
+            if !matches!(decision, CompactDecision::Continue) {
+                return Ok(decision);
             }
         }
         Ok(CompactDecision::Continue)
@@ -841,33 +1064,28 @@ impl Runner {
         let mut replace_instructions = None;
         let mut label = None;
         for listener in self.snapshot() {
-            if let Handler::SessionBeforeTree(gate) = &listener.handler {
-                match timed(&listener.owner, "session_before_tree", || gate(event)).await? {
-                    TreeDecision::Cancel => return Ok(TreeDecision::Cancel),
-                    TreeDecision::Replace {
+            let Handler::SessionBeforeTree(gate) = &listener.handler else {
+                continue;
+            };
+            match timed(&listener.owner, "session_before_tree", || gate(event)).await? {
+                TreeDecision::Cancel => return Ok(TreeDecision::Cancel),
+                TreeDecision::Replace {
+                    summary,
+                    label: next_label,
+                } => {
+                    return Ok(TreeDecision::Replace {
                         summary,
-                        label: next_label,
-                    } => {
-                        return Ok(TreeDecision::Replace {
-                            summary,
-                            label: next_label.or(label),
-                        });
-                    }
-                    TreeDecision::Continue {
-                        custom_instructions: next_custom,
-                        replace_instructions: next_replace,
-                        label: next_label,
-                    } => {
-                        if next_custom.is_some() {
-                            custom_instructions = next_custom;
-                        }
-                        if next_replace.is_some() {
-                            replace_instructions = next_replace;
-                        }
-                        if next_label.is_some() {
-                            label = next_label;
-                        }
-                    }
+                        label: next_label.or(label),
+                    });
+                }
+                TreeDecision::Continue {
+                    custom_instructions: next_custom,
+                    replace_instructions: next_replace,
+                    label: next_label,
+                } => {
+                    custom_instructions = next_custom.or(custom_instructions);
+                    replace_instructions = next_replace.or(replace_instructions);
+                    label = next_label.or(label);
                 }
             }
         }
@@ -878,13 +1096,233 @@ impl Runner {
         })
     }
 
-    async fn rewrite(&self, mut text: String) -> Result<ExtensionEvent, ExtensionError> {
+    /// Evaluate `project_trust` across linked extensions only.
+    /// First decisive `Yes`/`No` wins; `Undecided` continues; errors and timeouts fail closed.
+    ///
+    /// # Errors
+    /// Returns the first handler error or timeout.
+    pub async fn project_trust(
+        &self,
+        event: &ProjectTrustEvent,
+    ) -> Result<TrustDecision, ExtensionError> {
         for listener in self.snapshot() {
-            if let Handler::Input(rewrite) = &listener.handler {
-                text = timed(&listener.owner, "input", || rewrite(text)).await?;
+            if listener.source != ExtensionKind::Linked {
+                continue;
+            }
+            let Handler::ProjectTrust(gate) = &listener.handler else {
+                continue;
+            };
+            let decision = timed(&listener.owner, "project_trust", || gate(event)).await?;
+            if !matches!(decision, TrustDecision::Undecided) {
+                return Ok(decision);
             }
         }
-        Ok(ExtensionEvent::Input(text))
+        Ok(TrustDecision::Undecided)
+    }
+
+    /// Evaluate `user_bash`. First `Operations` or `Result` wins; errors and
+    /// timeouts fail closed.
+    ///
+    /// # Errors
+    /// Returns the first handler error, veto, or timeout.
+    pub async fn user_bash(&self, event: &UserBashEvent) -> Result<BashDecision, ExtensionError> {
+        for listener in self.snapshot() {
+            let Handler::UserBash(gate) = &listener.handler else {
+                continue;
+            };
+            let decision = timed(&listener.owner, "user_bash", || gate(event)).await?;
+            if !matches!(decision, BashDecision::Continue) {
+                return Ok(decision);
+            }
+        }
+        Ok(BashDecision::Continue)
+    }
+
+    /// Run `input` handlers sequentially. `Transform` chains in order;
+    /// `Handled` stops immediately; errors and timeouts fail closed.
+    ///
+    /// # Errors
+    /// Returns the first handler error, veto, or timeout.
+    pub async fn input(&self, mut event: InputEvent) -> Result<InputAction, ExtensionError> {
+        for listener in self.snapshot() {
+            let Handler::Input(handler) = &listener.handler else {
+                continue;
+            };
+            let current = event.clone();
+            match timed(&listener.owner, "input", || handler(current)).await? {
+                InputAction::Continue => {}
+                InputAction::Transform { text, images } => {
+                    event.text = text;
+                    event.images = images;
+                }
+                InputAction::Handled => return Ok(InputAction::Handled),
+            }
+        }
+        Ok(InputAction::Transform {
+            text: event.text,
+            images: event.images,
+        })
+    }
+
+    /// Run `before_agent_start` handlers, accumulating messages and prompt edits.
+    /// Errors and timeouts fail closed.
+    ///
+    /// # Errors
+    /// Returns the first handler error or timeout.
+    pub async fn before_agent_start(
+        &self,
+        event: &BeforeAgentStartEvent,
+    ) -> Result<BeforeAgentStartResult, ExtensionError> {
+        let mut combined = BeforeAgentStartResult::default();
+        for listener in self.snapshot() {
+            let Handler::BeforeAgentStart(handler) = &listener.handler else {
+                continue;
+            };
+            let next = timed(&listener.owner, "before_agent_start", || handler(event)).await?;
+            combined.edits.custom_prompt =
+                next.edits.custom_prompt.or(combined.edits.custom_prompt);
+            combined.edits.append_system_prompt = next
+                .edits
+                .append_system_prompt
+                .or(combined.edits.append_system_prompt);
+            combined.edits.sections.extend(next.edits.sections);
+            combined.messages.extend(next.messages);
+            combined.system_prompt = next.system_prompt.or(combined.system_prompt);
+        }
+        Ok(combined)
+    }
+
+    /// Transform context messages sequentially; rejects role changes.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::RoleChange`] or the first handler error/timeout.
+    pub async fn transform_context(
+        &self,
+        messages: &[AgentMessage],
+    ) -> Result<Option<Vec<AgentMessage>>, ExtensionError> {
+        let mut current: Option<Vec<AgentMessage>> = None;
+        for listener in self.snapshot() {
+            let Handler::Context(handler) = &listener.handler else {
+                continue;
+            };
+            let slice = current.as_deref().unwrap_or(messages);
+            let Some(next) = timed(&listener.owner, "context", || handler(slice)).await? else {
+                continue;
+            };
+            if next.len() == slice.len()
+                && slice
+                    .iter()
+                    .zip(next.iter())
+                    .any(|(old, new)| old.role() != new.role())
+            {
+                return Err(ExtensionError::RoleChange.at(&listener.owner, "context"));
+            }
+            current = Some(next);
+        }
+        Ok(current)
+    }
+
+    /// Whether any active listener rewrites provider headers.
+    #[must_use]
+    pub fn has_header_transforms(&self) -> bool {
+        self.snapshot()
+            .iter()
+            .any(|l| matches!(l.handler, Handler::BeforeProviderHeaders(_)))
+    }
+
+    /// Whether any active listener rewrites provider payloads.
+    #[must_use]
+    pub fn has_payload_transforms(&self) -> bool {
+        self.snapshot()
+            .iter()
+            .any(|l| matches!(l.handler, Handler::BeforeProviderRequest(_)))
+    }
+
+    /// Rewrite provider request headers sequentially. `Value::Null` removes a header.
+    ///
+    /// # Errors
+    /// Returns the first handler error or timeout.
+    pub async fn before_provider_headers(
+        &self,
+        mut headers: Map<String, Value>,
+    ) -> Result<Map<String, Value>, ExtensionError> {
+        for listener in self.snapshot() {
+            let Handler::BeforeProviderHeaders(handler) = &listener.handler else {
+                continue;
+            };
+            headers = timed(&listener.owner, "before_provider_headers", || {
+                handler(headers)
+            })
+            .await?;
+            headers.retain(|_, v| !v.is_null());
+        }
+        Ok(headers)
+    }
+
+    /// Rewrite provider request payloads sequentially.
+    ///
+    /// # Errors
+    /// Returns the first handler error or timeout.
+    pub async fn before_provider_request(
+        &self,
+        payload: &Value,
+    ) -> Result<Option<Value>, ExtensionError> {
+        let mut current: Option<Value> = None;
+        for listener in self.snapshot() {
+            let Handler::BeforeProviderRequest(handler) = &listener.handler else {
+                continue;
+            };
+            let input = current.as_ref().unwrap_or(payload);
+            if let Some(next) = timed(&listener.owner, "before_provider_request", || {
+                handler(input)
+            })
+            .await?
+            {
+                current = Some(next);
+            }
+        }
+        Ok(current)
+    }
+
+    /// Rewrite a completed message sequentially while preserving its role.
+    ///
+    /// # Errors
+    /// Returns [`ExtensionError::RoleChange`] or the first handler error/timeout.
+    pub async fn message_end(
+        &self,
+        message: &AgentMessage,
+    ) -> Result<Option<AgentMessage>, ExtensionError> {
+        let mut current: Option<AgentMessage> = None;
+        for listener in self.snapshot() {
+            let Handler::MessageEnd(handler) = &listener.handler else {
+                continue;
+            };
+            let input = current.as_ref().unwrap_or(message);
+            let Some(next) = timed(&listener.owner, "message_end", || handler(input)).await? else {
+                continue;
+            };
+            if next.role() != input.role() {
+                return Err(ExtensionError::RoleChange.at(&listener.owner, "message_end"));
+            }
+            current = Some(next);
+        }
+        Ok(current)
+    }
+
+    async fn rewrite(&self, text: String) -> Result<ExtensionEvent, ExtensionError> {
+        match self
+            .input(InputEvent {
+                text,
+                images: Vec::new(),
+                source: InputSource::Extension,
+            })
+            .await?
+        {
+            InputAction::Transform { text, .. } => Ok(ExtensionEvent::Input(text)),
+            InputAction::Handled | InputAction::Continue => {
+                Ok(ExtensionEvent::Input(String::new()))
+            }
+        }
     }
 
     /// Dispatch a snapshot in load and registration order with 30 seconds

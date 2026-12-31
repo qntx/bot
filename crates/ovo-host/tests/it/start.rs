@@ -1209,61 +1209,88 @@ async fn failing_authentication_store_is_a_typed_host_error() {
     ));
 }
 
+struct HostExt {
+    id: &'static str,
+    kind: ovo_ext::ExtensionKind,
+    log: Arc<Mutex<Vec<String>>>,
+    skill_dir: std::path::PathBuf,
+    prompt_dir: std::path::PathBuf,
+}
+
+impl ovo_ext::Extension for HostExt {
+    fn id(&self) -> &str {
+        self.id
+    }
+    fn kind(&self) -> ovo_ext::ExtensionKind {
+        self.kind
+    }
+    fn register<'a>(
+        &'a self,
+        r: &'a mut ovo_ext::Registrar,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+        let id = self.id;
+        let log = Arc::clone(&self.log);
+        let skill = self.skill_dir.to_string_lossy().into_owned();
+        let prompt = self.prompt_dir.to_string_lossy().into_owned();
+        log.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(format!("register:{id}"));
+        let l1 = Arc::clone(&log);
+        r.on(ovo_ext::Handler::SessionStart(Box::new(move |ev, _| {
+            l1.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(format!("start:{id}:{:?}", ev.reason));
+            Box::pin(async { Ok(()) })
+        })));
+        let l2 = Arc::clone(&log);
+        r.on(ovo_ext::Handler::ResourcesDiscover(Box::new(move |ev| {
+            l2.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(format!("discover:{id}:{:?}", ev.reason));
+            let skill = skill.clone();
+            let prompt = prompt.clone();
+            Box::pin(async move {
+                Ok(ovo_ext::ResourcesDiscovery {
+                    skill_paths: vec![skill],
+                    prompt_paths: vec![prompt],
+                })
+            })
+        })));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct TrustExt {
+    id: &'static str,
+    decision: ovo_ext::TrustDecision,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl ovo_ext::Extension for TrustExt {
+    fn id(&self) -> &str {
+        self.id
+    }
+    fn register<'a>(
+        &'a self,
+        r: &'a mut ovo_ext::Registrar,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+        let id = self.id;
+        let decision = self.decision;
+        let calls = Arc::clone(&self.calls);
+        r.on(ovo_ext::Handler::ProjectTrust(Box::new(move |_| {
+            calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(id);
+            Box::pin(async move { Ok(decision) })
+        })));
+        Box::pin(async { Ok(()) })
+    }
+}
+
 /// parity: EXT-EVENTS
 #[tokio::test(flavor = "multi_thread")]
 async fn extension_lifecycle_resources() {
-    struct HostExt {
-        id: &'static str,
-        kind: ovo_ext::ExtensionKind,
-        log: Arc<Mutex<Vec<String>>>,
-        skill_dir: std::path::PathBuf,
-        prompt_dir: std::path::PathBuf,
-    }
-    impl ovo_ext::Extension for HostExt {
-        fn id(&self) -> &str {
-            self.id
-        }
-        fn kind(&self) -> ovo_ext::ExtensionKind {
-            self.kind
-        }
-        fn register<'a>(
-            &'a self,
-            r: &'a mut ovo_ext::Registrar,
-        ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
-            let id = self.id;
-            let log = Arc::clone(&self.log);
-            let skill = self.skill_dir.to_string_lossy().into_owned();
-            let prompt = self.prompt_dir.to_string_lossy().into_owned();
-            Box::pin(async move {
-                log.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(format!("register:{id}"));
-                let l1 = Arc::clone(&log);
-                r.on(ovo_ext::Handler::SessionStart(Box::new(move |ev, _| {
-                    l1.lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(format!("start:{id}:{:?}", ev.reason));
-                    Box::pin(async { Ok(()) })
-                })));
-                let l2 = Arc::clone(&log);
-                r.on(ovo_ext::Handler::ResourcesDiscover(Box::new(move |ev| {
-                    l2.lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(format!("discover:{id}:{:?}", ev.reason));
-                    let skill = skill.clone();
-                    let prompt = prompt.clone();
-                    Box::pin(async move {
-                        Ok(ovo_ext::ResourcesDiscovery {
-                            skill_paths: vec![skill],
-                            prompt_paths: vec![prompt],
-                        })
-                    })
-                })));
-                Ok(())
-            })
-        }
-    }
-
     let (temp, work, agent) = fixture();
     let skill_dir = temp.path().join("ext-skills").join("hello");
     std::fs::create_dir_all(&skill_dir).expect("skill dir");
@@ -1330,4 +1357,83 @@ async fn extension_lifecycle_resources() {
         resources.templates
     );
     runtime.dispose().await;
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test(flavor = "multi_thread")]
+async fn extension_gate_trust() {
+    let (_temp, work, agent) = fixture();
+    let project_cfg = work.join(".ovo");
+    std::fs::create_dir_all(project_cfg.join("skills/secret")).expect("skill dir");
+    std::fs::write(
+        project_cfg.join("settings.json"),
+        r#"{"defaultThinkingLevel":"xhigh"}"#,
+    )
+    .expect("project settings");
+    std::fs::write(
+        project_cfg.join("skills/secret/SKILL.md"),
+        "---\nname: untrusted-skill\ndescription: Must not load\n---\nHidden.\n",
+    )
+    .expect("skill");
+
+    // Undecided falls through; first decisive No wins and remembers without overwriting.
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let mut options = in_memory_options(work.clone(), agent.clone());
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("faux-1".to_owned());
+    options.providers.push(Arc::new(register_faux));
+    options.extensions = vec![
+        Arc::new(TrustExt {
+            id: "ask",
+            decision: ovo_ext::TrustDecision::Undecided,
+            calls: Arc::clone(&calls),
+        }),
+        Arc::new(TrustExt {
+            id: "deny",
+            decision: ovo_ext::TrustDecision::No { remember: true },
+            calls: Arc::clone(&calls),
+        }),
+        Arc::new(TrustExt {
+            id: "never-called",
+            decision: ovo_ext::TrustDecision::Yes { remember: true },
+            calls: Arc::clone(&calls),
+        }),
+    ];
+    let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("start untrusted");
+    assert_eq!(
+        *calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        vec!["ask", "deny"]
+    );
+    assert!(
+        runtime
+            .session()
+            .resources()
+            .skills
+            .iter()
+            .all(|s| s.name != "untrusted-skill"),
+        "untrusted project skill loaded"
+    );
+    let store = ovo_config::TrustStore::new(&ovo_config::AgentDir::new(agent.clone()));
+    assert_eq!(store.get(&work).expect("trust"), Some(false));
+    runtime.dispose().await;
+
+    // Existing stored decision is preserved even if extension returns Yes { remember: true }.
+    let mut options2 = in_memory_options(work.clone(), agent);
+    options2.model.provider = Some("faux".to_owned());
+    options2.model.pattern = Some("faux-1".to_owned());
+    options2.providers.push(Arc::new(register_faux));
+    options2.extensions = vec![Arc::new(TrustExt {
+        id: "override-attempt",
+        decision: ovo_ext::TrustDecision::Yes { remember: true },
+        calls: Arc::new(Mutex::new(Vec::new())),
+    })];
+    let runtime2 = start(options2, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("start second");
+    assert_eq!(store.get(&work).expect("trust still false"), Some(false));
+    runtime2.dispose().await;
 }

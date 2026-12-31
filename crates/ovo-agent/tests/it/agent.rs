@@ -313,9 +313,9 @@ impl AgentHooks for SignalHooks {
         &'a self,
         _messages: &'a [AgentMessage],
         signal: &'a CancellationToken,
-    ) -> BoxFuture<'a, Option<Vec<AgentMessage>>> {
+    ) -> BoxFuture<'a, Result<Option<Vec<AgentMessage>>, ovo_agent::RunFailure>> {
         *self.seen.lock().expect("signal") = Some(signal.clone());
-        Box::pin(async { None })
+        Box::pin(async { Ok(None) })
     }
 }
 

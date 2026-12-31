@@ -747,6 +747,27 @@ fn declare_tool_changes(
     messages
 }
 
+async fn finalize_assistant_message(
+    message: AssistantMessage,
+    hooks: &dyn crate::AgentHooks,
+    signal: &CancellationToken,
+) -> Result<AssistantMessage, RunFailure> {
+    let original = AgentMessage::Assistant(Box::new(message));
+    let Some(edited) = hooks.finalize_message(&original, signal).await? else {
+        return match original {
+            AgentMessage::Assistant(msg) => Ok(*msg),
+            _ => Err(RunFailure("message role cannot be changed".into())),
+        };
+    };
+    if edited.role() != original.role() {
+        return Err(RunFailure("message role cannot be changed".into()));
+    }
+    match edited {
+        AgentMessage::Assistant(msg) => Ok(*msg),
+        _ => Err(RunFailure("message role cannot be changed".into())),
+    }
+}
+
 async fn stream_assistant_response(
     context: &mut AgentContext,
     config: &AgentLoopConfig,
@@ -770,7 +791,7 @@ async fn stream_assistant_response_inner(
     let transformed = config
         .hooks
         .transform_context(&context.messages, signal)
-        .await;
+        .await?;
     let messages = transformed.unwrap_or_else(|| context.messages.clone());
     let llm_messages = config.hooks.convert_to_llm(&messages).await;
     let llm_context = normalize_context(&LlmContext {
@@ -831,6 +852,8 @@ async fn stream_assistant_response_inner(
 
     let mut final_message = stream.result().await;
     final_message.thinking_level = Some(effective_thinking(config));
+    let final_message =
+        finalize_assistant_message(final_message, config.hooks.as_ref(), signal).await?;
     if partial_seen {
         if let Some(last) = context.messages.last_mut() {
             *last = AgentMessage::Assistant(Box::new(final_message.clone()));
