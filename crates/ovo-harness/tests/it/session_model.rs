@@ -713,6 +713,13 @@ async fn dropped_shell_retires_only_its_token() {
     }
 
     impl Executor for ControlledShell {
+        fn open_stdio(
+            &self,
+            _: ExecRequest,
+        ) -> BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>> {
+            panic!("unexpected stdio launch")
+        }
+
         fn exec(&self, request: ExecRequest) -> ExecRun {
             let release = self.releases.lock().expect("releases").remove(0);
             self.tokens
