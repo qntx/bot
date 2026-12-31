@@ -663,6 +663,14 @@ async fn run_loop(
         .await;
 }
 
+pub(crate) fn system_llm_messages(messages: &[AgentMessage]) -> Vec<Message> {
+    messages
+        .iter()
+        .filter(|message| matches!(message, AgentMessage::System(_)))
+        .filter_map(AgentMessage::to_llm)
+        .collect()
+}
+
 fn llm_messages(messages: &[AgentMessage]) -> Vec<Message> {
     messages.iter().filter_map(AgentMessage::to_llm).collect()
 }

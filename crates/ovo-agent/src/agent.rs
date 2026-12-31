@@ -21,16 +21,21 @@ use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::{AbortHandle, AbortRegistration, Abortable, BoxFuture, Shared};
 use ovo_ai::options::SimpleStreamOptions;
+use ovo_ai::text::{content_text_blocks, js_trim};
 use ovo_ai::transcript::{
     create_initial_system_message, get_current_system_message, get_current_system_prompt,
 };
-use ovo_ai::types::content::{ImageContent, TextContent, TextOrBlocksWithImages, UserContentBlock};
+use ovo_ai::types::content::{
+    ImageContent, StopReason, TextContent, TextOrBlocksWithImages, UserContentBlock,
+};
 use ovo_ai::types::message::{Message, UserMessage};
 use ovo_ai::types::model::{Model, ModelCost, ModelThinkingLevel};
 use serde_json::Map;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent_loop::{AgentEventStream, ContinueError, agent_loop, agent_loop_continue};
+use crate::agent_loop::{
+    AgentEventStream, ContinueError, agent_loop, agent_loop_continue, system_llm_messages,
+};
 use crate::config::{
     AgentContext, AgentHooks, AgentLoopConfig, NoHooks, QueueMode, RunFailure, StreamFn,
 };
@@ -315,11 +320,7 @@ impl AgentInner {
     }
 
     fn snapshot(&self) -> AgentState {
-        let llm = self
-            .messages
-            .iter()
-            .filter_map(AgentMessage::to_llm)
-            .collect::<Vec<_>>();
+        let llm = system_llm_messages(&self.messages);
         AgentState {
             system_prompt: get_current_system_prompt(&llm),
             model: self.effective_model(),
@@ -523,6 +524,52 @@ impl Agent {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .snapshot()
+    }
+
+    /// Transcript messages without replaying the system prompt or cloning
+    /// other agent state fields.
+    #[must_use]
+    pub fn messages(&self) -> Vec<AgentMessage> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .messages
+            .clone()
+    }
+
+    /// The final transcript message without cloning prefix messages.
+    #[must_use]
+    pub fn last_message(&self) -> Option<AgentMessage> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .messages
+            .last()
+            .cloned()
+    }
+
+    /// Last nonblank assistant reply without cloning the transcript. A normal
+    /// stop ends the search even when the reply contains no text.
+    #[must_use]
+    pub fn last_assistant_text(&self) -> Option<String> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for message in inner.messages.iter().rev() {
+            let AgentMessage::Assistant(reply) = message else {
+                continue;
+            };
+            let text = content_text_blocks(&reply.content, "");
+            let trimmed = js_trim(&text);
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+            if reply.stop_reason == StopReason::Stop {
+                break;
+            }
+        }
+        None
     }
 
     /// Transcript size without copying the message history.
@@ -772,11 +819,7 @@ impl Agent {
         if inner.active.is_some() {
             return Err(ResetError::AlreadyRunning);
         }
-        let llm = inner
-            .messages
-            .iter()
-            .filter_map(AgentMessage::to_llm)
-            .collect::<Vec<_>>();
+        let llm = system_llm_messages(&inner.messages);
         inner.messages = get_current_system_message(&llm)
             .map_or_else(Vec::new, |system| vec![AgentMessage::System(system)]);
         inner.streaming_message = None;

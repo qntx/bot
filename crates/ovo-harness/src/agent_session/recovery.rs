@@ -694,7 +694,7 @@ pub(crate) async fn check_compaction(
     let Some(agent) = compaction::agent(shared) else {
         return Ok(false);
     };
-    let agent_messages = agent.state().messages;
+    let agent_messages = agent.messages();
     let overflow_attempted = shared.lock().overflow_recovery_attempted;
     let branch_entries = shared
         .writer

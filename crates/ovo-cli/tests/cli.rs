@@ -495,6 +495,131 @@ fn rpc_reports_the_resumed_session_without_a_prompt() {
 }
 
 #[test]
+fn text_uses_only_final_role_after_resume() {
+    let root = Root::new();
+    let faux = script("prior answer");
+    let (_, err, status) = root.run(&["--model", "faux/faux-1", "-p", "hello"], Some(&faux), "");
+    assert_eq!(status, 0, "{err}");
+    let file = root.session_files().pop().expect("session");
+    let file_str = file.to_str().expect("path");
+    let log_path = root.path().join("requests.jsonl");
+    if log_path.exists() {
+        std::fs::remove_file(&log_path).expect("remove log");
+    }
+
+    let (out, err, status) = root.run(
+        &["--model", "faux/faux-1", "--session", file_str, "--mode", "text"],
+        Some(&faux),
+        "",
+    );
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(out, "prior answer\n");
+    assert_eq!(err, "");
+    assert!(!log_path.exists(), "resume without prompt must not call provider");
+
+    let text = std::fs::read_to_string(&file).expect("read session");
+    let last: serde_json::Value =
+        serde_json::from_str(text.lines().last().expect("entry")).expect("entry");
+    let mut session = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .expect("open session");
+    writeln!(
+        session,
+        "{}",
+        serde_json::json!({
+            "type": "message",
+            "id": "feed0002",
+            "parentId": last["id"],
+            "timestamp": "2026-01-02T00:00:00.000Z",
+            "message": {"role": "user", "content": "dangling", "timestamp": 1_767_323_046_000_i64}
+        })
+    )
+    .expect("append user");
+    drop(session);
+
+    let (out, err, status) = root.run(
+        &["--model", "faux/faux-1", "--session", file_str, "--mode", "text"],
+        Some(&faux),
+        "",
+    );
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(out, "", "trailing user must not fall back to earlier assistant");
+    assert_eq!(err, "");
+
+    let (rpc_out, rpc_err, rpc_status) = root.run(
+        &["--model", "faux/faux-1", "--session", file_str, "--mode", "rpc"],
+        Some(&faux),
+        "{\"type\":\"get_last_assistant_text\"}\n{\"type\":\"get_messages\"}\n",
+    );
+    assert_eq!(rpc_status, 0, "{rpc_err}");
+    let rows: Vec<serde_json::Value> = rpc_out
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("rpc response"))
+        .collect();
+    let last_text = rows
+        .iter()
+        .find(|row| row["command"] == "get_last_assistant_text")
+        .expect("get_last_assistant_text");
+    assert_eq!(last_text["data"]["text"], "prior answer");
+    let messages = rows
+        .iter()
+        .find(|row| row["command"] == "get_messages")
+        .expect("get_messages");
+    let msg_list = messages["data"]["messages"].as_array().expect("messages array");
+    assert_eq!(msg_list.last().expect("tail")["role"], "user");
+    assert_eq!(msg_list.last().expect("tail")["content"], "dangling");
+
+    let mut session = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .expect("open session");
+    writeln!(
+        session,
+        "{}",
+        serde_json::json!({
+            "type": "message",
+            "id": "feed0003",
+            "parentId": "feed0002",
+            "timestamp": "2026-01-02T00:00:01.000Z",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "broken"}],
+                "api": "faux", "provider": "faux", "model": "faux-1",
+                "usage": {"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,
+                          "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
+                "stopReason": "error",
+                "errorMessage": "boom",
+                "timestamp": 1_767_323_047_000_i64
+            }
+        })
+    )
+    .expect("append error assistant");
+    writeln!(
+        session,
+        "{}",
+        serde_json::json!({
+            "type": "message",
+            "id": "feed0004",
+            "parentId": "feed0003",
+            "timestamp": "2026-01-02T00:00:02.000Z",
+            "message": {"role": "user", "content": "after error", "timestamp": 1_767_323_048_000_i64}
+        })
+    )
+    .expect("append trailing user");
+    drop(session);
+
+    let (out, err, status) = root.run(
+        &["--model", "faux/faux-1", "--session", file_str, "--mode", "text"],
+        Some(&faux),
+        "",
+    );
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(out, "");
+    assert_eq!(err, "");
+}
+
+#[test]
 fn no_session_writes_nothing() {
     let root = Root::new();
     let (stdout, stderr, code) = root.run(

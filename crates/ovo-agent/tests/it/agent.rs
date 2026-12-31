@@ -1113,3 +1113,46 @@ async fn every_waiter_wakes(waiters: usize) {
 
     assert!(!agent.state().is_streaming);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn direct_message_and_tail_queries() {
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            text_stream(model, "unused")
+        },
+    );
+    let agent = agent_with_stream(stream_fn, Vec::new());
+    agent.replace_messages(Vec::new());
+    assert!(agent.messages().is_empty());
+    assert_eq!(agent.last_message(), None);
+    assert_eq!(agent.last_assistant_text(), None);
+
+    let assistant_with = |text: &str, stop_reason: ovo_ai::types::content::StopReason| {
+        let mut assistant = base_message(&model());
+        assistant.content = vec![ovo_ai::types::content::AssistantContentBlock::Text(
+            ovo_ai::types::content::TextContent {
+                text: text.to_owned(),
+                text_signature: None,
+            },
+        )];
+        assistant.stop_reason = stop_reason;
+        AgentMessage::Assistant(Box::new(assistant))
+    };
+
+    let earlier = assistant_with("  earlier answer \u{00a0}", ovo_ai::types::content::StopReason::Stop);
+    let trailing_user = user_text("follow-up");
+    agent.replace_messages(vec![earlier.clone(), trailing_user.clone()]);
+    assert_eq!(agent.messages(), vec![earlier.clone(), trailing_user.clone()]);
+    assert_eq!(agent.last_message(), Some(trailing_user.clone()));
+    assert_eq!(agent.last_assistant_text().as_deref(), Some("earlier answer"));
+
+    let blank_stop = assistant_with(" \t\n ", ovo_ai::types::content::StopReason::Stop);
+    agent.replace_messages(vec![earlier.clone(), blank_stop.clone()]);
+    assert_eq!(agent.last_message(), Some(blank_stop));
+    assert_eq!(agent.last_assistant_text(), None);
+
+    let blank_tool = assistant_with("   ", ovo_ai::types::content::StopReason::ToolUse);
+    agent.replace_messages(vec![earlier, blank_tool.clone(), trailing_user.clone()]);
+    assert_eq!(agent.last_message(), Some(trailing_user));
+    assert_eq!(agent.last_assistant_text().as_deref(), Some("earlier answer"));
+}
