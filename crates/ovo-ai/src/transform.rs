@@ -346,14 +346,396 @@ fn serialize_images<S: serde::Serializer>(
     images: &[ImageContent],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(images.iter().map(|image| {
-        let mut value = serde_json::to_value(image).unwrap_or_default();
-        if let serde_json::Value::Object(members) = &mut value {
-            let mut tagged = serde_json::Map::with_capacity(members.len() + 1);
-            tagged.insert("type".to_owned(), serde_json::Value::from("image"));
-            tagged.append(members);
-            value = serde_json::Value::Object(tagged);
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TaggedImage<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        data: &'a str,
+        mime_type: &'a str,
+    }
+
+    serializer.collect_seq(
+        images
+            .iter()
+            .map(|ImageContent { data, mime_type }| TaggedImage {
+                kind: "image",
+                data,
+                mime_type,
+            }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::ser::{Impossible, SerializeSeq, SerializeStruct};
+    use serde::{Serialize, Serializer};
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct TestError(String);
+
+    impl std::fmt::Display for TestError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
         }
-        value
-    }))
+    }
+
+    impl std::error::Error for TestError {}
+
+    impl serde::ser::Error for TestError {
+        fn custom<T: std::fmt::Display>(msg: T) -> Self {
+            Self(msg.to_string())
+        }
+    }
+
+    struct SeqOfStructsSerializer {
+        fail_on_struct: bool,
+    }
+
+    struct SeqRecorder {
+        fail_on_struct: bool,
+        elements: Vec<Vec<&'static str>>,
+    }
+
+    impl SerializeSeq for SeqRecorder {
+        type Ok = Vec<Vec<&'static str>>;
+        type Error = TestError;
+
+        fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+            let fields = value.serialize(ElemSerializer {
+                fail_on_struct: self.fail_on_struct,
+            })?;
+            self.elements.push(fields);
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            Ok(self.elements)
+        }
+    }
+
+    struct ElemSerializer {
+        fail_on_struct: bool,
+    }
+
+    struct FieldRecorder {
+        fields: Vec<&'static str>,
+    }
+
+    impl SerializeStruct for FieldRecorder {
+        type Ok = Vec<&'static str>;
+        type Error = TestError;
+
+        fn serialize_field<T: ?Sized + Serialize>(
+            &mut self,
+            key: &'static str,
+            _value: &T,
+        ) -> Result<(), Self::Error> {
+            self.fields.push(key);
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            Ok(self.fields)
+        }
+    }
+
+    impl Serializer for SeqOfStructsSerializer {
+        type Ok = Vec<Vec<&'static str>>;
+        type Error = TestError;
+        type SerializeSeq = SeqRecorder;
+        type SerializeTuple = Impossible<Self::Ok, Self::Error>;
+        type SerializeTupleStruct = Impossible<Self::Ok, Self::Error>;
+        type SerializeTupleVariant = Impossible<Self::Ok, Self::Error>;
+        type SerializeMap = Impossible<Self::Ok, Self::Error>;
+        type SerializeStruct = Impossible<Self::Ok, Self::Error>;
+        type SerializeStructVariant = Impossible<Self::Ok, Self::Error>;
+
+        fn serialize_bool(self, _v: bool) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_i8(self, _v: i8) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_i16(self, _v: i16) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_i32(self, _v: i32) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_i64(self, _v: i64) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_u8(self, _v: u8) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_u16(self, _v: u16) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_u32(self, _v: u32) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_u64(self, _v: u64) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_f32(self, _v: f32) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_f64(self, _v: f64) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_char(self, _v: char) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_str(self, _v: &str) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_bytes(self, _v: &[u8]) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_some<T: ?Sized + Serialize>(self, _v: &T) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_unit_struct(self, _name: &'static str) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_unit_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+        ) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            _v: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_newtype_variant<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _v: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+            Ok(SeqRecorder {
+                fail_on_struct: self.fail_on_struct,
+                elements: Vec::new(),
+            })
+        }
+        fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_tuple_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_tuple_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+            Err(TestError(String::from("unexpected map")))
+        }
+        fn serialize_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStruct, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_struct_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStructVariant, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+    }
+
+    impl Serializer for ElemSerializer {
+        type Ok = Vec<&'static str>;
+        type Error = TestError;
+        type SerializeSeq = Impossible<Self::Ok, Self::Error>;
+        type SerializeTuple = Impossible<Self::Ok, Self::Error>;
+        type SerializeTupleStruct = Impossible<Self::Ok, Self::Error>;
+        type SerializeTupleVariant = Impossible<Self::Ok, Self::Error>;
+        type SerializeMap = Impossible<Self::Ok, Self::Error>;
+        type SerializeStruct = FieldRecorder;
+        type SerializeStructVariant = Impossible<Self::Ok, Self::Error>;
+
+        fn serialize_bool(self, _v: bool) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_i8(self, _v: i8) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_i16(self, _v: i16) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_i32(self, _v: i32) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_i64(self, _v: i64) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_u8(self, _v: u8) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_u16(self, _v: u16) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_u32(self, _v: u32) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_u64(self, _v: u64) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_f32(self, _v: f32) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_f64(self, _v: f64) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_char(self, _v: char) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_str(self, _v: &str) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_bytes(self, _v: &[u8]) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_some<T: ?Sized + Serialize>(self, _v: &T) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_unit_struct(self, _name: &'static str) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_unit_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+        ) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            _v: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_newtype_variant<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _v: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_tuple_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_tuple_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+        fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+            Err(TestError(String::from(
+                "expected direct struct serialization, not map",
+            )))
+        }
+        fn serialize_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStruct, Self::Error> {
+            if self.fail_on_struct {
+                return Err(TestError(String::from("forced error")));
+            }
+            Ok(FieldRecorder { fields: Vec::new() })
+        }
+        fn serialize_struct_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStructVariant, Self::Error> {
+            Err(TestError(String::from("unexpected")))
+        }
+    }
+
+    #[test]
+    fn serialize_images_writes_type_first_directly() {
+        let images = vec![ImageContent {
+            data: String::from("abc"),
+            mime_type: String::from("image/png"),
+        }];
+        let fields = serialize_images(&images, SeqOfStructsSerializer { fail_on_struct: false })
+            .expect("should serialize image as a struct directly");
+        assert_eq!(fields, vec![vec!["type", "data", "mimeType"]]);
+
+        let err = serialize_images(&images, SeqOfStructsSerializer { fail_on_struct: true });
+        assert!(err.is_err(), "serializer errors must propagate");
+
+        let split = SplitErrorToolResult {
+            content: Vec::new(),
+            caption: String::from("cap"),
+            images,
+        };
+        let wire = crate::json::to_string(&split).expect("wire json");
+        assert!(
+            wire.contains(r#""images":[{"type":"image","data":"abc","mimeType":"image/png"}]"#),
+            "wire order: {wire}"
+        );
+    }
 }
