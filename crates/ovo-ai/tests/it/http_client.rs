@@ -159,6 +159,34 @@ async fn api_key_requests_do_not_follow_redirects() {
 }
 
 #[tokio::test]
+async fn last_retry_directive_wins_when_headers_repeat() {
+    for (first, last, requests) in [("true", "false", 1), ("false", "true", 2)] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(503)
+                    .append_header("X-Should-Retry", first)
+                    .append_header("x-should-retry", last)
+                    .insert_header("retry-after-ms", "1"),
+            )
+            .expect(requests)
+            .mount(&server)
+            .await;
+        let result = client()
+            .post_json(
+                &server.uri(),
+                &json_body(),
+                &[],
+                &policy(1, None),
+                &CancellationToken::new(),
+                &|| 0.5,
+            )
+            .await;
+        assert!(matches!(result, Err(SendError::Provider(_))));
+    }
+}
+
+#[tokio::test]
 async fn retries_429_then_succeeds() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

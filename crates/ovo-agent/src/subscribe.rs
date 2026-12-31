@@ -26,8 +26,7 @@ pub struct Lagged {
 pub(crate) struct SubscriberState {
     pub(crate) capacity: usize,
     pub(crate) queue: VecDeque<Result<AgentEvent, Lagged>>,
-    pub(crate) lagged: bool,
-    pub(crate) ended: bool,
+    pub(crate) closed: bool,
     pub(crate) waker: Option<Waker>,
 }
 
@@ -36,8 +35,7 @@ impl SubscriberState {
         Self {
             capacity: capacity.max(1),
             queue: VecDeque::new(),
-            lagged: false,
-            ended: false,
+            closed: false,
             waker: None,
         }
     }
@@ -48,7 +46,7 @@ pub(crate) fn push_event(state: &Arc<Mutex<SubscriberState>>, event: &AgentEvent
         let mut state = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.lagged || state.ended {
+        if state.closed {
             return;
         }
         if state.queue.len() < state.capacity {
@@ -57,12 +55,39 @@ pub(crate) fn push_event(state: &Arc<Mutex<SubscriberState>>, event: &AgentEvent
             state.queue.clear();
             let capacity = state.capacity;
             state.queue.push_back(Err(Lagged { capacity }));
-            state.lagged = true;
+            state.closed = true;
         }
         state.waker.take()
     };
     if let Some(waker) = waker {
         waker.wake();
+    }
+}
+
+/// Detach every subscriber from the registry and close it: buffered items
+/// still drain, later pushes are rejected, and a parked `poll_next` wakes to
+/// end once the queue is empty. Wakers run outside every lock so a re-entrant
+/// waker cannot deadlock against either mutex.
+pub(crate) fn close_all(
+    registry: &Mutex<std::collections::HashMap<u64, Arc<Mutex<SubscriberState>>>>,
+) {
+    let states = registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain()
+        .map(|(_, state)| state)
+        .collect::<Vec<_>>();
+    for state in states {
+        let waker = {
+            let mut state = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.closed = true;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
     }
 }
 
@@ -114,6 +139,8 @@ fn coalesce(state: &mut SubscriberState, event: &AgentEvent) -> bool {
 /// scanning back over update events only, and likewise for
 /// `tool_execution_update` with the same call id. Any other overflow clears
 /// the queue, yields `Err(Lagged)` once, and ends the subscription.
+/// Dropping the last `Agent` owner ends it the same way: items already
+/// buffered still drain before the stream yields `None`.
 #[derive(Debug)]
 pub struct Subscription {
     pub(crate) id: u64,
@@ -130,12 +157,9 @@ impl Stream for Subscription {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(item) = state.queue.pop_front() {
-            if item.is_err() {
-                state.ended = true;
-            }
             return Poll::Ready(Some(item));
         }
-        if state.ended || state.lagged {
+        if state.closed {
             return Poll::Ready(None);
         }
         state.waker = Some(cx.waker().clone());
@@ -248,7 +272,7 @@ mod tests {
             state_guard.queue.front(),
             Some(Err(Lagged { capacity: 1 }))
         ));
-        assert!(state_guard.lagged);
+        assert!(state_guard.closed);
         drop(state_guard);
     }
 }

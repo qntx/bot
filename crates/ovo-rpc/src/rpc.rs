@@ -382,6 +382,16 @@ fn refresh_catalog(
     (cancel, task)
 }
 
+/// The live part of a prepared host result: outcomes that produce output
+/// once startup failure and pre-start signals have been resolved.
+#[derive(Debug)]
+enum Service {
+    /// A complete listing, including its final newline.
+    Listing(String),
+    /// A live session, ready to accept requests.
+    Session(AgentSessionRuntime, CatalogRefresh),
+}
+
 /// A prepared host result. Only a session transfers disposal to the RPC loop.
 #[derive(Debug)]
 pub enum Startup {
@@ -403,7 +413,9 @@ pub enum Startup {
 /// A queued signal takes priority over [`Startup`], even if it arrives during
 /// the final startup poll. The loop disposes a late session without accepting
 /// requests, discards a late listing and preserves the signal status on late
-/// failure. Without a signal, startup failure returns 1.
+/// failure. Neither a startup failure nor an already queued signal starts
+/// the stdout writer or flushes the sink. Without a signal, startup failure
+/// returns 1.
 ///
 /// If the reply queue cannot accept another rejection, service stops
 /// after the current read, cancels live work, drains and returns 1.
@@ -447,28 +459,41 @@ pub async fn run_rpc_mode(
         result = startup => result,
     };
     let run = async {
+        // A startup failure or an already-queued signal never produces
+        // output: skip the writer thread entirely instead of spawning it
+        // only to drop it. A session handed off under a signal is disposed
+        // without accepting requests.
+        let pending = *shutdown.borrow();
+        if let Some(signal) = pending {
+            if let Startup::Session(runtime, _) = started {
+                runtime.dispose().await;
+            }
+            return Ok(signal.code());
+        }
+        let service = match started {
+            Startup::Failure => return Ok(1),
+            Startup::Listing(text) => Service::Listing(text),
+            Startup::Session(runtime, refresh) => Service::Session(runtime, refresh),
+        };
         let mut writer = match StdoutWriter::spawn(output, &handle) {
             Ok(writer) => writer,
             Err(error) => {
-                if let Startup::Session(runtime, _) = started {
+                if let Service::Session(runtime, _) = service {
                     runtime.dispose().await;
                 }
                 return Err(RpcError::Write(error));
             }
         };
-        let service_result = match started {
-            Startup::Failure if shutdown.borrow().is_none() => return Ok(1),
-            Startup::Listing(text) if shutdown.borrow().is_none() => {
+        let service_result = match service {
+            Service::Listing(text) => {
                 writer.write(text).await?;
                 writer.drain().await?;
                 None
             }
-            Startup::Failure | Startup::Listing(_) => None,
-            Startup::Session(runtime, refresh) => {
-                let (cancel, task) = (refresh == CatalogRefresh::Background
-                    && shutdown.borrow().is_none())
-                .then(|| refresh_catalog(runtime.session(), &handle))
-                .unzip();
+            Service::Session(runtime, refresh) => {
+                let (cancel, task) = (refresh == CatalogRefresh::Background)
+                    .then(|| refresh_catalog(runtime.session(), &handle))
+                    .unzip();
                 let mut live = Dispatcher {
                     session: Arc::clone(runtime.session()),
                     pending: FuturesUnordered::new(),
@@ -516,4 +541,136 @@ pub async fn run_rpc_mode(
     };
     executor.kill_all();
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    struct Served {
+        code: u8,
+        captured: crate::testutil::Captured,
+        diagnostics: Vec<String>,
+    }
+
+    async fn serve(
+        startup: Startup,
+        signals: impl Stream<Item = ShutdownSignal> + Unpin,
+        executor: Arc<LocalExecutor>,
+    ) -> Served {
+        let (output, captured) = crate::testutil::Capture::new();
+        let mut diagnostics = Vec::new();
+        let code = tokio::time::timeout(
+            Duration::from_secs(10),
+            run_rpc_mode(
+                async move { startup },
+                executor,
+                tokio::runtime::Handle::current(),
+                tokio::io::empty(),
+                Box::new(output),
+                signals,
+                |message| diagnostics.push(message.to_owned()),
+            ),
+        )
+        .await
+        .expect("rpc loop completed");
+        Served {
+            code,
+            captured,
+            diagnostics,
+        }
+    }
+
+    fn no_writer_thread(captured: &crate::testutil::Captured) {
+        assert_ne!(
+            captured.drop_thread().expect("output sink released"),
+            "ovo-stdout",
+            "the writer thread must not have taken the output sink"
+        );
+    }
+
+    // A live handoff is the control: the listing reaches the wire and the
+    // output sink is dropped on the writer thread, proving the drop site is
+    // observable. Failure and pre-signaled handoffs produce no output, so no
+    // ovo-stdout thread may be spawned for them.
+    #[test]
+    fn startup_failure_and_prestart_signal_skip_stdout_thread() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let control = serve(
+                Startup::Listing("models\n".to_owned()),
+                futures::stream::empty(),
+                Arc::new(LocalExecutor::new()),
+            )
+            .await;
+            assert_eq!(control.code, 0);
+            assert_eq!(control.diagnostics, Vec::<String>::new());
+            assert_eq!(control.captured.text(), "models\n");
+            assert_eq!(
+                control.captured.drop_thread().as_deref(),
+                Some("ovo-stdout")
+            );
+
+            let failure = serve(
+                Startup::Failure,
+                futures::stream::empty(),
+                Arc::new(LocalExecutor::new()),
+            )
+            .await;
+            assert_eq!(failure.code, 1);
+            assert_eq!(failure.diagnostics, Vec::<String>::new());
+            assert_eq!(failure.captured.text(), "");
+            no_writer_thread(&failure.captured);
+
+            let signaled_failure = serve(
+                Startup::Failure,
+                futures::stream::iter([ShutdownSignal::Term]),
+                Arc::new(LocalExecutor::new()),
+            )
+            .await;
+            assert_eq!(signaled_failure.code, 143);
+            assert_eq!(signaled_failure.captured.text(), "");
+            no_writer_thread(&signaled_failure.captured);
+
+            let late_listing = serve(
+                Startup::Listing("late\n".to_owned()),
+                futures::stream::iter([ShutdownSignal::Hup]),
+                Arc::new(LocalExecutor::new()),
+            )
+            .await;
+            assert_eq!(late_listing.code, 129);
+            assert_eq!(late_listing.captured.text(), "");
+            no_writer_thread(&late_listing.captured);
+
+            let temp = tempfile::tempdir().expect("tempdir");
+            let cwd = temp.path().join("work");
+            std::fs::create_dir_all(&cwd).expect("cwd");
+            let executor = Arc::new(LocalExecutor::new());
+            let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
+                .expect("faux");
+            let agent_runtime = crate::testutil::test_runtime(&cwd, &faux, &executor).await;
+            let probe = Arc::clone(agent_runtime.session());
+            // Killing tracked children is structurally guaranteed here: the
+            // pre-existing signal only exists because the inspected stream
+            // already yielded it, and every yield runs executor.kill_all.
+            let signaled_session = serve(
+                Startup::Session(agent_runtime, CatalogRefresh::Offline),
+                futures::stream::iter([ShutdownSignal::Hup]),
+                Arc::clone(&executor),
+            )
+            .await;
+            assert_eq!(signaled_session.code, 129);
+            assert_eq!(signaled_session.captured.text(), "");
+            no_writer_thread(&signaled_session.captured);
+            probe
+                .read_session(|_| ())
+                .await
+                .expect_err("the handed-off session is disposed");
+        });
+    }
 }

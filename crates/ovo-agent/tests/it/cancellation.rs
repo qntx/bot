@@ -1,12 +1,15 @@
 //! Structured-cancellation tests for the low-level loop.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
+use futures::future::BoxFuture;
 use futures::stream::{self, StreamExt};
+use futures::task::noop_waker_ref;
 use ovo_agent::{
-    AgentContext, AgentEvent, AgentLoopConfig, AgentMessage, AgentTool, ToolCallRequest, ToolRun,
-    ToolRunEvent, agent_loop,
+    Agent, AgentContext, AgentEvent, AgentLoopConfig, AgentMessage, AgentOptions, AgentTool,
+    ToolCallRequest, ToolRun, ToolRunEvent, agent_loop,
 };
 use ovo_ai::options::SimpleStreamOptions;
 use ovo_ai::stream::{AssistantStream, DoneReason};
@@ -461,6 +464,137 @@ async fn cancelling_token_inside_prepare_request_terminates_run() {
 #[tokio::test(flavor = "current_thread")]
 async fn cancelling_token_inside_before_tool_hook_terminates_run() {
     cancellation_in_hook_terminates(BlockingStage::BeforeToolCall).await;
+}
+
+struct CaptureSpawn {
+    captured: Arc<Mutex<Vec<BoxFuture<'static, ()>>>>,
+}
+
+impl ovo_agent::Spawn for CaptureSpawn {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        self.captured.lock().expect("captured").push(task);
+    }
+}
+
+struct GatedBlockListener {
+    gate: Arc<AtomicBool>,
+    entered: Arc<AtomicUsize>,
+}
+
+impl ovo_agent::AgentListener for GatedBlockListener {
+    fn on_event<'a>(&'a self, _event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+        let gate = Arc::clone(&self.gate);
+        let entered = Arc::clone(&self.entered);
+        Box::pin(async move {
+            if gate.load(Ordering::SeqCst) {
+                entered.fetch_add(1, Ordering::SeqCst);
+                futures::future::pending::<()>().await;
+            }
+        })
+    }
+}
+
+/// A driver task dropped before its first poll never runs, so the run must be
+/// released by dropping the task itself; one blocked inside the first listener
+/// is released the same way. Either way the completion waiters wake, the
+/// provider is never called, streaming state clears, and the agent accepts a
+/// subsequent prompt.
+async fn discarded_driver_case(poll_to_listener: bool, abort_first: bool) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let stream_calls = Arc::clone(&calls);
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            stream_calls.fetch_add(1, Ordering::SeqCst);
+            text_stream(model)
+        },
+    );
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let spawn = Arc::new(CaptureSpawn {
+        captured: Arc::clone(&captured),
+    });
+    let mut options = AgentOptions::new(stream_fn);
+    options.initial_state.model = Some(model());
+    let gate = Arc::new(AtomicBool::new(true));
+    let entered = Arc::new(AtomicUsize::new(0));
+    options.listener = Some(Arc::new(GatedBlockListener {
+        gate: Arc::clone(&gate),
+        entered: Arc::clone(&entered),
+    }));
+    let agent = Agent::new(options, spawn);
+    let mut handle = agent.prompt(vec![user()]).expect("prompt");
+    let mut idle = agent.wait_for_idle();
+    let wakes: [Arc<crate::support::CountWake>; 2] = Default::default();
+    for (waiter, wake) in [&mut handle, &mut idle].into_iter().zip(&wakes) {
+        let waker = std::task::Waker::from(Arc::clone(wake));
+        assert!(
+            std::pin::Pin::new(waiter)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+    }
+
+    let mut task = captured
+        .lock()
+        .expect("captured")
+        .pop()
+        .expect("driver task");
+    if poll_to_listener {
+        let waker = noop_waker_ref();
+        let mut cx = Context::from_waker(waker);
+        assert!(matches!(task.as_mut().poll(&mut cx), Poll::Pending));
+        assert_eq!(
+            entered.load(Ordering::SeqCst),
+            1,
+            "the first manual poll must reach the blocking listener"
+        );
+    }
+    if abort_first {
+        agent.abort();
+    }
+    drop(task);
+    gate.store(false, Ordering::SeqCst);
+
+    for wake in wakes {
+        assert!(wake.0.load(Ordering::SeqCst) > 0, "waiter was not woken");
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        futures::future::join(handle, idle),
+    )
+    .await
+    .expect("discarding the driver must resolve both run and idle waiters");
+    assert!(!agent.state().is_streaming);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "a discarded driver must never reach the provider"
+    );
+    assert!(agent.state().streaming_message.is_none());
+    assert!(agent.state().pending_tool_calls.is_empty());
+
+    let follow = agent
+        .prompt(vec![user()])
+        .expect("the next prompt must be accepted");
+    let next = captured
+        .lock()
+        .expect("captured")
+        .pop()
+        .expect("next driver task");
+    tokio::spawn(next);
+    tokio::time::timeout(std::time::Duration::from_secs(1), follow)
+        .await
+        .expect("the next run must complete once its driver is spawned");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(!agent.state().is_streaming);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn discarded_unpolled_driver_releases_run() {
+    for poll_to_listener in [false, true] {
+        for abort_first in [false, true] {
+            discarded_driver_case(poll_to_listener, abort_first).await;
+        }
+    }
 }
 
 async fn dropping_stream_inside_hook_cancels_hook_signal(stage: BlockingStage) {

@@ -599,16 +599,14 @@ fn plain_headers(headers: &[(&str, impl AsRef<[u8]>)]) -> Result<HeaderMap, Send
 }
 
 fn header_record(headers: &HeaderMap) -> HeaderRecord {
-    let map: Map<String, Value> = headers
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|v| (name.as_str().to_owned(), Value::from(v)))
-        })
-        .collect();
-    HeaderRecord::from_record(&map)
+    HeaderRecord::from_pairs(headers.keys().filter_map(|name| {
+        headers
+            .get_all(name)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .next_back()
+            .map(|value| (name.as_str(), value))
+    }))
 }
 
 #[expect(

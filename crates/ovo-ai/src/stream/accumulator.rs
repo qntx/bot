@@ -145,7 +145,7 @@ impl AssistantMessageAccumulator {
                 tool_call,
             } => {
                 self.tool_calls.remove(content_index);
-                self.ensure_block(
+                self.set_block(
                     *content_index,
                     AssistantContentBlock::ToolCall(tool_call.clone()),
                 );
@@ -196,11 +196,8 @@ impl AssistantMessageAccumulator {
         self.tool_calls.clear();
     }
 
-    /// Internal: set the authoritative block fields (`Patch` channel item).
-    /// For tool calls this also restarts the fold; when no further argument
-    /// text follows, the patched arguments remain authoritative, mirroring
-    /// upstream's `block.arguments = ...` assignment.
-    pub(crate) fn ensure_block(&mut self, index: usize, block: AssistantContentBlock) {
+    /// Install `block` at `index` without touching the fold state.
+    fn set_block(&mut self, index: usize, block: AssistantContentBlock) {
         if let Some(slot) = self.message.content.get_mut(index) {
             *slot = block;
         } else {
@@ -216,10 +213,16 @@ impl AssistantMessageAccumulator {
             }
             self.message.content.push(block);
         }
-        if matches!(
-            self.message.content.get(index),
-            Some(AssistantContentBlock::ToolCall(_))
-        ) {
+    }
+
+    /// Internal: set the authoritative block fields (`Patch` channel item).
+    /// For tool calls this also restarts the fold; when no further argument
+    /// text follows, the patched arguments remain authoritative, mirroring
+    /// upstream's `block.arguments = ...` assignment.
+    pub(crate) fn patch_block(&mut self, index: usize, block: AssistantContentBlock) {
+        let reseeds = matches!(block, AssistantContentBlock::ToolCall(_));
+        self.set_block(index, block);
+        if reseeds {
             self.tool_calls.insert(index, FoldToolCall::new());
         }
     }
@@ -227,6 +230,12 @@ impl AssistantMessageAccumulator {
     /// The mutable message for terminal handling.
     pub(crate) const fn message_mut(&mut self) -> &mut AssistantMessage {
         &mut self.message
+    }
+
+    /// The number of open tool-call folds; test-only leak probe.
+    #[cfg(test)]
+    pub(crate) fn open_tool_calls(&self) -> usize {
+        self.tool_calls.len()
     }
 
     /// Time the finished message (upstream sets `durationMs` at the terminal

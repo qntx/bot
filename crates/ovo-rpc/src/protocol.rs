@@ -182,21 +182,9 @@ fn enabled(name: &str, fields: &mut HashMap<String, Field>) -> Result<bool, Comm
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
-enum QueuedInputDisposition {
-    Queued,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "reserved by pi for extension interception")
-    )]
-    Handled,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
 enum PromptDisposition {
     Started,
-    #[serde(untagged)]
-    Input(QueuedInputDisposition),
+    Queued,
 }
 
 #[derive(Serialize)]
@@ -324,7 +312,7 @@ impl Query {
             Self::LastAssistantText => RpcData::LastAssistantText {
                 text: session.last_assistant_text(),
             },
-            Self::Entries { since } => read_entries(session, since).await?,
+            Self::Entries { since } => return read_entries(session, since).await,
             Self::Tree => return read_tree(session).await,
             Self::AvailableModels => RpcData::AvailableModels {
                 models: session
@@ -342,10 +330,20 @@ impl Query {
     }
 }
 
+// `EntriesRef` encodes the live entry maps by reference inside the writer
+// read; cloning every map out of the session first would duplicate the whole
+// transcript for each query.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntriesRef<'a> {
+    entries: Vec<&'a Map<String, Value>>,
+    leaf_id: Option<&'a str>,
+}
+
 async fn read_entries(
     session: &AgentSession,
     since: Option<String>,
-) -> Result<RpcData, CommandError> {
+) -> Result<EncodedData, CommandError> {
     session
         .read_session(move |manager| {
             let current = manager.session();
@@ -355,10 +353,17 @@ async fn read_entries(
             {
                 return Err(CommandError::Missing(id));
             }
-            Ok(RpcData::Entries {
-                entries: entries.map(|entry| entry.as_map().clone()).collect(),
-                leaf_id: current.leaf_id().map(str::to_owned),
-            })
+            // `Entry` lives behind the harness layer; this crate cannot name
+            // it, so the method cannot be referenced directly.
+            #[expect(
+                clippy::redundant_closure_for_method_calls,
+                reason = "ovo-session is not a permitted ovo-rpc dependency"
+            )]
+            let entries = entries.map(|entry| entry.as_map()).collect::<Vec<_>>();
+            Ok(EncodedData(json::to_string(&EntriesRef {
+                entries,
+                leaf_id: current.leaf_id(),
+            })?))
         })
         .await?
 }
@@ -489,10 +494,6 @@ enum RpcData {
     },
     LastAssistantText {
         text: Option<String>,
-    },
-    Entries {
-        entries: Vec<Map<String, Value>>,
-        leaf_id: Option<String>,
     },
     AvailableModels {
         models: Vec<Model>,
@@ -665,7 +666,7 @@ impl Replies {
             result = async {
                 let outcome = session.prompt(input.message, options).await?;
                 match outcome {
-                    PromptOutcome::Queued { .. } => Ok(PromptDisposition::Input(QueuedInputDisposition::Queued)),
+                    PromptOutcome::Queued { .. } => Ok(PromptDisposition::Queued),
                     PromptOutcome::Started(mut run) => {
                         while run.next().await.is_some() {}
                         run.outcome().await?;
@@ -872,7 +873,7 @@ impl Replies {
         if let Some(error) = error {
             self.expansion(error).await;
         }
-        Ok(Some(disposition(QueuedInputDisposition::Queued)?))
+        Ok(Some(disposition(PromptDisposition::Queued)?))
     }
 }
 
@@ -905,27 +906,5 @@ impl RpcResponse<'_> {
         }
         line.push_str("}\n");
         Ok(line)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn intercepted_input_dispositions() {
-        let expected = r#"{"disposition":"handled"}"#;
-        assert_eq!(
-            disposition(QueuedInputDisposition::Handled)
-                .expect("queue")
-                .0,
-            expected
-        );
-        assert_eq!(
-            disposition(PromptDisposition::Input(QueuedInputDisposition::Handled))
-                .expect("prompt")
-                .0,
-            expected
-        );
     }
 }

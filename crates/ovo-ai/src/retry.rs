@@ -334,14 +334,11 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<AssistantMessage, E>>,
 {
-    let max_attempts = if policy.is_some_and(|p| p.enabled) {
-        policy.map_or(0, |p| p.max_retries)
-    } else {
-        0
+    let Some(policy) = policy.filter(|policy| policy.enabled) else {
+        return produce().await;
     };
-
+    let max_attempts = policy.max_retries;
     let mut attempt = 0u32;
-    let mut last_retry: Option<(u32, String)> = None;
     loop {
         let response = match produce().await {
             Ok(response) => response,
@@ -350,60 +347,57 @@ where
 
         // Abort: terminal but not successful. Never retry an aborted message.
         if response.stop_reason == StopReason::Aborted {
-            if let Some((finished, _)) = last_retry
+            if attempt != 0
                 && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
             {
-                cb(false, finished, None);
+                cb(false, attempt, None);
             }
             return Ok(response);
         }
 
         // Success: non-error, non-abort responses return as-is.
         if response.stop_reason != StopReason::Error {
-            if let Some((finished, _)) = last_retry
+            if attempt != 0
                 && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
             {
-                cb(true, finished, None);
+                cb(true, attempt, None);
             }
             return Ok(response);
         }
 
         // Non-retryable, or budget exhausted: return the final error message.
         if attempt >= max_attempts || !is_retryable_assistant_error(&response) {
-            if let Some((finished, _)) = last_retry
+            if attempt != 0
                 && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
             {
-                cb(false, finished, response.error_message.as_deref());
+                cb(false, attempt, response.error_message.as_deref());
             }
             return Ok(response);
         }
 
         attempt += 1;
-        let error_message = response
-            .error_message
-            .clone()
-            .unwrap_or_else(|| "Unknown error".to_owned());
-        last_retry = Some((attempt, error_message.clone()));
-        let delay_ms = retry_delay_ms(
-            policy.unwrap_or(&RetryPolicy {
-                enabled: true,
-                max_retries: 0,
-                base_delay_ms: 0.0,
-                max_agent_delay_ms: None,
-            }),
-            attempt,
-        );
+        let error_message = response.error_message.as_deref().unwrap_or("Unknown error");
+        let delay_ms = retry_delay_ms(policy, attempt);
         if let Some(cb) = callbacks.on_retry_scheduled.as_deref_mut() {
-            cb(attempt, max_attempts, delay_ms, &error_message);
+            cb(attempt, max_attempts, delay_ms, error_message);
         }
+
+        // The reported delay stays upstream-exact (it can be negative when
+        // the unvalidated policy settings are); only the sleep duration is
+        // clamped because `Duration::from_secs_f64` panics on negatives.
+        let sleep_seconds = if delay_ms.is_finite() {
+            (delay_ms / 1000.0).max(0.0)
+        } else {
+            0.0
+        };
 
         // `abortableSleep`: the token races the timer; an abort is
         // normalized to an `aborted` AssistantMessage (no errorMessage).
         tokio::select! {
-            () = tokio::time::sleep(std::time::Duration::from_secs_f64(delay_ms / 1000.0)) => {},
+            () = tokio::time::sleep(std::time::Duration::from_secs_f64(sleep_seconds)) => {},
             () = token.cancelled() => {
                 if let Some(cb) = callbacks.on_retry_finished.as_deref_mut() {
-                    cb(false, attempt, Some(&error_message));
+                    cb(false, attempt, Some(error_message));
                 }
                 let mut aborted = response;
                 aborted.stop_reason = StopReason::Aborted;
@@ -720,6 +714,69 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             vec![10.0, 15.0, 15.0, 15.0]
+        );
+    }
+
+    /// A negative base delay or cap (reachable from the unvalidated
+    /// `retry.baseDelayMs` setting) must not reach `Duration::from_secs_f64`:
+    /// the sleep clamps to zero while the exact upstream `retryDelayMs`
+    /// value still reaches the callbacks.
+    #[tokio::test(start_paused = true)]
+    async fn negative_delay_does_not_panic() {
+        let delays: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
+        let calls: Calls = Arc::new(AtomicU32::new(0));
+        let delays_ref = Arc::clone(&delays);
+        let mut callbacks = RetryCallbacks {
+            on_retry_scheduled: Some(Box::new(move |_, _, delay, _| {
+                delays_ref
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(delay);
+            })),
+            ..RetryCallbacks::default()
+        };
+        let policy = RetryPolicy {
+            enabled: true,
+            max_retries: 2,
+            base_delay_ms: -500.0,
+            max_agent_delay_ms: None,
+        };
+        retry_assistant_call(
+            counting_produce(&calls, err_until_five),
+            Some(&policy),
+            &CancellationToken::new(),
+            &mut callbacks,
+        )
+        .await;
+        // The callbacks see the exact computed delay, negatives included.
+        assert_eq!(
+            *delays
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![-500.0, -1000.0]
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+
+        let negative_cap = RetryPolicy {
+            enabled: true,
+            max_retries: 2,
+            base_delay_ms: 100.0,
+            max_agent_delay_ms: Some(-1.0),
+        };
+        let cap_calls: Calls = Arc::new(AtomicU32::new(0));
+        retry_assistant_call(
+            counting_produce(&cap_calls, err_until_five),
+            Some(&negative_cap),
+            &CancellationToken::new(),
+            &mut callbacks,
+        )
+        .await;
+        assert_eq!(cap_calls.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            *delays
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![-500.0, -1000.0, -1.0, -1.0]
         );
     }
 

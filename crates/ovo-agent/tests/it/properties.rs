@@ -53,12 +53,18 @@ enum TerminalSpec {
     Length,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropAt {
+    Event(usize),
+    FirstToolUpdate,
+}
+
 #[derive(Clone, Debug)]
 struct CaseSpec {
     blocks: Vec<BlockSpec>,
     terminal: TerminalSpec,
     cancel_after: Option<usize>,
-    drop_after: Option<usize>,
+    drop_after: Option<DropAt>,
     parallel: bool,
 }
 
@@ -109,7 +115,7 @@ fn case_strategy() -> impl Strategy<Value = CaseSpec> {
                 blocks,
                 terminal,
                 cancel_after,
-                drop_after,
+                drop_after: drop_after.map(DropAt::Event),
                 parallel,
             },
         )
@@ -256,6 +262,24 @@ impl Drop for LiveGuard {
     }
 }
 
+/// Yields the pre-built items while holding the guard, so the tool counts as
+/// live for the stream's whole lifetime, not only until its first item.
+struct GuardedStream {
+    guard: LiveGuard,
+    items: stream::Iter<std::vec::IntoIter<ToolRunEvent>>,
+}
+
+impl stream::Stream for GuardedStream {
+    type Item = ToolRunEvent;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        stream::Stream::poll_next(std::pin::Pin::new(&mut self.get_mut().items), cx)
+    }
+}
+
 struct PropertyTool {
     declaration: Tool,
     spec: ToolSpec,
@@ -283,7 +307,6 @@ impl AgentTool for PropertyTool {
         let steering = Arc::clone(&self.injected_steering);
         let followups = Arc::clone(&self.injected_followups);
         stream::once(async move {
-            let _guard = guard;
             if spec.slow {
                 tokio::task::yield_now().await;
             }
@@ -312,7 +335,10 @@ impl AgentTool for PropertyTool {
                 result.terminate = spec.terminate.then_some(true);
                 Ok(result)
             }));
-            stream::iter(items)
+            GuardedStream {
+                guard,
+                items: stream::iter(items),
+            }
         })
         .flatten()
         .boxed()
@@ -431,6 +457,7 @@ fn assert_event_shape(
                 );
                 if message.role() == "assistant" {
                     let (calls, stop_reason) = assistant_tool_call_count(message);
+                    current_stop_reason = stop_reason;
                     expected_tool_calls =
                         if matches!(stop_reason, Some(StopReason::ToolUse | StopReason::Length)) {
                             calls
@@ -561,9 +588,21 @@ async fn run_case(spec: CaseSpec) -> Result<(), proptest::test_runner::TestCaseE
             ended_naturally = true;
             break;
         };
+        let update = matches!(event, AgentEvent::ToolExecutionUpdate { .. });
+        if update {
+            prop_assert!(live.load(Ordering::SeqCst) >= 1, "no live tool at update");
+        }
         let count = events.len() + 1;
         events.push(event);
-        if spec.drop_after == Some(count) {
+        if spec.drop_after == Some(DropAt::Event(count))
+            || (spec.drop_after == Some(DropAt::FirstToolUpdate) && update)
+        {
+            if spec.drop_after == Some(DropAt::FirstToolUpdate) {
+                prop_assert_eq!(live.load(Ordering::SeqCst), 1);
+                let signals = tool_signals.lock().expect("signals");
+                prop_assert_eq!(signals.len(), 1);
+                prop_assert!(!signals[0].is_cancelled());
+            }
             dropped = true;
             drop(events_stream.take());
             break;
@@ -571,6 +610,9 @@ async fn run_case(spec: CaseSpec) -> Result<(), proptest::test_runner::TestCaseE
         if spec.cancel_after == Some(count) {
             token.cancel();
         }
+    }
+    if spec.drop_after == Some(DropAt::FirstToolUpdate) {
+        prop_assert!(dropped, "expected the first tool update");
     }
     assert_event_shape(&events, !dropped)?;
     if !dropped {
@@ -581,6 +623,12 @@ async fn run_case(spec: CaseSpec) -> Result<(), proptest::test_runner::TestCaseE
         prop_assert!(
             matches!(events.last(), Some(AgentEvent::AgentEnd { .. })),
             "cancelled or complete run must terminate with agent_end"
+        );
+    }
+    if matches!(terminal, TerminalSpec::Length) {
+        prop_assert!(
+            tool_signals.lock().expect("signals").is_empty(),
+            "length-truncated tool calls must never execute"
         );
     }
     if dropped {
@@ -689,7 +737,7 @@ async fn matrix_edge_cases_are_exercised() {
     }
 
     let mut drop_at_start = edge_case(Vec::new(), TerminalSpec::Normal, false);
-    drop_at_start.drop_after = Some(1);
+    drop_at_start.drop_after = Some(DropAt::Event(1));
     run_case(drop_at_start)
         .await
         .expect("drop at start edge case");
@@ -699,7 +747,7 @@ async fn matrix_edge_cases_are_exercised() {
         TerminalSpec::Normal,
         false,
     );
-    drop_inside_tool.drop_after = Some(12);
+    drop_inside_tool.drop_after = Some(DropAt::FirstToolUpdate);
     run_case(drop_inside_tool)
         .await
         .expect("drop inside tool edge case");

@@ -45,7 +45,11 @@ pub const fn calculate_context_tokens(usage: &Usage) -> u64 {
     if usage.total_tokens != 0 {
         usage.total_tokens
     } else {
-        usage.input + usage.output + usage.cache_read + usage.cache_write
+        usage
+            .input
+            .saturating_add(usage.output)
+            .saturating_add(usage.cache_read)
+            .saturating_add(usage.cache_write)
     }
 }
 
@@ -155,7 +159,7 @@ pub fn estimate_context_tokens(messages: &[Message]) -> ContextUsageEstimate {
             .map(estimate_message_tokens)
             .sum();
         return ContextUsageEstimate {
-            tokens: usage_tokens + trailing_tokens,
+            tokens: usage_tokens.saturating_add(trailing_tokens),
             usage_tokens,
             trailing_tokens,
             last_usage_index: Some(index),
@@ -180,5 +184,51 @@ fn estimate_tools_tokens<T: serde::Serialize>(tools: Option<&[T]>) -> u64 {
     match tools {
         Some(tools) if !tools.is_empty() => estimate_text_tokens(&safe_json_stringify(&tools)),
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::usage::UsageCost;
+
+    fn test_usage(input: u64, output: u64, cache_read: u64, cache_write: u64) -> Usage {
+        Usage {
+            input,
+            output,
+            cache_read,
+            cache_write,
+            total_tokens: 0,
+            cost: UsageCost {
+                input: 0.0,
+                output: 0.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+                total: 0.0,
+                total_from_provider: None,
+            },
+            cache_write1h: None,
+            reasoning: None,
+            image_output: None,
+        }
+    }
+
+    /// Provider-reported token counts are u64 fields; component counts
+    /// summing past `u64::MAX` saturate instead of overflowing the debug
+    /// arithmetic.
+    #[test]
+    fn calculate_context_tokens_saturates_on_overflow() {
+        assert_eq!(
+            calculate_context_tokens(&test_usage(u64::MAX, 1, 0, 0)),
+            u64::MAX
+        );
+        assert_eq!(
+            calculate_context_tokens(&test_usage(u64::MAX, u64::MAX, u64::MAX, u64::MAX)),
+            u64::MAX
+        );
+        assert_eq!(calculate_context_tokens(&test_usage(3, 4, 5, 6)), 18);
+        let mut usage = test_usage(u64::MAX, 1, 0, 0);
+        usage.total_tokens = 7;
+        assert_eq!(calculate_context_tokens(&usage), 7);
     }
 }

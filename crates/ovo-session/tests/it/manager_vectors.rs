@@ -1150,27 +1150,31 @@ fn replay_inner(case: &Value, name: &str) {
     }
 }
 
-#[test]
-fn manager_vectors() {
-    let cases = vector_cases("vectors/session/manager.json");
-    for case in &cases {
-        replay(case);
+fn validate_upstream_tests(case: &Value) -> Result<(), String> {
+    let tests = case
+        .get("input")
+        .and_then(|input| input.get("upstreamTests"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| String::from("missing upstreamTests array"))?;
+    for entry in tests {
+        if !entry.is_string() {
+            return Err(format!("upstreamTests entries are strings: {entry}"));
+        }
     }
+    Ok(())
 }
 
 #[test]
-fn upstream_tests_are_strings() {
-    for case in vector_cases("vectors/session/manager.json") {
-        let tests = case
-            .get("input")
-            .and_then(|input| input.get("upstreamTests"))
-            .and_then(Value::as_array)
-            .expect("upstreamTests");
-        for entry in tests {
-            assert!(
-                entry.is_string(),
-                "upstreamTests entries are strings: {entry}"
-            );
+fn manager_vectors() {
+    assert!(
+        validate_upstream_tests(&json!({"input": {"upstreamTests": [1]}})).is_err(),
+        "non-string upstreamTests entry must be rejected"
+    );
+    let cases = vector_cases("vectors/session/manager.json");
+    for case in &cases {
+        if let Err(message) = validate_upstream_tests(case) {
+            panic!("{message}");
         }
+        replay(case);
     }
 }

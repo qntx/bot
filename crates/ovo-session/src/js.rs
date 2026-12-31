@@ -205,28 +205,24 @@ mod vectors {
 
     use super::{date_value, to_iso_string};
 
-    fn cases() -> Vec<Value> {
-        ovo_testkit::support::vector_cases("vectors/session/js-date.json")
-    }
-
     #[test]
     fn js_date_vectors() {
+        let cases = ovo_testkit::support::vector_cases("vectors/session/js-date.json");
         // Strings outside the ISO grammar are NaN in ovo wherever they
         // appear (`js-date-legacy`); the plain parse case asserts the
         // documented deviation for them and exact values for everything else.
-        let legacy: std::collections::HashSet<String> = cases()
+        let legacy: std::collections::HashSet<&str> = cases
             .iter()
             .filter(|case| case.get("name").and_then(Value::as_str) == Some("parse-legacy"))
-            .flat_map(|case| {
+            .filter_map(|case| {
                 case.get("input")
                     .and_then(|input| input.get("strings"))
                     .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
             })
-            .filter_map(|text| text.as_str().map(str::to_owned))
+            .flatten()
+            .filter_map(Value::as_str)
             .collect();
-        for case in cases() {
+        for case in &cases {
             let name = case.get("name").and_then(Value::as_str).expect("name");
             let input = case.get("input").expect("input");
             let expected = case

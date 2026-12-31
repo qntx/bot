@@ -50,6 +50,9 @@ pub fn js_len(text: &str) -> usize {
 /// strings can hold the half code unit, Rust `String` cannot).
 #[must_use]
 pub fn js_slice(text: &str, start: usize, end: usize) -> &str {
+    if end == 0 || start >= end {
+        return "";
+    }
     let mut from = text.len();
     let mut to = text.len();
     let mut units = 0usize;
@@ -582,6 +585,25 @@ pub(crate) fn parse_date_digits(digits: &[u8]) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `slice(start, 0)` is empty for every `start` — end index 0 clamps
+    /// before any content. Positive ranges and cuts inside a surrogate
+    /// pair are unchanged.
+    #[test]
+    fn js_slice_empty_when_end_is_zero() {
+        assert_eq!(js_slice("abc", 0, 0), "");
+        assert_eq!(js_slice("abc", 2, 0), "");
+        assert_eq!(js_slice("abc", 1, 1), "");
+        assert_eq!(js_slice("abc", 0, 2), "ab");
+        assert_eq!(js_slice("abc", 1, 3), "bc");
+        assert_eq!(js_slice("abc", 0, usize::MAX), "abc");
+        // "a\u{1F600}b" is four UTF-16 units; a cut inside the pair drops
+        // the half character.
+        assert_eq!(js_slice("a\u{1F600}b", 0, 2), "a");
+        assert_eq!(js_slice("a\u{1F600}b", 2, 4), "b");
+        assert_eq!(js_slice("a\u{1F600}b", 1, 2), "");
+        assert_eq!(js_slice("a\u{1F600}b", 0, 3), "a\u{1F600}");
+    }
 
     #[test]
     fn js_trim_removes_line_terminators_like_javascript() {
