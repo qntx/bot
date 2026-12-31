@@ -92,21 +92,67 @@ mod win_helpers {
         )
     }
 
+    fn is_discovery_env_key(key: &std::ffi::OsStr) -> bool {
+        key.eq_ignore_ascii_case("path")
+            || key.eq_ignore_ascii_case("programfiles")
+            || key.eq_ignore_ascii_case("programfiles(x86)")
+            || key.eq_ignore_ascii_case("programw6432")
+            || key.eq_ignore_ascii_case("systemroot")
+    }
+
+    pub(super) fn build_isolated_env(
+        host_env: impl IntoIterator<Item = (OsString, OsString)>,
+        path: &str,
+        program_files: Option<&Path>,
+        system_root: Option<&Path>,
+    ) -> Vec<(OsString, OsString)> {
+        let mut entries: Vec<(OsString, OsString)> = host_env
+            .into_iter()
+            .filter(|(key, _)| {
+                !key.as_encoded_bytes().starts_with(b"=")
+                    && !is_discovery_env_key(key)
+                    && !key
+                        .to_string_lossy()
+                        .to_ascii_uppercase()
+                        .starts_with("PI_")
+            })
+            .collect();
+        entries.push((OsString::from("PATH"), OsString::from(path)));
+        if let Some(pf) = program_files {
+            entries.push((OsString::from("ProgramFiles"), pf.as_os_str().to_owned()));
+        }
+        if let Some(sr) = system_root {
+            entries.push((OsString::from("SystemRoot"), sr.as_os_str().to_owned()));
+        }
+        entries
+    }
+
+    fn last_env_string(env: &[(OsString, OsString)], name: &str) -> Option<String> {
+        env.iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.to_string_lossy().into_owned())
+    }
+
     /// Boot Node with the real host `SystemRoot` so Winsock initializes cleanly,
-    /// and pass any simulated `SystemRoot` override (or removal) in `args.env`.
+    /// and route all simulated PowerShell discovery overrides (and removals)
+    /// through `args.env`.
     pub(super) fn prepare_driver_launch(
         env: &[(OsString, OsString)],
         host_system_root: &Path,
         args: &Value,
     ) -> (Vec<(OsString, OsString)>, Value) {
-        let simulated_system_root = env
-            .iter()
-            .rev()
-            .find(|(key, _)| key.eq_ignore_ascii_case("SystemRoot"))
-            .map(|(_, value)| value.to_string_lossy().into_owned());
+        let simulated_path = last_env_string(env, "PATH");
+        let simulated_program_files = last_env_string(env, "ProgramFiles");
+        let simulated_system_root = last_env_string(env, "SystemRoot");
         let mut node_env: Vec<(OsString, OsString)> = env
             .iter()
-            .filter(|(key, _)| !key.eq_ignore_ascii_case("SystemRoot"))
+            .filter(|(key, _)| {
+                !key.as_encoded_bytes().starts_with(b"=")
+                    && !key.eq_ignore_ascii_case("SystemRoot")
+                    && !key.eq_ignore_ascii_case("ProgramW6432")
+                    && !key.eq_ignore_ascii_case("ProgramFiles(x86)")
+            })
             .cloned()
             .collect();
         node_env.push((
@@ -119,7 +165,13 @@ mod win_helpers {
             .expect("driver args must be a JSON object");
         object.insert(
             String::from("env"),
-            json!({ "SystemRoot": simulated_system_root }),
+            json!({
+                "PATH": simulated_path,
+                "ProgramFiles": simulated_program_files,
+                "SystemRoot": simulated_system_root,
+                "ProgramW6432": Value::Null,
+                "ProgramFiles(x86)": Value::Null,
+            }),
         );
         (node_env, driver_args)
     }
@@ -132,12 +184,61 @@ fn driver_launch_boots_node_with_host_system_root() {
 
     use serde_json::{Value, json};
 
+    let host_env = vec![
+        (OsString::from("=C:"), OsString::from(r"C:\secret")),
+        (OsString::from("=D:"), OsString::from(r"D:\a\bot\bot")),
+        (OsString::from("Path"), OsString::from(r"C:\host-path")),
+        (
+            OsString::from("ProgramFiles"),
+            OsString::from(r"C:\Program Files"),
+        ),
+        (
+            OsString::from("ProgramW6432"),
+            OsString::from(r"C:\Program Files"),
+        ),
+        (
+            OsString::from("ProgramFiles(x86)"),
+            OsString::from(r"C:\Program Files (x86)"),
+        ),
+        (OsString::from("SystemRoot"), OsString::from(r"C:\Windows")),
+        (OsString::from("PI_TEST"), OsString::from("1")),
+        (OsString::from("pi_lower"), OsString::from("2")),
+        (OsString::from("TEMP"), OsString::from(r"C:\Temp")),
+    ];
+    let isolated = win_helpers::build_isolated_env(
+        host_env,
+        r"C:\empty-path",
+        Some(Path::new(r"C:\empty-pf")),
+        Some(Path::new(r"C:\empty-sr")),
+    );
+    assert_eq!(
+        isolated,
+        vec![
+            (OsString::from("TEMP"), OsString::from(r"C:\Temp")),
+            (OsString::from("PATH"), OsString::from(r"C:\empty-path")),
+            (
+                OsString::from("ProgramFiles"),
+                OsString::from(r"C:\empty-pf")
+            ),
+            (OsString::from("SystemRoot"), OsString::from(r"C:\empty-sr")),
+        ]
+    );
+
     let host_sr = Path::new(r"C:\Windows");
     let env_with_sr = vec![
+        (OsString::from("=C:"), OsString::from(r"C:\secret")),
         (OsString::from("PATH"), OsString::from(r"C:\empty-path")),
         (
             OsString::from("ProgramFiles"),
             OsString::from(r"C:\empty-pf"),
+        ),
+        (
+            OsString::from("ProgramW6432"),
+            OsString::from(r"C:\Program Files"),
+        ),
+        (
+            OsString::from("ProgramFiles(x86)"),
+            OsString::from(r"C:\Program Files (x86)"),
         ),
         (OsString::from("SystemRoot"), OsString::from(r"C:\empty-sr")),
     ];
@@ -153,6 +254,21 @@ fn driver_launch_boots_node_with_host_system_root() {
     assert_eq!(sr_entries.len(), 1);
     assert_eq!(sr_entries[0].1, OsString::from(r"C:\Windows"));
     assert!(
+        !node_env
+            .iter()
+            .any(|(k, _)| k.as_encoded_bytes().starts_with(b"="))
+    );
+    assert!(
+        !node_env
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("ProgramW6432"))
+    );
+    assert!(
+        !node_env
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("ProgramFiles(x86)"))
+    );
+    assert!(
         node_env
             .iter()
             .any(|(k, v)| k == "PATH" && v == r"C:\empty-path")
@@ -163,9 +279,25 @@ fn driver_launch_boots_node_with_host_system_root() {
             .any(|(k, v)| k == "ProgramFiles" && v == r"C:\empty-pf")
     );
     assert_eq!(driver_args["cwd"], json!(r"C:\work"));
-    assert_eq!(driver_args["env"]["SystemRoot"], json!(r"C:\empty-sr"));
+    assert_eq!(
+        driver_args["env"],
+        json!({
+            "PATH": r"C:\empty-path",
+            "ProgramFiles": r"C:\empty-pf",
+            "SystemRoot": r"C:\empty-sr",
+            "ProgramW6432": Value::Null,
+            "ProgramFiles(x86)": Value::Null,
+        })
+    );
 
-    let env_lower = vec![(OsString::from("systemroot"), OsString::from(r"C:\Fake"))];
+    let env_lower = vec![
+        (OsString::from("path"), OsString::from(r"C:\lower-path")),
+        (
+            OsString::from("programfiles"),
+            OsString::from(r"C:\lower-pf"),
+        ),
+        (OsString::from("systemroot"), OsString::from(r"C:\Fake")),
+    ];
     let (node_env_lower, driver_args_lower) =
         win_helpers::prepare_driver_launch(&env_lower, host_sr, &json!({}));
     let sr_lower: Vec<_> = node_env_lower
@@ -174,7 +306,16 @@ fn driver_launch_boots_node_with_host_system_root() {
         .collect();
     assert_eq!(sr_lower.len(), 1);
     assert_eq!(sr_lower[0].1, OsString::from(r"C:\Windows"));
-    assert_eq!(driver_args_lower["env"]["SystemRoot"], json!(r"C:\Fake"));
+    assert_eq!(
+        driver_args_lower["env"],
+        json!({
+            "PATH": r"C:\lower-path",
+            "ProgramFiles": r"C:\lower-pf",
+            "SystemRoot": r"C:\Fake",
+            "ProgramW6432": Value::Null,
+            "ProgramFiles(x86)": Value::Null,
+        })
+    );
 
     let env_missing = vec![(OsString::from("PATH"), OsString::from(r"C:\empty-path"))];
     let (node_env_missing, driver_args_missing) =
@@ -185,7 +326,16 @@ fn driver_launch_boots_node_with_host_system_root() {
         .collect();
     assert_eq!(sr_missing.len(), 1);
     assert_eq!(sr_missing[0].1, OsString::from(r"C:\Windows"));
-    assert_eq!(driver_args_missing["env"]["SystemRoot"], Value::Null);
+    assert_eq!(
+        driver_args_missing["env"],
+        json!({
+            "PATH": r"C:\empty-path",
+            "ProgramFiles": Value::Null,
+            "SystemRoot": Value::Null,
+            "ProgramW6432": Value::Null,
+            "ProgramFiles(x86)": Value::Null,
+        })
+    );
 }
 
 #[test]
@@ -348,25 +498,7 @@ mod windows_live {
         program_files: Option<&Path>,
         system_root: Option<&Path>,
     ) -> Vec<(OsString, OsString)> {
-        let mut entries: Vec<(OsString, OsString)> = std::env::vars_os()
-            .filter(|(key, _)| {
-                !key.eq_ignore_ascii_case("path")
-                    && !key.eq_ignore_ascii_case("programfiles")
-                    && !key.eq_ignore_ascii_case("systemroot")
-                    && !key
-                        .to_string_lossy()
-                        .to_ascii_uppercase()
-                        .starts_with("PI_")
-            })
-            .collect();
-        entries.push((OsString::from("PATH"), OsString::from(path)));
-        if let Some(pf) = program_files {
-            entries.push((OsString::from("ProgramFiles"), pf.as_os_str().to_owned()));
-        }
-        if let Some(sr) = system_root {
-            entries.push((OsString::from("SystemRoot"), sr.as_os_str().to_owned()));
-        }
-        entries
+        win_helpers::build_isolated_env(std::env::vars_os(), path, program_files, system_root)
     }
 
     fn join_path_dirs(dirs: &[&Path]) -> String {
@@ -651,7 +783,11 @@ mod windows_live {
         let pi_both_cfg = driver(&root, &node, &both_env, "config", &json!({}));
         assert_eq!(pi_both_cfg["ok"], json!(true), "{pi_both_cfg}");
         let pi_both_shell = pi_both_cfg["shell"].as_str().expect("shell");
-        assert_exe_eq_ci("both/config", pi_both_shell, &pwsh_exe.to_string_lossy());
+        assert_exe_eq_ci(
+            &format!("both/config ({pi_both_cfg})"),
+            pi_both_shell,
+            &pwsh_exe.to_string_lossy(),
+        );
         assert_eq!(pi_both_cfg["args"], json!(EXPECTED_ARGS));
 
         let probe_both = compare_tool_command(
@@ -744,7 +880,11 @@ mod windows_live {
             let pi_pf_cfg = driver(&root, &node, &pf_env, "config", &json!({}));
             assert_eq!(pi_pf_cfg["ok"], json!(true), "{pi_pf_cfg}");
             let pi_pf_shell = pi_pf_cfg["shell"].as_str().expect("shell");
-            assert_exe_eq_ci("pf/config", pi_pf_shell, &pf_pwsh.to_string_lossy());
+            assert_exe_eq_ci(
+                &format!("pf/config ({pi_pf_cfg})"),
+                pi_pf_shell,
+                &pf_pwsh.to_string_lossy(),
+            );
             let probe_pf =
                 compare_tool_command("pf/probe", &root, &node, &work, &spill, &pf_env, PROBE_CMD)
                     .await;
@@ -758,7 +898,11 @@ mod windows_live {
         let pi_51_cfg = driver(&root, &node, &ps51_env, "config", &json!({}));
         assert_eq!(pi_51_cfg["ok"], json!(true), "{pi_51_cfg}");
         let pi_51_shell = pi_51_cfg["shell"].as_str().expect("shell");
-        assert_exe_eq_ci("ps51/config", pi_51_shell, &ps51_exe.to_string_lossy());
+        assert_exe_eq_ci(
+            &format!("ps51/config ({pi_51_cfg})"),
+            pi_51_shell,
+            &ps51_exe.to_string_lossy(),
+        );
         assert_eq!(pi_51_cfg["args"], json!(EXPECTED_ARGS));
 
         let probe_51 = compare_tool_command(

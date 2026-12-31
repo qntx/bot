@@ -69,7 +69,16 @@ function applyEnvOverrides(): void {
 function config(): unknown {
   try {
     const resolved = getPowerShellConfig();
-    return { ok: true, shell: resolved.shell, args: resolved.args };
+    return {
+      ok: true,
+      shell: resolved.shell,
+      args: resolved.args,
+      env: {
+        PATH: process.env["PATH"] ?? null,
+        ProgramFiles: process.env["ProgramFiles"] ?? null,
+        SystemRoot: process.env["SystemRoot"] ?? null,
+      },
+    };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };
   }
