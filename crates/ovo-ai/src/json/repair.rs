@@ -13,7 +13,7 @@ use super::JsonError;
 pub fn repair_json(text: &str) -> String {
     let mut repaired = String::with_capacity(text.len() + 8);
     let mut in_string = false;
-    let mut chars = text.chars().peekable();
+    let mut chars = text.chars();
     while let Some(char) = chars.next() {
         if !in_string {
             repaired.push(char);
@@ -28,7 +28,7 @@ pub fn repair_json(text: &str) -> String {
             continue;
         }
         if char == '\\' {
-            let Some(&next) = chars.peek() else {
+            let Some(next) = chars.clone().next() else {
                 repaired.push_str("\\\\");
                 continue;
             };
@@ -51,10 +51,7 @@ pub fn repair_json(text: &str) -> String {
 
 /// Consume the `u` plus four hex digits and append `\uXXXX` when a valid
 /// unicode escape follows the backslash.
-fn try_push_unicode_escape(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-    out: &mut String,
-) -> bool {
+fn try_push_unicode_escape(chars: &mut std::str::Chars<'_>, out: &mut String) -> bool {
     let mut lookahead = chars.clone();
     lookahead.next();
     let mut digits = ['\0'; 4];

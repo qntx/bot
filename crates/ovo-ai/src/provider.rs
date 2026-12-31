@@ -334,9 +334,7 @@ impl Provider for OverlayProvider {
     }
 
     fn base_url(&self) -> Option<&str> {
-        self.base_url
-            .as_deref()
-            .or_else(|| self.base.base_url())
+        self.base_url.as_deref().or_else(|| self.base.base_url())
     }
 
     fn headers(&self) -> Option<&serde_json::Map<String, serde_json::Value>> {

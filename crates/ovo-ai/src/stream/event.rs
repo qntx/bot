@@ -205,14 +205,14 @@ impl From<ErrorReason> for StopReason {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde::ser::{Impossible, SerializeStruct};
+pub(crate) mod tests {
+    use serde::ser::{Impossible, SerializeSeq, SerializeStruct};
     use serde::{Serialize, Serializer};
 
     use super::*;
 
     #[derive(Debug)]
-    struct TestError(String);
+    pub(crate) struct TestError(pub(crate) String);
 
     impl std::fmt::Display for TestError {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -228,16 +228,19 @@ mod tests {
         }
     }
 
-    struct StructOnlySerializer {
-        fail_on_struct: bool,
+    /// Rejects `serialize_map` so tests prove tagged values serialize directly
+    /// as structs rather than round-tripping through `serde_json::Value`.
+    pub(crate) struct StructOnlySerializer {
+        pub(crate) allow_seq: bool,
+        pub(crate) fail_on_struct: bool,
     }
 
-    struct FieldRecorder {
+    pub(crate) struct FieldRecorder {
         fields: Vec<&'static str>,
     }
 
     impl SerializeStruct for FieldRecorder {
-        type Ok = Vec<&'static str>;
+        type Ok = Vec<Vec<&'static str>>;
         type Error = TestError;
 
         fn serialize_field<T: ?Sized + Serialize>(
@@ -250,14 +253,48 @@ mod tests {
         }
 
         fn end(self) -> Result<Self::Ok, Self::Error> {
-            Ok(self.fields)
+            Ok(vec![self.fields])
         }
     }
 
-    impl Serializer for StructOnlySerializer {
-        type Ok = Vec<&'static str>;
+    pub(crate) struct SeqRecorder {
+        fail_on_struct: bool,
+        elements: Vec<Vec<&'static str>>,
+    }
+
+    impl SerializeSeq for SeqRecorder {
+        type Ok = Vec<Vec<&'static str>>;
         type Error = TestError;
-        type SerializeSeq = Impossible<Self::Ok, Self::Error>;
+
+        fn serialize_element<T: ?Sized + Serialize>(
+            &mut self,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            let nested = value.serialize(StructOnlySerializer {
+                allow_seq: false,
+                fail_on_struct: self.fail_on_struct,
+            })?;
+            self.elements.extend(nested);
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            Ok(self.elements)
+        }
+    }
+
+    macro_rules! reject_scalar {
+        ($($method:ident($ty:ty)),* $(,)?) => {
+            $(fn $method(self, _v: $ty) -> Result<Self::Ok, Self::Error> {
+                Err(TestError(String::from("unexpected value")))
+            })*
+        };
+    }
+
+    impl Serializer for StructOnlySerializer {
+        type Ok = Vec<Vec<&'static str>>;
+        type Error = TestError;
+        type SerializeSeq = SeqRecorder;
         type SerializeTuple = Impossible<Self::Ok, Self::Error>;
         type SerializeTupleStruct = Impossible<Self::Ok, Self::Error>;
         type SerializeTupleVariant = Impossible<Self::Ok, Self::Error>;
@@ -265,48 +302,23 @@ mod tests {
         type SerializeStruct = FieldRecorder;
         type SerializeStructVariant = Impossible<Self::Ok, Self::Error>;
 
-        fn serialize_bool(self, _v: bool) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected bool")))
-        }
-        fn serialize_i8(self, _v: i8) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected i8")))
-        }
-        fn serialize_i16(self, _v: i16) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected i16")))
-        }
-        fn serialize_i32(self, _v: i32) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected i32")))
-        }
-        fn serialize_i64(self, _v: i64) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected i64")))
-        }
-        fn serialize_u8(self, _v: u8) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected u8")))
-        }
-        fn serialize_u16(self, _v: u16) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected u16")))
-        }
-        fn serialize_u32(self, _v: u32) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected u32")))
-        }
-        fn serialize_u64(self, _v: u64) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected u64")))
-        }
-        fn serialize_f32(self, _v: f32) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected f32")))
-        }
-        fn serialize_f64(self, _v: f64) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected f64")))
-        }
-        fn serialize_char(self, _v: char) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected char")))
-        }
-        fn serialize_str(self, _v: &str) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected str")))
-        }
-        fn serialize_bytes(self, _v: &[u8]) -> Result<Self::Ok, Self::Error> {
-            Err(TestError(String::from("unexpected bytes")))
-        }
+        reject_scalar!(
+            serialize_bool(bool),
+            serialize_i8(i8),
+            serialize_i16(i16),
+            serialize_i32(i32),
+            serialize_i64(i64),
+            serialize_u8(u8),
+            serialize_u16(u16),
+            serialize_u32(u32),
+            serialize_u64(u64),
+            serialize_f32(f32),
+            serialize_f64(f64),
+            serialize_char(char),
+            serialize_str(&str),
+            serialize_bytes(&[u8]),
+        );
+
         fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
             Err(TestError(String::from("unexpected none")))
         }
@@ -344,7 +356,13 @@ mod tests {
             Err(TestError(String::from("unexpected newtype_variant")))
         }
         fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
-            Err(TestError(String::from("unexpected seq")))
+            if !self.allow_seq {
+                return Err(TestError(String::from("unexpected seq")));
+            }
+            Ok(SeqRecorder {
+                fail_on_struct: self.fail_on_struct,
+                elements: Vec::new(),
+            })
         }
         fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
             Err(TestError(String::from("unexpected tuple")))
@@ -403,14 +421,33 @@ mod tests {
             namespace: None,
             arguments_error: Some(String::from("bad")),
         };
-        let fields = serialize_tool_call(&call, StructOnlySerializer { fail_on_struct: false })
-            .expect("should serialize as a struct directly");
+        let fields = serialize_tool_call(
+            &call,
+            StructOnlySerializer {
+                allow_seq: false,
+                fail_on_struct: false,
+            },
+        )
+        .expect("should serialize as a struct directly");
         assert_eq!(
             fields,
-            vec!["type", "id", "name", "arguments", "thoughtSignature", "argumentsError"]
+            vec![vec![
+                "type",
+                "id",
+                "name",
+                "arguments",
+                "thoughtSignature",
+                "argumentsError",
+            ]]
         );
 
-        let err = serialize_tool_call(&call, StructOnlySerializer { fail_on_struct: true });
+        let err = serialize_tool_call(
+            &call,
+            StructOnlySerializer {
+                allow_seq: false,
+                fail_on_struct: true,
+            },
+        );
         assert!(err.is_err(), "serializer errors must propagate");
 
         let event = AssistantMessageEvent::ToolcallEnd {

@@ -332,8 +332,10 @@ pub fn to_tool_declaration(tool: &Tool) -> Tool {
 }
 
 /// `declarationsEqual`: whether two tools declare the same interface to the
-/// model. Comparing the fields directly and `parameters` through `ovo_ai::json`
-/// preserves exact JS key-order and number semantics without cloning either tool.
+/// model.
+///
+/// Compares the fields directly and `parameters` through `ovo_ai::json` to
+/// preserve exact JS key-order and number semantics without cloning either tool.
 #[must_use]
 pub fn declarations_equal(left: &Tool, right: &Tool) -> bool {
     left.name == right.name
@@ -482,24 +484,20 @@ pub fn resolve_transcript_tools(
     messages: &[Message],
     support: TranscriptToolSupport,
 ) -> TranscriptTools {
-    if support == TranscriptToolSupport::Changes {
-        return TranscriptTools {
-            request_tools: Vec::new(),
-            folded_system_messages: 0,
-        };
-    }
-    let system_messages: Vec<&SystemMessage> = messages
-        .iter()
-        .filter_map(|message| match message {
+    let system_iter = || {
+        messages.iter().filter_map(|message| match message {
             Message::System(message) => Some(message),
             _ => None,
         })
-        .collect();
+    };
     match support {
         TranscriptToolSupport::None => {
-            let folded_system_messages = system_messages.len();
+            let mut folded_system_messages = 0usize;
+            let request_tools = current_tools_from_system(system_iter().inspect(|_| {
+                folded_system_messages += 1;
+            }));
             TranscriptTools {
-                request_tools: current_tools_from_system(system_messages),
+                request_tools,
                 folded_system_messages,
             }
         }
@@ -508,6 +506,7 @@ pub fn resolve_transcript_tools(
             folded_system_messages: 0,
         },
         TranscriptToolSupport::Additions => {
+            let system_messages: Vec<&SystemMessage> = system_iter().collect();
             let initial_fold = usize::from(get_initial_system_message(messages).is_some());
             let last = last_non_additive_tool_change(system_messages.iter().copied());
             let folded = initial_fold.max(usize::try_from(last + 1).unwrap_or(0));
@@ -563,11 +562,17 @@ mod tests {
         );
 
         assert!(
-            !declarations_equal(&tool("t", "d", params_a.clone()), &tool("t2", "d", params_a.clone())),
+            !declarations_equal(
+                &tool("t", "d", params_a.clone()),
+                &tool("t2", "d", params_a.clone())
+            ),
             "name mismatch"
         );
         assert!(
-            !declarations_equal(&tool("t", "d", params_a.clone()), &tool("t", "d2", params_a.clone())),
+            !declarations_equal(
+                &tool("t", "d", params_a.clone()),
+                &tool("t", "d2", params_a.clone())
+            ),
             "description mismatch"
         );
         let mut constrained = tool("t", "d", params_a.clone());

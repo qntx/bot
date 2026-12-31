@@ -186,7 +186,8 @@ fn parse(text: &str) -> Result<Flattened, String> {
             return Err(String::from("an API group is not an object"));
         };
         for (_, model) in group {
-            let model: AnyModel = serde_json::from_value(model).map_err(|error| error.to_string())?;
+            let model: AnyModel =
+                serde_json::from_value(model).map_err(|error| error.to_string())?;
             match model_type(&model) {
                 ModelType::Chat => chat.push(model),
                 ModelType::Image => image.push(model),

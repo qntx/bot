@@ -87,7 +87,8 @@ impl crate::auth::file_read::FileRead for ProcessFileExists {
     }
 }
 
-#[cfg(all(test, feature = "host"))]
+#[cfg(test)]
+#[cfg(feature = "host")]
 mod tests {
     use std::borrow::Cow;
 
@@ -95,9 +96,9 @@ mod tests {
 
     #[test]
     fn resolve_tilde_borrows_paths_without_tilde() {
-        assert!(matches!(
-            resolve_tilde("/tmp/example"),
-            Cow::Borrowed("/tmp/example")
-        ));
+        assert!(
+            matches!(resolve_tilde("/tmp/example"), Cow::Borrowed("/tmp/example")),
+            "paths without a leading tilde should not allocate"
+        );
     }
 }

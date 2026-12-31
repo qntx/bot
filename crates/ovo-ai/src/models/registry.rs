@@ -397,8 +397,8 @@ impl Models {
         provider.map_or_else(
             || {
                 let mut models = Vec::new();
-                for provider in self.get_providers() {
-                    models.extend_from_slice(&provider.get_models());
+                for entry in self.get_providers() {
+                    models.extend_from_slice(&entry.get_models());
                 }
                 models
             },
@@ -414,8 +414,8 @@ impl Models {
         provider.map_or_else(
             || {
                 let mut models = Vec::new();
-                for provider in self.get_providers() {
-                    models.extend_from_slice(&provider.get_all_models());
+                for entry in self.get_providers() {
+                    models.extend_from_slice(&entry.get_all_models());
                 }
                 models
             },
