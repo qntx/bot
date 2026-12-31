@@ -1,6 +1,9 @@
 // Ported from earendil-works/pi packages/coding-agent/src/core/session-manager.ts (MIT).
 //! Session file line parsing: JS-truthy JSON values in file order.
 
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::Path;
+
 use ovo_ai::json;
 use ovo_ai::text::js_trim;
 use serde_json::Value;
@@ -14,26 +17,49 @@ use serde_json::Value;
 /// not a session) and the session record loader drops them.
 #[must_use]
 pub fn parse_session_lines(text: &str) -> Vec<Value> {
-    let mut values = Vec::new();
-    for line in text.split('\n') {
-        if js_trim(line).is_empty() {
-            continue;
-        }
-        if let Ok(value) = json::from_str::<Value>(line)
-            && json::is_truthy(&value)
-        {
-            values.push(value);
-        }
+    text.split('\n').filter_map(parse_line).collect()
+}
+
+pub(crate) fn parse_line(line: &str) -> Option<Value> {
+    if js_trim(line).is_empty() {
+        return None;
     }
-    values
+    json::from_str::<Value>(line).ok().filter(json::is_truthy)
+}
+
+/// Read the first truthy record's session ID without repair or loading history.
+///
+/// Returns `None` if the session loader would not recognize a header.
+/// Unlike discovery, this accepts headers beyond the listing scan limit.
+///
+/// # Errors
+/// Returns filesystem and UTF-8 errors encountered while reading the header.
+pub fn session_header_id(path: &Path) -> io::Result<Option<String>> {
+    let file = std::fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut reader = BufReader::new(file.take(length));
+    let mut line = String::new();
+    while reader.read_line(&mut line)? != 0 {
+        if let Some(value) = parse_line(&line) {
+            return Ok(header_id(&value).map(str::to_owned));
+        }
+        line.clear();
+    }
+    Ok(None)
+}
+
+pub(crate) fn header_id(value: &Value) -> Option<&str> {
+    if value.get("type")?.as_str()? != "session" {
+        return None;
+    }
+    value.get("id")?.as_str()
 }
 
 /// True when the value is a session header: an object with `type` `"session"`
 /// and a string `id`.
 #[must_use]
 pub(crate) fn is_header(value: &Value) -> bool {
-    value.get("type").and_then(Value::as_str) == Some("session")
-        && value.get("id").is_some_and(Value::is_string)
+    header_id(value).is_some()
 }
 
 #[cfg(test)]

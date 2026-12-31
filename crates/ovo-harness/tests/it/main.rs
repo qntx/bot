@@ -153,6 +153,24 @@ async fn runtime_for(
     AgentSession::new(options, session).await.expect("runtime")
 }
 
+async fn duplicate_history(cwd: &std::path::Path, faux: &FauxProvider) -> AgentSession {
+    let sources = sources();
+    let store = SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
+    let mut manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    seed_history(&mut manager);
+    let path = manager.session_file().expect("file").to_owned();
+    drop(manager);
+    let mut file = std::fs::read_to_string(&path).expect("seed");
+    let sibling = r#"{"type":"session_info","id":"repeated","parentId":null,"name":"sibling"}"#;
+    let start = file.find('\n').expect("header") + 1;
+    file.insert_str(start, &format!("{sibling}\n{sibling}\n"));
+    std::fs::write(&path, file).expect("duplicate off-branch id");
+    let reopened = store.open(&path, OpenOptions::default()).expect("reopen");
+    runtime_for(cwd, faux, reopened, sources).await
+}
+
 async fn runtime(cwd: &std::path::Path, faux: &FauxProvider) -> AgentSession {
     let sources = sources();
     let store = SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
@@ -350,6 +368,140 @@ async fn runtime_retries_retryable_error_and_omits_failed_attempt() {
         .count();
     assert_eq!(assistants, 1);
     runtime.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_name_waiter_cannot_hide_poison() {
+    use futures::FutureExt;
+    use ovo_harness::{CompactError, NavigateTreeError, PromptError, WriteError};
+
+    let scenario = session_model::Scenario::new().await;
+    let session = &scenario.session;
+    let before = support::entries_from(session, 0).await;
+    session_model::block_append(&session.session_file().expect("file")).await;
+    let release = session_model::hold_writer(session).await;
+    assert!(session.set_session_name("lost").now_or_never().is_none());
+    release.send(()).expect("release");
+    assert_eq!(support::entries_from(session, 0).await, before);
+    let Err(PromptError::Persist(WriteError::Append(first))) =
+        support::prompt_started(session, "next".into(), vec![]).await
+    else {
+        panic!("poison must reject prompt admission")
+    };
+    let Err(CompactError::Persist(WriteError::Append(manual))) =
+        session.compact(None).await.outcome().await
+    else {
+        panic!("poison must reject manual compaction")
+    };
+    assert!(Arc::ptr_eq(&first, &manual));
+    let target = before[0]["id"].as_str().expect("target");
+    for summarize in [false, true] {
+        let mut options = ovo_harness::NavigateTreeOptions::default();
+        options.summarize = summarize;
+        let Err(NavigateTreeError::Persist(WriteError::Append(tree))) =
+            session.navigate_tree(target, options).await.outcome().await
+        else {
+            panic!("poison must reject navigation")
+        };
+        assert!(Arc::ptr_eq(&first, &tree));
+    }
+    assert_eq!(scenario.calls(), 0);
+    assert_eq!(support::entries_from(session, 0).await, before);
+    session.close().await;
+}
+
+async fn failed_recovery_edit(error: &str) -> Vec<SessionEvent> {
+    let scenario = session_model::Scenario::new().await;
+    let session = &scenario.session;
+    scenario.faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(error_message(error))),
+        text_message("unreachable summary"),
+        text_message("unreachable prefix"),
+    ]);
+    let (mut run, post_run) = scenario.held().await;
+    session_model::block_append(&session.session_file().expect("file")).await;
+    let start = tokio::time::Instant::now();
+    post_run.release();
+    let events = collect(&mut run).await;
+    assert!(
+        matches!(
+            run.outcome().await,
+            Err(ovo_harness::PromptError::Persist(
+                ovo_harness::WriteError::Append(_)
+            ))
+        ),
+        "failed omission must fail the prompt"
+    );
+    assert_eq!(scenario.calls(), 1, "no summary or retry");
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(2000),
+        "slept through backoff"
+    );
+    assert!(!session.abort_retry(), "retry handle still active");
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            SessionEvent::EntryAppended { .. } | SessionEvent::CompactionStart { .. }
+        )),
+        "uncommitted edit must not be published or summarized"
+    );
+    session.close().await;
+    events
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_retry_edit_ends_without_backoff() {
+    let events = failed_recovery_edit("provider overloaded").await;
+    let retries: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                SessionEvent::AutoRetryStart { .. }
+                    | SessionEvent::AutoRetryEnd { .. }
+                    | SessionEvent::AgentSettled { .. }
+            )
+        })
+        .collect();
+    assert!(matches!(&retries[..], [
+        SessionEvent::AutoRetryStart { attempt: 1, .. },
+        SessionEvent::AutoRetryEnd { success: false, attempt: 1, final_error: Some(reason) },
+        SessionEvent::AgentSettled { .. }
+    ] if reason == "session persistence failed"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_overflow_edit_never_summarizes() {
+    failed_recovery_edit("prompt is too long").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_emits_only_new_edits() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(error_message("provider overloaded"))),
+        text_message("recovered"),
+    ]);
+    let session = duplicate_history(temp.path(), &faux).await;
+    let mut run = support::prompt_run(&session, "retry".into(), vec![]).await;
+    let emitted: Vec<_> = collect(&mut run)
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            SessionEvent::EntryAppended { entry } => Some(serde_json::Value::Object(entry)),
+            _ => None,
+        })
+        .collect();
+    run.outcome().await.expect("retry");
+    let edits: Vec<_> = support::entries_from(&session, 0)
+        .await
+        .into_iter()
+        .filter(|entry| entry["type"] == "context_edit")
+        .collect();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(emitted, edits);
+    session.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1558,6 +1710,170 @@ async fn threshold_summarization_error_has_auto_compaction_prefix() {
             if message == "Auto-compaction failed: Summarization failed: summary backend exploded"
     )), "missing exact summarization failure: {events:?}");
     runtime.close().await;
+}
+
+fn aborted_summary() -> FauxResponseStep {
+    FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+        vec![faux_text("partial summary")],
+        &FauxMessageOptions {
+            stop_reason: Some(ovo_ai::types::content::StopReason::Aborted),
+            ..FauxMessageOptions::default()
+        },
+    )))
+}
+
+/// parity: HARNESS-COMPACTION
+#[tokio::test(start_paused = true)]
+async fn aborted_summary_never_checkpoints() {
+    for (steps, calls, retried) in [
+        (
+            vec![aborted_summary(), text_message("unexpected prefix")],
+            1,
+            false,
+        ),
+        (vec![text_message("history"), aborted_summary()], 2, false),
+        (
+            vec![
+                FauxResponseStep::Message(Box::new(error_message("provider overloaded"))),
+                aborted_summary(),
+                text_message("unexpected prefix"),
+            ],
+            2,
+            true,
+        ),
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let faux = provider();
+        faux.set_responses(steps);
+        let session = compacting_runtime(temp.path(), &faux).await;
+        let path = session.session_file().expect("file");
+        let bytes = std::fs::read(&path).expect("seed");
+        let before = session.messages();
+        let mut run = session.compact(None).await;
+        let events = collect_compaction(&mut run).await;
+        let result = run.outcome().await;
+        assert!(
+            matches!(result, Err(ovo_harness::CompactError::Cancelled)),
+            "{result:?}"
+        );
+        assert!(matches!(
+            events.last(),
+            Some(SessionEvent::CompactionEnd {
+                result: None,
+                aborted: true,
+                will_retry: false,
+                error_message: None,
+                ..
+            })
+        ));
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| matches!(event, SessionEvent::SummarizationRetryFinished)),
+            retried
+        );
+        assert_eq!(faux.state.lock().expect("provider").call_count, calls);
+        assert_eq!(session.messages(), before);
+        session.close().await;
+        assert_eq!(std::fs::read(path).expect("history"), bytes);
+    }
+    local_abort_between_stages().await;
+}
+
+async fn local_abort_between_stages() {
+    use ovo_harness::compaction::{
+        CompactionSettings, SummarizationRequest, compact, prepare_compaction,
+    };
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let session = compacting_runtime(temp.path(), &faux).await;
+    let preparation = session
+        .read_session(|manager| {
+            let mut settings = CompactionSettings::default();
+            settings.keep_recent_tokens = 1;
+            prepare_compaction(&manager.session().branch_path(None), settings).expect("preparation")
+        })
+        .await
+        .expect("read");
+    assert!(
+        preparation.is_split_turn && !preparation.messages_to_summarize.is_empty(),
+        "both stages required"
+    );
+    let models = models_with(&faux);
+    faux.set_responses(vec![
+        text_message("completed history"),
+        text_message("unexpected prefix"),
+    ]);
+    let stream = Arc::new(
+        move |model: &ovo_ai::types::model::Model,
+              _,
+              options: ovo_ai::options::SimpleStreamOptions| {
+            // A completed response can race cancellation and still report Stop.
+            options.base.signal.expect("local signal").cancel();
+            Ok(models.stream_simple(model, &ovo_ai::types::context::Context::default(), None))
+        },
+    );
+    let request = SummarizationRequest::new(
+        stream,
+        faux.get_model().clone(),
+        sources(),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let result = compact(
+        &preparation,
+        &request,
+        None,
+        &mut ovo_ai::retry::RetryCallbacks::default(),
+    )
+    .await;
+    assert_eq!(
+        faux.state.lock().expect("provider").call_count,
+        1,
+        "prefix dispatched after cancellation"
+    );
+    assert!(
+        matches!(
+            result,
+            Err(ovo_harness::compaction::SummarizationError::Cancelled)
+        ),
+        "expected cancellation after history"
+    );
+    session.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn overflow_aborted_summary_never_checkpoints() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(error_message("prompt is too long"))),
+        aborted_summary(),
+        text_message("unexpected continuation"),
+    ]);
+    let session = compacting_runtime(temp.path(), &faux).await;
+    let mut run = support::prompt_run(&session, "overflow".into(), vec![]).await;
+    let events = collect(&mut run).await;
+    run.outcome()
+        .await
+        .expect("provider abort is not a write failure");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::CompactionEnd {
+            result: None,
+            aborted: true,
+            will_retry: false,
+            error_message: None,
+            ..
+        }
+    )));
+    assert_eq!(faux.state.lock().expect("provider").call_count, 2);
+    assert!(
+        !support::entries_from(&session, 0)
+            .await
+            .iter()
+            .any(|entry| entry["type"] == "compaction")
+    );
+    session.close().await;
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

@@ -39,10 +39,9 @@ impl Root {
         self.root.join("agent")
     }
 
-    fn command(&self, argv: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ovo"));
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
         command
-            .args(argv)
             .current_dir(self.root.join("work"))
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -59,7 +58,11 @@ impl Root {
     }
 
     fn run(&self, argv: &[&str]) -> (String, String, i32) {
-        let output = self.command(argv).output().expect("run ovo");
+        let output = self
+            .command(env!("CARGO_BIN_EXE_ovo"))
+            .args(argv)
+            .output()
+            .expect("run ovo");
         (
             String::from_utf8_lossy(&output.stdout).into_owned(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -170,6 +173,207 @@ fn write_pi_tree(root: &Root) -> (PathBuf, PathBuf) {
     (parent_file, child_file)
 }
 
+// Apple filesystems reject non-UTF-8 directory entries with EILSEQ.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[test]
+fn import_preserves_distinct_native_names() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let root = Root::new();
+    let prompts = root.pi().join("prompts");
+    std::fs::create_dir(&prompts).expect("prompts");
+    let raw = OsStr::from_bytes(b"name-\xff.md");
+    let literal = "name-\u{fffd}.md";
+    std::fs::write(prompts.join(raw), "raw").expect("native");
+    std::fs::write(prompts.join(literal), "literal").expect("literal");
+    let (_, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 0, "{stderr}");
+    let target = root.ovo().join("prompts");
+    assert_eq!(std::fs::read(target.join(raw)).expect("native"), b"raw");
+    assert_eq!(
+        std::fs::read(target.join(literal)).expect("literal"),
+        b"literal"
+    );
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[test]
+fn native_sessions_list_open_and_continue_by_identity() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use ovo_session::{NewEntry, OpenOptions, SessionStore, SystemSources};
+
+    let root = Root::new();
+    let cwd = root.root.join("work").to_string_lossy().into_owned();
+    let source = root.pi().join("sessions/shared");
+    let dir = root.ovo().join("sessions/shared");
+    std::fs::create_dir_all(&source).expect("sessions");
+    let store = SessionStore::new(root.ovo(), std::sync::Arc::new(SystemSources));
+    let files = [
+        (OsStr::from_bytes(b"run-\xff.jsonl"), "aaaa"),
+        (OsStr::new("run-\u{fffd}.jsonl"), "bbbb"),
+    ];
+    for (index, (name, id)) in files.iter().enumerate() {
+        std::fs::write(source.join(name), session_lines(id, &cwd, id, None)).expect("input");
+        let (_, stderr, code) = root.run(&["import-pi"]);
+        assert_eq!(code, 0, "{stderr}");
+        let (list, stderr, code) = root.run(&[
+            "sessions",
+            "list",
+            "--session-dir",
+            dir.to_str().expect("dir"),
+        ]);
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(list.lines().count(), index + 1);
+        for (file, expected) in &files[..=index] {
+            assert_eq!(
+                list.lines()
+                    .filter(|line| line.ends_with(*expected))
+                    .count(),
+                1
+            );
+            let resolved =
+                ovo_host::resolve_session_arg(&store, &cwd, Some(&dir), expected).expect("resolve");
+            let opened = store
+                .open(&resolved.path, OpenOptions::default())
+                .expect("open");
+            let target = dir.join(file);
+            assert_eq!(opened.session().session_id(), *expected);
+            assert_eq!(opened.session_file(), Some(target.as_path()));
+            // Make each candidate the most recent without depending on clock granularity.
+            std::fs::File::open(&target)
+                .expect("candidate")
+                .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+                .expect("mtime");
+            let mut recent = store.continue_recent(&cwd, Some(&dir)).expect("continue");
+            assert_eq!(recent.session().session_id(), *expected);
+            assert_eq!(recent.session_file(), Some(target.as_path()));
+            let name = format!("saved-{index}-{expected}");
+            recent
+                .append(NewEntry::SessionInfo { name: name.clone() })
+                .expect("append");
+            assert!(
+                std::fs::read_to_string(target)
+                    .expect("target")
+                    .contains(&name)
+            );
+        }
+    }
+}
+
+#[test]
+fn import_settings_preserves_exact_integers() {
+    let root = Root::new();
+    let values = [
+        i64::MIN.to_string(),
+        "-9007199254740993".to_owned(),
+        "9007199254740993".to_owned(),
+        i64::MAX.to_string(),
+        u64::MAX.to_string(),
+    ];
+    let text = format!(
+        r#"{{"queueMode":"all","extension":{{"ids":[{}]}}}}"#,
+        values.join(",")
+    );
+    let source = root.pi().join("settings.json");
+    std::fs::write(&source, &text).expect("settings");
+    let (_, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 0, "{stderr}");
+    let target = root.ovo().join("settings.json");
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&target).expect("imported")).expect("json");
+    assert_eq!(migrated["steeringMode"], "all");
+    assert!(migrated.get("queueMode").is_none());
+    let ids = migrated["extension"]["ids"].as_array().expect("ids");
+    assert_eq!(
+        ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        values
+    );
+    assert_eq!(std::fs::read_to_string(source).expect("source"), text);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            target.metadata().expect("metadata").permissions().mode() & 0o077,
+            0
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn partial_write_is_retryable() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = Root::new();
+    let bytes = vec![b'x'; 8192];
+    std::fs::write(root.pi().join("models.json"), &bytes).expect("source");
+    // Ignore SIGXFSZ so the second write returns EFBIG instead of killing ovo.
+    let output = root
+        .command("/bin/sh")
+        .args([
+            "-c",
+            "trap '' XFSZ && ulimit -f 1 && exec \"$@\"",
+            "sh",
+            env!("CARGO_BIN_EXE_ovo"),
+            "import-pi",
+        ])
+        .output()
+        .expect("limited import");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Failed: models.json:"));
+    let target = root.ovo().join("models.json");
+    assert!(!target.exists(), "partial destination left behind");
+    assert_eq!(std::fs::read_dir(root.ovo()).expect("agent").count(), 0);
+    let (_, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(std::fs::read(&target).expect("imported"), bytes);
+    assert_eq!(
+        target.metadata().expect("metadata").permissions().mode() & 0o077,
+        0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn import_skips_existing_entries_before_read_and_at_publish() {
+    let root = Root::new();
+    std::fs::write(root.pi().join("settings.json"), "not JSON").expect("source");
+    std::fs::write(root.ovo().join("settings.json"), "mine").expect("existing");
+    std::fs::write(root.pi().join("models.json"), "{}").expect("models");
+    // A dangling link is invisible to exists(), but occupies the name at publish.
+    let link = root.ovo().join("models.json");
+    std::os::unix::fs::symlink("missing", &link).expect("link");
+    let (stdout, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        "Skipped settings.json (already exists)\nSkipped models.json (already exists)\n"
+    );
+    assert_eq!(
+        std::fs::read(root.ovo().join("settings.json")).expect("unchanged"),
+        b"mine"
+    );
+    assert_eq!(link.read_link().expect("unchanged"), Path::new("missing"));
+    assert_eq!(std::fs::read_dir(root.ovo()).expect("agent").count(), 2);
+}
+
+#[test]
+fn blocked_parent_is_failure() {
+    let root = Root::new();
+    std::fs::create_dir(root.pi().join("prompts")).expect("prompts");
+    std::fs::write(root.pi().join("prompts/test.md"), "test").expect("prompt");
+    let blocker = root.ovo().join("prompts");
+    std::fs::write(&blocker, "mine").expect("blocker");
+    let (stdout, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(!stdout.contains("Skipped"));
+    assert!(stderr.starts_with("Failed: prompts/test.md:"), "{stderr}");
+    assert_eq!(std::fs::read(blocker).expect("blocker"), b"mine");
+}
+
 #[test]
 /// parity: CLI-IMPORT-PI
 fn import_pi_full_tree() {
@@ -267,6 +471,7 @@ fn import_pi_invalid_settings_fails_but_imports_the_rest() {
     assert!(root.ovo().join("models.json").exists(), "rest imported");
 }
 
+#[cfg(feature = "test-faux")]
 fn faux_script(text: &str) -> String {
     let message = serde_json::json!({
         "role": "assistant",
@@ -310,12 +515,32 @@ fn imported_session_is_listed_and_continues() {
     assert!(stdout.contains("a1a1a1a1"), "stdout: {stdout}");
     assert!(stdout.contains("imported question"), "stdout: {stdout}");
 
-    // `ovo -p --continue` under test-faux continues it.
+    let continued = root
+        .ovo()
+        .join("sessions")
+        .join(encoded(&work))
+        .join("2026-01-02T03-04-05-678Z_a1a1a1a1.jsonl");
+    let store =
+        ovo_session::SessionStore::new(root.ovo(), std::sync::Arc::new(ovo_session::SystemSources));
+    let selected = store
+        .continue_recent(&work.to_string_lossy(), None)
+        .expect("continue imported session");
+    assert_eq!(selected.session_file(), Some(continued.as_path()));
+    assert_eq!(selected.session().session_id(), "a1a1a1a1");
+
+    // Only the test-faux binary can execute the recorded provider turn.
+    #[cfg(feature = "test-faux")]
+    continue_with_faux(&root, &continued);
+}
+
+#[cfg(feature = "test-faux")]
+fn continue_with_faux(root: &Root, continued: &Path) {
     let script = root.root.join("script.json");
     std::fs::write(&script, faux_script("continued answer")).expect("script");
     let log = root.root.join("requests.jsonl");
-    let mut command = root.command(&["-p", "--continue", "follow up"]);
+    let mut command = root.command(env!("CARGO_BIN_EXE_ovo"));
     command
+        .args(["-p", "--continue", "follow up"])
         .env("OVO_TEST_FAUX_SCRIPT", &script)
         .env("OVO_TEST_FAUX_LOG", &log)
         .env("OVO_TEST_CLOCK_MS", "1767323045678");
@@ -324,12 +549,6 @@ fn imported_session_is_listed_and_continues() {
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert!(stdout.contains("continued answer"), "stdout: {stdout}");
-    // The continued session file gained the new turn.
-    let continued = root
-        .ovo()
-        .join("sessions")
-        .join(encoded(&work))
-        .join("2026-01-02T03-04-05-678Z_a1a1a1a1.jsonl");
-    let text = std::fs::read_to_string(&continued).expect("continued file");
+    let text = std::fs::read_to_string(continued).expect("continued file");
     assert!(text.contains("follow up"), "new user message appended");
 }

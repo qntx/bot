@@ -91,7 +91,7 @@ impl AgentSession {
 
     fn selection(&self) -> Result<std::sync::MutexGuard<'_, MutableState>, WriteError> {
         let state = self.shared.lock();
-        if state.closing {
+        if state.closing() {
             return Err(WriteError::Closed);
         }
         Ok(state)

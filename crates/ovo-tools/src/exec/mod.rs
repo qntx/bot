@@ -214,7 +214,7 @@ pub struct ExecEnv {
     pub base: EnvBase,
     /// Directory prepended to `PATH`.
     pub path_prepend: Option<PathBuf>,
-    /// Keys removed after path construction.
+    /// Keys removed after path construction using the host's environment-name rules.
     pub remove: Vec<String>,
     /// Keys set after removals.
     pub set: Vec<(String, String)>,
@@ -232,56 +232,42 @@ pub enum EnvBase {
 }
 
 impl ExecEnv {
-    /// Construct the child environment using pi's `getShellEnv` rule.
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "PATH insertion/removal keeps upstream's nested environment precedence branches in one place"
-    )]
-    pub(crate) fn build(&self) -> Vec<(OsString, OsString)> {
-        let mut entries = match &self.base {
-            EnvBase::Inherit => std::env::vars_os().collect::<Vec<_>>(),
-            EnvBase::Explicit(entries) => entries.clone(),
+    /// Use the command's native key comparison for both removal and replacement:
+    /// case-insensitive on Windows, exact native bytes on Unix.
+    fn apply(&self, process: &mut std::process::Command) {
+        process.env_clear();
+        match &self.base {
+            EnvBase::Inherit => process.envs(std::env::vars_os()),
+            EnvBase::Explicit(entries) => process.envs(entries.iter().map(|(k, v)| (k, v))),
         };
         if let Some(prepend) = &self.path_prepend {
-            let delimiter = if cfg!(windows) { ';' } else { ':' };
-            let path_index = entries
-                .iter()
-                .position(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case("path"));
-            let prepend = prepend.as_os_str().to_os_string();
-            if let Some(index) = path_index {
-                let value = entries
-                    .get(index)
-                    .map_or_default(|(_, value)| value.clone());
-                let already = value
-                    .to_string_lossy()
-                    .split(delimiter)
-                    .filter(|entry| !entry.is_empty())
-                    .any(|entry| entry == prepend.to_string_lossy());
-                if !already {
-                    let mut combined = prepend.to_string_lossy().into_owned();
-                    if !value.is_empty() {
-                        combined.push(delimiter);
-                        combined.push_str(&value.to_string_lossy());
-                    }
-                    if let Some((_, slot)) = entries.get_mut(index) {
-                        *slot = OsString::from(combined);
-                    }
-                }
-            } else {
-                entries.push((OsString::from("PATH"), prepend));
-            }
+            prepend_path(process, prepend.as_os_str());
         }
-        entries.retain(|(key, _)| {
-            let key = key.to_string_lossy();
-            !self.remove.iter().any(|remove| remove == &key)
-        });
-        for (key, value) in &self.set {
-            let key_os = OsString::from(key);
-            entries.retain(|(existing, _)| existing != &key_os);
-            entries.push((key_os, OsString::from(value)));
+        for key in &self.remove {
+            process.env_remove(key);
         }
-        entries
+        process.envs(self.set.iter().map(|(k, v)| (k, v)));
     }
+}
+
+fn prepend_path(process: &mut std::process::Command, prepend: &std::ffi::OsStr) {
+    let Some((key, Some(path))) = process
+        .get_envs()
+        .find(|(key, _)| key.eq_ignore_ascii_case("path"))
+    else {
+        process.env("PATH", prepend);
+        return;
+    };
+    if std::env::split_paths(path).any(|entry| entry.as_os_str() == prepend) {
+        return;
+    }
+    let mut combined = prepend.to_owned();
+    if !path.is_empty() {
+        combined.push(if cfg!(windows) { ";" } else { ":" });
+        combined.push(path);
+    }
+    let path_key = key.to_owned();
+    process.env(path_key, combined);
 }
 
 /// Consumer-side output retention policy. The executor forwards every byte;
@@ -432,6 +418,15 @@ Searched Git Bash in:
 mod tests {
     use super::*;
 
+    fn built_env(env: &ExecEnv) -> Vec<(OsString, OsString)> {
+        let mut command = std::process::Command::new("probe");
+        env.apply(&mut command);
+        command
+            .get_envs()
+            .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned())))
+            .collect()
+    }
+
     #[test]
     fn environment_prepends_path_then_removes_and_sets() {
         let env = ExecEnv {
@@ -444,29 +439,55 @@ mod tests {
             remove: vec![String::from("DROP")],
             set: vec![(String::from("SET"), String::from("new"))],
         };
-        let built = env.build();
+        let built = built_env(&env);
         assert!(built.contains(&(
             OsString::from("path"),
-            OsString::from("/bin-first:/one:/two")
+            OsString::from(if cfg!(windows) {
+                "/bin-first;/one:/two"
+            } else {
+                "/bin-first:/one:/two"
+            })
         )));
         assert!(!built.iter().any(|(key, _)| key == "DROP"));
         assert!(built.contains(&(OsString::from("SET"), OsString::from("new"))));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn removal_does_not_fold_distinct_native_keys() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let entries = vec![
+            (
+                OsString::from_vec(b"name-\xff".to_vec()),
+                OsString::from("native"),
+            ),
+            (OsString::from("other"), OsString::from("lowercase")),
+        ];
+        let env = ExecEnv {
+            base: EnvBase::Explicit(entries.clone()),
+            remove: vec!["name-\u{fffd}".into(), "OTHER".into()],
+            ..ExecEnv::default()
+        };
+        assert_eq!(built_env(&env), entries);
+    }
+
     #[test]
     fn environment_does_not_duplicate_path_entry() {
+        let path = if cfg!(windows) {
+            "/bin-first;/one"
+        } else {
+            "/bin-first:/one"
+        };
         let env = ExecEnv {
-            base: EnvBase::Explicit(vec![(
-                OsString::from("PATH"),
-                OsString::from("/bin-first:/one"),
-            )]),
+            base: EnvBase::Explicit(vec![(OsString::from("PATH"), OsString::from(path))]),
             path_prepend: Some(PathBuf::from("/bin-first")),
             remove: Vec::new(),
             set: Vec::new(),
         };
         assert_eq!(
-            env.build(),
-            vec![(OsString::from("PATH"), OsString::from("/bin-first:/one"))]
+            built_env(&env),
+            vec![(OsString::from("PATH"), OsString::from(path))]
         );
     }
 }

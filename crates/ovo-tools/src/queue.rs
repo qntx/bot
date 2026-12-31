@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -157,11 +158,7 @@ impl FileMutationQueue {
         let canonical = match tokio::fs::canonicalize(&resolved).await {
             Ok(canonical) => canonical,
             Err(error)
-                if matches!(error.raw_os_error(), Some(2 | 20))
-                    || matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                    ) =>
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
             {
                 resolved
             }

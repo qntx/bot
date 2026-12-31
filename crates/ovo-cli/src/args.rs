@@ -7,10 +7,9 @@
 //! print-mode slice: flags upstream knows but ovo does not implement are
 //! rejected with `<flag> is not supported by ovo yet` after consuming the
 //! value upstream's parser would consume; unknown long options — upstream's
-//! extension flags — are rejected as `Unknown option: <arg as typed>` for
-//! `--name=value` forms and `Unknown option: --<name>` otherwise, still
-//! consuming a following value token the way upstream's unknown-flag branch
-//! does. `/// parity: JSON-MODE` covers the mode values this parser admits.
+//! extension flags — are rejected as typed except for inline API keys.
+//! Bare long options consume a following value token like upstream.
+//! `/// parity: JSON-MODE` covers the mode values this parser admits.
 
 use ovo_ai::types::model::ModelThinkingLevel;
 use secrecy::SecretString;
@@ -239,8 +238,8 @@ pub(crate) enum AgentDirArg {
         /// The last `--agent-dir` value, when present.
         agent_dir: Option<String>,
     },
-    /// Missing value: `--agent-dir requires a directory`.
-    Error,
+    /// Invalid or missing directory argument.
+    Error(String),
 }
 
 /// Take `--agent-dir <dir>` out of argv before parsing (upstream applies it
@@ -264,10 +263,10 @@ pub(crate) fn take_agent_dir_arg(args: &[String]) -> AgentDirArg {
             continue;
         }
         index += 1;
-        let Some(value) = args.get(index) else {
-            return AgentDirArg::Error;
-        };
-        agent_dir = Some(value.clone());
+        match flag_value(arg, args.get(index)) {
+            Ok(value) => agent_dir = Some(value.to_owned()),
+            Err(message) => return AgentDirArg::Error(message),
+        }
         index += 1;
     }
     AgentDirArg::Ok {
@@ -333,20 +332,14 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         | "--append-system-prompt"
         | "--skill"
         | "--prompt-template" => {
-            let Some(value) = next else {
-                let name = match arg.as_str() {
-                    "-t" => "--tools",
-                    "-xt" => "--exclude-tools",
-                    _ => arg.as_str(),
-                };
-                result.diagnostics.push(Diagnostic {
+            match flag_value(arg, next) {
+                Ok(value) => assign_value_flag(result, arg, value),
+                Err(message) => result.diagnostics.push(Diagnostic {
                     kind: DiagnosticKind::Error,
-                    message: format!("{name} requires a value"),
-                });
-                return Step::Next(consumed);
-            };
-            consumed += 1;
-            assign_value_flag(result, arg, value);
+                    message,
+                }),
+            }
+            consumed += usize::from(next.is_some());
         }
         "--mode" => {
             let Some(mode) = next.filter(|value| !value.starts_with('-')) else {
@@ -420,6 +413,54 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
     Step::Next(consumed)
 }
 
+const INLINE_KEY: &str = "--api-key=";
+
+/// Decode before subcommand dispatch without letting a conversion panic print argv.
+pub(crate) fn process_args() -> AgentDirArg {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string().map_err(|raw| {
+                if raw.as_encoded_bytes().starts_with(INLINE_KEY.as_bytes()) {
+                    unknown_option(INLINE_KEY)
+                } else {
+                    "Argument is not valid UTF-8".to_owned()
+                }
+            })
+        })
+        .collect::<Result<Vec<_>, _>>();
+    args.map_or_else(AgentDirArg::Error, |args| take_agent_dir_arg(&args))
+}
+
+/// Value flags normally consume even option-shaped tokens. Never let a
+/// misplaced inline key reach another flag's diagnostics or configuration.
+pub(crate) fn flag_value<'a>(flag: &str, next: Option<&'a String>) -> Result<&'a str, String> {
+    if let Some(value) = next {
+        return if value.starts_with(INLINE_KEY) {
+            Err(unknown_option(value))
+        } else {
+            Ok(value)
+        };
+    }
+    let name = match flag {
+        "--agent-dir" => return Err("--agent-dir requires a directory".to_owned()),
+        "-t" => "--tools",
+        "-xt" => "--exclude-tools",
+        _ => flag,
+    };
+    Err(format!("{name} requires a value"))
+}
+
+/// Omit inline credentials before the diagnostic is stored or displayed.
+pub(crate) fn unknown_option(arg: &str) -> String {
+    let name = if arg.starts_with(INLINE_KEY) {
+        "--api-key"
+    } else {
+        arg
+    };
+    format!("Unknown option: {name}")
+}
+
 fn parse_fallback(
     result: &mut Args,
     arg: &str,
@@ -430,27 +471,17 @@ fn parse_fallback(
     if let Some(file) = arg.strip_prefix('@') {
         result.file_args.push(file.to_owned());
         *seen_positional = true;
-    } else if arg.starts_with("--") {
-        let message = if arg.contains('=') {
-            format!("Unknown option: {arg}")
-        } else {
-            format!("Unknown option: {}", arg.split('=').next().unwrap_or(arg))
-        };
-        // Consume a following value token exactly like upstream's
-        // unknown-flag branch.
-        if !arg.contains('=')
+    } else if arg.starts_with('-') {
+        // Only bare long options consume a following value token.
+        if arg.starts_with("--")
+            && !arg.contains('=')
             && next.is_some_and(|value| !value.starts_with('-') && !value.starts_with('@'))
         {
             *consumed += 1;
         }
         result.diagnostics.push(Diagnostic {
             kind: DiagnosticKind::Error,
-            message,
-        });
-    } else if arg.starts_with('-') {
-        result.diagnostics.push(Diagnostic {
-            kind: DiagnosticKind::Error,
-            message: format!("Unknown option: {arg}"),
+            message: unknown_option(arg),
         });
     } else if !*seen_positional && SUBCOMMANDS.contains(&arg) {
         unsupported(result, arg);
@@ -560,7 +591,9 @@ mod tests {
     #[test]
     fn agent_dir_arg_reports_a_missing_directory() {
         // Upstream: "reports a missing directory".
-        assert!(matches!(take(&["--agent-dir"]), AgentDirArg::Error));
+        assert!(
+            matches!(take(&["--agent-dir"]), AgentDirArg::Error(message) if message == "--agent-dir requires a directory")
+        );
     }
 
     #[test]
@@ -573,6 +606,15 @@ mod tests {
                 message: "--model requires a value".to_owned(),
             }]
         );
+    }
+
+    #[test]
+    fn invalid_key_option_is_absent_from_debug() {
+        for length in 0..=16 {
+            let marker = format!("marker{}end", "=".repeat(length));
+            let parsed = parse(&[&format!("--api-key={marker}")]);
+            assert!(!format!("{parsed:?}").contains(&marker));
+        }
     }
 
     #[test]

@@ -19,12 +19,17 @@ pub(crate) struct RelativePath(pub String);
 ///
 /// # Errors
 /// Returns [`RelativePath`] when `path` is not absolute.
-pub(crate) fn resolve(path: &str) -> Result<PathBuf, RelativePath> {
-    let input = Path::new(path);
+pub(crate) fn resolve(path: impl AsRef<Path>) -> Result<PathBuf, RelativePath> {
+    let input = path.as_ref();
     if !input.is_absolute() {
-        return Err(RelativePath(path.to_owned()));
+        return Err(RelativePath(input.to_string_lossy().into_owned()));
     }
     Ok(lexical(input))
+}
+
+/// Discovery matches the literal suffix without decoding the rest of the name.
+pub(crate) fn is_jsonl(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().ends_with(b".jsonl")
 }
 
 /// `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--` — only the

@@ -558,6 +558,132 @@ async fn session_directory_is_one_path_for_create_continue_and_open() {
     }
 }
 
+/// Start one persisted session in `cwd` under the shared custom session
+/// directory and return its id and file.
+async fn create_shared_session(
+    work: std::path::PathBuf,
+    agent: std::path::PathBuf,
+    shared_flag: &str,
+) -> (String, std::path::PathBuf) {
+    let mut options = HostOptions::new(
+        work,
+        ovo_config::AgentDir::new(agent),
+        Arc::new(SystemSources),
+    );
+    options.session.directory = Some(shared_flag.to_owned());
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("faux-1".to_owned());
+    options.providers.push(register_faux_text("created"));
+    let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("host session starts");
+    prompt_once(&runtime).await;
+    let id = runtime.session().session_id();
+    let file = runtime
+        .session()
+        .session_file()
+        .expect("persisted session file");
+    runtime.dispose().await;
+    (id, file)
+}
+
+/// Start one session opening `selector` under the shared custom session
+/// directory.
+async fn open_shared_session(
+    work: std::path::PathBuf,
+    agent: std::path::PathBuf,
+    shared_flag: &str,
+    selector: String,
+) -> Result<ovo_harness::AgentSessionRuntime, HostError> {
+    let mut options = HostOptions::new(
+        work,
+        ovo_config::AgentDir::new(agent),
+        Arc::new(SystemSources),
+    );
+    options.session.directory = Some(shared_flag.to_owned());
+    options.session.mode = SessionMode::Open(selector);
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("faux-1".to_owned());
+    options.providers.push(register_faux_text("opened"));
+    start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {}).await
+}
+
+/// HOST-01: in a shared custom session directory holding one session per
+/// project, the foreign session is cross-project for the id lookup but a
+/// direct path is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_project_id_is_distinct_from_direct_path() {
+    let (temp, work, agent) = fixture();
+    let foreign = temp.path().join("foreign");
+    std::fs::create_dir(&foreign).expect("foreign cwd");
+    let shared_flag = temp.path().join("shared").to_string_lossy().into_owned();
+    let shared = temp.path().join("shared");
+
+    let (local_id, local_file) =
+        create_shared_session(work.clone(), agent.clone(), &shared_flag).await;
+    let (foreign_id, foreign_file) =
+        create_shared_session(foreign.clone(), agent.clone(), &shared_flag).await;
+    assert_eq!(local_file.parent(), Some(shared.as_path()));
+    assert_eq!(foreign_file.parent(), Some(shared.as_path()));
+
+    // The local id opens.
+    let local_opened =
+        open_shared_session(work.clone(), agent.clone(), &shared_flag, local_id.clone())
+            .await
+            .expect("the local id opens");
+    assert_eq!(local_opened.session().session_file(), Some(local_file));
+    local_opened.dispose().await;
+
+    // The foreign id and its distinguishing prefix are refused with the
+    // verbatim header cwd, never an empty default. Time-ordered session ids
+    // share their leading characters, so the prefix ends where the two ids
+    // first differ.
+    let expected = format!(
+        "Session found in different project: {}. Forking a session into this directory is not available in ovo yet.",
+        foreign.to_string_lossy()
+    );
+    let diverge = local_id
+        .chars()
+        .zip(foreign_id.chars())
+        .position(|(left, right)| left != right)
+        .expect("distinct session ids");
+    let foreign_prefix = foreign_id
+        .get(..=diverge)
+        .expect("diverging prefix")
+        .to_owned();
+    for selector in [foreign_id, foreign_prefix] {
+        let error = open_shared_session(work.clone(), agent.clone(), &shared_flag, selector)
+            .await
+            .expect_err("the foreign id is refused");
+        assert!(matches!(error, HostError::SessionSelection(_)), "{error:?}");
+        assert_eq!(error.to_string(), expected);
+    }
+
+    // The same foreign session opens by its explicit path.
+    let opened = open_shared_session(
+        work.clone(),
+        agent.clone(),
+        &shared_flag,
+        foreign_file.to_string_lossy().into_owned(),
+    )
+    .await
+    .expect("the foreign session opens by path");
+    assert_eq!(opened.session().session_file(), Some(foreign_file.clone()));
+    opened.dispose().await;
+
+    // A prefix matching nothing is a clean not-found, not a refusal.
+    let error = open_shared_session(
+        work.clone(),
+        agent.clone(),
+        &shared_flag,
+        "zzzzzzzz".to_owned(),
+    )
+    .await
+    .expect_err("an unresolved prefix fails cleanly");
+    assert!(matches!(error, HostError::SessionSelection(_)), "{error:?}");
+    assert_eq!(error.to_string(), "No session found matching 'zzzzzzzz'");
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn proxy_environment_child() {

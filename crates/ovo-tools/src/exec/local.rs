@@ -19,8 +19,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::exec::shell::resolve_powershell_config;
 use crate::exec::{
-    CommandTransport, EnvBase, ExecError, ExecEvent, ExecExit, ExecRequest, ExecRun, Executor,
-    KillPolicy, Shell, ShellExit, StdioRun, resolve_shell_config,
+    CommandTransport, ExecError, ExecEvent, ExecExit, ExecRequest, ExecRun, Executor, KillPolicy,
+    Shell, ShellExit, StdioRun, resolve_shell_config,
 };
 
 #[expect(
@@ -553,12 +553,7 @@ async fn launch(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .current_dir(&request.policy.cwd);
-    if matches!(request.policy.env.base, EnvBase::Explicit(_)) {
-        process.env_clear();
-    }
-    for (key, value) in request.policy.env.build() {
-        process.env(key, value);
-    }
+    request.policy.env.apply(process.as_std_mut());
     if config.transport == CommandTransport::Env {
         process.env(crate::exec::shell::SHELL_COMMAND_ENV_VAR, &command);
     }

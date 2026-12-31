@@ -418,6 +418,174 @@ fn no_trash_bin(root: &Root) -> PathBuf {
     bin
 }
 
+fn fake_trash(root: &Root, script: &str) -> PathBuf {
+    let bin = root.root.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let trash = bin.join("trash");
+    std::fs::write(&trash, script).expect("trash script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(trash, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    bin
+}
+
+#[cfg(unix)]
+fn reject_delete(root: &Root, selectors: &[&str]) {
+    let bin = fake_trash(root, "#!/bin/sh\n: > called\n");
+    let output = root
+        .command(&["sessions", "delete"], "work")
+        .args(selectors)
+        .env("PATH", bin)
+        .output()
+        .expect("delete");
+    assert!(
+        !root.root.join("work/called").exists(),
+        "trash ran for {selectors:?}"
+    );
+    assert_eq!(output.status.code(), Some(1), "{selectors:?}");
+    assert_eq!(output.stdout, b"", "unexpected success for {selectors:?}");
+    assert_ne!(output.stderr, b"", "no diagnostic for {selectors:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_requires_one_nonempty_selector() {
+    let root = Root::new();
+    let path = write_deletable(&root);
+    let id = "dddd4444aaaa";
+    reject_delete(&root, &[]);
+    reject_delete(&root, &[""]);
+    for first in ["", id, "dddd"] {
+        for last in ["", id, "dddd"] {
+            reject_delete(&root, &[first, last]);
+        }
+    }
+    reject_delete(&root, &[id, "--session-dir", ".", id]);
+    assert!(path.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_metadata_failure_is_not_success() {
+    let root = Root::new();
+    let work = root.root.join("work");
+    std::os::unix::fs::symlink("loop", work.join("loop")).expect("loop");
+    reject_delete(&root, &["loop/file.jsonl"]);
+    let output = root
+        .command(&["sessions", "delete", "absent.jsonl"], "work")
+        .env("PATH", root.root.join("bin"))
+        .output()
+        .expect("delete");
+    assert!(output.status.success());
+    assert!(!work.join("called").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_requires_selected_header_id() {
+    let root = Root::new();
+    let work = root.root.join("work");
+    let path = work.join("test.jsonl");
+    let header = |id: &str| serde_json::json!({"type":"session", "version":3, "id":id, "cwd":work});
+    // The listing splits on CR, but the session loader skips the malformed LF record.
+    for actual in ["bbbb", "aaab"] {
+        let text = format!("{}\r{{}}\n{}\n", header("aaaa"), header(actual));
+        std::fs::write(&path, &text).expect("mixed lines");
+        for selector in ["aaaa", "aaa"] {
+            reject_delete(&root, &[selector, "--session-dir", "."]);
+            assert_eq!(std::fs::read_to_string(&path).expect("retained"), text);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_rejects_non_session() {
+    let root = Root::new();
+    let work = root.root.join("work");
+    let path = work.join("notes.jsonl");
+    for text in [
+        "",
+        "not json",
+        r#"{"type":"session","id":5}"#,
+        "5\n{\"type\":\"session\",\"id\":\"a\"}",
+    ] {
+        std::fs::write(&path, text).expect("notes");
+        reject_delete(&root, &["notes.jsonl"]);
+        assert_eq!(std::fs::read_to_string(&path).expect("unchanged"), text);
+    }
+    std::os::unix::fs::symlink(write_deletable(&root), work.join("link.jsonl")).expect("link");
+    reject_delete(&root, &["link.jsonl"]);
+    assert!(work.join("link.jsonl").is_symlink());
+    reject_delete(&root, &["./"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_trash_preserves_replacement() {
+    for script in [
+        "#!/bin/sh\n/bin/mv \"$1\" saved || exit 2\nprintf replacement > \"$1\"\nexit 1\n",
+        "#!/bin/sh\nexit 1\n",
+        "#!/missing/interpreter\n",
+    ] {
+        let root = Root::new();
+        let path = write_deletable(&root);
+        let original = std::fs::read(&path).expect("session");
+        let output = root
+            .command(&["sessions", "delete", "dddd4444aaaa"], "work")
+            .env("PATH", fake_trash(&root, script))
+            .output()
+            .expect("delete");
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("trash"));
+        let contents = std::fs::read(path).expect("preserved");
+        if script.contains("replacement") {
+            assert_eq!(contents, b"replacement");
+            assert_eq!(
+                std::fs::read(root.root.join("work/saved")).expect("saved"),
+                original
+            );
+        } else {
+            assert_eq!(contents, original);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_distinguishes_large_session_from_notes() {
+    let root = Root::new();
+    let path = root.root.join("work/large.jsonl");
+    for kind in ["notes", "session"] {
+        let text = format!(
+            "bad\nnull\n{{\"padding\":\"{}\",\"type\":\"{kind}\",\"id\":\"a\"}}",
+            "x".repeat(1 << 20)
+        );
+        std::fs::write(&path, &text).expect("large header without LF");
+        if kind == "notes" {
+            reject_delete(&root, &["large.jsonl"]);
+            assert_eq!(std::fs::read_to_string(&path).expect("notes"), text);
+        } else {
+            let output = root
+                .command(&["sessions", "delete", "large.jsonl"], "work")
+                .env(
+                    "PATH",
+                    fake_trash(&root, "#!/bin/sh\n/bin/mv \"$1\" saved\n"),
+                )
+                .output()
+                .expect("delete");
+            assert!(output.status.success());
+            assert!(!path.exists());
+            assert_eq!(
+                std::fs::read_to_string(root.root.join("work/saved")).expect("saved"),
+                text
+            );
+        }
+    }
+}
+
 #[test]
 /// parity: CLI-SESSIONS
 fn delete_by_full_id_prefix_and_path() {
@@ -450,6 +618,53 @@ fn delete_by_full_id_prefix_and_path() {
 
 #[test]
 /// parity: CLI-SESSIONS
+fn delete_resolves_other_project_sessions_by_id_prefix_and_path() {
+    // The shared custom session directory holds one local-cwd and one
+    // foreign-cwd session; delete resolves the foreign one cross-project.
+    for selector in ["id", "prefix", "path"] {
+        let root = Root::new();
+        let work = root.root.join("work");
+        let other = root.root.join("other");
+        let shared = root.root.join("shared");
+        write_session(
+            &shared,
+            "aaaa1111aaaa",
+            &work.to_string_lossy(),
+            1_767_323_045_000,
+            "local",
+        );
+        let path = write_session(
+            &shared,
+            "eeee6666aaaa",
+            &other.to_string_lossy(),
+            1_767_323_045_000,
+            "cross project",
+        );
+        let arg = match selector {
+            "id" => "eeee6666aaaa".to_owned(),
+            "prefix" => "eeee6666".to_owned(),
+            _ => path.to_string_lossy().into_owned(),
+        };
+        let bin = no_trash_bin(&root);
+        let flag = shared.to_string_lossy().into_owned();
+        let mut command = root.command(
+            &["sessions", "delete", &arg, "--session-dir", &flag],
+            "work",
+        );
+        command.env("PATH", &bin);
+        let output = command.output().expect("run");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "Session deleted\n",
+            "{selector}: stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!path.exists(), "{selector}: file gone");
+    }
+}
+
+#[test]
+/// parity: CLI-SESSIONS
 fn delete_not_found_is_exit_one() {
     let root = Root::new();
     let bin = no_trash_bin(&root);
@@ -469,21 +684,9 @@ fn delete_not_found_is_exit_one() {
 fn delete_through_fake_trash_reports_trash() {
     let root = Root::new();
     let path = write_deletable(&root);
-    let bin = root.root.join("bin");
+    let bin = fake_trash(&root, "#!/bin/sh\n/bin/mv \"$1\" \"$FAKE_TRASH_DEST/\"\n");
     let trash_dest = root.root.join("trash-dest");
-    std::fs::create_dir_all(&bin).expect("bin");
     std::fs::create_dir_all(&trash_dest).expect("dest");
-    std::fs::write(
-        bin.join("trash"),
-        "#!/bin/sh\n/bin/mv \"$1\" \"$FAKE_TRASH_DEST/\"\n",
-    )
-    .expect("trash script");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(bin.join("trash"), std::fs::Permissions::from_mode(0o755))
-            .expect("chmod");
-    }
     let mut command = root.command(&["sessions", "delete", "dddd4444aaaa"], "work");
     command
         .env("PATH", &bin)

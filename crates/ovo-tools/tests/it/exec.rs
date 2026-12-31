@@ -344,19 +344,86 @@ async fn sandbox_tree_cleanup() {
     }
 }
 
-#[cfg(any(
-    target_os = "macos",
-    all(
-        target_os = "linux",
-        target_endian = "little",
-        target_pointer_width = "64",
-        any(
-            target_arch = "x86_64",
-            target_arch = "aarch64",
-            target_arch = "riscv64"
+#[tokio::test]
+async fn inherit_env_respects_remove() {
+    const REMOVED: &str = "OVO_TEST_REMOVED_VAR";
+    const TEST: &str = "exec::inherit_env_respects_remove";
+    let binary = std::env::current_exe().expect("test binary");
+    if std::env::var_os("OVO_ENV_PROBE").is_some() {
+        let value = std::env::var(REMOVED).unwrap_or_else(|_| "unset".into());
+        let kept = std::env::var("OVO_TEST_KEPT_VAR").expect("kept");
+        let path = std::env::var("PATH").expect("path");
+        std::io::Write::write_all(
+            &mut std::io::stdout(),
+            format!("probe={value}|{kept}|{path}|").as_bytes(),
         )
-    )
-))]
+        .expect("probe output");
+        return;
+    }
+    // Seed a private parent environment without mutating parallel tests.
+    if std::env::var("OVO_TEST_KEPT_VAR").as_deref() != Ok("kept") {
+        for spelling in [REMOVED, "ovo_test_removed_var"] {
+            let status = tokio::process::Command::new(&binary)
+                .args(["--exact", TEST])
+                .env_clear()
+                .env(spelling, "stale")
+                .env("OVO_TEST_KEPT_VAR", "kept")
+                .env("PATH", "base")
+                .status()
+                .await
+                .expect("isolated test");
+            assert!(status.success());
+        }
+        return;
+    }
+
+    for remove in [false, true] {
+        for override_values in [false, true] {
+            let mut req = ExecRequest::new(
+                ExecCommand::Program {
+                    program: binary.clone(),
+                    args: vec!["--exact".into(), TEST.into(), "--nocapture".into()],
+                },
+                ExecPolicy::new(std::env::temp_dir()),
+                CancellationToken::new(),
+            );
+            req.policy.timeout = Some(EVENT_TIMEOUT);
+            let env = &mut req.policy.env;
+            env.path_prepend = Some("first".into());
+            if remove {
+                env.remove.push(REMOVED.into());
+            }
+            if override_values {
+                env.set = vec![
+                    (REMOVED.into(), "new".into()),
+                    ("PATH".into(), "/last".into()),
+                ];
+            }
+            env.set.push(("OVO_ENV_PROBE".into(), "1".into()));
+            let (code, out, err) = capture(req).await;
+            assert_eq!(code, 0, "{err}");
+            let value = if override_values {
+                "new"
+            } else if remove || std::env::var_os(REMOVED).is_none() {
+                "unset"
+            } else {
+                "stale"
+            };
+            let path = if override_values {
+                "/last"
+            } else if cfg!(windows) {
+                "first;base"
+            } else {
+                "first:base"
+            };
+            assert!(
+                out.contains(&format!("probe={value}|kept|{path}|")),
+                "{out}"
+            );
+        }
+    }
+}
+
 async fn capture(req: ExecRequest) -> (i32, String, String) {
     let mut run = LocalExecutor::new().exec(req);
     let mut out = Vec::new();

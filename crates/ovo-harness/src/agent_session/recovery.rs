@@ -325,7 +325,7 @@ fn advance(
         Ok(PostRun::CheckQueues) => agent.has_queued_messages(),
         Ok(PostRun::Stop) | Err(_) => false,
     };
-    if resume && !aborted && state.persist_error.is_none() {
+    if resume && !aborted && shared.writer.persist_error().is_none() {
         if let Ok(next) = agent.continue_run() {
             if matches!(projection, BashProjection::Ready(_)) {
                 *projection = BashProjection::NeedsRead;
@@ -342,8 +342,24 @@ fn advance(
         BashProjection::Ready(messages) => agent.replace_messages(std::mem::take(messages)),
         BashProjection::Unchanged => {}
     }
-    if let Some(error) = state.persist_error.clone() {
+    if let Some(error) = shared.writer.persist_error() {
         *decision = Err(PromptError::Persist(error));
+    }
+    // A write failure or abort can win even after the backoff has elapsed.
+    let attempt = std::mem::take(&mut state.retry_attempt);
+    if attempt > 0 {
+        let error = decision
+            .as_ref()
+            .err()
+            .map_or_else(|| "Retry cancelled".to_owned(), ToString::to_string);
+        state.push(
+            &SessionEvent::AutoRetryEnd {
+                success: false,
+                attempt,
+                final_error: Some(error),
+            },
+            std::iter::empty(),
+        );
     }
     state.active = false;
     state.settled = None;
@@ -417,19 +433,7 @@ async fn post_run_step(
     handle: &mut ovo_agent::RunHandle,
 ) -> Result<PostRun, SessionSettingsError> {
     handle.await;
-    if shared.lock().persist_error.is_some() {
-        return Ok(PostRun::Stop);
-    }
-    let aborted = shared.lock().run_token.is_cancelled();
-    if aborted {
-        let cancelled_attempt = std::mem::take(&mut shared.lock().retry_attempt);
-        if cancelled_attempt > 0 {
-            shared.emit(&SessionEvent::AutoRetryEnd {
-                success: false,
-                attempt: cancelled_attempt,
-                final_error: Some("Retry cancelled".to_owned()),
-            });
-        }
+    if shared.writer.persist_error().is_some() || shared.lock().run_token.is_cancelled() {
         return Ok(PostRun::Stop);
     }
 
@@ -493,18 +497,11 @@ async fn post_run_step(
         // the final failure with the completed attempt count
         // (agent-session.ts, `message.stopReason === "error" &&
         // this._retryAttempt > 0`).
-        let (completed_attempt, final_error) = {
-            let mut state = shared.lock();
-            state.retry_attempt = state.retry_attempt.saturating_sub(1);
-            let result = (
-                state.retry_attempt,
-                assistant
-                    .as_ref()
-                    .and_then(|assistant| assistant.error_message.clone()),
-            );
-            drop(state);
-            result
-        };
+        shared.lock().retry_attempt = 0;
+        let completed_attempt = retry_attempt - 1;
+        let final_error = assistant
+            .as_ref()
+            .and_then(|assistant| assistant.error_message.clone());
         shared.emit(&SessionEvent::AutoRetryEnd {
             success: false,
             attempt: completed_attempt,
@@ -534,7 +531,7 @@ async fn post_run_step(
     if let Some(projected) = shared.writer.projection_messages().await {
         agent.replace_messages(projected);
     }
-    if retry_backoff(shared, retry_attempt, cancel, retry).await {
+    if retry_backoff(shared, delay_ms, cancel).await {
         return Ok(PostRun::Stop);
     }
     Ok(PostRun::Continue)
@@ -546,40 +543,24 @@ async fn post_run_step(
 /// backoff cancels the retry rather than continuing the run.
 async fn retry_backoff(
     shared: &Arc<Shared>,
-    attempt: u32,
+    delay_ms: u64,
     cancel: Arc<tokio::sync::Notify>,
-    retry: RetryConfig,
 ) -> bool {
     // An abort that landed before the cancel was stored never reaches
     // the `Notify`; re-check the flag before sleeping.
     let pre_aborted = shared.lock().run_token.is_cancelled();
-    let delay_ms = retry_delay(attempt, retry);
-    let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
-    tokio::pin!(sleep);
+    let mut poison = shared.writer.poison.clone();
     let cancelled = pre_aborted
         || tokio::select! {
-            () = &mut sleep => false,
+            _ = poison.wait_for(Option::is_some) => true,
             () = cancel.notified() => true,
+            () = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => false,
         };
     // A cancellation can take the handle as the timer fires. Retire it
     // under the same lock so either the timer or the abort wins, never both.
-    let cancelled = {
-        let mut state = shared.lock();
-        let claimed = state.retry_cancel.take().is_none();
-        cancelled || claimed || state.run_token.is_cancelled()
-    };
-    if cancelled {
-        {
-            let mut state = shared.lock();
-            state.retry_attempt = 0;
-        }
-        shared.emit(&SessionEvent::AutoRetryEnd {
-            success: false,
-            attempt,
-            final_error: Some("Retry cancelled".to_owned()),
-        });
-    }
-    cancelled
+    let mut state = shared.lock();
+    let claimed = state.retry_cancel.take().is_none();
+    cancelled || claimed || state.run_token.is_cancelled()
 }
 
 fn recovery_targets(entries: &[&Entry], assistant: &AssistantMessage) -> Vec<String> {
@@ -684,12 +665,10 @@ async fn omit_recovery_attempt(
     for pending in
         std::iter::once(reply).chain(edits.map(|entry| shared.append(AppendSource::Prompt, entry)))
     {
-        let Ok(appended) = pending.await else {
+        let Ok(entry) = pending.await else {
             break;
         };
-        for entry in appended {
-            shared.emit(&SessionEvent::EntryAppended { entry });
-        }
+        shared.emit(&SessionEvent::EntryAppended { entry });
     }
     if let Some(projected) = shared.writer.projection_messages().await
         && let Some(agent) = compaction::agent(shared)

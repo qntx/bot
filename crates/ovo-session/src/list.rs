@@ -29,13 +29,12 @@ use std::io::Read;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use ovo_ai::json;
 use ovo_ai::text::js_trim;
 use serde_json::Value;
 
 use crate::entry::SessionHeader;
 use crate::js::date_value;
-use crate::lines::is_header;
+use crate::lines::{is_header, parse_line};
 use crate::paths;
 use crate::storage::ListError;
 
@@ -179,15 +178,9 @@ fn scan_text(text: &str, final_line: bool) -> Option<Candidate> {
 
 /// Classify one line: blank and unparsable lines are skipped.
 fn header_candidate(line: &str) -> Candidate {
-    if js_trim(line).is_empty() {
-        return Candidate::Skip;
-    }
-    let Ok(value) = json::from_str::<Value>(line) else {
+    let Some(value) = parse_line(line) else {
         return Candidate::Skip;
     };
-    if !json::is_truthy(&value) {
-        return Candidate::Skip;
-    }
     if is_header(&value) {
         if let Value::Object(map) = value {
             return Candidate::Header(SessionHeader::from_map_unchecked(map));
@@ -244,22 +237,11 @@ pub(crate) fn build_session_info(path: &Path, stats: Option<&fs::Metadata>) -> O
     let mut last_activity: Option<i64> = None;
 
     for line in split_readline(&text) {
-        if js_trim(line).is_empty() {
-            continue;
-        }
-        let Ok(value) = json::from_str::<Value>(line) else {
+        let Some(value) = parse_line(line) else {
             continue;
         };
-        if !json::is_truthy(&value) {
-            continue;
-        }
         if header.is_none() {
-            // The first parsed value must be an object of type "session"
-            // with a string id (the id check is a deviation).
-            if value.get("type").and_then(Value::as_str) != Some("session") {
-                return None;
-            }
-            if !value.get("id").is_some_and(Value::is_string) {
+            if !is_header(&value) {
                 return None;
             }
             header = Some(value);
@@ -394,15 +376,6 @@ const fn truncf(value: f64) -> i64 {
     value.trunc() as i64
 }
 
-/// Case-sensitive on purpose: upstream uses `endsWith(".jsonl")`.
-#[expect(
-    clippy::case_sensitive_file_extension_comparisons,
-    reason = "upstream compares extensions case-sensitively"
-)]
-fn is_jsonl(name: &str) -> bool {
-    name.ends_with(".jsonl")
-}
-
 fn sort_by_modified_desc(sessions: &mut [SessionInfo]) {
     sessions.sort_by_key(|info| std::cmp::Reverse(info.modified));
 }
@@ -442,13 +415,13 @@ pub(crate) fn list_sessions(
     let Ok(read_dir) = fs::read_dir(dir) else {
         return Ok(Vec::new());
     };
-    let mut names: Vec<String> = Vec::new();
+    let mut names = Vec::new();
     for entry in read_dir {
         let Ok(entry) = entry else {
             return Ok(Vec::new());
         };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if is_jsonl(&name) {
+        let name = entry.file_name();
+        if paths::is_jsonl(&name) {
             names.push(name);
         }
     }
@@ -529,7 +502,7 @@ pub(crate) fn list_all_sessions(
             let Ok(file) = file else {
                 continue;
             };
-            if !is_jsonl(&file.file_name().to_string_lossy()) {
+            if !paths::is_jsonl(&file.file_name()) {
                 continue;
             }
             let path = file.path();
@@ -547,15 +520,7 @@ pub(crate) fn list_all_sessions(
             (false, true) => std::cmp::Ordering::Less,
             _ => match (b.1, a.1) {
                 (Some(bm), Some(am)) if bm != am => bm.cmp(&am),
-                _ => {
-                    let name_a =
-                        a.0.file_name()
-                            .map_or_default(|n| n.to_string_lossy().into_owned());
-                    let name_b =
-                        b.0.file_name()
-                            .map_or_default(|n| n.to_string_lossy().into_owned());
-                    name_b.cmp(&name_a)
-                }
+                _ => b.0.file_name().cmp(&a.0.file_name()),
             },
         }
     });
