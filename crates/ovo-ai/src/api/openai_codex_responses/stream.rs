@@ -23,8 +23,9 @@ use crate::api::stream_support::{
 };
 use crate::http::client::{HttpClient, SendError, now_ms};
 use crate::http::error_body::with_cause_detail;
+use crate::http::headers::fetch_metadata;
 use crate::http::retry::{DEFAULT_MAX_RETRY_DELAY_MS, codex_retry_after_delay_ms};
-use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions, Transport};
+use crate::options::{SimpleStreamOptions, StreamOptions, Transport};
 use crate::provider::ChatApi;
 use crate::retry::{compile_patterns, matches};
 use crate::stream::accumulator::wall_ms;
@@ -617,31 +618,6 @@ fn fetch_text(body: &str) -> &str {
         .unwrap_or(body)
 }
 
-/// The callback and the retry decision see the same Fetch header values.
-fn fetch_metadata(response: &reqwest::Response) -> ResponseMetadata {
-    let headers = response.headers();
-    let mut metadata = ResponseMetadata {
-        status: response.status().as_u16(),
-        ..ResponseMetadata::default()
-    };
-    for name in headers.keys() {
-        let mut value = String::new();
-        for (index, part) in headers.get_all(name).iter().enumerate() {
-            // Headers.entries exposes Set-Cookie separately; the last record wins.
-            if name == reqwest::header::SET_COOKIE {
-                value.clear();
-            } else if index != 0 {
-                value.push_str(", ");
-            }
-            value.extend(part.as_bytes().iter().copied().map(char::from));
-        }
-        metadata
-            .headers
-            .insert(name.as_str().into(), Value::String(value));
-    }
-    metadata
-}
-
 fn header_timeout(timeout_ms: Option<u64>) -> Option<Duration> {
     timeout_ms
         .filter(|timeout| *timeout > 0)
@@ -732,11 +708,11 @@ fn provider_message(
             .filter(|value| crate::json::is_truthy(value))
     };
     let usage_limited = match truthy("code").or_else(|| truthy("type")) {
-        Some(value) => matches(&USAGE_LIMIT, &denial_string(value)?),
+        Some(value) => matches(&USAGE_LIMIT, &crate::json::try_js_string(value).ok()?),
         None => false,
     };
     if !usage_limited && status != 429 {
-        return truthy("message").and_then(denial_string);
+        return crate::json::try_js_string(truthy("message")?).ok();
     }
     let when = match truthy("resets_at") {
         Some(value) => reset_suffix(reset_seconds(value)?, now_ms()),
@@ -755,24 +731,13 @@ fn provider_message(
     Some(render(&plan))
 }
 
-/// JSON cannot supply a callable replacement for Object.prototype.toString.
-/// Array.join implicitly converts every non-null element in turn.
-fn denial_string(value: &Value) -> Option<String> {
-    fn throws(value: &Value) -> bool {
-        match value {
-            Value::Array(items) => items.iter().any(throws),
-            Value::Object(object) => object.contains_key("toString"),
-            _ => false,
-        }
-    }
-    (!throws(value)).then(|| crate::json::js_string(value))
-}
-
 fn reset_seconds(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => number.as_f64(),
         Value::Bool(_) => Some(1.0),
-        _ => Some(crate::text::js_number_from_str(&denial_string(value)?)),
+        _ => Some(crate::text::js_number_from_str(
+            &crate::json::try_js_string(value).ok()?,
+        )),
     }
 }
 

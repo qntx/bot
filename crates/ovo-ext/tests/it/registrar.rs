@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::time::{self, Instant};
 
 struct Factory<F> {
-    id: &'static str,
+    id: String,
     kind: ExtensionKind,
     register: F,
 }
@@ -25,7 +26,7 @@ where
     F: Fn(&mut Registrar) -> Result<(), ExtensionError> + Send + Sync,
 {
     fn id(&self) -> &str {
-        self.id
+        &self.id
     }
 
     fn kind(&self) -> ExtensionKind {
@@ -41,11 +42,15 @@ where
 }
 
 fn factory(
-    id: &'static str,
+    id: &str,
     kind: ExtensionKind,
     register: impl Fn(&mut Registrar) -> Result<(), ExtensionError> + Send + Sync + 'static,
 ) -> Arc<dyn Extension> {
-    Arc::new(Factory { id, kind, register })
+    Arc::new(Factory {
+        id: id.into(),
+        kind,
+        register,
+    })
 }
 
 fn flag(name: &str) -> Flag {
@@ -265,6 +270,209 @@ proptest! {
         prop_assert_eq!(loaded.commands().iter().map(|c| c.owner.as_str()).collect::<Vec<_>>(), owners);
         prop_assert_eq!(loaded.commands().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), expected);
     }
+
+    #[test]
+    fn registrar_suffixes_match_smallest_available_oracle(
+        batches in prop::collection::vec(
+            prop::collection::vec(
+                prop::sample::select(vec!["n", "n:1", "n:2", "n:3", "n:4", "n:1:1", "solo"]),
+                1..=4,
+            ),
+            1..=12,
+        )
+    ) {
+        let items = batches
+            .iter()
+            .enumerate()
+            .map(|(fi, names)| {
+                let names = names.clone();
+                factory(&format!("f-{fi}"), ExtensionKind::Linked, move |r| {
+                    for (ci, &name) in names.iter().enumerate() {
+                        r.register_command(Command {
+                            description: Some(format!("{fi}:{ci}")),
+                            ..command(name)
+                        })?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let loaded = runtime.block_on(Runner::load(items));
+        let expected = smallest_available_names(&batches);
+        let actual = loaded
+            .commands()
+            .iter()
+            .map(|c| {
+                (
+                    c.owner.clone(),
+                    c.value.name.clone(),
+                    c.name.clone(),
+                    c.value.description.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        prop_assert_eq!(actual, expected);
+    }
+}
+
+fn smallest_available_names(
+    batches: &[Vec<&str>],
+) -> Vec<(String, String, String, Option<String>)> {
+    let mut staged = Vec::<(String, &str, String)>::new();
+    for (fi, batch) in batches.iter().enumerate() {
+        let owner = format!("f-{fi}");
+        let mut per_factory = Vec::<(&str, String)>::new();
+        for (ci, &name) in batch.iter().enumerate() {
+            let desc = format!("{fi}:{ci}");
+            if let Some(slot) = per_factory.iter_mut().find(|(old, _)| *old == name) {
+                slot.1 = desc;
+            } else {
+                per_factory.push((name, desc));
+            }
+        }
+        for (name, desc) in per_factory {
+            staged.push((owner.clone(), name, desc));
+        }
+    }
+    let mut counts = HashMap::<&str, usize>::new();
+    for (_, name, _) in &staged {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    let mut used = HashSet::<String>::new();
+    staged
+        .into_iter()
+        .map(|(owner, base, desc)| {
+            let resolved = if counts[base] == 1 && !used.contains(base) {
+                base.to_owned()
+            } else {
+                let start = if counts[base] == 1 { 2_usize } else { 1_usize };
+                (start..=start + used.len())
+                    .map(|k| format!("{base}:{k}"))
+                    .find(|candidate| !used.contains(candidate))
+                    .expect("pigeonhole free suffix")
+            };
+            used.insert(resolved.clone());
+            (owner, base.to_owned(), resolved, Some(desc))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn registrar_suffixes_advance_past_occupied_literal_runs() {
+    fn summary(runner: &Runner) -> Vec<(&str, &str, &str)> {
+        runner
+            .commands()
+            .iter()
+            .map(|c| (c.owner.as_str(), c.value.name.as_str(), c.name.as_str()))
+            .collect()
+    }
+
+    let mut items = Vec::with_capacity(101);
+    items.push(factory("literals", ExtensionKind::Linked, |r| {
+        for i in 1..=100 {
+            r.register_command(command(&format!("n:{i}")))?;
+        }
+        r.register_command(command("solo"))
+    }));
+    items.push(factory("dup-1", ExtensionKind::Linked, |r| {
+        r.register_command(Command {
+            description: Some("replaced".into()),
+            ..command("n")
+        })?;
+        r.register_command(Command {
+            description: Some("last".into()),
+            ..command("n")
+        })
+    }));
+    for i in 2..=100 {
+        items.push(factory(&format!("dup-{i}"), ExtensionKind::Linked, |r| {
+            r.register_command(command("n"))
+        }));
+    }
+    let loaded = Runner::load(items).await;
+    assert_eq!(loaded.commands().len(), 201);
+    for i in 1..=100 {
+        let cmd = &loaded.commands()[i - 1];
+        let expected = format!("n:{i}");
+        assert_eq!(
+            (
+                cmd.owner.as_str(),
+                cmd.name.as_str(),
+                cmd.value.name.as_str()
+            ),
+            ("literals", expected.as_str(), expected.as_str())
+        );
+    }
+    assert_eq!(
+        (
+            loaded.commands()[100].name.as_str(),
+            loaded.commands()[100].value.name.as_str()
+        ),
+        ("solo", "solo")
+    );
+    for i in 1..=100 {
+        let cmd = &loaded.commands()[100 + i];
+        assert_eq!(cmd.owner, format!("dup-{i}"));
+        assert_eq!(cmd.name, format!("n:{}", 100 + i));
+        assert_eq!(cmd.value.name, "n");
+    }
+    assert_eq!(
+        loaded.commands()[101].value.description.as_deref(),
+        Some("last")
+    );
+
+    let gapped = Runner::load(vec![
+        factory("lit", ExtensionKind::Linked, |r| {
+            r.register_command(command("n:1"))?;
+            r.register_command(command("n:3"))
+        }),
+        factory("a", ExtensionKind::Linked, |r| {
+            r.register_command(command("n"))
+        }),
+        factory("b", ExtensionKind::Linked, |r| {
+            r.register_command(command("n"))
+        }),
+    ])
+    .await;
+    assert_eq!(
+        summary(&gapped),
+        [
+            ("lit", "n:1", "n:1"),
+            ("lit", "n:3", "n:3"),
+            ("a", "n", "n:2"),
+            ("b", "n", "n:4"),
+        ]
+    );
+
+    let interleaved = Runner::load(vec![
+        factory("f1", ExtensionKind::Linked, |r| {
+            r.register_command(command("n:1"))?;
+            r.register_command(command("unique-a"))
+        }),
+        factory("f2", ExtensionKind::Linked, |r| {
+            r.register_command(command("n"))
+        }),
+        factory("f3", ExtensionKind::Linked, |r| {
+            r.register_command(command("n:3"))
+        }),
+        factory("f4", ExtensionKind::Linked, |r| {
+            r.register_command(command("n"))?;
+            r.register_command(command("unique-b"))
+        }),
+    ])
+    .await;
+    assert_eq!(
+        summary(&interleaved),
+        [
+            ("f1", "n:1", "n:1"),
+            ("f1", "unique-a", "unique-a"),
+            ("f2", "n", "n:2"),
+            ("f3", "n:3", "n:3"),
+            ("f4", "n", "n:4"),
+            ("f4", "unique-b", "unique-b"),
+        ]
+    );
 }
 
 fn input(

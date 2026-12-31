@@ -271,12 +271,12 @@ fn number_commands(commands: &mut [Contribution<Command>]) {
         *counts.entry(command.name.clone()).or_insert(0_usize) += 1;
     }
     let mut taken = HashSet::new();
+    // `taken` only grows, so every `base:j` through the last assigned suffix stays occupied.
     let mut seen = HashMap::new();
     for command in commands {
         let base = &command.value.name;
-        let occurrence = seen.entry(base).or_insert(0_usize);
-        *occurrence += 1;
-        let mut suffix = *occurrence;
+        let last = seen.entry(base).or_insert(0_usize);
+        let mut suffix = *last + 1;
         if counts.get(base) != Some(&1) {
             command.name = format!("{base}:{suffix}");
         }
@@ -284,5 +284,6 @@ fn number_commands(commands: &mut [Contribution<Command>]) {
             suffix += 1;
             command.name = format!("{base}:{suffix}");
         }
+        *last = suffix;
     }
 }

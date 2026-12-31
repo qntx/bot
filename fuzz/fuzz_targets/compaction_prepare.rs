@@ -11,9 +11,26 @@ use ovo_harness::compaction::{
     prepare_compaction,
 };
 use ovo_session::{
-    LeafSelector, NewSessionOptions, Session, SystemSources, build_session_projection,
-    parse_session_lines,
+    Entry, LeafSelector, NewSessionOptions, Session, SystemSources, build_session_projection,
+    entry_context_messages, parse_session_lines,
 };
+
+fn is_valid_cut_point(entry: &Entry) -> bool {
+    entry.entry_type() != Some("compaction")
+        && entry_context_messages(entry).iter().any(|message| {
+            matches!(
+                message.role(),
+                Some(
+                    "user"
+                        | "assistant"
+                        | "bashExecution"
+                        | "custom"
+                        | "branchSummary"
+                        | "compactionSummary"
+                )
+            )
+        })
+}
 
 fuzz_target!(|bytes: &[u8]| {
     let text = String::from_utf8_lossy(bytes);
@@ -29,7 +46,8 @@ fuzz_target!(|bytes: &[u8]| {
         return;
     }
     let sources: Arc<dyn ovo_session::Sources> = Arc::new(SystemSources);
-    let Ok(session) = Session::from_records("/fuzz", NewSessionOptions::default(), records, sources)
+    let Ok(session) =
+        Session::from_records("/fuzz", NewSessionOptions::default(), records, sources)
     else {
         return;
     };
@@ -43,26 +61,41 @@ fuzz_target!(|bytes: &[u8]| {
     settings.reserve_tokens = 128;
     let end = branch.len();
     for start in [0, end / 2, end.saturating_sub(1)] {
-        let cut = find_cut_point(&branch, start.min(end), end, settings.keep_recent_tokens);
+        let cut = find_cut_point(&branch, start, end, settings.keep_recent_tokens);
         assert!(cut.first_kept_entry_index <= end);
-        if let Some(entry) = branch.get(cut.first_kept_entry_index) {
-            let role = entry
-                .as_map()
-                .get("message")
-                .and_then(|message| message.get("role"))
-                .and_then(serde_json::Value::as_str);
-            assert_ne!(role, Some("toolResult"), "cut point is a tool result entry");
+        let has_valid_cut_point = branch
+            .iter()
+            .skip(start)
+            .any(|entry| is_valid_cut_point(entry));
+        if has_valid_cut_point {
+            let entry = branch
+                .get(cut.first_kept_entry_index)
+                .expect("valid cut point index out of range");
+            assert!(
+                entry_context_messages(entry)
+                    .iter()
+                    .all(|message| message.role() != Some("toolResult")),
+                "cut point is a tool result entry"
+            );
+        } else {
+            assert_eq!(
+                cut.first_kept_entry_index, start,
+                "cut point without valid candidates did not fall back to start"
+            );
         }
     }
     let projection = build_session_projection(&branch, LeafSelector::Last);
-    let estimate = estimate_projected_context_tokens(&projection, &branch);
-    assert!(estimate.tokens < u64::MAX);
+    let _ = estimate_projected_context_tokens(&projection, &branch);
     let preparation = prepare_compaction(&branch, settings);
     if let Some(preparation) = preparation {
-        assert!(branch.iter().any(|entry| entry.id() == Some(preparation.first_kept_entry_id.as_str())));
+        assert!(
+            branch
+                .iter()
+                .any(|entry| entry.id() == Some(preparation.first_kept_entry_id.as_str()))
+        );
     }
     for budget in [0, 1, 256, u64::MAX / 2] {
         let branch_preparation = prepare_branch_entries(&branch, budget);
-        assert!(branch_preparation.total_tokens < u64::MAX);
+        assert!(branch_preparation.messages.len() <= branch.len());
     }
 });

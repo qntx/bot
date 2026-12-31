@@ -127,13 +127,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
+      - run: bun install --frozen-lockfile
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: sandbox-windows
       - run: cargo test -p ovo-host --test it sandbox
+      - env:
+          OVO_REQUIRE_NODE: "1"
+        run: cargo test -p ovo-tools --all-features --test it powershell
 
   config-interop:
     runs-on: ubuntu-latest

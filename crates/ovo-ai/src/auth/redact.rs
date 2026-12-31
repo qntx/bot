@@ -47,8 +47,16 @@ where
     S: AsRef<str>,
 {
     CredentialRedactor::new(secrets.into_iter().enumerate())
-        .checked_text(text.as_ref())
+        .checked_text(text.as_ref(), |_| ())
         .unwrap_or_else(|| "<redacted>".into())
+}
+
+/// Whether an open replay field may be published before its final fragment.
+#[cfg(feature = "http")]
+pub(crate) enum ReplayFragment {
+    Safe,
+    Pending,
+    Withhold,
 }
 
 /// Only the credential spellings of the current outgoing request survive.
@@ -187,6 +195,34 @@ impl CredentialRedactor {
                 add(id, trimmed);
             }
         }
+        self.deduplicate();
+    }
+
+    /// Project intact spellings, retaining their source for overlap checks.
+    pub(crate) fn project(&self, projection: impl Fn(&str) -> Option<String>) -> Self {
+        let mut projected = Self {
+            forms: Some(
+                self.forms()
+                    .iter()
+                    .filter_map(|(form, id)| {
+                        projection(form.expose_secret()).map(|text| (SecretString::from(text), *id))
+                    })
+                    .collect(),
+            ),
+        };
+        projected.deduplicate();
+        projected
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.forms
+            .get_or_insert_default()
+            .extend(other.forms.into_iter().flatten());
+        self.deduplicate();
+    }
+
+    fn deduplicate(&mut self) {
+        let forms = self.forms.get_or_insert_default();
         forms.sort_unstable_by(|(a, i), (b, j)| {
             let (a, b) = (a.expose_secret(), b.expose_secret());
             b.len()
@@ -239,6 +275,30 @@ impl CredentialRedactor {
             .any(|(form, _)| text.contains(form.expose_secret()))
     }
 
+    /// A transport EOF can split a literal, a form escape or one of the
+    /// JSON escape levels that `checked_text` would otherwise decode.
+    pub(crate) fn has_partial_suffix(&self, text: &str) -> bool {
+        let mut level = std::borrow::Cow::Borrowed(text);
+        for _ in 0..=8 {
+            if self
+                .forms()
+                .iter()
+                .any(|(form, _)| partial_suffix(&level, form.expose_secret()))
+            {
+                return true;
+            }
+            if !level.contains('\\') {
+                break;
+            }
+            let decoded = unescape_json_level(&level);
+            if decoded == level {
+                break;
+            }
+            level = decoded.into();
+        }
+        false
+    }
+
     // Masking before and after rendering must agree. Otherwise a match
     // exists only in the rendering, or one credential obscures another.
     fn agrees(&self, original: &str, masked: &str) -> bool {
@@ -249,23 +309,62 @@ impl CredentialRedactor {
     /// Commit only after checking the intact field and its proposed display.
     pub(crate) fn redact_field(&self, text: &mut String) {
         *text = self
-            .checked_field(text)
+            .checked_field(text, |_| ())
             .unwrap_or_else(|| "<redacted>".into());
     }
 
     /// A replay signature must stay byte-for-byte intact or be withheld.
     pub(crate) fn safe_to_replay(&self, text: &str) -> bool {
-        self.checked_field(text).as_deref() == Some(text)
+        self.checked_field(text, |_| ()).as_deref() == Some(text)
     }
 
-    fn checked_field(&self, text: &str) -> Option<String> {
-        let masked = self.checked_text(text)?;
+    /// Inspect the same decoded, JSON and Debug views as the complete-field
+    /// check. A later fragment can complete an echo in any of those views.
+    pub(crate) fn replay_fragment(&self, text: &str) -> ReplayFragment {
+        let mut pending = false;
+        let checked = self.checked_field(text, |view| {
+            pending = pending || self.ends_with_credential_prefix(view);
+        });
+        if checked.as_deref() != Some(text) {
+            ReplayFragment::Withhold
+        } else if pending {
+            ReplayFragment::Pending
+        } else {
+            ReplayFragment::Safe
+        }
+    }
+
+    fn ends_with_credential_prefix(&self, text: &str) -> bool {
+        // A split inside an escape leaves its preceding text visible until
+        // the next fragment makes the escape decodable.
+        let before_escape = text.rsplit_once('\\').and_then(|(before, tail)| {
+            let unfinished = tail.is_empty()
+                || tail.strip_prefix('u').is_some_and(|digits| {
+                    digits.len() < 4 && digits.bytes().all(|b| b.is_ascii_hexdigit())
+                });
+            unfinished.then_some(before)
+        });
+        self.forms().iter().any(|(secret, _)| {
+            let form = secret.expose_secret();
+            form.char_indices()
+                .skip(1)
+                .take_while(|&(end, _)| end <= text.len())
+                .any(|(end, _)| {
+                    let prefix = &form[..end];
+                    text.ends_with(prefix) || before_escape.is_some_and(|s| s.ends_with(prefix))
+                })
+        })
+    }
+
+    fn checked_field(&self, text: &str, mut inspect: impl FnMut(&str)) -> Option<String> {
+        let masked = self.checked_text(text, &mut inspect)?;
         if self.forms().is_empty() {
             return Some(masked);
         }
-        let check = |before: &str, after: &str| {
-            self.agrees(quoted_payload(before)?, quoted_payload(after)?)
-                .then_some(())
+        let mut check = |before: &str, after: &str| {
+            let original = quoted_payload(before)?;
+            inspect(original);
+            self.agrees(original, quoted_payload(after)?).then_some(())
         };
         check(
             &crate::json::to_string(text).ok()?,
@@ -275,7 +374,8 @@ impl CredentialRedactor {
         Some(masked)
     }
 
-    fn checked_text(&self, text: &str) -> Option<String> {
+    fn checked_text(&self, text: &str, mut inspect: impl FnMut(&str)) -> Option<String> {
+        inspect(text);
         let masked = self.literals(text)?;
         if !text.contains('\\') {
             return Some(masked);
@@ -288,6 +388,7 @@ impl CredentialRedactor {
                 return Some(masked);
             }
             original = next.into();
+            inspect(&original);
             probe = unescape_json_level(&probe).into();
             if !self.agrees(&original, &probe) {
                 return None;
@@ -298,6 +399,19 @@ impl CredentialRedactor {
 
     pub(crate) fn redact_json(&self, value: &mut Value) {
         self.redact_strings(value, Self::redact_field);
+    }
+
+    /// SDK JSON is itself embedded in a string. Check that extra escape
+    /// layer on each payload, never on the surrounding SDK punctuation.
+    pub(crate) fn redact_diagnostic_json(&self, value: &mut Value) {
+        self.redact_strings(value, |matcher, text| {
+            matcher.redact_field(text);
+            let quoted = crate::json::to_string(text).ok();
+            let payload = quoted.as_deref().and_then(quoted_payload);
+            if !payload.is_some_and(|s| s == text || matcher.safe_to_replay(s)) {
+                *text = "<redacted>".into();
+            }
+        });
     }
 
     /// A field that needs no edit stays intact until the JSON display is
@@ -337,6 +451,54 @@ impl CredentialRedactor {
             Value::Null | Value::Bool(_) => {}
         }
     }
+}
+
+/// Linear suffix/prefix matching, even for a repeated-byte credential. The
+/// last scalar may itself be partway through a JSON UTF-16 escape pair.
+#[cfg(feature = "http")]
+fn partial_suffix(text: &str, form: &str) -> bool {
+    let pattern = form.as_bytes();
+    let advance = |links: &[usize], matched: usize, byte: u8| {
+        prefixes(links, matched)
+            .find(|&n| pattern.get(n) == Some(&byte))
+            .map_or(0, |n| n + 1)
+    };
+    let mut links = vec![0];
+    let mut border = 0;
+    for &byte in pattern.iter().skip(1) {
+        border = advance(&links, border, byte);
+        links.push(border);
+    }
+    let mut matched = 0;
+    let start = text.len().saturating_sub(pattern.len() + 11);
+    for (offset, &byte) in text.as_bytes().iter().enumerate().skip(start) {
+        if byte == b'\\'
+            && text.len() - offset < 12
+            && let Some(tail) = text.get(offset..)
+            && prefixes(&links, matched)
+                .filter_map(|n| form.get(n..)?.chars().next())
+                .any(|c| cuts_escape(tail, c))
+        {
+            return true;
+        }
+        matched = advance(&links, matched, byte);
+    }
+    matched > 0 && matched < pattern.len()
+}
+
+#[cfg(feature = "http")]
+fn prefixes(links: &[usize], matched: usize) -> impl Iterator<Item = usize> {
+    std::iter::successors(Some(matched), |n| links.get(n.checked_sub(1)?).copied())
+}
+
+#[cfg(feature = "http")]
+fn cuts_escape(tail: &str, next: char) -> bool {
+    let mut units = [0; 2];
+    let escape = match next.encode_utf16(&mut units) {
+        [high, low] => format!("\\u{high:04x}\\u{low:04x}"),
+        _ => format!("\\u{:04x}", u32::from(next)),
+    };
+    tail.len() < escape.len() && escape.starts_with(&tail.to_ascii_lowercase())
 }
 
 #[cfg(feature = "http")]

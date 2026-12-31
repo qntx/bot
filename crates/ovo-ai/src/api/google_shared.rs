@@ -749,13 +749,21 @@ pub fn resolve_google_function_calling_mode(
 /// `formatGooglePromptBlockError`.
 #[must_use]
 pub fn format_google_prompt_block_error(provider_name: &str, feedback: &Value) -> String {
+    prompt_block_error(provider_name, feedback, &str::to_owned)
+}
+
+fn prompt_block_error(
+    provider_name: &str,
+    feedback: &Value,
+    field: &dyn Fn(&str) -> String,
+) -> String {
     let reason = feedback
         .get("blockReason")
         .and_then(Value::as_str)
-        .unwrap_or("unknown reason");
+        .map_or_else(|| "unknown reason".into(), field);
     let mut details = vec![format!("{provider_name} prompt blocked: {reason}")];
     if let Some(message) = feedback.get("blockReasonMessage").and_then(Value::as_str) {
-        details.push(message.to_owned());
+        details.push(field(message));
     }
     if let Some(ratings) = feedback
         .get("safetyRatings")
@@ -765,12 +773,12 @@ pub fn format_google_prompt_block_error(provider_name: &str, feedback: &Value) -
         let rendered: Vec<String> = ratings
             .iter()
             .filter_map(|rating| {
-                let category = rating.get("category").and_then(Value::as_str)?;
+                let category = field(rating.get("category").and_then(Value::as_str)?);
                 Some(match rating.get("probability").and_then(Value::as_str) {
                     Some(probability) if !probability.is_empty() => {
-                        format!("{category} ({probability})")
+                        format!("{category} ({})", field(probability))
                     }
-                    _ => category.to_owned(),
+                    _ => category,
                 })
             })
             .collect();
@@ -787,6 +795,10 @@ pub fn format_google_prompt_block_error(provider_name: &str, feedback: &Value) -
 /// # Errors
 /// Upstream throws on an unhandled reason; the caller records the message.
 pub fn map_stop_reason(reason: &str) -> Result<crate::types::content::StopReason, String> {
+    stop_reason(reason).map_err(|other| format!("Unhandled stop reason: {other}"))
+}
+
+fn stop_reason(reason: &str) -> Result<crate::types::content::StopReason, &str> {
     use crate::types::content::StopReason;
     match reason {
         "STOP" => Ok(StopReason::Stop),
@@ -812,7 +824,7 @@ pub fn map_stop_reason(reason: &str) -> Result<crate::types::content::StopReason
         | "ESCALATION"
         | "PUP_LIMITED_DISABLED"
         | "MODEL_ARMOR" => Ok(StopReason::Error),
-        other => Err(format!("Unhandled stop reason: {other}")),
+        other => Err(other),
     }
 }
 
@@ -1873,16 +1885,14 @@ pub(crate) mod stream {
     use serde_json::Value;
     use tokio_util::sync::CancellationToken;
 
-    use super::{
-        format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
-    };
+    use super::{prompt_block_error, retain_thought_signature, stop_reason, wire};
     use crate::api::stream_support::{
-        closed, header_pairs, notify_response, on_provider_stream_event, request_policy,
+        closed, header_pairs, post_json, publish_provider_event, publish_response,
     };
     use crate::cost::calculate_cost;
-    use crate::http::client::HttpClient;
-    use crate::http::retry::jitter;
+    use crate::http::client::{HttpClient, PostRequest, ProtocolError, StatusHeaders};
     use crate::options::StreamOptions;
+    use crate::stream::publication::{CredentialPublication, ProviderFailure, TerminalDiagnostic};
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
     use crate::types::content::{
         AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
@@ -2006,7 +2016,7 @@ pub(crate) mod stream {
         input: FoldInput<'_>,
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
-    ) -> Result<DoneReason, String> {
+    ) -> Result<DoneReason, ProviderFailure> {
         let PreparedRequest { url, headers, body } = request;
         let FoldInput {
             model,
@@ -2015,52 +2025,40 @@ pub(crate) mod stream {
             variant,
             tool_counter,
         } = input;
-        sender.set_request_headers(headers);
-        let sent = http
-            .post_json_inner(
-                url,
-                &Bytes::from(body),
-                crate::http::client::PostHeaders {
-                    pairs: &header_pairs(headers),
-                    redactor: Some(sender.redactor_mut()),
-                },
-                &request_policy(base),
-                signal,
-                &jitter,
-                None,
-            )
-            .await;
+        let post = http
+            .prepare_post(url, &header_pairs(headers))
+            .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
+        sender.bind_provider(&post);
+        let sent = post_json(
+            http,
+            url,
+            &Bytes::from(body),
+            PostRequest::Published {
+                post,
+                publication: sender.publication(),
+                status_headers: StatusHeaders::Sdk,
+            },
+            base,
+            signal,
+            model,
+        )
+        .await;
         let response = match sent {
             Ok(response) => response,
-            Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
+            Err(_) if signal.is_cancelled() => {
+                return Err(TerminalDiagnostic::fixed("Request aborted").into());
+            }
             Err(crate::http::client::SendError::Aborted) => {
-                return Err(String::from("Request aborted"));
+                return Err(TerminalDiagnostic::fixed("Request aborted").into());
             }
             Err(crate::http::client::SendError::Provider(error)) => {
-                return Err(sdk_error_message(&error));
+                return Err(sdk_error_message(error, sender.publication())?.into());
             }
-            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
+            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error).into()),
         };
-        notify_response(base, &response, model).await;
+        let header_map = publish_response(sender, base, &response, model).await;
         sender.start().await.map_err(|_| closed())?;
 
-        // The SDK attaches the response headers to every chunk it yields
-        // (`sdkHttpResponse` in `generateContentStreamInternal`): a plain
-        // object of the lowercase names in server order, multiples
-        // combined comma-space like fetch's `Headers`.
-        let mut header_map = serde_json::Map::new();
-        for (name, value) in response.headers() {
-            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
-            match header_map.get_mut(name.as_str()) {
-                Some(Value::String(existing)) => {
-                    existing.push_str(", ");
-                    existing.push_str(&text);
-                }
-                _ => {
-                    header_map.insert(name.as_str().to_owned(), Value::from(text));
-                }
-            }
-        }
         let mut sdk_http_response = serde_json::Map::new();
         sdk_http_response.insert("headers".into(), Value::Object(header_map));
         let sdk_http_response = Value::Object(sdk_http_response);
@@ -2076,7 +2074,9 @@ pub(crate) mod stream {
         loop {
             let next = tokio::select! {
                 biased;
-                () = signal.cancelled() => return Err(String::from("Request was aborted")),
+                () = signal.cancelled() => {
+                    return Err(TerminalDiagnostic::fixed("Request was aborted").into());
+                }
                 next = bytes_stream.next() => next,
             };
             let Some(next) = next else { break };
@@ -2096,10 +2096,10 @@ pub(crate) mod stream {
             }
         }
         if records.has_non_whitespace() {
-            return Err(String::from("Incomplete JSON segment at the end"));
+            return Err(TerminalDiagnostic::fixed("Incomplete JSON segment at the end").into());
         }
         if signal.is_cancelled() {
-            return Err(String::from("Request was aborted"));
+            return Err(TerminalDiagnostic::fixed("Request was aborted").into());
         }
         state.finish(sender).await
     }
@@ -2216,7 +2216,7 @@ pub(crate) mod stream {
         model: &Model,
         state: &mut StreamState<'_>,
         sender: &mut AssistantStreamSender,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProviderFailure> {
         let text = String::from_utf8_lossy(segment);
         let trimmed = text.trim();
         if !trimmed.starts_with("data:") {
@@ -2224,24 +2224,30 @@ pub(crate) mod stream {
         }
         let data = trimmed[5..].trim();
         let parsed: Value = crate::json::from_str(data).map_err(|error| error.to_string())?;
-        if let Some(error_object) = parsed.get("error").and_then(Value::as_object) {
-            let code = error_object.get("code").and_then(Value::as_i64);
-            if let Some(code) = code
-                && (400..600).contains(&code)
-            {
-                let status = error_object
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("undefined");
-                let reserialized = crate::json::to_string(&parsed).unwrap_or_default();
-                return Err(format!("got status: {status}. {reserialized}"));
-            }
+        if let Some(code) = parsed.pointer("/error/code").and_then(Value::as_i64)
+            && (400..600).contains(&code)
+        {
+            let status = parsed
+                .pointer("/error/status")
+                .and_then(Value::as_str)
+                .map_or(Value::Null, Value::from);
+            let diagnostic =
+                sender
+                    .publication()
+                    .json_diagnostic([parsed, status], |[value, status]| {
+                        let status = status.as_str().unwrap_or("undefined");
+                        Ok(format!(
+                            "got status: {status}. {}",
+                            crate::json::to_string(value)?
+                        ))
+                    })?;
+            return Err(diagnostic.into());
         }
         let mut converted = convert_response(&parsed, variant);
         if let Some(object) = converted.as_object_mut() {
             object.insert("sdkHttpResponse".into(), sdk_http_response.clone());
         }
-        on_provider_stream_event(base, &converted, model).await;
+        publish_provider_event(sender, base, &converted, model).await;
         state.apply(&converted, model, sender).await
     }
 
@@ -2252,23 +2258,33 @@ pub(crate) mod stream {
     /// surfaces the message unchanged. A JSON parse failure inside
     /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
     /// text, an `engine-error-text` difference at replay).
-    fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
-        let body = error.protocol_body().unwrap_or_default();
-        if error.json_content {
-            return match crate::json::from_str::<Value>(body) {
-                Ok(parsed) => crate::json::to_string(&parsed).unwrap_or_default(),
-                Err(parse_error) => parse_error.to_string(),
-            };
+    fn sdk_error_message(
+        error: crate::http::client::HttpError,
+        publication: &CredentialPublication,
+    ) -> Result<TerminalDiagnostic, String> {
+        use secrecy::ExposeSecret as _;
+        match *error.protocol {
+            ProtocolError::SdkJson(parsed) => publication
+                .json_diagnostic([parsed.map_err(|e| e.to_string())?], |[value]| {
+                    crate::json::to_string(value)
+                }),
+            ProtocolError::Notice(notice) => publication.json_diagnostic([], |[]| {
+                crate::json::to_string(&serde_json::json!({"error": {
+                    "message": notice, "code": error.status, "status": "",
+                }}))
+            }),
+            ProtocolError::Text { body, status } => publication.json_diagnostic(
+                [
+                    Value::from(body.expose_secret()),
+                    Value::from(status.expose_secret()),
+                ],
+                |[message, status]| {
+                    crate::json::to_string(&serde_json::json!({"error": {
+                        "message": message, "code": error.status, "status": status,
+                    }}))
+                },
+            ),
         }
-        let mut synthetic = serde_json::Map::new();
-        let mut inner = serde_json::Map::new();
-        inner.insert("message".into(), Value::from(body));
-        inner.insert("code".into(), error.status.map_or(Value::Null, Value::from));
-        // `response.statusText` — reqwest drops the reason phrase; empty
-        // (HTTP/2 has none either, the common case upstream).
-        inner.insert("status".into(), Value::from(""));
-        synthetic.insert("error".into(), Value::Object(inner));
-        crate::json::to_string(&Value::Object(synthetic)).unwrap_or_default()
     }
 
     /// The fold state upstream keeps on `output` plus the open block.
@@ -2279,7 +2295,7 @@ pub(crate) mod stream {
         saw_tool_call: bool,
         stop_reason: StopReason,
         raw_stop_reason: Option<String>,
-        prompt_block_error: Option<String>,
+        prompt_block_error: Option<TerminalDiagnostic>,
         response_id_seen: bool,
         chunks: u64,
         label: &'static str,
@@ -2315,14 +2331,17 @@ pub(crate) mod stream {
             chunk: &Value,
             model: &Model,
             sender: &mut AssistantStreamSender,
-        ) -> Result<(), String> {
+        ) -> Result<(), ProviderFailure> {
             self.chunks += 1;
             if let Some(feedback) = chunk.get("promptFeedback")
                 && feedback.get("blockReason").is_some()
                 && self.prompt_block_error.is_none()
             {
-                self.prompt_block_error =
-                    Some(format_google_prompt_block_error(self.label, feedback));
+                self.prompt_block_error = Some(
+                    sender
+                        .publication()
+                        .text_diagnostic(|field| prompt_block_error(self.label, feedback, field)),
+                );
             }
             // `output.responseId ||= chunk.responseId` — first non-empty.
             if !self.response_id_seen
@@ -2357,7 +2376,8 @@ pub(crate) mod stream {
                     .await
                     .map_err(|_| closed())?;
                 self.raw_stop_reason = Some(finish.to_owned());
-                self.stop_reason = map_stop_reason(finish)?;
+                self.stop_reason = stop_reason(finish)
+                    .map_err(|other| sender.publication().unhandled_stop(other))?;
                 if self.saw_tool_call && self.stop_reason == StopReason::Stop {
                     self.stop_reason = StopReason::ToolUse;
                 }
@@ -2564,22 +2584,27 @@ pub(crate) mod stream {
         async fn finish(
             mut self,
             sender: &mut AssistantStreamSender,
-        ) -> Result<DoneReason, String> {
+        ) -> Result<DoneReason, ProviderFailure> {
             self.close_current(sender).await?;
             if self.stop_reason == StopReason::Pending {
                 if let Some(error) = self.prompt_block_error {
-                    return Err(error);
+                    return Err(error.into());
                 }
                 let label = if self.chunks == 1 { "chunk" } else { "chunks" };
-                return Err(format!(
-                    "{} stream ended without a finish reason after receiving {} {label}",
-                    self.label, self.chunks
-                ));
+                return Err(sender
+                    .publication()
+                    .text_diagnostic(|_| {
+                        format!(
+                            "{} stream ended without a finish reason after receiving {} {label}",
+                            self.label, self.chunks
+                        )
+                    })
+                    .into());
             }
             if matches!(self.stop_reason, StopReason::Aborted | StopReason::Error) {
                 return Err(self.raw_stop_reason.as_ref().map_or_else(
-                    || String::from("An unknown error occurred"),
-                    |raw| format!("Provider stopped with: {raw}"),
+                    || TerminalDiagnostic::fixed("An unknown error occurred").into(),
+                    |raw| sender.publication().stopped_with(raw).into(),
                 ));
             }
             Ok(match self.stop_reason {

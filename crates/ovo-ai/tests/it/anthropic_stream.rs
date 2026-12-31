@@ -19,6 +19,90 @@ use serde_json::Value;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::provider_retry::{self, Api::Anthropic, Reply, exchange, marker};
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key() {
+    provider_retry::http_error(Anthropic).await;
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_stream() {
+    provider_retry::stream_metadata(Anthropic).await;
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_sse_error() {
+    provider_retry::stream_error(Anthropic).await;
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_after_disconnect() {
+    provider_retry::cuts(Anthropic, true).await;
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_complete_boundary() {
+    provider_retry::boundary(Anthropic).await;
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_at_cut() {
+    provider_retry::cuts(Anthropic, false).await;
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_at_sse_eof() {
+    let prefix = marker();
+    let key = format!("{prefix}Z+\"tail");
+    for cut in ["", "Z%2", "Z+\\", r"\u005", r"\\u005"] {
+        for ending in ["", "\n"] {
+            let body = format!("event: error\ndata: overloaded {prefix}{cut}{ending}");
+            let (message, _) = exchange(Anthropic, &key, Reply::sse(&body), &[&prefix]).await;
+            assert!(ovo_ai::retry::is_retryable_assistant_error(&message));
+        }
+    }
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_preserves_clean_eof() {
+    let key = marker();
+    for ending in ["", "\n", "\n\n"] {
+        let body = format!("event: error\ndata: overloaded{ending}");
+        let (message, _) = exchange(Anthropic, &key, Reply::sse(&body), &[&key]).await;
+        assert!(ovo_ai::retry::is_retryable_assistant_error(&message));
+        assert_eq!(message.error_message.as_deref(), Some("overloaded"));
+    }
+    let body = "event: message_start\ndata: broken";
+    let (message, _) = exchange(Anthropic, &key, Reply::sse(body), &[&key]).await;
+    let diagnostic = message.error_message.expect("diagnostic");
+    assert!(diagnostic.starts_with("Could not parse Anthropic SSE event message_start: "));
+    assert!(diagnostic.ends_with(r"; data=broken; raw=event: message_start\ndata: broken"));
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_at_malformed_sse_eof() {
+    let prefix = marker();
+    let key = format!("{prefix}Ztail");
+    for cut in ["", r"\u00", "Zta"] {
+        let body = format!("event: message_start\ndata: {{\"id\":\"{prefix}{cut}");
+        let (message, _) = exchange(Anthropic, &key, Reply::sse(&body), &[&prefix]).await;
+        let diagnostic = message.error_message.expect("diagnostic");
+        assert!(diagnostic.contains("; data="));
+        assert!(diagnostic.contains("; raw="));
+    }
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_header_names() {
+    provider_retry::header_names(Anthropic).await;
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_fetch_bytes() {
+    provider_retry::fetch_bytes(Anthropic).await;
+}
+
 /// An event as the generator records it: terminal events keep type and reason.
 fn recorded(
     event: &AssistantMessageEvent,
@@ -71,18 +155,86 @@ async fn serve(case: &Value) -> MockServer {
     server
 }
 
-#[tokio::test]
-async fn strict_fallback_and_stream_failure_hide_the_effective_key() {
+fn strict_fixture() -> (Model, Context) {
     let vectors = vector("vectors/ai/anthropic-request.json");
     let case = vectors["cases"]
         .as_array()
-        .expect("cases")
-        .iter()
+        .into_iter()
+        .flatten()
         .find(|case| case["name"] == "strict-tools-prefer")
-        .expect("strict tools");
-    let context: Context = serde_json::from_value(case["context"].clone()).expect("context");
-    let mut model: Model = serde_json::from_value(case["model"].clone()).expect("model");
-    let marker = format!("OvoEffective{}", std::process::id());
+        .unwrap_or_else(|| panic!("strict tools"));
+    let context: Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let model: Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    (model, context)
+}
+
+#[tokio::test]
+async fn anthropic_retry_error_redacts_effective_key_in_strict_fallback() {
+    use ovo_ai::provider::ChatApi as _;
+    let (mut model, context) = strict_fixture();
+    let server = MockServer::start().await;
+    model.base_url = server.uri();
+    let key = marker();
+    let phrase = "Too many strict tools (";
+    let rejection = serde_json::json!({"error":{"type":"invalid_request_error","message":format!("{phrase}21) {key}")}});
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(rejection))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let event =
+        serde_json::json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"note":key});
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(format!("event: message_delta\ndata: {event}\n\n")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut options = StreamOptions::default();
+    options.api_key = Some("replaced".into());
+    options.headers = Some(
+        [
+            ("x-api-key".into(), Value::from(key.clone())),
+            ("cookie".into(), Value::from("token=400")),
+            (
+                "authorization".into(),
+                Value::from(format!("Bearer {phrase}")),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let forbidden = key.clone();
+    options.on_provider_stream_event = Some(Arc::new(move |published, _| {
+        assert!(!published.to_string().contains(&forbidden));
+        Box::pin(async {})
+    }));
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    let stream = api.stream(&model, normalize_context(&context), options);
+    let result = provider_retry::private_result(stream, &[&key, phrase]).await;
+    assert_eq!(result.stop_reason, ovo_ai::types::content::StopReason::Stop);
+    let diagnostics = result.diagnostics.expect("fallback");
+    assert_eq!(diagnostics.len(), 1);
+    assert!(
+        diagnostics[0]
+            .error
+            .as_ref()
+            .expect("rejection")
+            .message
+            .starts_with("400 {")
+    );
+    assert_eq!(server.received_requests().await.expect("requests").len(), 2);
+}
+
+#[tokio::test]
+async fn strict_fallback_and_stream_failure_hide_the_effective_key() {
+    let (mut model, context) = strict_fixture();
+    let marker = format!("O{}", marker());
     let escaped = marker.replacen('O', r"\u004f", 1);
     for (key, echo, expected) in [
         (marker.as_str(), marker.as_str(), "<redacted>"),

@@ -20,21 +20,19 @@
 #![forbid(unsafe_code)]
 #![expect(
     clippy::excessive_nesting,
-    clippy::collapsible_if,
     reason = "the port follows upstream's keyword-dispatch structure"
 )]
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctest;
 
-pub mod annotations;
-pub mod coerce;
-pub mod formats;
-pub mod validate;
+mod annotations;
+mod coerce;
+mod formats;
+mod validate;
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use ovo_ai::types::content::ToolCall;
 use ovo_ai::types::tool::Tool;
@@ -71,6 +69,22 @@ const ARRAY_KEYWORDS: &[&str] = &["allOf", "anyOf", "oneOf", "prefixItems", "ite
 /// primitive.
 pub(crate) fn is_schema_object(value: &Value) -> bool {
     value.is_object()
+}
+
+/// Whether `value` matches a JSON-schema `type` name.
+pub(crate) fn matches_type(value: &Value, type_name: &str) -> bool {
+    match type_name {
+        "number" => value.is_number(),
+        "integer" => value
+            .as_f64()
+            .is_some_and(|v| v.fract() == 0.0 && v.is_finite()),
+        "boolean" => value.is_boolean(),
+        "string" => value.is_string(),
+        "null" => value.is_null(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        _ => false,
+    }
 }
 
 fn node_key(node: &Value) -> usize {
@@ -142,21 +156,21 @@ fn resolve_uri(reference: &str, base: &str) -> String {
     )
 }
 
-/// `Resolved`: the document-pointer and base of a resolved `$ref`
-/// target — the node itself is looked up by pointer on demand.
+/// `Resolved`: the node and base of a resolved `$ref` target.
 #[derive(Clone, Debug)]
-pub(crate) struct Resolved {
-    /// JSON-Pointer of the target node inside its document.
-    pub ptr: String,
+pub(crate) struct Resolved<'v> {
+    /// The target node itself, borrowed from the schema document.
+    pub node: &'v Value,
     /// The base URI of the target.
     pub base: String,
 }
 
 /// `Resolver`: upstream `resolver.ts` for the root schema only —
 /// indexes `$id`, `$anchor`, `$dynamicAnchor`, every sub-schema's base
-/// and document pointer; resolves references; tracks which refs were
-/// unresolved under `unresolvedRefs: "reject"`. External `schemas`
-/// documents are not supported (tool validation registers none).
+/// and document pointer; resolves references. Under
+/// `unresolvedRefs: "reject"` a reference that names nothing counts as
+/// `false`; `None` marks it. External `schemas` documents are not
+/// supported (tool validation registers none).
 #[derive(Default)]
 pub(crate) struct Resolver {
     /// Node identity to its indexed base URI.
@@ -167,10 +181,6 @@ pub(crate) struct Resolver {
     anchors: HashMap<String, String>,
     /// Document URI to the node pointer of that resource's root.
     resources: HashMap<String, String>,
-    /// The root document, for verifying pointer fragments.
-    root: Value,
-    /// Absolute URIs of refs that resolved to `false`.
-    unresolved: HashSet<String>,
 }
 
 impl Resolver {
@@ -186,112 +196,76 @@ impl Resolver {
         )
     }
 
-    /// `ensureIndexed`: indexes the root schema — `$id` bases, anchors
-    /// and node pointers.
+    /// `ensureIndexed`: indexes the root schema in one pass — every
+    /// sub-schema's document pointer and base, `$id` resources and
+    /// `$anchor`/`$dynamicAnchor` targets. Pointers are recorded before
+    /// anchors so an anchor maps to its node's actual pointer.
     pub(crate) fn index(&mut self, root: &Value, root_base: &str) {
-        self.root = root.clone();
-        self.index_node(root, root_base);
-        self.index_ptrs(root, "");
         self.resources.insert(root_base.to_owned(), String::new());
+        self.index_node(root, root_base, "");
     }
 
-    fn index_node(&mut self, node: &Value, base: &str) {
-        if !is_schema_object(node) || self.base_of.contains_key(&node_key(node)) {
+    fn index_node(&mut self, node: &Value, base: &str, pointer: &str) {
+        self.ptr_of.insert(node_key(node), pointer.to_owned());
+        if !is_schema_object(node) {
             return;
         }
         let mut b = base.to_owned();
         if let Some(id) = node.get("$id").and_then(Value::as_str) {
             let uri = resolve_uri(id, &b);
             b = document_of(&uri).into();
+            self.resources.insert(b.clone(), pointer.to_owned());
             if uri.len() > b.len() + 1 {
-                self.anchors.insert(uri, String::new());
+                self.anchors.insert(uri, pointer.to_owned());
             }
         }
         self.base_of.insert(node_key(node), b.clone());
         if let Some(anchor) = node.get("$anchor").and_then(Value::as_str) {
-            self.anchors.insert(
-                format!("{b}#{anchor}"),
-                self.ptr_of
-                    .get(&node_key(node))
-                    .cloned()
-                    .unwrap_or_default(),
-            );
+            self.anchors
+                .insert(format!("{b}#{anchor}"), pointer.to_owned());
         }
         if let Some(anchor) = node.get("$dynamicAnchor").and_then(Value::as_str) {
-            self.anchors.insert(
-                format!("{b}#{anchor}"),
-                self.ptr_of
-                    .get(&node_key(node))
-                    .cloned()
-                    .unwrap_or_default(),
-            );
+            self.anchors
+                .insert(format!("{b}#{anchor}"), pointer.to_owned());
         }
         for key in SCHEMA_KEYWORDS {
             if let Some(child) = node.get(*key) {
-                self.index_node(child, &b);
+                self.index_node(child, &b, &format!("{pointer}/{}", escape_segment(key)));
             }
         }
         for key in MAP_KEYWORDS {
             if let Some(map) = node.get(*key).and_then(Value::as_object) {
-                for child in map.values() {
-                    self.index_node(child, &b);
-                }
-            }
-        }
-        for key in ARRAY_KEYWORDS {
-            if let Some(list) = node.get(*key).and_then(Value::as_array) {
-                for child in list {
-                    self.index_node(child, &b);
-                }
-            }
-        }
-    }
-
-    /// Records the JSON-pointer position of every sub-schema node.
-    fn index_ptrs(&mut self, node: &Value, pointer: &str) {
-        self.ptr_of.insert(node_key(node), pointer.to_owned());
-        let Some(map) = node.as_object() else { return };
-        for key in SCHEMA_KEYWORDS {
-            if let Some(child) = map.get(*key) {
-                self.index_ptrs(child, &format!("{pointer}/{}", escape_segment(key)));
-            }
-        }
-        for key in MAP_KEYWORDS {
-            if let Some(sub) = map.get(*key).and_then(Value::as_object) {
-                for (k, child) in sub {
-                    self.index_ptrs(
+                for (k, child) in map {
+                    self.index_node(
                         child,
+                        &b,
                         &format!("{pointer}/{}/{}", escape_segment(key), escape_segment(k)),
                     );
                 }
             }
         }
         for key in ARRAY_KEYWORDS {
-            if let Some(list) = map.get(*key).and_then(Value::as_array) {
+            if let Some(list) = node.get(*key).and_then(Value::as_array) {
                 for (i, child) in list.iter().enumerate() {
-                    self.index_ptrs(child, &format!("{pointer}/{}/{}", escape_segment(key), i));
+                    self.index_node(
+                        child,
+                        &b,
+                        &format!("{pointer}/{}/{}", escape_segment(key), i),
+                    );
                 }
             }
         }
     }
 
-    /// `resolve`: the document-pointer and base `ref` names under
-    /// `base` — `Err(())` when it names nothing (rejected refs resolve
-    /// to `false`).
-    pub(crate) fn resolve(&mut self, reference: &str, base: &str) -> Result<Resolved, ()> {
-        if let Some(resolved) = self.find(reference, base) {
-            return Ok(resolved);
-        }
-        self.unresolved.insert(resolve_uri(reference, base));
-        Err(())
-    }
-
-    /// `isUnresolved`: whether `ref` from `base` resolved to `false`.
-    pub(crate) fn is_unresolved(&self, reference: &str, base: &str) -> bool {
-        self.unresolved.contains(&resolve_uri(reference, base))
-    }
-
-    fn find(&self, reference: &str, base: &str) -> Option<Resolved> {
+    /// `resolve`: the node and base `ref` names under `base` — `None`
+    /// when it names nothing (rejected refs resolve to `false`).
+    /// `root` is the schema document the pointers index.
+    pub(crate) fn resolve<'v>(
+        &self,
+        root: &'v Value,
+        reference: &str,
+        base: &str,
+    ) -> Option<Resolved<'v>> {
         let uri = resolve_uri(reference, base);
         let doc = document_of(&uri);
         let fragment = if uri.len() > doc.len() {
@@ -302,39 +276,56 @@ impl Resolver {
         // All resources live inside the root document for tool schemas:
         // the root itself and every `$id` subtree. A `doc` that is not
         // the root or a known `$id` names nothing.
-        let root_ptr = self.resources.get(doc)?;
+        let resource = node_at(root, self.resources.get(doc)?)?;
         if fragment.is_empty() {
             return Some(Resolved {
-                ptr: root_ptr.clone(),
+                node: resource,
                 base: doc.to_owned(),
             });
         }
         let fragment = percent_decode(fragment);
         if fragment.starts_with('/') {
             // Verify the pointer names a node; upstream resolves to
-            // `false` when it does not.
-            let root_node = self.resources.get(doc)?.clone();
-            let doc_root = if root_node.is_empty() {
-                &self.root
-            } else {
-                node_at(&self.root, &root_node)?
-            };
-            node_at(doc_root, &fragment)?;
+            // `false` when it does not. The target's base narrows with
+            // every indexed node the pointer crosses.
+            let mut node = resource;
+            let mut target_base = doc.to_owned();
+            for raw in fragment.split('/').skip(1) {
+                node = match node {
+                    Value::Object(map) => map.get(&unescape_segment(raw))?,
+                    Value::Array(list) => raw.parse::<usize>().ok().and_then(|i| list.get(i))?,
+                    _ => return None,
+                };
+                if node.is_object()
+                    && let Some(indexed) = self.base_of.get(&node_key(node))
+                {
+                    target_base.clone_from(indexed);
+                }
+            }
             return Some(Resolved {
-                ptr: fragment,
-                base: doc.to_owned(),
+                node,
+                base: target_base,
             });
         }
         let target = self.anchors.get(&format!("{doc}#{fragment}"))?;
+        let node = node_at(root, target)?;
         Some(Resolved {
-            ptr: target.clone(),
-            base: doc.to_owned(),
+            node,
+            base: self
+                .base_of
+                .get(&node_key(node))
+                .cloned()
+                .unwrap_or_else(|| doc.to_owned()),
         })
     }
 }
 
-fn escape_segment(key: &str) -> String {
+pub(crate) fn escape_segment(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
+}
+
+fn unescape_segment(segment: &str) -> String {
+    segment.replace("~1", "/").replace("~0", "~")
 }
 
 fn percent_decode(text: &str) -> String {
@@ -366,9 +357,8 @@ pub(crate) fn node_at<'v>(root: &'v Value, pointer: &str) -> Option<&'v Value> {
     }
     let mut node = root;
     for raw in pointer.split('/').skip(1) {
-        let key = raw.replace("~1", "/").replace("~0", "~");
         node = match node {
-            Value::Object(map) => map.get(&key)?,
+            Value::Object(map) => map.get(&unescape_segment(raw))?,
             Value::Array(list) => raw.parse::<usize>().ok().and_then(|i| list.get(i))?,
             _ => return None,
         };
@@ -383,7 +373,9 @@ pub(crate) fn node_at<'v>(root: &'v Value, pointer: &str) -> Option<&'v Value> {
 /// tool, like upstream's `WeakMap` by schema object.
 pub struct ToolSchemaValidator {
     /// The schema as written (coercion and explanations walk it).
-    original: Value,
+    /// Boxed before indexing so the root node never moves and the
+    /// pointer-keyed tables stay valid for the validator's lifetime.
+    original: Box<Value>,
     /// The schema with unresolved `$ref`s replaced by `false`, for the
     /// compiled check (upstream resolves them to `false`).
     preprocessed: Value,
@@ -391,12 +383,14 @@ pub struct ToolSchemaValidator {
     check: jsonschema::Validator,
     /// Compiled `{"$ref": "<root>#<ptr>"}` validators by pointer.
     compiled: Mutex<HashMap<String, jsonschema::Validator>>,
+    /// The regexes of every `pattern` and `patternProperties` key in
+    /// the schema, compiled once — `None` where the pattern is invalid.
+    patterns: HashMap<String, Option<regex::Regex>>,
     /// The lazily built `referencing` registry for sub-schema compiles.
-    registry_cache: RefCell<Option<referencing::Registry<'static>>>,
-    /// Node identity to document pointer (for `ok(node, v)` and
-    /// `passes(node, v)`); `RefCell` because `resolve` records
-    /// unresolved refs.
-    resolver: RefCell<Resolver>,
+    registry_cache: OnceLock<Option<referencing::Registry<'static>>>,
+    /// The resolver's immutable tables: node identity to document
+    /// pointer and base, anchors and resources.
+    resolver: Resolver,
     /// The base URI `ptr_of` paths hang under (`$id` of the root, else
     /// [`DEFAULT_BASE`]).
     root_base: String,
@@ -419,26 +413,31 @@ impl ToolSchemaValidator {
     ///
     /// `Err` when `jsonschema` rejects the preprocessed schema.
     pub fn compile(schema: &Value) -> Result<Self, SchemaError> {
-        let original = schema.clone();
+        let original = Box::new(schema.clone());
         let root_base = original.get("$id").and_then(Value::as_str).map_or_else(
             || DEFAULT_BASE.to_owned(),
             |id| document_of(&resolve_uri(id, DEFAULT_BASE)).to_owned(),
         );
         let mut resolver = Resolver::default();
         resolver.index(&original, &root_base);
-        // Index `$id`-registered resources so a `$ref` to a resource doc
-        // resolves (tool schemas use intra-document refs).
-        index_resources(&original, &mut resolver);
-        let mut preprocessed = original.clone();
-        mark_unresolved(&mut resolver, &original, &mut preprocessed, &root_base);
+        let mut preprocessed = (*original).clone();
+        mark_unresolved(
+            &resolver,
+            &original,
+            &original,
+            &mut preprocessed,
+            &root_base,
+        );
         let check = compile_root(&preprocessed)?;
+        let patterns = collect_patterns(&original);
         Ok(Self {
             original,
             preprocessed,
             check,
             compiled: Mutex::new(HashMap::new()),
-            registry_cache: RefCell::new(None),
-            resolver: RefCell::new(resolver),
+            patterns,
+            registry_cache: OnceLock::new(),
+            resolver,
             root_base,
         })
     }
@@ -474,12 +473,12 @@ impl ToolSchemaValidator {
         if self.check(&coerced) {
             Ok(coerced)
         } else {
-            Err(self.errors(&coerced))
+            Err(validate::Explainer::new(self).errors(&coerced))
         }
     }
 
     /// The original schema (resolver, coerce and explain walk it).
-    pub(crate) const fn original(&self) -> &Value {
+    pub(crate) fn original(&self) -> &Value {
         &self.original
     }
 
@@ -490,48 +489,54 @@ impl ToolSchemaValidator {
 
     /// `baseOf`/`baseFor` of a schema node through the resolver.
     pub(crate) fn base_of(&self, node: &Value, base: &str) -> String {
-        self.resolver.borrow().base_for(node, base)
+        self.resolver.base_for(node, base)
     }
 
-    /// `resolve` through the resolver — `Err(())` when `ref` names
+    /// `resolve` through the resolver — `None` when `ref` names
     /// nothing (it then counts as `false` upstream).
-    pub(crate) fn resolve(&self, reference: &str, base: &str) -> Result<Resolved, ()> {
-        self.resolver.borrow_mut().resolve(reference, base)
-    }
-
-    /// `isUnresolved` through the resolver.
-    pub(crate) fn is_unresolved(&self, reference: &str, base: &str) -> bool {
-        self.resolver.borrow().is_unresolved(reference, base)
+    pub(crate) fn resolve(&self, reference: &str, base: &str) -> Option<Resolved<'_>> {
+        self.resolver.resolve(&self.original, reference, base)
     }
 
     /// The document-pointer of a schema node (identity by address), if
     /// it is a node of this schema.
     pub(crate) fn ptr_of(&self, node: &Value) -> Option<String> {
-        self.resolver.borrow().ptr_of.get(&node_key(node)).cloned()
-    }
-
-    /// The node at `ptr` inside the original schema.
-    pub(crate) fn node_at_ptr(&self, ptr: &str) -> Option<&Value> {
-        node_at(&self.original, ptr)
+        self.resolver.ptr_of.get(&node_key(node)).cloned()
     }
 
     /// The registry carrying the preprocessed root under `root_base`.
-    fn registry(&self) -> Result<referencing::Registry<'static>, ()> {
-        let mut cache = self.registry_cache.borrow_mut();
-        if let Some(registry) = &*cache {
-            return Ok(registry.clone());
-        }
-        let registry = referencing::Registry::new()
-            .draft(referencing::Draft::Draft202012)
-            .add(
-                self.root_base.clone(),
-                referencing::Resource::from_contents(self.preprocessed.clone()),
-            )
-            .map_err(|_| ())?
-            .prepare()
-            .map_err(|_| ())?;
-        *cache = Some(registry.clone());
-        Ok(registry)
+    fn registry(&self) -> Option<&referencing::Registry<'static>> {
+        self.registry_cache
+            .get_or_init(|| {
+                referencing::Registry::new()
+                    .draft(referencing::Draft::Draft202012)
+                    .add(
+                        self.root_base.clone(),
+                        referencing::Resource::from_contents(self.preprocessed.clone()),
+                    )
+                    .ok()?
+                    .prepare()
+                    .ok()
+            })
+            .as_ref()
+    }
+
+    /// The schema's compiled regex of `pattern` — `None` when the
+    /// pattern is invalid (it never matches).
+    pub(crate) fn pattern(&self, pattern: &str) -> Option<&regex::Regex> {
+        self.patterns.get(pattern).and_then(Option::as_ref)
+    }
+
+    /// The `[regex, schema]` pairs of a node's `patternProperties`,
+    /// using the compiled-at-compile regexes.
+    pub(crate) fn pattern_entries<'n>(&self, node: &'n Value) -> Vec<(&regex::Regex, &'n Value)> {
+        node.get("patternProperties")
+            .and_then(Value::as_object)
+            .map_or_default(|map| {
+                map.iter()
+                    .filter_map(|(pattern, schema)| self.pattern(pattern).map(|re| (re, schema)))
+                    .collect()
+            })
     }
 
     /// `ok(node, v)` / `passes(node, v)`: the compiled check of a
@@ -562,11 +567,11 @@ impl ToolSchemaValidator {
             return Ok(validator.is_valid(value));
         }
         let wrapper = serde_json::json!({ "$ref": key });
-        let registry = self.registry()?;
+        let registry = self.registry().ok_or(())?;
         let validator = jsonschema::Validator::options()
             .with_draft(jsonschema::Draft::Draft202012)
             .should_validate_formats(true)
-            .with_registry(&registry)
+            .with_registry(registry)
             .build(&wrapper)
             .map_err(|_| ())?;
         let valid = validator.is_valid(value);
@@ -575,6 +580,42 @@ impl ToolSchemaValidator {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key, validator);
         Ok(valid)
+    }
+}
+
+/// Every regex the schema's walks can use: `pattern` values and
+/// `patternProperties` keys anywhere in the document, compiled once and
+/// looked up by exact pattern string. Patterns the regex crate rejects
+/// are `None` and never match.
+fn collect_patterns(node: &Value) -> HashMap<String, Option<regex::Regex>> {
+    let mut out = HashMap::new();
+    collect_patterns_into(node, &mut out);
+    out
+}
+
+fn collect_patterns_into(node: &Value, out: &mut HashMap<String, Option<regex::Regex>>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(pattern) = map.get("pattern").and_then(Value::as_str) {
+                out.entry(pattern.to_owned())
+                    .or_insert_with(|| regex::Regex::new(pattern).ok());
+            }
+            if let Some(patterns) = map.get("patternProperties").and_then(Value::as_object) {
+                for pattern in patterns.keys() {
+                    out.entry(pattern.clone())
+                        .or_insert_with(|| regex::Regex::new(pattern).ok());
+                }
+            }
+            for child in map.values() {
+                collect_patterns_into(child, out);
+            }
+        }
+        Value::Array(list) => {
+            for child in list {
+                collect_patterns_into(child, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -588,26 +629,11 @@ fn compile_root(schema: &Value) -> Result<jsonschema::Validator, SchemaError> {
         })
 }
 
-/// Registers each `$id`-declared resource's document so a `$ref` to it
-/// resolves to a node pointer (tool schemas stay in one document).
-fn index_resources(node: &Value, resolver: &mut Resolver) {
-    let Some(map) = node.as_object() else { return };
-    if let Some(id) = map.get("$id").and_then(Value::as_str) {
-        if let Some(ptr) = resolver.ptr_of.get(&node_key(node)) {
-            resolver
-                .resources
-                .insert(document_of(id).to_owned(), ptr.clone());
-        }
-    }
-    for child in map.values() {
-        index_resources(child, resolver);
-    }
-}
-
 /// Replaces each schema node whose `$ref` resolves to nothing with
 /// `false` (upstream compiles it so with `unresolvedRefs: "reject"`).
 fn mark_unresolved(
-    resolver: &mut Resolver,
+    resolver: &Resolver,
+    root: &Value,
     original: &Value,
     preprocessed: &mut Value,
     root_base: &str,
@@ -617,14 +643,14 @@ fn mark_unresolved(
     }
     if let Some(reference) = preprocessed.get("$ref").and_then(Value::as_str) {
         let base = resolver.base_for(original, root_base);
-        if resolver.resolve(reference, &base).is_err() {
+        if resolver.resolve(root, reference, &base).is_none() {
             *preprocessed = Value::Bool(false);
             return;
         }
     }
     for key in SCHEMA_KEYWORDS {
         if let (Some(child), Some(orig)) = (preprocessed.get_mut(*key), original.get(*key)) {
-            mark_unresolved(resolver, orig, child, root_base);
+            mark_unresolved(resolver, root, orig, child, root_base);
         }
     }
     for key in MAP_KEYWORDS {
@@ -634,7 +660,7 @@ fn mark_unresolved(
         ) {
             for (k, child) in map.iter_mut() {
                 if let Some(orig) = orig_map.get(k) {
-                    mark_unresolved(resolver, orig, child, root_base);
+                    mark_unresolved(resolver, root, orig, child, root_base);
                 }
             }
         }
@@ -646,7 +672,7 @@ fn mark_unresolved(
         ) {
             for (i, child) in list.iter_mut().enumerate() {
                 if let Some(orig) = orig_list.get(i) {
-                    mark_unresolved(resolver, orig, child, root_base);
+                    mark_unresolved(resolver, root, orig, child, root_base);
                 }
             }
         }
@@ -741,7 +767,7 @@ pub fn format_validation_path(pointer: &str) -> String {
     pointer
         .trim_prefix('/')
         .split('/')
-        .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
+        .map(unescape_segment)
         .collect::<Vec<_>>()
         .join(".")
 }
@@ -827,5 +853,104 @@ pub fn validate_tool_arguments_with(
             );
             Err(ToolArgumentsError::ValidationFailed { message, errors })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::ToolSchemaValidator;
+
+    /// SCHEMA-01: union conversion and union blame borrow nodes of the
+    /// heap-boxed schema, so their sub-schema checks hit the resolver's
+    /// pointer table and populate the per-pointer validator cache
+    /// instead of recompiling standalone on every call.
+    #[test]
+    fn subschema_checks_hit_compiled_cache_for_borrowed_nodes() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"choice": {"anyOf": [{"type": "integer"}, {"type": "string"}]}}
+        });
+        let cached = |validator: &ToolSchemaValidator| {
+            validator
+                .compiled
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .keys()
+                .any(|key| key.ends_with("#/properties/choice/anyOf/0"))
+        };
+
+        let validator = ToolSchemaValidator::compile(&schema).unwrap();
+        let coerced = validator.coerce(&json!({"choice": true}));
+        assert!(
+            cached(&validator),
+            "union conversion must compile branches through the pointer cache, got {coerced:?}"
+        );
+
+        let explainer = ToolSchemaValidator::compile(&schema).unwrap();
+        let errors = explainer.errors(&json!({"choice": {"x": 1}}));
+        assert!(
+            cached(&explainer),
+            "union blame must compile branches through the pointer cache, got {errors:?}"
+        );
+    }
+
+    /// SCHEMA-03: callers cache one compiled validator per tool and
+    /// share it across worker threads.
+    #[test]
+    fn validator_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ToolSchemaValidator>();
+    }
+
+    /// SCHEMA-02: an `$anchor`/`$dynamicAnchor` on a nested sub-schema
+    /// resolves to that sub-schema, so a `$ref` through it coerces with
+    /// the anchor's target, not with the document root.
+    #[test]
+    fn anchor_resolves_to_subschema_pointer() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "count": {"$ref": "#num"},
+                "size": {"$ref": "#dim"}
+            },
+            "$defs": {
+                "count": {"$anchor": "num", "type": "integer"},
+                "size": {"$dynamicAnchor": "dim", "type": "integer"}
+            }
+        });
+        let validator = ToolSchemaValidator::compile(&schema).unwrap();
+        let got = validator
+            .parse(&json!({"count": "42", "size": "7"}))
+            .expect("coerced arguments must validate");
+        assert!(
+            ovo_testkit::support::js_value_eq(&got, &json!({"count": 42, "size": 7})),
+            "anchors resolve to their sub-schemas: {got:?}"
+        );
+    }
+
+    /// SCHEMA-02: an anchor inside a nested `$id` resource resolves
+    /// through the resource's document URI.
+    #[test]
+    fn anchors_resolve_across_id_resources() {
+        let nested = json!({
+            "type": "object",
+            "properties": {"x": {"$ref": "inner.json#num"}},
+            "$defs": {
+                "inner": {
+                    "$id": "inner.json",
+                    "$defs": {"n": {"$anchor": "num", "type": "integer"}}
+                }
+            }
+        });
+        let validator = ToolSchemaValidator::compile(&nested).unwrap();
+        let got = validator
+            .parse(&json!({"x": "42"}))
+            .expect("the nested-resource anchor must resolve");
+        assert!(
+            ovo_testkit::support::js_value_eq(&got, &json!({"x": 42})),
+            "nested $id anchor: {got:?}"
+        );
     }
 }

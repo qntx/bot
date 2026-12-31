@@ -142,6 +142,57 @@ fn validation_message_uses_js_json_formatting() {
     );
 }
 
+// A `$ref` that names nothing reports `unresolved reference`, while a
+// `$ref` to a literal `false` sub-schema is an ordinary false-schema
+// error — the distinction upstream's `unresolvedRefs: "reject"` makes.
+#[test]
+fn ref_errors_distinguish_unresolved_from_false() {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "missing": {"$ref": "#/$defs/absent"},
+            "denied": {"$ref": "#/$defs/f"}
+        },
+        "$defs": {"f": false}
+    });
+    let validator = ovo_schema::ToolSchemaValidator::compile(&schema)
+        .unwrap_or_else(|e| panic!("compile: {e}"));
+    let errors = validator.errors(&serde_json::json!({"missing": 1, "denied": 1}));
+    let at = |path: &str| {
+        errors
+            .iter()
+            .find(|error| error.path == path)
+            .unwrap_or_else(|| panic!("missing error at {path}: {errors:?}"))
+    };
+    assert_eq!(at("/missing").keyword, "$ref");
+    assert_eq!(
+        at("/missing").message,
+        "unresolved reference #/$defs/absent"
+    );
+    assert_eq!(at("/denied").keyword, "false");
+    assert_eq!(at("/denied").message, "no value is allowed here");
+}
+
+// TypeBox's `TryBigInt` conversion of `n`-suffixed integer strings:
+// only canonical integers within the safe range convert; leading
+// zeros, fractions and huge integers pass through unchanged.
+#[test]
+fn bigint_string_conversion() {
+    let schema = serde_json::json!({"type": "number"});
+    let validator = ovo_schema::ToolSchemaValidator::compile(&schema)
+        .unwrap_or_else(|e| panic!("compile: {e}"));
+    let coerce = |input: &str| validator.coerce(&serde_json::json!(input));
+    assert!(js_value_eq(&coerce("123n"), &serde_json::json!(123)));
+    assert!(js_value_eq(&coerce("-45n"), &serde_json::json!(-45)));
+    assert!(js_value_eq(&coerce("01n"), &serde_json::json!("01n")));
+    assert!(js_value_eq(&coerce("1.5n"), &serde_json::json!("1.5n")));
+    assert!(js_value_eq(&coerce("n"), &serde_json::json!("n")));
+    assert!(js_value_eq(
+        &coerce("12345678901234567890123n"),
+        &serde_json::json!("12345678901234567890123n")
+    ));
+}
+
 #[test]
 fn validation_errors_expose_typebox_params() {
     let schema = serde_json::json!({

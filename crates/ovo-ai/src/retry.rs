@@ -202,10 +202,10 @@ pub(crate) fn compile_patterns(fragments: &[&str]) -> Option<regex::Regex> {
     regex::Regex::new(&translated.join("|")).ok()
 }
 
-static NON_RETRYABLE: LazyLock<Option<regex::Regex>> =
+pub(crate) static NON_RETRYABLE: LazyLock<Option<regex::Regex>> =
     LazyLock::new(|| compile_patterns(NON_RETRYABLE_FRAGMENTS));
 
-static RETRYABLE: LazyLock<Option<regex::Regex>> =
+pub(crate) static RETRYABLE: LazyLock<Option<regex::Regex>> =
     LazyLock::new(|| compile_patterns(RETRYABLE_FRAGMENTS));
 
 pub(crate) fn matches(pattern: &LazyLock<Option<regex::Regex>>, text: &str) -> bool {

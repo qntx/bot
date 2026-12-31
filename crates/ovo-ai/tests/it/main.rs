@@ -46,6 +46,8 @@ mod constrained_sampling;
 mod construct;
 mod google;
 #[cfg(feature = "http")]
+mod google_interactions;
+#[cfg(feature = "http")]
 mod google_stream;
 mod http_client;
 mod http_policy;
@@ -65,8 +67,11 @@ mod openai_responses_stream;
 #[cfg(feature = "http")]
 mod pi_messages;
 mod pi_messages_stream;
+#[cfg(feature = "http")]
+mod provider_retry;
 mod providers;
 mod proxy_env;
+mod raw_http;
 mod redaction;
 mod stream;
 mod stream_forward;

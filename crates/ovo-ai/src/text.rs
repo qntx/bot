@@ -389,7 +389,7 @@ fn decimal_number(text: &str) -> Option<f64> {
 }
 
 /// Largest time value a JS `Date` can hold (`+275760-09-13T00:00:00.000Z`).
-const MAX_JS_TIME_MS: i64 = 8_640_000_000_000_000;
+pub(crate) const MAX_JS_TIME_MS: i64 = 8_640_000_000_000_000;
 const MS_PER_DAY: i64 = 86_400_000;
 
 fn take_two_digits(bytes: &[u8], pos: &mut usize) -> Option<i64> {
@@ -610,6 +610,22 @@ mod tests {
         assert_eq!(js_trim("\n\r\t x \r\n"), "x");
         assert!(is_js_whitespace('\n'));
         assert!(is_js_whitespace('\r'));
+    }
+
+    #[test]
+    fn radix_overflow_still_checks_trailing_digits() {
+        for (prefix, digit, zeros) in [("0x", '1', 256), ("0o", '2', 341), ("0b", '1', 1024)] {
+            let overflow = format!("{prefix}000{digit}{}", "0".repeat(zeros));
+            assert_eq!(
+                js_number_from_str(&overflow),
+                f64::INFINITY,
+                "{prefix} overflow"
+            );
+            assert!(
+                js_number_from_str(&format!("{overflow}g")).is_nan(),
+                "{prefix} suffix"
+            );
+        }
     }
 
     #[test]

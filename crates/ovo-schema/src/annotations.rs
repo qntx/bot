@@ -52,13 +52,15 @@ impl Annotations {
 /// `annotateNode`: runs `node`'s annotating keywords against `v`,
 /// recording what passed — the explainer's stand-in for the compiled
 /// annotating check. `ok` answers a node's boolean check (through
-/// refs); `resolve` resolves `$ref`.
+/// refs); `resolve` resolves `$ref`. The validator supplies the
+/// compiled-once pattern regexes.
 #[expect(
     clippy::cognitive_complexity,
     clippy::too_many_lines,
     reason = "the annotating walk mirrors upstream annotations.ts keyword order"
 )]
 pub(crate) fn annotate<'n, O, R>(
+    validator: &super::ToolSchemaValidator,
     node: &'n Value,
     v: &Value,
     a: &mut Annotations,
@@ -75,7 +77,7 @@ pub(crate) fn annotate<'n, O, R>(
         && r.is_string()
         && let Some(target) = resolve(r)
     {
-        annotate(target, v, a, ok, resolve);
+        annotate(validator, target, v, a, ok, resolve);
     }
     if let Some(props) = node.get("properties").and_then(Value::as_object) {
         if let Some(map) = v.as_object() {
@@ -93,7 +95,7 @@ pub(crate) fn annotate<'n, O, R>(
             .get("properties")
             .and_then(Value::as_object)
             .map_or_default(|m| m.keys().map(String::as_str).collect());
-        let patterns = pattern_schemas(node);
+        let patterns = validator.pattern_entries(node);
         let additional = node.get("additionalProperties");
         for (k, val) in map {
             let mut matched = declared.contains(k.as_str());
@@ -167,7 +169,7 @@ pub(crate) fn annotate<'n, O, R>(
             if !ok(member, v) {
                 return;
             }
-            annotate(member, v, a, ok, resolve);
+            annotate(validator, member, v, a, ok, resolve);
         }
     }
     // `anyOf` / `oneOf`: every passing branch contributes.
@@ -178,7 +180,7 @@ pub(crate) fn annotate<'n, O, R>(
                 let mut ann = Annotations::default();
                 if ok(branch, v) {
                     n += 1;
-                    annotate(branch, v, &mut ann, ok, resolve);
+                    annotate(validator, branch, v, &mut ann, ok, resolve);
                     a.merge(&ann);
                 }
             }
@@ -192,19 +194,19 @@ pub(crate) fn annotate<'n, O, R>(
     if let Some(cond) = node.get("if") {
         if ok(cond, v) {
             let mut ann = Annotations::default();
-            annotate(cond, v, &mut ann, ok, resolve);
+            annotate(validator, cond, v, &mut ann, ok, resolve);
             a.merge(&ann);
             if let Some(then) = node.get("then") {
                 if !ok(then, v) {
                     return;
                 }
-                annotate(then, v, a, ok, resolve);
+                annotate(validator, then, v, a, ok, resolve);
             }
         } else if let Some(otherwise) = node.get("else") {
             if !ok(otherwise, v) {
                 return;
             }
-            annotate(otherwise, v, a, ok, resolve);
+            annotate(validator, otherwise, v, a, ok, resolve);
         }
     }
     // `dependentSchemas`: the triggered schema's annotations merge.
@@ -216,18 +218,8 @@ pub(crate) fn annotate<'n, O, R>(
                 if !ok(schema, v) {
                     return;
                 }
-                annotate(schema, v, a, ok, resolve);
+                annotate(validator, schema, v, a, ok, resolve);
             }
         }
     }
-}
-
-fn pattern_schemas(node: &Value) -> Vec<(regex::Regex, &Value)> {
-    node.get("patternProperties")
-        .and_then(Value::as_object)
-        .map_or_default(|m| {
-            m.iter()
-                .filter_map(|(p, s)| regex::Regex::new(p).ok().map(|re| (re, s)))
-                .collect()
-        })
 }
