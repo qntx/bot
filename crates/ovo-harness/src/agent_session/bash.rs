@@ -86,8 +86,12 @@ pub(super) async fn record_bash_result(
     let batch = {
         let mut state = shared.lock();
         state.pending_bash_messages.push(message);
-        if state.persist_error.is_some() {
-            state.bash_recording_failures = state.bash_recording_failures.saturating_add(1);
+        if shared.writer.persist_error().is_some() {
+            if state.writer_poison_noted {
+                state.bash_recording_failures = state.bash_recording_failures.saturating_add(1);
+            } else {
+                state.note_writer_poison();
+            }
             return;
         }
         if state.active {
@@ -147,8 +151,9 @@ pub(super) async fn flush_pending_bash_messages(
 ) -> Result<(), crate::writer::WriteError> {
     let messages = {
         let mut state = shared.lock();
-        if let Some(error) = &state.persist_error {
-            return Err(error.clone());
+        if let Some(error) = shared.writer.persist_error() {
+            state.note_writer_poison();
+            return Err(error);
         }
         std::mem::take(&mut state.pending_bash_messages)
     };

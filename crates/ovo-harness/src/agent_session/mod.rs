@@ -314,6 +314,7 @@ pub(crate) struct MutableState {
     /// Deferred bash records (`_pendingBashMessages`).
     pending_bash_messages: Vec<AgentMessage>,
     bash_recording_failures: u64,
+    writer_poison_noted: bool,
     /// Cancellation of each running user shell execution
     /// (`_bashAbortControllers`), keyed by a sequence number because
     /// tokens carry no identity.
@@ -452,6 +453,14 @@ pub(crate) struct Shared {
 impl MutableState {
     const fn closing(&self) -> bool {
         !matches!(self.admission, Admission::Open)
+    }
+
+    fn note_writer_poison(&mut self) {
+        if !self.writer_poison_noted {
+            self.writer_poison_noted = true;
+            let pending = u64::try_from(self.pending_bash_messages.len()).unwrap_or(u64::MAX);
+            self.bash_recording_failures = self.bash_recording_failures.saturating_add(pending);
+        }
     }
 
     fn check_prompt(
@@ -618,6 +627,7 @@ impl Shared {
     ) -> impl Future<Output = Result<E::Receipt, crate::writer::WriteError>> {
         self.writer.append(entry).inspect_err(move |error| {
             let mut state = self.lock();
+            state.note_writer_poison();
             // A poisoned writer can lose both a turn and every deferred shell.
             // Attribute each failed append before settlement drains the batch.
             match source {
@@ -2119,14 +2129,11 @@ impl AgentSession {
         startup.record_thinking_selection(startup_thinking).await;
         // agent-session.ts L2019: bash output recorded while idle or while
         // an earlier run streamed lands ahead of this run's messages.
-        if let Err(error) = startup
-            .complete(|shared| async move { bash::flush_pending_bash_messages(&shared).await })
-            .await
-        {
-            drop(startup);
-            settled.wait().await;
-            return Err(PromptError::Persist(error));
-        }
+        drop(
+            startup
+                .complete(|shared| async move { bash::flush_pending_bash_messages(&shared).await })
+                .await,
+        );
         if let Some(on_started) = options.on_started {
             on_started.await?;
         }
@@ -2383,7 +2390,7 @@ impl AgentSession {
             let mut state = self.shared.lock();
             state.bash_token_seq += 1;
             let id = state.bash_token_seq;
-            let track = if state.closing {
+            let track = if state.closing() {
                 token.cancel();
                 None
             } else {

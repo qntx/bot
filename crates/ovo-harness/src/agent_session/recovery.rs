@@ -334,7 +334,10 @@ fn advance(
         }
         *decision = Err(PromptError::Agent);
     }
-    if state.persist_error.is_none() && !state.pending_bash_messages.is_empty() {
+    if shared.writer.persist_error().is_none()
+        && !matches!(decision, Err(PromptError::Persist(_)))
+        && !state.pending_bash_messages.is_empty()
+    {
         return Next::Append(std::mem::take(&mut state.pending_bash_messages));
     }
     match projection {
@@ -343,6 +346,7 @@ fn advance(
         BashProjection::Unchanged => {}
     }
     if let Some(error) = shared.writer.persist_error() {
+        state.note_writer_poison();
         *decision = Err(PromptError::Persist(error));
     }
     // A write failure or abort can win even after the backoff has elapsed.
@@ -386,7 +390,9 @@ pub(super) async fn post_run_loop(
                     continue 'runs;
                 }
                 Next::Append(batch) => {
-                    drop(bash::append_bash_messages(&shared, batch).await);
+                    if let Err(error) = bash::append_bash_messages(&shared, batch).await {
+                        decision = Err(PromptError::Persist(error));
+                    }
                     projection = BashProjection::NeedsRead;
                 }
                 Next::Refresh => {
