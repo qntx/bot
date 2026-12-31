@@ -18,7 +18,6 @@ use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::message::{AssistantMessage, Message};
 use ovo_ai::types::model::Model;
-use ovo_testkit::support::vector;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -41,13 +40,25 @@ impl Api {
         }
     }
 
-    fn start(self, url: String, options: StreamOptions) -> AssistantStream {
+    fn start(self, url: &str, options: StreamOptions) -> AssistantStream {
         let http = Arc::new(HttpClient::default());
-        let (name, api): (_, Box<dyn ChatApi>) = match self {
-            Self::Anthropic => ("anthropic", Box::new(AnthropicMessagesApi::new(http))),
-            Self::Gemini => ("google", Box::new(GoogleGenerativeAiApi::new(http))),
+        let (id, api_name, provider, api): (_, _, _, Box<dyn ChatApi>) = match self {
+            Self::Anthropic => (
+                "claude-test",
+                "anthropic-messages",
+                "anthropic",
+                Box::new(AnthropicMessagesApi::new(http)),
+            ),
+            Self::Gemini => (
+                "gemini-2.5-flash",
+                "google-generative-ai",
+                "google",
+                Box::new(GoogleGenerativeAiApi::new(http)),
+            ),
             Self::Vertex => (
-                "vertex",
+                "gemini-2.5-flash",
+                "google-vertex",
+                "google-vertex",
                 Box::new(GoogleVertexApi::new(
                     http,
                     Arc::new(MapEnv::new([])),
@@ -55,12 +66,23 @@ impl Api {
                 )),
             ),
         };
-        let fixture = vector(&format!("vectors/ai/{name}-stream.json"));
-        let mut model: Model = serde_json::from_value(fixture["model"].clone())
-            .unwrap_or_else(|e| panic!("model: {e}"));
-        let context: Context = serde_json::from_value(fixture["context"].clone())
-            .unwrap_or_else(|e| panic!("context: {e}"));
-        model.base_url = url;
+        let model: Model = serde_json::from_value(json!({
+            "id": id,
+            "name": id,
+            "api": api_name,
+            "provider": provider,
+            "baseUrl": url,
+            "reasoning": true,
+            "input": ["text", "image"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "contextWindow": 200_000,
+            "maxTokens": 8192,
+        }))
+        .unwrap_or_else(|e| panic!("model: {e}"));
+        let context: Context = serde_json::from_value(json!({
+            "messages": [{"role": "user", "content": "hi", "timestamp": 0}],
+        }))
+        .unwrap_or_else(|e| panic!("context: {e}"));
         api.stream(&model, normalize_context(&context), options)
     }
 }
@@ -242,7 +264,7 @@ pub(super) async fn exchange(
         }
         Ok::<_, std::io::Error>(socket)
     };
-    let stream = api.start(url, options);
+    let stream = api.start(&url, options);
     let (socket, result) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(server, private_result(stream, forbidden))
     })
