@@ -129,12 +129,7 @@ pub(super) async fn refresh_finalized_context(shared: &Arc<Shared>) {
     let Some(messages) = shared.writer.projection_messages().await else {
         return;
     };
-    let agent = shared
-        .agent
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    if let Some(agent) = agent {
+    if let Some(agent) = shared.agent() {
         agent.replace_messages(messages);
     }
 }

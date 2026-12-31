@@ -692,7 +692,7 @@ async fn omit_recovery_attempt(
         }
     }
     if let Some(projected) = shared.writer.projection_messages().await
-        && let Some(agent) = compaction::agent(shared)
+        && let Some(agent) = shared.agent()
     {
         agent.replace_messages(projected);
     }
@@ -712,7 +712,7 @@ pub(crate) async fn check_compaction(
     let Some(model) = model else {
         return Ok(false);
     };
-    let Some(agent) = compaction::agent(shared) else {
+    let Some(agent) = shared.agent() else {
         return Ok(false);
     };
     let agent_messages = agent.state().messages;

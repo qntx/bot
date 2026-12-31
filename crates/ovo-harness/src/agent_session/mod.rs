@@ -18,7 +18,7 @@ pub mod tree;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context as TaskContext, Poll};
 
 pub use bash::BashExecutionOptions;
@@ -375,13 +375,15 @@ impl Drop for PromptStartup<'_> {
             return;
         };
         let shared = Arc::clone(&self.session.shared);
-        shared.lock().request_cancel(&self.session.agent);
+        let agent = Arc::clone(&self.session.agent);
+        shared.lock().request_cancel(&agent);
         let pending = self.pending.take();
         self.session.spawner.spawn(Box::pin(async move {
             if let Some(work) = pending {
                 work.await;
             }
             release_unstarted_run(&shared).await;
+            drop(agent);
             drop(settled);
         }));
     }
@@ -419,7 +421,7 @@ impl Drop for RunGuard {
 pub(crate) struct Shared {
     writer: Arc<SessionWriter>,
     state: Arc<Mutex<MutableState>>,
-    agent: Mutex<Option<Arc<Agent>>>,
+    agent: OnceLock<Weak<Agent>>,
     /// Published effective settings. Runtime readers and the stream closure
     /// share this snapshot, not the lock used for storage and reload.
     settings: Arc<Mutex<ovo_config::SettingsManager>>,
@@ -496,6 +498,10 @@ impl Shared {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn agent(&self) -> Option<Arc<Agent>> {
+        self.agent.get().and_then(Weak::upgrade)
     }
 
     fn model_selection(&self, agent: &Agent) -> (Option<Model>, ModelThinkingLevel) {
@@ -596,7 +602,7 @@ impl Shared {
                 AppendSource::Session => {}
             }
             drop(state);
-            if let Some(agent) = compaction::agent(self) {
+            if let Some(agent) = self.agent() {
                 agent.abort();
             }
         })
@@ -657,13 +663,7 @@ impl Listener {
     }
 
     fn replace_in_agent_transcript(&self, original: &AgentMessage, normalized: &AgentMessage) {
-        let agent = self
-            .shared
-            .agent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(agent) = agent {
+        if let Some(agent) = self.shared.agent() {
             let messages =
                 transcript_with_replacement(&agent.state().messages, original, normalized);
             agent.replace_messages(messages);
@@ -683,7 +683,7 @@ impl Listener {
             let mut state = self.shared.lock();
             // Equal content and timestamps do not identify a delivery. Only
             // a prefix already taken by the driver can have started.
-            let (steering, follow_up) = compaction::agent(&self.shared)?.pending_queue_counts();
+            let (steering, follow_up) = self.shared.agent()?.pending_queue_counts();
             if state.steering_messages.len() > steering
                 && state.steering_messages.front() == Some(user)
             {
@@ -1679,17 +1679,14 @@ impl AgentSession {
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
             state,
-            agent: Mutex::new(None),
+            agent: OnceLock::new(),
             settings: Arc::new(Mutex::new(effective_settings(&options.settings))),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources: Arc::clone(&options.sources),
         });
         let agent = build_agent(&options, &snapshot, thinking, model, &shared);
-        *shared
-            .agent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&agent));
+        drop(shared.agent.set(Arc::downgrade(&agent)));
         agent.set_tools(active_tools_vec);
 
         let prompt_options = build_system_prompt_base(&options, &registry, active_names);
@@ -2440,6 +2437,7 @@ impl AgentSession {
         }
         let occupancy = CompactionOccupancy {
             shared: Arc::clone(&self.shared),
+            agent: Arc::clone(&self.agent),
             _settled: settled_sender,
             end: None,
         };
@@ -2510,6 +2508,7 @@ impl AgentSession {
 // sender wakes abort and competing claims only after the slot is clear.
 struct CompactionOccupancy {
     shared: Arc<Shared>,
+    agent: Arc<Agent>,
     _settled: oneshot::Sender<()>,
     end: Option<SessionEvent>,
 }
@@ -2586,7 +2585,7 @@ async fn release_unstarted_run(shared: &Arc<Shared>) {
     reason = "integration-style protocol tests nest a runtime, spawns and guards"
 )]
 mod release_unstarted_run_tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use ovo_session::{BashExecutionMessage, SessionMessage};
 
@@ -2608,7 +2607,7 @@ mod release_unstarted_run_tests {
         let shared = Arc::new(Shared {
             writer,
             state: Arc::default(),
-            agent: Mutex::new(None),
+            agent: OnceLock::new(),
             settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
                 serde_json::Map::new(),
             ))),
@@ -2719,8 +2718,189 @@ mod release_unstarted_run_tests {
 }
 
 #[cfg(test)]
+#[tokio::test]
+async fn real_session_releases_graph() {
+    use ovo_testkit::faux::{
+        FauxMessageOptions, FauxOptions, FauxResponseStep, faux_assistant_message_with,
+        faux_provider, faux_text,
+    };
+
+    use crate::{AgentSessionRuntime, CreatedSession, FactoryError, SessionFactory, SessionRequest};
+
+    #[derive(Default)]
+    struct TrackedSpawn(Mutex<Vec<tokio::task::JoinHandle<()>>>);
+
+    impl TrackedSpawn {
+        async fn join(&self) {
+            let handles = std::mem::take(
+                &mut *self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            for handle in handles {
+                handle.await.expect("worker");
+            }
+        }
+    }
+
+    impl Spawn for TrackedSpawn {
+        fn spawn(&self, task: BoxFuture<'static, ()>) {
+            let handle = tokio::spawn(task);
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(handle);
+        }
+    }
+
+    struct Factory;
+
+    impl Spawn for Factory {
+        fn spawn(&self, task: BoxFuture<'static, ()>) {
+            tokio::spawn(task);
+        }
+    }
+
+    impl SessionFactory for Factory {
+        fn create(
+            &self,
+            request: SessionRequest,
+        ) -> BoxFuture<'_, Result<CreatedSession, FactoryError>> {
+            Box::pin(async move {
+                let options = AgentSessionOptions::new(
+                    request.cwd.clone(),
+                    ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default()),
+                    ovo_config::SettingsManager::in_memory(Map::new()),
+                    Arc::new(ovo_tools::LocalExecutor::new()),
+                    Arc::new(Factory),
+                    Arc::new(ovo_session::SystemSources),
+                    request.cwd,
+                );
+                let session = AgentSession::new(options, request.manager).await?;
+                Ok(CreatedSession::new(session, Vec::new()))
+            })
+        }
+    }
+
+    fn probe(session: &AgentSession) -> impl Fn() -> [usize; 3] + use<> {
+        let shared = Arc::downgrade(&session.shared);
+        let agent = Arc::downgrade(&session.agent);
+        let writer = Arc::downgrade(&session.shared.writer);
+        move || {
+            [
+                shared.strong_count(),
+                agent.strong_count(),
+                writer.strong_count(),
+            ]
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path();
+    for close in [false, true] {
+        let store = ovo_session::SessionStore::new(
+            cwd.join("agent"),
+            Arc::new(ovo_session::SystemSources),
+        );
+        let manager = store
+            .create(&cwd.to_string_lossy(), ovo_session::CreateOptions::default())
+            .expect("manager");
+        let request = SessionRequest::new(cwd.to_path_buf(), manager);
+        let mut runtime = AgentSessionRuntime::start(store, Arc::new(Factory), request)
+            .await
+            .expect("runtime");
+        let old = probe(runtime.session());
+        runtime.new_session(None).await.expect("replace");
+        assert_eq!(old(), [0; 3], "replaced session");
+        let idle = probe(runtime.session());
+        if close {
+            runtime.session().close().await;
+        }
+        drop(runtime);
+        assert_eq!(idle(), [0; 3], "idle session, close={close}");
+    }
+
+    let faux = faux_provider(FauxOptions::default()).expect("faux");
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = CancellationToken::new();
+    let ready = Arc::clone(&entered);
+    let resume = release.clone();
+    faux.set_responses(vec![
+        FauxResponseStep::Factory(Box::new(move |_, _, _, _| {
+            let ready = Arc::clone(&ready);
+            let resume = resume.clone();
+            Box::pin(async move {
+                ready.notify_one();
+                resume.cancelled().await;
+                Ok(faux_assistant_message_with(
+                    vec![faux_text("summary")],
+                    &FauxMessageOptions::default(),
+                ))
+            })
+        })),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("prefix")],
+            &FauxMessageOptions::default(),
+        ))),
+    ]);
+    let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
+    models.set_provider(Arc::clone(&faux.provider));
+    let sources: Arc<dyn Sources> = Arc::new(ovo_session::SystemSources);
+    let store = ovo_session::SessionStore::new(cwd.join("compact-agent"), Arc::clone(&sources));
+    let mut manager = store
+        .create(&cwd.to_string_lossy(), ovo_session::CreateOptions::default())
+        .expect("manager");
+    for index in 0..4_i64 {
+        let at = 1_700_000_000_000 + index * 20;
+        manager
+            .append(NewEntry::Message(AgentMessage::User(UserMessage {
+                content: TextOrBlocksWithImages::Text(format!("user {index} {}", "x".repeat(160))),
+                timestamp: at,
+            })))
+            .expect("user");
+        manager
+            .append(NewEntry::Message(AgentMessage::Assistant(Box::new(
+                faux_assistant_message_with(
+                    vec![faux_text(&format!("assistant {index} {}", "y".repeat(160)))],
+                    &FauxMessageOptions {
+                        timestamp: Some(at + 1),
+                        ..FauxMessageOptions::default()
+                    },
+                ),
+            ))))
+            .expect("assistant");
+    }
+    let spawner = Arc::new(TrackedSpawn::default());
+    let settings = serde_json::json!({"compaction":{"keepRecentTokens":1}})
+        .as_object()
+        .expect("settings")
+        .clone();
+    let options = AgentSessionOptions::new(
+        cwd.to_path_buf(),
+        models,
+        ovo_config::SettingsManager::in_memory(settings),
+        Arc::new(ovo_tools::LocalExecutor::new()),
+        Arc::clone(&spawner),
+        sources,
+        cwd.to_path_buf(),
+    );
+    let session = AgentSession::new(options, manager).await.expect("session");
+    let active = probe(&session);
+    let run = session.compact(None).await;
+    entered.notified().await;
+    drop(session);
+    release.cancel();
+    run.outcome()
+        .await
+        .expect("compaction completes after AgentSession drop");
+    spawner.join().await;
+    assert_eq!(active(), [0; 3], "compaction session released after finish");
+}
+
+#[cfg(test)]
 mod stream_closure_retention {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use super::{Shared, build_stream_fn};
     use crate::writer::SessionWriter;
@@ -2740,7 +2920,7 @@ mod stream_closure_retention {
         Arc::new(Shared {
             writer,
             state: Arc::default(),
-            agent: Mutex::new(None),
+            agent: OnceLock::new(),
             settings: Arc::clone(settings),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
