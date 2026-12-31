@@ -414,9 +414,9 @@ impl AgentTool for ReadTool {
                     let processed =
                         process_image(&bytes, &mime, context.images.auto_resize, resize);
                     match processed {
-                        ProcessedImage::Failed { message } => ReadPayload::Text(format!(
-                            "Read image file [{mime}]\n{message}"
-                        )),
+                        ProcessedImage::Failed { message } => {
+                            ReadPayload::Text(format!("Read image file [{mime}]\n{message}"))
+                        }
                         ProcessedImage::Pass { data, mime_type } => {
                             let note = format!("Read image file [{mime_type}]");
                             if let Some(model) = model
@@ -540,10 +540,7 @@ impl AgentTool for ReadTool {
                     } => {
                         let structured = image_structured(&data, &mime_type, &note);
                         (
-                            vec![
-                                super::text_block(note),
-                                super::image_block(data, mime_type),
-                            ],
+                            vec![super::text_block(note), super::image_block(data, mime_type)],
                             structured,
                         )
                     }
