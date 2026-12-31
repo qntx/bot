@@ -132,7 +132,7 @@ pub struct SessionProjection<'a> {
 }
 
 fn index_of<'a>(entries: &[&'a Entry]) -> HashMap<&'a str, &'a Entry> {
-    let mut index = HashMap::new();
+    let mut index = HashMap::with_capacity(entries.len());
     for entry in entries {
         if let Some(id) = entry.id() {
             index.insert(id, *entry);
@@ -141,16 +141,11 @@ fn index_of<'a>(entries: &[&'a Entry]) -> HashMap<&'a str, &'a Entry> {
     index
 }
 
-/// Walk from `start` to the root and reverse, following non-empty string
-/// parents through the last-wins index. The walk stops at the first repeated
-/// entry — a deviation from upstream, which loops forever on cycles.
-#[must_use]
-pub(crate) fn walk_path<'a>(entries: &[&'a Entry], start: Option<&str>) -> Vec<&'a Entry> {
-    let index = index_of(entries);
+fn walk_indexed<'a>(index: &HashMap<&'a str, &'a Entry>, start: &str) -> Vec<&'a Entry> {
     let mut path: Vec<&Entry> = Vec::new();
     // Entries can repeat by value; the walk compares ids, not pointers.
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut current = start.and_then(|id| index.get(id).copied());
+    let mut current = index.get(start).copied();
     while let Some(entry) = current {
         if let Some(id) = entry.id() {
             if !seen.insert(id) {
@@ -167,23 +162,29 @@ pub(crate) fn walk_path<'a>(entries: &[&'a Entry], start: Option<&str>) -> Vec<&
     path
 }
 
+/// Walk from `start` to the root and reverse, following non-empty string
+/// parents through the last-wins index. The walk stops at the first repeated
+/// entry — a deviation from upstream, which loops forever on cycles.
+#[must_use]
+pub(crate) fn walk_path<'a>(entries: &[&'a Entry], start: Option<&str>) -> Vec<&'a Entry> {
+    let Some(start) = start else {
+        return Vec::new();
+    };
+    let index = index_of(entries);
+    walk_indexed(&index, start)
+}
+
 fn path_for<'a>(entries: &[&'a Entry], leaf: LeafSelector<'_>) -> Vec<&'a Entry> {
-    match leaf {
-        LeafSelector::Root => Vec::new(),
-        LeafSelector::Last => {
-            let start = entries.last().and_then(|entry| entry.id());
-            walk_path(entries, start)
-        }
-        LeafSelector::Id(id) => {
-            let index = index_of(entries);
-            if index.contains_key(id) {
-                walk_path(entries, Some(id))
-            } else {
-                let start = entries.last().and_then(|entry| entry.id());
-                walk_path(entries, start)
-            }
-        }
+    if matches!(leaf, LeafSelector::Root) {
+        return Vec::new();
     }
+    let index = index_of(entries);
+    let start = match leaf {
+        LeafSelector::Root => None,
+        LeafSelector::Id(id) if index.contains_key(id) => Some(id),
+        LeafSelector::Last | LeafSelector::Id(_) => entries.last().and_then(|entry| entry.id()),
+    };
+    start.map_or_else(Vec::new, |id| walk_indexed(&index, id))
 }
 
 fn settings(path: &[&Entry]) -> (String, Option<ModelSelection>) {
@@ -238,12 +239,7 @@ pub fn latest_compaction<'a>(entries: &[&'a Entry]) -> Option<&'a Entry> {
         .copied()
 }
 
-/// The active, compaction-aware session entry list: the path to the leaf,
-/// with the entries summarized by the latest compaction replaced by the
-/// compaction entry itself (`buildContextEntries`).
-#[must_use]
-pub fn build_context_entries<'a>(entries: &[&'a Entry], leaf: LeafSelector<'_>) -> Vec<&'a Entry> {
-    let path = path_for(entries, leaf);
+fn context_entries_from_path<'a>(path: Vec<&'a Entry>) -> Vec<&'a Entry> {
     let Some(compaction) = latest_compaction(&path) else {
         return path;
     };
@@ -280,6 +276,14 @@ pub fn build_context_entries<'a>(entries: &[&'a Entry], leaf: LeafSelector<'_>) 
         context.push(entry);
     }
     context
+}
+
+/// The active, compaction-aware session entry list: the path to the leaf,
+/// with the entries summarized by the latest compaction replaced by the
+/// compaction entry itself (`buildContextEntries`).
+#[must_use]
+pub fn build_context_entries<'a>(entries: &[&'a Entry], leaf: LeafSelector<'_>) -> Vec<&'a Entry> {
+    context_entries_from_path(path_for(entries, leaf))
 }
 
 fn timestamp_number(entry: &Entry) -> Value {
@@ -454,7 +458,7 @@ pub fn build_session_projection<'a>(
 ) -> SessionProjection<'a> {
     let path = path_for(entries, leaf);
     let (thinking_level, model) = settings(&path);
-    let context_entries = build_context_entries(entries, leaf);
+    let context_entries = context_entries_from_path(path);
     let mut edits: HashMap<&str, &Entry> = HashMap::new();
     for entry in &context_entries {
         if entry.entry_type() == Some("context_edit") {

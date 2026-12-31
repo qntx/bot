@@ -648,4 +648,306 @@ proptest! {
         }
         drop(first);
     }
+
+    #[test]
+    fn projection_preserves_leaf_selection(spec in prop::collection::vec(
+        (
+            0usize..6,
+            prop_oneof![
+                2 => Just(None),
+                1 => Just(Some(String::new())),
+                5 => (0usize..6).prop_map(|p| Some(format!("e{p}"))),
+            ],
+            prop_oneof![
+                3 => Just(ProjKind::User),
+                2 => Just(ProjKind::Thinking),
+                2 => Just(ProjKind::Model),
+                2 => Just(ProjKind::Compaction),
+                1 => Just(ProjKind::Edit),
+            ],
+            0usize..6,
+        ),
+        0..12,
+    )) {
+        use ovo_session::{Entry, LeafSelector, build_context_entries, build_session_projection};
+
+        // Deterministic invariants before checking generated graphs.
+        let make = |pairs: &[(&str, Value)]| {
+            let mut map = Map::new();
+            for (k, v) in pairs {
+                map.insert((*k).to_owned(), v.clone());
+            }
+            Entry::from_map(map)
+        };
+        let user_entry = |id: &str, parent: Option<&str>, text: &str| {
+            make(&[
+                ("type", Value::String("message".to_owned())),
+                ("id", Value::String(id.to_owned())),
+                ("parentId", parent.map_or(Value::Null, |p| Value::String(p.to_owned()))),
+                (
+                    "message",
+                    serde_json::json!({"role": "user", "content": text, "timestamp": 0}),
+                ),
+            ])
+        };
+
+        // 1. Full-path settings survive compaction omission.
+        let compacted = vec![
+            make(&[
+                ("type", Value::String("thinking_level_change".to_owned())),
+                ("id", Value::String("t".to_owned())),
+                ("parentId", Value::Null),
+                ("thinkingLevel", Value::String("high".to_owned())),
+            ]),
+            make(&[
+                ("type", Value::String("model_change".to_owned())),
+                ("id", Value::String("m".to_owned())),
+                ("parentId", Value::String("t".to_owned())),
+                ("provider", Value::String("p1".to_owned())),
+                ("modelId", Value::String("m1".to_owned())),
+            ]),
+            user_entry("u1", Some("m"), "kept"),
+            make(&[
+                ("type", Value::String("compaction".to_owned())),
+                ("id", Value::String("c".to_owned())),
+                ("parentId", Value::String("u1".to_owned())),
+                ("summary", Value::String("sum".to_owned())),
+                ("firstKeptEntryId", Value::String("u1".to_owned())),
+                ("tokensBefore", Value::from(10)),
+            ]),
+        ];
+        let refs: Vec<&Entry> = compacted.iter().collect();
+        let proj = build_session_projection(&refs, LeafSelector::Last);
+        let proj_ids: Vec<Option<&str>> = proj.entries.iter().map(|e| e.source.id()).collect();
+        prop_assert_eq!(proj_ids, vec![Some("c"), Some("u1")]);
+        prop_assert_eq!(proj.thinking_level.as_str(), "high");
+        let model = proj.model.expect("model preserved across compaction");
+        prop_assert_eq!((model.provider.as_str(), model.model_id.as_str()), ("p1", "m1"));
+
+        // 2. Last-duplicate-wins for direct and child selection.
+        let dups = vec![
+            user_entry("dup", None, "old"),
+            user_entry("dup", None, "new"),
+            user_entry("child", Some("dup"), "after"),
+        ];
+        let dup_refs: Vec<&Entry> = dups.iter().collect();
+        let dup_proj = build_session_projection(&dup_refs, LeafSelector::Id("dup"));
+        prop_assert_eq!(
+            dup_proj.messages[0].as_map().get("content").and_then(Value::as_str),
+            Some("new")
+        );
+        let child_proj = build_session_projection(&dup_refs, LeafSelector::Id("child"));
+        prop_assert_eq!(
+            child_proj.messages[0].as_map().get("content").and_then(Value::as_str),
+            Some("new")
+        );
+
+        // 3. Cycles and self-parents terminate cleanly.
+        let cycle = vec![
+            user_entry("a", Some("b"), "a"),
+            user_entry("b", Some("a"), "b"),
+        ];
+        let cycle_refs: Vec<&Entry> = cycle.iter().collect();
+        let cycle_ids: Vec<Option<&str>> = build_session_projection(&cycle_refs, LeafSelector::Id("a"))
+            .entries
+            .iter()
+            .map(|e| e.source.id())
+            .collect();
+        prop_assert_eq!(cycle_ids, vec![Some("b"), Some("a")]);
+
+        let self_cycle = vec![user_entry("self", Some("self"), "s")];
+        let self_refs: Vec<&Entry> = self_cycle.iter().collect();
+        let self_ids: Vec<Option<&str>> =
+            build_session_projection(&self_refs, LeafSelector::Id("self"))
+                .entries
+                .iter()
+                .map(|e| e.source.id())
+                .collect();
+        prop_assert_eq!(self_ids, vec![Some("self")]);
+
+        // 4. Missing selector falls back to Last (empty when slice is empty).
+        let empty_proj = build_session_projection(&[], LeafSelector::Id("missing"));
+        prop_assert!(empty_proj.entries.is_empty());
+        let missing_proj = build_session_projection(&refs, LeafSelector::Id("missing"));
+        let missing_ids: Vec<Option<&str>> =
+            missing_proj.entries.iter().map(|e| e.source.id()).collect();
+        prop_assert_eq!(missing_ids, vec![Some("c"), Some("u1")]);
+        prop_assert_eq!(missing_proj.thinking_level.as_str(), "high");
+
+        // 5. Explicit Root returns empty projection and default settings.
+        let root_proj = build_session_projection(&refs, LeafSelector::Root);
+        prop_assert!(root_proj.entries.is_empty());
+        prop_assert!(root_proj.messages.is_empty());
+        prop_assert_eq!(root_proj.thinking_level.as_str(), "off");
+        prop_assert!(root_proj.model.is_none());
+
+        // Generated graph checked against an independent oracle.
+        let entries: Vec<Entry> = spec
+            .iter()
+            .enumerate()
+            .map(|(idx, (id_num, parent, kind, extra))| {
+                let id = format!("e{id_num}");
+                let parent_val = parent
+                    .as_deref()
+                    .map_or(Value::Null, |p| Value::String(p.to_owned()));
+                match kind {
+                    ProjKind::User => make(&[
+                        ("type", Value::String("message".to_owned())),
+                        ("id", Value::String(id)),
+                        ("parentId", parent_val),
+                        (
+                            "message",
+                            serde_json::json!({"role": "user", "content": format!("u{idx}"), "timestamp": 0}),
+                        ),
+                    ]),
+                    ProjKind::Thinking => make(&[
+                        ("type", Value::String("thinking_level_change".to_owned())),
+                        ("id", Value::String(id)),
+                        ("parentId", parent_val),
+                        (
+                            "thinkingLevel",
+                            Value::String(if extra % 2 == 0 { "low" } else { "high" }.to_owned()),
+                        ),
+                    ]),
+                    ProjKind::Model => make(&[
+                        ("type", Value::String("model_change".to_owned())),
+                        ("id", Value::String(id)),
+                        ("parentId", parent_val),
+                        ("provider", Value::String(format!("p{extra}"))),
+                        ("modelId", Value::String(format!("m{extra}"))),
+                    ]),
+                    ProjKind::Compaction => make(&[
+                        ("type", Value::String("compaction".to_owned())),
+                        ("id", Value::String(id)),
+                        ("parentId", parent_val),
+                        ("summary", Value::String(format!("s{idx}"))),
+                        ("firstKeptEntryId", Value::String(format!("e{extra}"))),
+                        ("tokensBefore", Value::from(10)),
+                    ]),
+                    ProjKind::Edit => make(&[
+                        ("type", Value::String("context_edit".to_owned())),
+                        ("id", Value::String(id)),
+                        ("parentId", parent_val),
+                        ("targetId", Value::String(format!("e{extra}"))),
+                        ("replacement", Value::Null),
+                    ]),
+                }
+            })
+            .collect();
+        let entry_refs: Vec<&Entry> = entries.iter().collect();
+
+        let mut oracle_index: HashMap<&str, &Entry> = HashMap::new();
+        for entry in &entry_refs {
+            if let Some(id) = entry.id() {
+                oracle_index.insert(id, *entry);
+            }
+        }
+        let oracle_walk = |selector: LeafSelector<'_>| -> Vec<&Entry> {
+            let start = match selector {
+                LeafSelector::Root => return Vec::new(),
+                LeafSelector::Id(id) if oracle_index.contains_key(id) => Some(id),
+                _ => entry_refs.last().and_then(|e| e.id()),
+            };
+            let Some(start) = start else {
+                return Vec::new();
+            };
+            let mut walked = Vec::new();
+            let mut seen = HashSet::new();
+            let mut cur = oracle_index.get(start).copied();
+            while let Some(entry) = cur {
+                if let Some(id) = entry.id() {
+                    if !seen.insert(id) {
+                        break;
+                    }
+                }
+                walked.push(entry);
+                cur = match entry.parent_id() {
+                    Some(p) if !p.is_empty() => oracle_index.get(p).copied(),
+                    _ => None,
+                };
+            }
+            walked.reverse();
+            walked
+        };
+
+        let mut selectors = vec![
+            LeafSelector::Root,
+            LeafSelector::Last,
+            LeafSelector::Id("missing"),
+        ];
+        for id in ["e0", "e1", "e2", "e3", "e4", "e5"] {
+            selectors.push(LeafSelector::Id(id));
+        }
+        for selector in selectors {
+            let path = oracle_walk(selector);
+            let mut expected_thinking = "off";
+            let mut expected_model: Option<(&str, &str)> = None;
+            for entry in &path {
+                match entry.entry_type() {
+                    Some("thinking_level_change") => {
+                        if let Some(l) = entry.as_map().get("thinkingLevel").and_then(Value::as_str) {
+                            expected_thinking = l;
+                        }
+                    }
+                    Some("model_change") => {
+                        let p = entry.as_map().get("provider").and_then(Value::as_str);
+                        let m = entry.as_map().get("modelId").and_then(Value::as_str);
+                        if let (Some(p), Some(m)) = (p, m) {
+                            expected_model = Some((p, m));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let expected_context: Vec<Option<&str>> = match path
+                .iter()
+                .rposition(|e| e.entry_type() == Some("compaction"))
+            {
+                None => path.iter().map(|e| e.id()).collect(),
+                Some(pos) => {
+                    let comp = path[pos];
+                    let kept = comp.as_map().get("firstKeptEntryId").and_then(Value::as_str);
+                    let mut out = vec![comp.id()];
+                    let mut keeping = false;
+                    for entry in &path[..pos] {
+                        if !keeping && entry.id() == kept {
+                            keeping = true;
+                        }
+                        if keeping {
+                            out.push(entry.id());
+                        }
+                    }
+                    for entry in &path[pos + 1..] {
+                        out.push(entry.id());
+                    }
+                    out
+                }
+            };
+
+            let projection = build_session_projection(&entry_refs, selector);
+            let context_entries = build_context_entries(&entry_refs, selector);
+            let proj_ids: Vec<Option<&str>> =
+                projection.entries.iter().map(|e| e.source.id()).collect();
+            let ctx_ids: Vec<Option<&str>> = context_entries.iter().map(|e| e.id()).collect();
+            prop_assert_eq!(&proj_ids, &expected_context);
+            prop_assert_eq!(&ctx_ids, &expected_context);
+            prop_assert_eq!(projection.thinking_level.as_str(), expected_thinking);
+            prop_assert_eq!(
+                projection
+                    .model
+                    .as_ref()
+                    .map(|m| (m.provider.as_str(), m.model_id.as_str())),
+                expected_model
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ProjKind {
+    User,
+    Thinking,
+    Model,
+    Compaction,
+    Edit,
 }
