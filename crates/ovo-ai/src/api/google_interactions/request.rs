@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/google-interactions.ts (MIT).
 use serde_json::{Map, Value};
 
 use super::GoogleInteractionsOptions;

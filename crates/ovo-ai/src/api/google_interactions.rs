@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/google-interactions.ts (MIT).
 //! Google AI Ultra Interactions (`google-interactions`).
 //!
 //! Supply the authorized

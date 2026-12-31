@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/google-interactions-errors.ts (MIT).
 //! Reduce the complete non-success response before applying retry policy.
 //! Only the selected diagnostic, never quota fields or partial bytes, is public.
 

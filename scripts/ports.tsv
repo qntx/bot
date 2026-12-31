@@ -23,6 +23,13 @@ crates/ovo-ai/src/api/constrained_sampling.rs	packages/ai/src/api/constrained-sa
 crates/ovo-ai/src/api/constrained_sampling.rs	packages/ai/src/api/strict-tool-limits.ts
 crates/ovo-ai/src/api/github_copilot.rs	packages/ai/src/api/github-copilot-headers.ts
 crates/ovo-ai/src/api/google_generative_ai.rs	packages/ai/src/api/google-generative-ai.ts
+crates/ovo-ai/src/api/google_interactions.rs	packages/ai/src/api/google-interactions.ts
+crates/ovo-ai/src/api/google_interactions/error.rs	packages/ai/src/api/google-interactions-errors.ts
+crates/ovo-ai/src/api/google_interactions/error/json.rs	packages/ai/src/api/google-interactions-errors.ts
+crates/ovo-ai/src/api/google_interactions/error/message.rs	packages/ai/src/api/google-interactions-errors.ts
+crates/ovo-ai/src/api/google_interactions/request.rs	packages/ai/src/api/google-interactions.ts
+crates/ovo-ai/src/api/google_interactions/steps.rs	packages/ai/src/api/google-interactions.ts
+crates/ovo-ai/src/api/google_interactions/usage.rs	packages/ai/src/api/google-interactions.ts
 crates/ovo-ai/src/api/google_shared.rs	packages/ai/src/api/google-generative-ai.ts
 crates/ovo-ai/src/api/google_shared.rs	packages/ai/src/api/google-shared.ts
 crates/ovo-ai/src/api/google_shared.rs	packages/ai/src/api/google-vertex.ts

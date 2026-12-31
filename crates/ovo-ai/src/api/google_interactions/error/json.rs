@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/google-interactions-errors.ts (MIT).
 //! One forward-only cursor owns both the selected JSON value and the raw
 //! fallback. No JSON tree, path strings or array items accumulate here.
 

@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/google-interactions.ts (MIT).
 //! The hook receives an ordinary JSON value. Billing needs the original number
 //! tokens, since even an integral decimal can round to a different integer.
 

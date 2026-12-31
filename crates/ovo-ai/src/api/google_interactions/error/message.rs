@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/api/google-interactions-errors.ts (MIT).
 //! Incremental equivalents of the predicates in `google-interactions-errors.ts`.
 //! Keep only a literal lookbehind, not the unbounded model, digit run or allowance line.
 
