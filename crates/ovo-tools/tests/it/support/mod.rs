@@ -397,12 +397,8 @@ fn first_diff(actual: &Value, expected: &Value, path: String) -> String {
                 if !a.contains_key(key) || !b.contains_key(key) {
                     return format!("{path}.{key}");
                 }
-                let nested = first_diff(&a[key], &b[key], format!("{path}.{key}"));
-                if !nested.ends_with(&String::new()) && nested != format!("{path}.{key}") {
-                    return nested;
-                }
                 if !ovo_testkit::support::js_value_eq(&a[key], &b[key]) {
-                    return format!("{path}.{key}");
+                    return first_diff(&a[key], &b[key], format!("{path}.{key}"));
                 }
             }
             path
@@ -420,6 +416,34 @@ fn first_diff(actual: &Value, expected: &Value, path: String) -> String {
         }
         _ => path,
     }
+}
+
+#[test]
+fn first_diff_reports_nested_object_key() {
+    assert_eq!(
+        first_diff(
+            &json!({"a": {"b": 1}}),
+            &json!({"a": {"b": 2}}),
+            String::new()
+        ),
+        ".a.b"
+    );
+    assert_eq!(
+        first_diff(
+            &json!({"a": {"b": {"c": 1}}}),
+            &json!({"a": {"b": {"d": 1}}}),
+            String::new()
+        ),
+        ".a.b.c"
+    );
+    assert_eq!(
+        first_diff(
+            &json!({"a": [{"x": 1}]}),
+            &json!({"a": [{"x": 2}]}),
+            String::new()
+        ),
+        ".a[0].x"
+    );
 }
 
 pub(crate) fn make_context(

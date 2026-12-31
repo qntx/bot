@@ -14,9 +14,6 @@ fn truncate_vectors() {
         let expected = &case["expected"];
         match input["fn"].as_str().expect("fn") {
             "truncateHead" | "truncateTail" => {
-                if name.starts_with("slice/") {
-                    continue;
-                }
                 let content = String::from_utf8_lossy(&spec_bytes(&input["content"])).into_owned();
                 let mut options = TruncationOptions::default();
                 if let Some(value) = input.get("options") {

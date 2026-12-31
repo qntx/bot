@@ -60,12 +60,7 @@ fn schema_vectors() {
                 let mut options = BashOptions::default();
                 options.expose_session_environment = name == "bash";
                 let tool = BashTool::new(&context, options);
-                let mut actual =
-                    declaration_json(&tool, tool.prompt_snippet(), tool.prompt_guidelines());
-                if name == "bash/no-session-environment" {
-                    actual["promptGuidelines"] = Value::Null;
-                }
-                actual
+                declaration_json(&tool, tool.prompt_snippet(), tool.prompt_guidelines())
             }
             _ => panic!("unexpected schema case {name}"),
         };
