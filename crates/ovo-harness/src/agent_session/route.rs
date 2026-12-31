@@ -16,13 +16,23 @@ type Delivery = (SessionEvent, Option<OwnedSemaphorePermit>);
 /// the producer waits until you read, drop this stream or cancel the operation.
 /// Commands and settlement never wait for a reader.
 #[derive(Debug)]
-pub struct SessionEvents(mpsc::UnboundedReceiver<Delivery>);
+pub struct SessionEvents {
+    receiver: mpsc::UnboundedReceiver<Delivery>,
+    space: Arc<Semaphore>,
+}
 
 impl SessionEvents {
     /// Stop accepting new events while preserving the queued prefix for
     /// draining, for example when print mode receives a termination signal.
     pub fn close(&mut self) {
-        self.0.close();
+        self.receiver.close();
+        self.space.close();
+    }
+}
+
+impl Drop for SessionEvents {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -30,11 +40,11 @@ impl Stream for SessionEvents {
     type Item = SessionEvent;
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.0.len(), None)
+        (self.receiver.len(), None)
     }
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.0
+        self.receiver
             .poll_recv(cx)
             .map(|item| item.map(|(event, _)| event))
     }
@@ -48,26 +58,20 @@ pub(super) struct Route {
 impl Route {
     pub(super) fn channel() -> (Self, SessionEvents) {
         let (sender, receiver) = mpsc::unbounded_channel();
+        let space = Arc::new(Semaphore::new(256));
         (
             Self {
                 sender,
-                space: Arc::new(Semaphore::new(256)),
+                space: Arc::clone(&space),
             },
-            SessionEvents(receiver),
+            SessionEvents { receiver, space },
         )
     }
 
     fn reserve(&self) -> impl Future<Output = Option<OwnedSemaphorePermit>> + use<> {
         // A shell waiting on another route must not keep a finished run open.
-        let sender = self.sender.downgrade();
         let space = Arc::clone(&self.space);
-        async move {
-            let sender = sender.upgrade()?;
-            tokio::select! {
-                () = sender.closed() => None,
-                permit = space.acquire_owned() => permit.ok(),
-            }
-        }
+        async move { space.acquire_owned().await.ok() }
     }
 }
 

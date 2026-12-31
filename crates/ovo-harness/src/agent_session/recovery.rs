@@ -334,7 +334,7 @@ fn advance(
         }
         *decision = Err(PromptError::Agent);
     }
-    if !state.pending_bash_messages.is_empty() {
+    if state.persist_error.is_none() && !state.pending_bash_messages.is_empty() {
         return Next::Append(std::mem::take(&mut state.pending_bash_messages));
     }
     match projection {
@@ -386,7 +386,7 @@ pub(super) async fn post_run_loop(
                     continue 'runs;
                 }
                 Next::Append(batch) => {
-                    bash::append_bash_messages(&shared, batch).await;
+                    drop(bash::append_bash_messages(&shared, batch).await);
                     projection = BashProjection::NeedsRead;
                 }
                 Next::Refresh => {
@@ -671,7 +671,7 @@ async fn omit_recovery_attempt(
         shared.emit(&SessionEvent::EntryAppended { entry });
     }
     if let Some(projected) = shared.writer.projection_messages().await
-        && let Some(agent) = compaction::agent(shared)
+        && let Some(agent) = shared.agent()
     {
         agent.replace_messages(projected);
     }
@@ -691,7 +691,7 @@ pub(crate) async fn check_compaction(
     let Some(model) = model else {
         return Ok(false);
     };
-    let Some(agent) = compaction::agent(shared) else {
+    let Some(agent) = shared.agent() else {
         return Ok(false);
     };
     let agent_messages = agent.state().messages;
