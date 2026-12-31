@@ -390,9 +390,10 @@ pub(super) async fn post_run_loop(
                     continue 'runs;
                 }
                 Next::Append(batch) => {
-                    if let Err(error) = bash::append_bash_messages(&shared, batch).await {
-                        decision = Err(PromptError::Persist(error));
-                    }
+                    decision = bash::append_bash_messages(&shared, batch)
+                        .await
+                        .map_err(PromptError::Persist)
+                        .and(decision);
                     projection = BashProjection::NeedsRead;
                 }
                 Next::Refresh => {
