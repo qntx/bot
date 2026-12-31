@@ -3723,22 +3723,20 @@ async fn stream_simple_clears_transform_headers_and_image_classify_apply_auth_ba
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)[index]
             .clone();
-        let [(img_url, img), (cls_url, cls)] = {
-            let calls = provider
-                .non_chat_calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let [img_call, cls_call] = &calls[index * 2..] else {
-                panic!("expected image and classifier calls");
-            };
-            [img_call.clone(), cls_call.clone()]
+        let non_chat = provider
+            .non_chat_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let [(img_url, img), (cls_url, cls)] = &non_chat[index * 2..] else {
+            panic!("expected image and classifier calls");
         };
         let url = format!("https://deferred.test/{account}");
         assert_eq!(
             [
                 (&model.base_url, recorded_simple.transform_headers.is_some()),
-                (&img_url, img.transform_headers.is_some()),
-                (&cls_url, cls.transform_headers.is_some()),
+                (img_url, img.transform_headers.is_some()),
+                (cls_url, cls.transform_headers.is_some()),
             ],
             [(&url, false); 3]
         );
