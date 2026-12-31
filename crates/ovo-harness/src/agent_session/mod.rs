@@ -2137,11 +2137,11 @@ impl AgentSession {
             .await?
     }
 
-    async fn prepare_starting_messages(
+    async fn run_before_agent_start(
         &self,
-        text: String,
-        images: Vec<ovo_ai::types::content::ImageContent>,
-    ) -> Result<Vec<AgentMessage>, PromptError> {
+        text: &str,
+        images: &[ovo_ai::types::content::ImageContent],
+    ) -> Result<Vec<ovo_ext::CustomMessageDraft>, PromptError> {
         *self
             .run_prompt_override
             .lock()
@@ -2150,8 +2150,8 @@ impl AgentSession {
         let start_edits = self
             .extensions
             .before_agent_start(&ovo_ext::BeforeAgentStartEvent {
-                prompt: text.clone(),
-                images: images.clone(),
+                prompt: text.to_owned(),
+                images: images.to_vec(),
                 system_prompt: base_prompt,
             })
             .await
@@ -2170,10 +2170,19 @@ impl AgentSession {
                 append_system_prompt: start_edits.edits.append_system_prompt,
                 sections: start_edits.edits.sections,
             });
+        Ok(start_edits.messages)
+    }
+
+    fn build_starting_messages(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+        extra_messages: Vec<ovo_ext::CustomMessageDraft>,
+    ) -> Vec<AgentMessage> {
         let mut starting = self.starting_messages(text, images);
-        if !start_edits.messages.is_empty() {
+        if !extra_messages.is_empty() {
             let now = self.sources.now_ms();
-            let extra = start_edits.messages.into_iter().filter_map(|draft| {
+            let extra = extra_messages.into_iter().filter_map(|draft| {
                 ovo_session::SessionMessage::Custom(ovo_session::CustomRoleMessage {
                     custom_type: draft.custom_type,
                     content: TextOrBlocksWithImages::Text(draft.content),
@@ -2186,7 +2195,7 @@ impl AgentSession {
             });
             starting.extend(extra);
         }
-        Ok(starting)
+        starting
     }
 
     async fn prepare_prompt_text(
@@ -2326,7 +2335,7 @@ impl AgentSession {
             return Err(PromptError::Settings(error));
         }
 
-        let starting = match self.prepare_starting_messages(text, options.images).await {
+        let extra_messages = match self.run_before_agent_start(&text, &options.images).await {
             Ok(messages) => messages,
             Err(error) => {
                 drop(startup);
@@ -2343,6 +2352,8 @@ impl AgentSession {
         if let Some(on_started) = options.on_started {
             on_started.await?;
         }
+        // Compaction, bash flush, and the start acknowledgement can all span a model switch.
+        let starting = self.build_starting_messages(text, options.images, extra_messages);
         let admission = {
             let state = self.shared.lock();
             if state.run_token.is_cancelled() || self.shared.writer.persist_error().is_some() {
