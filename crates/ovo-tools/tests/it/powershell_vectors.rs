@@ -47,6 +47,198 @@ async fn powershell_windows_matches_pi() {
     windows_live::run().await;
 }
 
+mod win_helpers {
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    use serde_json::{Value, json};
+
+    pub(super) fn strip_windows_verbatim_str(raw: &str) -> String {
+        let Some(rest) = raw.strip_prefix(r"\\?\") else {
+            return raw.to_owned();
+        };
+        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(r"UNC\") {
+            return format!(r"\\{}", &rest[4..]);
+        }
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return rest.to_owned();
+        }
+        raw.to_owned()
+    }
+
+    pub(super) fn ps_quote(path: &Path) -> String {
+        path.to_string_lossy().replace('\'', "''")
+    }
+
+    pub(super) fn pid_probe_command(
+        shell_pid: &Path,
+        child_pid: &Path,
+        emit_ready: bool,
+    ) -> String {
+        let ready = if emit_ready {
+            " [Console]::WriteLine('READY'); [Console]::Out.Flush();"
+        } else {
+            ""
+        };
+        format!(
+            "$c = Start-Process cmd.exe -ArgumentList '/c','ping -n 60 127.0.0.1 >nul' -PassThru -WindowStyle Hidden; \
+             [System.IO.File]::WriteAllText('{}', [string]$PID); \
+             [System.IO.File]::WriteAllText('{}', [string]$c.Id);{} \
+             Start-Sleep -Seconds 60",
+            ps_quote(shell_pid),
+            ps_quote(child_pid),
+            ready,
+        )
+    }
+
+    /// Boot Node with the real host `SystemRoot` so Winsock initializes cleanly,
+    /// and pass any simulated `SystemRoot` override (or removal) in `args.env`.
+    pub(super) fn prepare_driver_launch(
+        env: &[(OsString, OsString)],
+        host_system_root: &Path,
+        args: &Value,
+    ) -> (Vec<(OsString, OsString)>, Value) {
+        let simulated_system_root = env
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case("SystemRoot"))
+            .map(|(_, value)| value.to_string_lossy().into_owned());
+        let mut node_env: Vec<(OsString, OsString)> = env
+            .iter()
+            .filter(|(key, _)| !key.eq_ignore_ascii_case("SystemRoot"))
+            .cloned()
+            .collect();
+        node_env.push((
+            OsString::from("SystemRoot"),
+            host_system_root.as_os_str().to_owned(),
+        ));
+        let mut driver_args = args.clone();
+        let object = driver_args
+            .as_object_mut()
+            .expect("driver args must be a JSON object");
+        object.insert(
+            String::from("env"),
+            json!({ "SystemRoot": simulated_system_root }),
+        );
+        (node_env, driver_args)
+    }
+}
+
+#[test]
+fn driver_launch_boots_node_with_host_system_root() {
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    use serde_json::{Value, json};
+
+    let host_sr = Path::new(r"C:\Windows");
+    let env_with_sr = vec![
+        (OsString::from("PATH"), OsString::from(r"C:\empty-path")),
+        (
+            OsString::from("ProgramFiles"),
+            OsString::from(r"C:\empty-pf"),
+        ),
+        (OsString::from("SystemRoot"), OsString::from(r"C:\empty-sr")),
+    ];
+    let (node_env, driver_args) = win_helpers::prepare_driver_launch(
+        &env_with_sr,
+        host_sr,
+        &json!({ "cwd": r"C:\work", "command": "Write-Output hi" }),
+    );
+    let sr_entries: Vec<_> = node_env
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("SystemRoot"))
+        .collect();
+    assert_eq!(sr_entries.len(), 1);
+    assert_eq!(sr_entries[0].1, OsString::from(r"C:\Windows"));
+    assert!(
+        node_env
+            .iter()
+            .any(|(k, v)| k == "PATH" && v == r"C:\empty-path")
+    );
+    assert!(
+        node_env
+            .iter()
+            .any(|(k, v)| k == "ProgramFiles" && v == r"C:\empty-pf")
+    );
+    assert_eq!(driver_args["cwd"], json!(r"C:\work"));
+    assert_eq!(driver_args["env"]["SystemRoot"], json!(r"C:\empty-sr"));
+
+    let env_lower = vec![(OsString::from("systemroot"), OsString::from(r"C:\Fake"))];
+    let (node_env_lower, driver_args_lower) =
+        win_helpers::prepare_driver_launch(&env_lower, host_sr, &json!({}));
+    let sr_lower: Vec<_> = node_env_lower
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("SystemRoot"))
+        .collect();
+    assert_eq!(sr_lower.len(), 1);
+    assert_eq!(sr_lower[0].1, OsString::from(r"C:\Windows"));
+    assert_eq!(driver_args_lower["env"]["SystemRoot"], json!(r"C:\Fake"));
+
+    let env_missing = vec![(OsString::from("PATH"), OsString::from(r"C:\empty-path"))];
+    let (node_env_missing, driver_args_missing) =
+        win_helpers::prepare_driver_launch(&env_missing, host_sr, &json!({}));
+    let sr_missing: Vec<_> = node_env_missing
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("SystemRoot"))
+        .collect();
+    assert_eq!(sr_missing.len(), 1);
+    assert_eq!(sr_missing[0].1, OsString::from(r"C:\Windows"));
+    assert_eq!(driver_args_missing["env"]["SystemRoot"], Value::Null);
+}
+
+#[test]
+fn windows_paths_strip_verbatim_and_pid_probe_uses_literal_write() {
+    use std::path::Path;
+
+    assert_eq!(
+        win_helpers::strip_windows_verbatim_str(
+            r"\\?\C:\Users\runneradmin\AppData\Local\Temp\.tmp\work"
+        ),
+        r"C:\Users\runneradmin\AppData\Local\Temp\.tmp\work"
+    );
+    assert_eq!(
+        win_helpers::strip_windows_verbatim_str(r"\\?\D:\a\bot\bot"),
+        r"D:\a\bot\bot"
+    );
+    assert_eq!(
+        win_helpers::strip_windows_verbatim_str(r"\\?\UNC\server\share\dir"),
+        r"\\server\share\dir"
+    );
+    assert_eq!(
+        win_helpers::strip_windows_verbatim_str(r"\\?\unc\server\share\dir"),
+        r"\\server\share\dir"
+    );
+    for untouched in [
+        r"C:\Users\foo",
+        r"\\server\share\dir",
+        r"\\?\Volume{abc}\foo",
+        "/tmp/work",
+    ] {
+        assert_eq!(
+            win_helpers::strip_windows_verbatim_str(untouched),
+            untouched
+        );
+    }
+
+    let shell_pid = Path::new(r"C:\Users\o'neil\cancel-shell.pid");
+    let child_pid = Path::new(r"C:\Users\o'neil\cancel-child.pid");
+    let ready_cmd = win_helpers::pid_probe_command(shell_pid, child_pid, true);
+    assert!(ready_cmd.contains("[System.IO.File]::WriteAllText("));
+    assert!(ready_cmd.contains(r"C:\Users\o''neil\cancel-shell.pid"));
+    assert!(ready_cmd.contains(r"C:\Users\o''neil\cancel-child.pid"));
+    assert!(!ready_cmd.contains("Set-Content -Path"));
+    assert!(ready_cmd.contains("READY"));
+
+    let timeout_cmd = win_helpers::pid_probe_command(shell_pid, child_pid, false);
+    assert!(timeout_cmd.contains("[System.IO.File]::WriteAllText("));
+    assert!(timeout_cmd.contains(r"C:\Users\o''neil\cancel-shell.pid"));
+    assert!(timeout_cmd.contains(r"C:\Users\o''neil\cancel-child.pid"));
+    assert!(!timeout_cmd.contains("Set-Content -Path"));
+    assert!(!timeout_cmd.contains("READY"));
+}
+
 #[cfg(windows)]
 mod windows_live {
     use std::ffi::OsString;
@@ -65,6 +257,7 @@ mod windows_live {
     use serde_json::{Value, json};
     use tokio_util::sync::CancellationToken;
 
+    use super::win_helpers;
     use crate::support::{ToolOutcome, execute_tool};
 
     const EXPECTED_ARGS: [&str; 5] = [
@@ -90,11 +283,15 @@ mod windows_live {
     const BACKTICK_STDERR_CMD: &str = "cmd.exe /c \"echo err 1>&2\" 2>&1 # `";
     const BACKTICK_CONT_CMD: &str = "Write-Output \"ok\" `";
 
+    fn canonical_win32_path(path: &Path) -> PathBuf {
+        let canonical = path.canonicalize().expect("canonicalize path");
+        PathBuf::from(win_helpers::strip_windows_verbatim_str(
+            &canonical.to_string_lossy(),
+        ))
+    }
+
     fn repo_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .expect("repo root")
+        canonical_win32_path(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
     }
 
     fn host_system_root() -> PathBuf {
@@ -186,13 +383,15 @@ mod windows_live {
         cmd: &str,
         args: &Value,
     ) -> Value {
+        let (node_env, driver_args) =
+            win_helpers::prepare_driver_launch(env, &host_system_root(), args);
         let output = Command::new(node)
             .arg("scripts/parity/powershell-windows-driver.ts")
             .arg(cmd)
-            .arg(args.to_string())
+            .arg(driver_args.to_string())
             .current_dir(root)
             .env_clear()
-            .envs(env.iter().map(|(k, v)| (k, v)))
+            .envs(node_env.iter().map(|(k, v)| (k, v)))
             .output()
             .unwrap_or_else(|e| panic!("driver {cmd}: {e}"));
         assert!(
@@ -400,10 +599,6 @@ mod windows_live {
         }
     }
 
-    fn ps_quote(path: &Path) -> String {
-        path.to_string_lossy().replace('\'', "''")
-    }
-
     fn read_pid_file(path: &Path) -> u32 {
         std::fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("read pid file {}: {e}", path.display()))
@@ -438,7 +633,9 @@ mod windows_live {
         let pwsh_dir = pwsh_exe.parent().expect("pwsh parent");
 
         let temp = tempfile::tempdir().expect("tempdir");
-        let base = temp.path().canonicalize().expect("canonical tempdir");
+        let base = canonical_win32_path(temp.path());
+        assert!(!root.to_string_lossy().starts_with(r"\\?\"));
+        assert!(!base.to_string_lossy().starts_with(r"\\?\"));
         let work = base.join("work");
         let spill = base.join("tmp");
         let empty_path = base.join("empty-path");
@@ -730,15 +927,7 @@ mod windows_live {
         // 5. Child process tree is reaped on cancellation and timeout.
         let cancel_shell = work.join("cancel-shell.pid");
         let cancel_child = work.join("cancel-child.pid");
-        let cancel_cmd = format!(
-            "$c = Start-Process cmd.exe -ArgumentList '/c','ping -n 60 127.0.0.1 >nul' -PassThru -WindowStyle Hidden; \
-             Set-Content -Path '{}' -Value $PID -NoNewline; \
-             Set-Content -Path '{}' -Value $c.Id -NoNewline; \
-             [Console]::WriteLine('READY'); [Console]::Out.Flush(); \
-             Start-Sleep -Seconds 60",
-            ps_quote(&cancel_shell),
-            ps_quote(&cancel_child),
-        );
+        let cancel_cmd = win_helpers::pid_probe_command(&cancel_shell, &cancel_child, true);
         let cancel_outcome = run_ovo_tool(
             &work,
             &spill,
@@ -754,14 +943,7 @@ mod windows_live {
 
         let timeout_shell = work.join("timeout-shell.pid");
         let timeout_child = work.join("timeout-child.pid");
-        let timeout_cmd = format!(
-            "$c = Start-Process cmd.exe -ArgumentList '/c','ping -n 60 127.0.0.1 >nul' -PassThru -WindowStyle Hidden; \
-             Set-Content -Path '{}' -Value $PID -NoNewline; \
-             Set-Content -Path '{}' -Value $c.Id -NoNewline; \
-             Start-Sleep -Seconds 60",
-            ps_quote(&timeout_shell),
-            ps_quote(&timeout_child),
-        );
+        let timeout_cmd = win_helpers::pid_probe_command(&timeout_shell, &timeout_child, false);
         let timeout_outcome = run_ovo_tool(
             &work,
             &spill,

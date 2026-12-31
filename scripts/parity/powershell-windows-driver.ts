@@ -40,6 +40,32 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+// Node initializes Winsock from SystemRoot before JS runs, so simulated
+// environment overrides (including removal) must happen in-process here.
+function applyEnvOverrides(): void {
+  const { env } = args;
+  if (env === undefined) {
+    return;
+  }
+  if (typeof env !== "object" || env === null || Array.isArray(env)) {
+    throw new TypeError("env must be an object");
+  }
+  for (const [key, value] of Object.entries(env as Args)) {
+    if (value !== null && typeof value !== "string") {
+      throw new TypeError(`env.${key} must be a string or null`);
+    }
+    const lower = key.toLowerCase();
+    for (const existing of Object.keys(process.env)) {
+      if (existing.toLowerCase() === lower) {
+        Reflect.deleteProperty(process.env, existing);
+      }
+    }
+    if (value !== null) {
+      process.env[key] = value;
+    }
+  }
+}
+
 function config(): unknown {
   try {
     const resolved = getPowerShellConfig();
@@ -97,5 +123,6 @@ const run = COMMANDS[command];
 if (!run) {
   throw new Error(`unknown command ${command}`);
 }
+applyEnvOverrides();
 const result = await run();
 process.stdout.write(`${JSON.stringify(result)}\n`);
