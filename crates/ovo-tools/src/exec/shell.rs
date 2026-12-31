@@ -753,7 +753,10 @@ mod powershell_tests {
     fn powershell_exit_suffix_only_for_51_without_trailing_backtick() {
         assert_eq!(
             POWERSHELL_UTF8_OUTPUT_PREFIX,
-            "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n"
+            concat!(
+                "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch ",
+                "{}\n"
+            )
         );
         assert_eq!(
             WINDOWS_POWERSHELL_EXIT_SUFFIX,

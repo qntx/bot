@@ -74,8 +74,10 @@ mod windows_live {
         "Bypass",
         "-Command",
     ];
-    const UTF8_PRELUDE: &str =
-        "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n";
+    const UTF8_PRELUDE: &str = concat!(
+        "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch ",
+        "{}\n"
+    );
     const EXIT_SUFFIX: &str = "\n;\nif ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and (\"$($Error[0].FullyQualifiedErrorId)\" -like \"NativeCommandError*\")) { exit 0 }\nexit 1";
     const NO_POWERSHELL_ERROR: &str = "No PowerShell executable found. Install PowerShell or add powershell.exe/pwsh.exe to PATH.";
 
