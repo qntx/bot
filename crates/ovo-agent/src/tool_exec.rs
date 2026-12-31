@@ -117,16 +117,11 @@ pub async fn run_tool_call(
         options.tools,
     )
     .await;
-    let Preparation::Prepared(prepared) = preparation else {
-        let Preparation::Immediate { result, is_error } = preparation else {
-            unreachable_preparation();
-        };
-        return AgentToolCallOutcome {
-            tool_call: tool_call.clone(),
-            result,
-            is_error,
-            duration_ms: None,
-        };
+    let prepared = match preparation {
+        Preparation::Prepared(prepared) => prepared,
+        Preparation::Immediate { result, is_error } => {
+            return finalize_immediate_tool_call(tool_call.clone(), result, is_error);
+        }
     };
     let on_update = |result: AgentToolResult| {
         if let Some(callback) = options.on_update {
@@ -144,12 +139,6 @@ pub async fn run_tool_call(
         &options.signal,
     )
     .await
-}
-
-fn unreachable_preparation() -> ! {
-    // The enum has only two variants; this is unreachable without unsafe or
-    // a logic error in this module, and avoids exposing a panic path in API.
-    std::process::abort()
 }
 
 pub(crate) enum Preparation {

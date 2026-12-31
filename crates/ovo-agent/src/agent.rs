@@ -38,7 +38,7 @@ use crate::event::AgentEvent;
 use crate::message::AgentMessage;
 use crate::queue::PendingMessageQueue;
 pub use crate::subscribe::{Lagged, Subscription};
-use crate::subscribe::{SubscriberState, push_event};
+use crate::subscribe::{SubscriberState, close_all, push_event};
 use crate::tool::{AgentTool, ToolExecutionMode};
 
 /// An awaited run observer (upstream `Agent.subscribe` listener): the run does not advance
@@ -299,7 +299,6 @@ struct AgentInner {
     model: Option<Model>,
     thinking_level: ModelThinkingLevel,
     tools: Vec<Arc<dyn AgentTool>>,
-    is_streaming: bool,
     streaming_message: Option<AgentMessage>,
     pending_tool_calls: Vec<String>,
     error_message: Option<String>,
@@ -327,7 +326,7 @@ impl AgentInner {
             thinking_level: self.thinking_level,
             tools: self.tools.clone(),
             messages: self.messages.clone(),
-            is_streaming: self.is_streaming,
+            is_streaming: self.active.is_some(),
             streaming_message: self.streaming_message.clone(),
             pending_tool_calls: self.pending_tool_calls.clone(),
             error_message: self.error_message.clone(),
@@ -498,7 +497,6 @@ impl Agent {
                 model: initial.model,
                 thinking_level: initial.thinking_level.unwrap_or(ModelThinkingLevel::Off),
                 tools: initial.tools,
-                is_streaming: false,
                 streaming_message: None,
                 pending_tool_calls: Vec::new(),
                 error_message: None,
@@ -781,7 +779,6 @@ impl Agent {
             .collect::<Vec<_>>();
         inner.messages = get_current_system_message(&llm)
             .map_or_else(Vec::new, |system| vec![AgentMessage::System(system)]);
-        inner.is_streaming = false;
         inner.streaming_message = None;
         inner.pending_tool_calls.clear();
         inner.error_message = None;
@@ -935,7 +932,6 @@ impl Agent {
                     .inner
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                inner.is_streaming = false;
                 inner.active = None;
                 return Err(match error {
                     ContinueError::NoMessages => AgentContinueError::NoMessages,
@@ -981,14 +977,18 @@ struct FinishDriver {
 
 impl Drop for FinishDriver {
     fn drop(&mut self) {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        inner.is_streaming = false;
-        inner.streaming_message = None;
-        inner.pending_tool_calls.clear();
-        inner.active = None;
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            inner.streaming_message = None;
+            inner.pending_tool_calls.clear();
+            inner.active = None;
+        }
+        // Signaled after the state cleanup and outside the lock so the
+        // resolved waiters observe the settled state and a re-entrant wake
+        // cannot deadlock against the state mutex.
         self.completion.finish();
     }
 }
@@ -1010,7 +1010,6 @@ impl Agent {
         if inner.active.is_some() {
             return Err(PromptError::AlreadyRunning);
         }
-        inner.is_streaming = true;
         inner.streaming_message = None;
         inner.error_message = None;
         let context = AgentContext::new(inner.messages.clone(), inner.tools.clone());
@@ -1059,8 +1058,11 @@ impl Agent {
             }
         };
         let task = Abortable::new(Box::pin(driver), prepared.registration);
+        // Constructed outside the task so dropping the task future itself —
+        // before or after its first poll — still releases the run.
+        let finish = FinishDriver { inner, completion };
         self.spawner.spawn(Box::pin(async move {
-            let _finish = FinishDriver { inner, completion };
+            let _finish = finish;
             match task.await {
                 Ok(()) | Err(_) => {}
             }
@@ -1138,5 +1140,6 @@ impl Drop for Agent {
             active.token.cancel();
             active.abort.abort();
         }
+        close_all(&self.subscribers);
     }
 }

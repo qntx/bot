@@ -17,7 +17,7 @@ use crate::support::*;
 
 fn snapshot_state(agent: &Agent) -> Value {
     let state = agent.state();
-    mask(json!({
+    json!({
         "systemPrompt": state.system_prompt,
         "model": state.model.id,
         "thinkingLevel": state.thinking_level,
@@ -31,7 +31,7 @@ fn snapshot_state(agent: &Agent) -> Value {
         "hasQueuedMessages": agent.has_queued_messages(),
         "steeringMode": agent.steering_mode(),
         "followUpMode": agent.follow_up_mode(),
-    }))
+    })
 }
 
 async fn run_agent_case(case: &Value) -> Value {
