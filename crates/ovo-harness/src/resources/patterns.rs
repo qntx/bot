@@ -6,19 +6,36 @@
 //! cross `/`, braces expand, backslash escapes, case-sensitive. globset has
 //! no extglob or dotfile gate, so `+(a|b)` forms simply fail to match and
 //! `*` reaches dotfiles minimatch would skip (both undocumented edges).
+//!
+//! Patterns compile once per batch: the include/exclude lists of one
+//! `applyPatterns` call and the override lists of one auto-discovery
+//! resolution are fixed while every candidate file is tested, so each
+//! pattern builds its `GlobMatcher` a single time rather than per file.
 
 use std::path::{Path, PathBuf};
 
-/// One minimatch-style test of `pattern` against `candidate`.
-fn glob_match(pattern: &str, candidate: &str) -> bool {
-    let Ok(glob) = globset::GlobBuilder::new(pattern)
-        .literal_separator(true)
-        .backslash_escape(true)
-        .build()
-    else {
-        return false;
-    };
-    glob.compile_matcher().is_match(candidate)
+/// One minimatch-style glob, compiled once for every file it tests.
+/// A pattern globset cannot parse never matches.
+struct CompiledGlob {
+    matcher: Option<globset::GlobMatcher>,
+}
+
+impl CompiledGlob {
+    fn compile(pattern: &str) -> Self {
+        let matcher = globset::GlobBuilder::new(pattern)
+            .literal_separator(true)
+            .backslash_escape(true)
+            .build()
+            .ok()
+            .map(|glob| glob.compile_matcher());
+        Self { matcher }
+    }
+
+    fn is_match(&self, candidate: &str) -> bool {
+        self.matcher
+            .as_ref()
+            .is_some_and(|matcher| matcher.is_match(candidate))
+    }
 }
 
 fn posix(path: &Path) -> String {
@@ -32,49 +49,7 @@ fn relative_posix(base: &Path, path: &Path) -> String {
 /// `matchesAnyPattern`: the relative path, the file name, or the absolute
 /// posix path may match; a `SKILL.md` additionally matches through its
 /// parent directory.
-pub(crate) fn matches_any_pattern(file_path: &Path, patterns: &[String], base_dir: &Path) -> bool {
-    let rel = relative_posix(base_dir, file_path);
-    let name = file_path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let full = posix(file_path);
-    let is_skill_file = name == "SKILL.md";
-    let parent = is_skill_file
-        .then(|| file_path.parent().map(Path::to_path_buf))
-        .flatten();
-    patterns.iter().any(|pattern| {
-        if glob_match(pattern, &rel) || glob_match(pattern, &name) || glob_match(pattern, &full) {
-            return true;
-        }
-        let Some(parent) = &parent else {
-            return false;
-        };
-        let parent_rel = relative_posix(base_dir, parent);
-        let parent_name = parent
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let parent_full = posix(parent);
-        glob_match(pattern, &parent_rel)
-            || glob_match(pattern, &parent_name)
-            || glob_match(pattern, &parent_full)
-    })
-}
-
-fn normalize_exact_pattern(pattern: &str) -> &str {
-    pattern
-        .strip_prefix("./")
-        .or_else(|| pattern.strip_prefix(".\\"))
-        .unwrap_or(pattern)
-}
-
-/// `matchesAnyExactPattern`: literal comparison against the relative or
-/// absolute posix path (and the parent variants for `SKILL.md`); the file
-/// name alone never matches.
-pub(crate) fn matches_any_exact_pattern(
-    file_path: &Path,
-    patterns: &[String],
-    base_dir: &Path,
-) -> bool {
+fn matches_any_pattern(file_path: &Path, patterns: &[CompiledGlob], base_dir: &Path) -> bool {
     if patterns.is_empty() {
         return false;
     }
@@ -88,25 +63,65 @@ pub(crate) fn matches_any_exact_pattern(
         .then(|| file_path.parent().map(Path::to_path_buf))
         .flatten();
     patterns.iter().any(|pattern| {
-        let normalized = normalize_exact_pattern(pattern);
-        if normalized == rel || normalized == full {
+        if pattern.is_match(&rel) || pattern.is_match(&name) || pattern.is_match(&full) {
             return true;
         }
         let Some(parent) = &parent else {
             return false;
         };
-        normalized == relative_posix(base_dir, parent) || normalized == posix(parent)
+        let parent_rel = relative_posix(base_dir, parent);
+        let parent_name = parent
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let parent_full = posix(parent);
+        pattern.is_match(&parent_rel)
+            || pattern.is_match(&parent_name)
+            || pattern.is_match(&parent_full)
+    })
+}
+
+fn normalize_exact_pattern(pattern: &str) -> &str {
+    pattern
+        .strip_prefix("./")
+        .or_else(|| pattern.strip_prefix(".\\"))
+        .unwrap_or(pattern)
+}
+
+/// `matchesAnyExactPattern`: literal comparison against the relative or
+/// absolute posix path (and the parent variants for `SKILL.md`); the file
+/// name alone never matches. `patterns` carry normalized entries.
+fn matches_any_exact_pattern(file_path: &Path, patterns: &[String], base_dir: &Path) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let rel = relative_posix(base_dir, file_path);
+    let name = file_path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let full = posix(file_path);
+    let is_skill_file = name == "SKILL.md";
+    let parent = is_skill_file
+        .then(|| file_path.parent().map(Path::to_path_buf))
+        .flatten();
+    patterns.iter().any(|normalized| {
+        if *normalized == rel || *normalized == full {
+            return true;
+        }
+        let Some(parent) = &parent else {
+            return false;
+        };
+        *normalized == relative_posix(base_dir, parent) || *normalized == posix(parent)
     })
 }
 
 /// `isPattern`: an override prefix or a glob metacharacter makes an entry
 /// a pattern rather than a plain path.
-pub(crate) fn is_pattern(entry: &str) -> bool {
+fn is_pattern(entry: &str) -> bool {
     is_override_pattern(entry) || entry.contains('*') || entry.contains('?')
 }
 
 /// `isOverridePattern`: `!`, `+`, or `-` prefixed entries.
-pub(crate) fn is_override_pattern(entry: &str) -> bool {
+fn is_override_pattern(entry: &str) -> bool {
     entry.starts_with('!') || entry.starts_with('+') || entry.starts_with('-')
 }
 
@@ -124,43 +139,45 @@ pub(crate) fn split_patterns(entries: &[String]) -> (Vec<String>, Vec<String>) {
     (plain, patterns)
 }
 
-fn override_patterns(entries: &[String]) -> Vec<&str> {
-    entries
-        .iter()
-        .filter(|entry| is_override_pattern(entry))
-        .map(String::as_str)
-        .collect()
+/// The `!`/`+`/`-` override entries of one auto-discovery resolution,
+/// compiled once and tested against every collected file
+/// (`isEnabledByOverrides`).
+pub(crate) struct Overrides {
+    excludes: Vec<CompiledGlob>,
+    force_includes: Vec<String>,
+    force_excludes: Vec<String>,
 }
 
-/// `isEnabledByOverrides` for the auto-discovered resources: exclusions
-/// win, `+` force-includes override them, `-` force-excludes win overall.
-pub(crate) fn is_enabled_by_overrides(
-    file_path: &Path,
-    entries: &[String],
-    base_dir: &Path,
-) -> bool {
-    let overrides = override_patterns(entries);
-    let excludes: Vec<String> = overrides
-        .iter()
-        .filter_map(|pattern| pattern.strip_prefix('!'))
-        .map(str::to_owned)
-        .collect();
-    let force_includes: Vec<String> = overrides
-        .iter()
-        .filter_map(|pattern| pattern.strip_prefix('+'))
-        .map(str::to_owned)
-        .collect();
-    let force_excludes: Vec<String> = overrides
-        .iter()
-        .filter_map(|pattern| pattern.strip_prefix('-'))
-        .map(str::to_owned)
-        .collect();
-    let excluded = !excludes.is_empty() && matches_any_pattern(file_path, &excludes, base_dir);
-    let force_included = !force_includes.is_empty()
-        && matches_any_exact_pattern(file_path, &force_includes, base_dir);
-    let force_excluded = !force_excludes.is_empty()
-        && matches_any_exact_pattern(file_path, &force_excludes, base_dir);
-    (!excluded || force_included) && !force_excluded
+impl Overrides {
+    /// Compile the override entries of a settings list; non-override
+    /// entries never participate.
+    pub(crate) fn compile(entries: &[String]) -> Self {
+        let mut excludes = Vec::new();
+        let mut force_includes = Vec::new();
+        let mut force_excludes = Vec::new();
+        for entry in entries {
+            if let Some(rest) = entry.strip_prefix('!') {
+                excludes.push(CompiledGlob::compile(rest));
+            } else if let Some(rest) = entry.strip_prefix('+') {
+                force_includes.push(normalize_exact_pattern(rest).to_owned());
+            } else if let Some(rest) = entry.strip_prefix('-') {
+                force_excludes.push(normalize_exact_pattern(rest).to_owned());
+            }
+        }
+        Self {
+            excludes,
+            force_includes,
+            force_excludes,
+        }
+    }
+
+    /// `isEnabledByOverrides`: exclusions win, `+` force-includes override
+    /// them, `-` force-excludes win overall.
+    pub(crate) fn is_enabled(&self, file_path: &Path, base_dir: &Path) -> bool {
+        let excluded = matches_any_pattern(file_path, &self.excludes, base_dir);
+        (!excluded || matches_any_exact_pattern(file_path, &self.force_includes, base_dir))
+            && !matches_any_exact_pattern(file_path, &self.force_excludes, base_dir)
+    }
 }
 
 /// `applyPatterns`: plain patterns include, `!` excludes, `+` re-adds from
@@ -177,13 +194,13 @@ pub(crate) fn apply_patterns(
     let mut force_excludes = Vec::new();
     for pattern in patterns {
         if let Some(rest) = pattern.strip_prefix('+') {
-            force_includes.push(rest.to_owned());
+            force_includes.push(normalize_exact_pattern(rest).to_owned());
         } else if let Some(rest) = pattern.strip_prefix('-') {
-            force_excludes.push(rest.to_owned());
+            force_excludes.push(normalize_exact_pattern(rest).to_owned());
         } else if let Some(rest) = pattern.strip_prefix('!') {
-            excludes.push(rest.to_owned());
+            excludes.push(CompiledGlob::compile(rest));
         } else {
-            includes.push(pattern.clone());
+            includes.push(CompiledGlob::compile(pattern));
         }
     }
     let mut result: Vec<PathBuf> = if includes.is_empty() {
