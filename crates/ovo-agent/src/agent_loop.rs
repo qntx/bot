@@ -503,7 +503,7 @@ async fn run_turn(
         .content
         .iter()
         .filter_map(|block| match block {
-            AssistantContentBlock::ToolCall(call) => Some(call.clone()),
+            AssistantContentBlock::ToolCall(call) => Some(call),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -516,9 +516,9 @@ async fn run_turn(
             execute_tool_calls(
                 current_context,
                 &message,
+                &tool_calls,
                 config,
-                environment.signal,
-                environment.emitter,
+                environment,
             )
             .await
         };
@@ -827,11 +827,11 @@ struct ExecutedToolBatch {
 }
 
 async fn fail_tool_calls_from_truncated_message(
-    tool_calls: &[ovo_ai::types::content::ToolCall],
+    tool_calls: &[&ovo_ai::types::content::ToolCall],
     emitter: &Emitter,
 ) -> ExecutedToolBatch {
     let mut messages = Vec::new();
-    for tool_call in tool_calls {
+    for &tool_call in tool_calls {
         emitter
             .emit(AgentEvent::ToolExecutionStart {
                 tool_call_id: tool_call.id.clone(),
@@ -861,18 +861,10 @@ async fn fail_tool_calls_from_truncated_message(
 async fn execute_tool_calls(
     current_context: &AgentContext,
     assistant_message: &AssistantMessage,
+    tool_calls: &[&ovo_ai::types::content::ToolCall],
     config: &AgentLoopConfig,
-    signal: &CancellationToken,
-    emitter: &Emitter,
+    environment: &TurnEnvironment<'_>,
 ) -> ExecutedToolBatch {
-    let tool_calls = assistant_message
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            AssistantContentBlock::ToolCall(call) => Some(call.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
     let has_sequential_tool = tool_calls.iter().any(|call| {
         current_context
             .tools
@@ -885,20 +877,18 @@ async fn execute_tool_calls(
         execute_tool_calls_sequential(
             current_context,
             assistant_message,
-            &tool_calls,
+            tool_calls,
             config,
-            signal,
-            emitter,
+            environment,
         )
         .await
     } else {
         execute_tool_calls_parallel(
             current_context,
             assistant_message,
-            &tool_calls,
+            tool_calls,
             config,
-            signal,
-            emitter,
+            environment,
         )
         .await
     }
@@ -907,15 +897,15 @@ async fn execute_tool_calls(
 async fn execute_tool_calls_sequential(
     current_context: &AgentContext,
     assistant_message: &AssistantMessage,
-    tool_calls: &[ovo_ai::types::content::ToolCall],
+    tool_calls: &[&ovo_ai::types::content::ToolCall],
     config: &AgentLoopConfig,
-    signal: &CancellationToken,
-    emitter: &Emitter,
+    environment: &TurnEnvironment<'_>,
 ) -> ExecutedToolBatch {
     let mut finalized_calls = Vec::new();
     let mut messages = Vec::new();
-    for tool_call in tool_calls {
-        emitter
+    for &tool_call in tool_calls {
+        environment
+            .emitter
             .emit(AgentEvent::ToolExecutionStart {
                 tool_call_id: tool_call.id.clone(),
                 tool_name: tool_call.name.clone(),
@@ -927,7 +917,7 @@ async fn execute_tool_calls_sequential(
             assistant_message,
             tool_call,
             config.hooks.as_ref(),
-            signal,
+            environment.signal,
             &current_context.tools,
         )
         .await;
@@ -936,21 +926,26 @@ async fn execute_tool_calls_sequential(
                 finalize_immediate_tool_call(tool_call.clone(), result, is_error)
             }
             Preparation::Prepared(prepared) => {
-                let executed = execute_loop_prepared_tool_call(&prepared, signal, emitter).await;
+                let executed = execute_loop_prepared_tool_call(
+                    &prepared,
+                    environment.signal,
+                    environment.emitter,
+                )
+                .await;
                 finalize_executed_tool_call(
                     current_context,
                     assistant_message,
                     prepared,
                     executed,
                     config.hooks.as_ref(),
-                    signal,
+                    environment.signal,
                 )
                 .await
             }
         };
-        emit_tool_execution_end(&finalized, emitter).await;
+        emit_tool_execution_end(&finalized, environment.emitter).await;
         let result_message = create_tool_result_message(&finalized);
-        emit_tool_result_message(&result_message, emitter).await;
+        emit_tool_result_message(&result_message, environment.emitter).await;
         finalized_calls.push(finalized);
         messages.push(result_message);
     }
@@ -967,14 +962,14 @@ fn should_terminate(calls: &[crate::tool_exec::AgentToolCallOutcome]) -> bool {
 async fn execute_tool_calls_parallel(
     current_context: &AgentContext,
     assistant_message: &AssistantMessage,
-    tool_calls: &[ovo_ai::types::content::ToolCall],
+    tool_calls: &[&ovo_ai::types::content::ToolCall],
     config: &AgentLoopConfig,
-    signal: &CancellationToken,
-    emitter: &Emitter,
+    environment: &TurnEnvironment<'_>,
 ) -> ExecutedToolBatch {
     let mut entries = Vec::new();
-    for tool_call in tool_calls {
-        emitter
+    for &tool_call in tool_calls {
+        environment
+            .emitter
             .emit(AgentEvent::ToolExecutionStart {
                 tool_call_id: tool_call.id.clone(),
                 tool_name: tool_call.name.clone(),
@@ -986,14 +981,14 @@ async fn execute_tool_calls_parallel(
             assistant_message,
             tool_call,
             config.hooks.as_ref(),
-            signal,
+            environment.signal,
             &current_context.tools,
         )
         .await;
         match preparation {
             Preparation::Immediate { result, is_error } => {
                 let finalized = finalize_immediate_tool_call(tool_call.clone(), result, is_error);
-                emit_tool_execution_end(&finalized, emitter).await;
+                emit_tool_execution_end(&finalized, environment.emitter).await;
                 entries.push(ToolEntry::Done(Box::new(finalized)));
             }
             Preparation::Prepared(prepared) => {
@@ -1006,26 +1001,31 @@ async fn execute_tool_calls_parallel(
         match entry {
             ToolEntry::Done(finalized) => *finalized,
             ToolEntry::Prepared(prepared) => {
-                if signal.is_cancelled() {
+                if environment.signal.is_cancelled() {
                     let finalized = finalize_immediate_tool_call(
-                        prepared.tool_call.clone(),
+                        prepared.tool_call,
                         create_error_tool_result("Operation aborted"),
                         true,
                     );
-                    emit_tool_execution_end(&finalized, emitter).await;
+                    emit_tool_execution_end(&finalized, environment.emitter).await;
                     return finalized;
                 }
-                let executed = execute_loop_prepared_tool_call(&prepared, signal, emitter).await;
+                let executed = execute_loop_prepared_tool_call(
+                    &prepared,
+                    environment.signal,
+                    environment.emitter,
+                )
+                .await;
                 let finalized = finalize_executed_tool_call(
                     current_context,
                     assistant_message,
                     *prepared,
                     executed,
                     config.hooks.as_ref(),
-                    signal,
+                    environment.signal,
                 )
                 .await;
-                emit_tool_execution_end(&finalized, emitter).await;
+                emit_tool_execution_end(&finalized, environment.emitter).await;
                 finalized
             }
         }
@@ -1034,7 +1034,7 @@ async fn execute_tool_calls_parallel(
     let mut messages = Vec::new();
     for finalized in &ordered {
         let result_message = create_tool_result_message(finalized);
-        emit_tool_result_message(&result_message, emitter).await;
+        emit_tool_result_message(&result_message, environment.emitter).await;
         messages.push(result_message);
     }
     ExecutedToolBatch {
