@@ -649,27 +649,22 @@ fn string_token_replacement(captures: &regex::Captures<'_>) -> String {
     })
 }
 
+static STRINGS_OR_COMMENTS: LazyLock<Option<regex::Regex>> =
+    LazyLock::new(|| regex::Regex::new(r#""(?:\\.|[^"\\])*"|//[^\n]*"#).ok());
+static STRINGS_OR_TRAILING_COMMAS: LazyLock<Option<regex::Regex>> =
+    LazyLock::new(|| regex::Regex::new(r#""(?:\\.|[^"\\])*"|,(\s*[}\]])"#).ok());
+
 /// Strip `//` line comments and trailing commas, leaving strings untouched.
 ///
 /// This is the two-pass upstream regex replacement, including its string
 /// token alternation order.
 #[must_use]
 pub fn strip_json_comments(input: &str) -> String {
-    let Ok(strings_or_comments) = regex::Regex::new(r#""(?:\\.|[^"\\])*"|//[^\n]*"#) else {
+    let Some(strings_or_comments) = STRINGS_OR_COMMENTS.as_ref() else {
         return input.to_owned();
     };
-    let without_comments =
-        strings_or_comments.replace_all(input, |captures: &regex::Captures<'_>| {
-            captures.get(0).map_or_else(String::new, |matched| {
-                if matched.as_str().starts_with('"') {
-                    matched.as_str().to_owned()
-                } else {
-                    String::new()
-                }
-            })
-        });
-    let Ok(strings_or_trailing_commas) = regex::Regex::new(r#""(?:\\.|[^"\\])*"|,(\s*[}\]])"#)
-    else {
+    let without_comments = strings_or_comments.replace_all(input, string_token_replacement);
+    let Some(strings_or_trailing_commas) = STRINGS_OR_TRAILING_COMMAS.as_ref() else {
         return without_comments.into_owned();
     };
     strings_or_trailing_commas
@@ -1159,6 +1154,9 @@ pub fn compose_models(
     base: &[AnyModel],
     config: Option<&ProviderConfig<'_>>,
 ) -> Result<Vec<AnyModel>, ComposeError> {
+    let Some(config) = config else {
+        return Ok(base.to_vec());
+    };
     let mut models = Vec::with_capacity(base.len());
     for model in base {
         models.push(
@@ -1166,15 +1164,6 @@ pub fn compose_models(
                 .map_err(|error| compose_internal_error(provider_id, error))?,
         );
     }
-    let Some(config) = config else {
-        return models
-            .into_iter()
-            .map(|model| {
-                serde_json::from_value(model)
-                    .map_err(|error| compose_internal_error(provider_id, error))
-            })
-            .collect();
-    };
     let raw = config.raw();
     if config.oauth().is_some_and(|oauth| !oauth.is_empty())
         && config.base_url().is_none_or(str::is_empty)
@@ -1208,31 +1197,25 @@ pub fn compose_models(
     }
 
     for model in &mut models {
-        let Some(object) = model.as_object().cloned() else {
+        let is_chat = is_chat_json(model);
+        let is_classifier = model.get("type").and_then(Value::as_str) == Some("classifier");
+        let Some(object) = model.as_object_mut() else {
             continue;
         };
-        let mut result = object.clone();
-        let base_url = if config.oauth() == Some("radius") {
-            object.get("baseUrl").cloned()
-        } else {
-            config
-                .base_url()
-                .map(Value::from)
-                .or_else(|| object.get("baseUrl").cloned())
-        };
-        if let Some(base_url) = base_url {
-            result.insert(String::from("baseUrl"), base_url);
+        if config.oauth() != Some("radius")
+            && let Some(base_url) = config.base_url()
+        {
+            object.insert(String::from("baseUrl"), Value::from(base_url));
         }
-        if is_chat_json(model) {
+        if is_chat {
             if let Some(compat) = merge_compat(object.get("compat"), raw.get("compat")) {
-                result.insert(String::from("compat"), compat);
+                object.insert(String::from("compat"), compat);
             }
-        } else if model.get("type").and_then(Value::as_str) == Some("classifier")
+        } else if is_classifier
             && let Some(compat) = merge_object(object.get("compat"), raw.get("compat"))
         {
-            result.insert(String::from("compat"), compat);
+            object.insert(String::from("compat"), compat);
         }
-        *model = Value::Object(result);
     }
 
     if let Some(definitions) = raw.get("models").and_then(Value::as_array) {
@@ -1414,6 +1397,13 @@ mod tests {
             json!({"order": ["override"], "fallback": true, "allow": true})
         );
         assert_eq!(value["compat"]["topLevel"], "base");
+    }
+
+    #[test]
+    fn compose_models_without_config_returns_base_unchanged() {
+        let base = vec![chat_model("base-model")];
+        let composed = compose_models("test", &base, None).unwrap();
+        assert_eq!(composed, base);
     }
 
     #[test]

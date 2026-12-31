@@ -2,7 +2,7 @@
 
 // parity: CONFIG-TRUST
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ovo_config::AgentDir;
 use ovo_config::settings::DefaultProjectTrust;
@@ -13,74 +13,6 @@ use ovo_config::trust::{
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Map, Value, json};
 
-fn make_entry(path: &Path, content: &str) {
-    if path.as_os_str().to_string_lossy().ends_with('/') {
-        std::fs::create_dir_all(path).unwrap_or_else(|e| panic!("mkdir {}: {e}", path.display()));
-        return;
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .unwrap_or_else(|e| panic!("mkdir {}: {e}", parent.display()));
-    }
-    std::fs::write(path, content).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-}
-
-fn canonical_root(root: &Path) -> PathBuf {
-    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
-}
-
-fn mask_text(text: &str, root: &Path) -> String {
-    let canonical = canonical_root(root).to_string_lossy().into_owned();
-    let raw = root.to_string_lossy().into_owned();
-    text.replace(&canonical, "$ROOT").replace(&raw, "$ROOT")
-}
-
-fn mask_value(value: &Value, root: &Path) -> Value {
-    match value {
-        Value::String(text) => Value::String(mask_text(text, root)),
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|item| mask_value(item, root)).collect())
-        }
-        Value::Object(object) => Value::Object(
-            object
-                .iter()
-                .map(|(key, item)| (mask_text(key, root), mask_value(item, root)))
-                .collect(),
-        ),
-        _ => value.clone(),
-    }
-}
-
-fn tree(dir: &Path) -> Value {
-    fn walk(base: &Path, current: &Path, out: &mut Vec<String>) {
-        let mut entries = std::fs::read_dir(current)
-            .unwrap_or_else(|e| panic!("read_dir {}: {e}", current.display()))
-            .flatten()
-            .collect::<Vec<_>>();
-        entries.sort_by_key(std::fs::DirEntry::file_name);
-        for entry in entries {
-            let path = entry.path();
-            let rel = path
-                .strip_prefix(base)
-                .unwrap_or(path.as_path())
-                .to_string_lossy()
-                .replace('\\', "/");
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                out.push(format!("{rel}/"));
-                walk(base, &path, out);
-            } else {
-                out.push(rel);
-            }
-        }
-    }
-    if !dir.exists() {
-        return Value::Null;
-    }
-    let mut out = Vec::new();
-    walk(dir, dir, &mut out);
-    Value::Array(out.into_iter().map(Value::String).collect())
-}
-
 fn files_snapshot(trust_path: &Path, agent: &Path) -> Value {
     let file = if trust_path.exists() {
         let text = std::fs::read_to_string(trust_path)
@@ -89,7 +21,7 @@ fn files_snapshot(trust_path: &Path, agent: &Path) -> Value {
     } else {
         Value::Null
     };
-    json!({ "file": file, "agentDir": tree(agent) })
+    json!({ "file": file, "agentDir": crate::tree(agent) })
 }
 
 fn path_json(path: &Path) -> Value {
@@ -132,7 +64,7 @@ fn options_json(cwd: &Path, include_session_only: bool) -> Value {
 }
 
 fn compare_step_value(actual: Value, expected: &Value, root: &Path, label: &str) {
-    let actual = mask_value(&actual, root);
+    let actual = crate::mask_value(&actual, root);
     assert!(
         js_value_eq(&actual, expected),
         "{label}: value differs\nactual: {actual}\nexpected: {expected}"
@@ -179,7 +111,7 @@ fn config_trust_vectors() {
         let name = case["name"].as_str().unwrap_or_default().to_owned();
         let root = tempfile::tempdir().unwrap_or_else(|e| panic!("{name}: tempdir: {e}"));
         let root_path = root.path();
-        let real_root = canonical_root(root_path);
+        let real_root = crate::canonical_root(root_path);
         let agent = root_path.join("agent");
         let home = root_path.join("home");
         std::fs::create_dir_all(&agent).unwrap_or_else(|e| panic!("{name}: mkdir agent: {e}"));
@@ -191,7 +123,7 @@ fn config_trust_vectors() {
             .flatten()
             .filter_map(Value::as_str)
         {
-            make_entry(&home.join(entry.replace("/.pi/", "/.ovo/")), "");
+            crate::make_entry(&home.join(entry.replace("/.pi/", "/.ovo/")), "");
         }
         for entry in input["layout"]
             .as_array()
@@ -210,12 +142,12 @@ fn config_trust_vectors() {
                 std::os::unix::fs::symlink(target, &link)
                     .unwrap_or_else(|e| panic!("{name}: symlink: {e}"));
             } else {
-                make_entry(&root_path.join(&entry), "");
+                crate::make_entry(&root_path.join(&entry), "");
             }
         }
         let trust_path = agent.join("trust.json");
         if let Some(file) = input["trustFile"].as_str() {
-            make_entry(
+            crate::make_entry(
                 &trust_path,
                 &file.replace("$ROOT", &real_root.to_string_lossy()),
             );
@@ -327,7 +259,7 @@ fn config_trust_vectors() {
                         Ok(_) => panic!("{label}: unknown trust outcome"),
                     }
                 }
-                "writeFile" => make_entry(
+                "writeFile" => crate::make_entry(
                     &trust_path,
                     &step["content"]
                         .as_str()
@@ -338,7 +270,7 @@ fn config_trust_vectors() {
             }
 
             if let Some(actual_error) = error {
-                let actual_error = mask_text(&actual_error, root_path);
+                let actual_error = crate::mask_text(&actual_error, root_path);
                 compare_error(
                     &actual_error,
                     expected["error"].as_str().unwrap_or_default(),
@@ -353,7 +285,7 @@ fn config_trust_vectors() {
                 panic!("{label}: missing value {}", expected["value"]);
             }
 
-            let actual_files = mask_value(&files_snapshot(&trust_path, &agent), root_path);
+            let actual_files = crate::mask_value(&files_snapshot(&trust_path, &agent), root_path);
             if let Some(expected_files) = expected.get("files") {
                 assert!(
                     js_value_eq(&actual_files, expected_files),

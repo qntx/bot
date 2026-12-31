@@ -461,15 +461,12 @@ impl SettingsManager {
     /// Session share destination; only explicit gist/radius override auto.
     #[must_use]
     pub fn session_share_destination(&self) -> SessionShareDestination {
-        match self
-            .settings()
-            .get("sessionShareDestination")
-            .and_then(Value::as_str)
-        {
-            Some("gist") => SessionShareDestination::Gist,
-            Some("radius") => SessionShareDestination::Radius,
-            _ => SessionShareDestination::Auto,
-        }
+        enum_value(
+            self.settings(),
+            "sessionShareDestination",
+            SessionShareDestination::parse,
+            SessionShareDestination::Auto,
+        )
     }
 
     /// Sets the session share destination.
@@ -749,15 +746,12 @@ impl SettingsManager {
     /// Default project trust, global-only.
     #[must_use]
     pub fn default_project_trust(&self) -> DefaultProjectTrust {
-        match self
-            .global_settings()
-            .get("defaultProjectTrust")
-            .and_then(Value::as_str)
-        {
-            Some("always") => DefaultProjectTrust::Always,
-            Some("never") => DefaultProjectTrust::Never,
-            _ => DefaultProjectTrust::Ask,
-        }
+        enum_value(
+            self.global_settings(),
+            "defaultProjectTrust",
+            DefaultProjectTrust::parse,
+            DefaultProjectTrust::Ask,
+        )
     }
 
     /// Sets default project trust.

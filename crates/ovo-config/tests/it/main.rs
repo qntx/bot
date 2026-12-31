@@ -27,8 +27,11 @@
     reason = "vector replay tests use only part of the dependency set, index fixed-shape case tables, and fail by panicking"
 )]
 
+use std::path::{Path, PathBuf};
+
 use ovo_config::auth::AuthStoreError;
 use ovo_config::{AgentDir, CONFIG_DIR_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR, LockError};
+use serde_json::Value;
 
 mod auth_ai_vectors;
 mod auth_vectors;
@@ -44,6 +47,83 @@ mod robustness;
 mod settings_migrate;
 mod settings_vectors;
 mod trust_vectors;
+
+pub(crate) fn make_entry(path: &Path, content: &str) {
+    if path.as_os_str().to_string_lossy().ends_with('/') {
+        std::fs::create_dir_all(path).unwrap_or_else(|e| panic!("mkdir {}: {e}", path.display()));
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .unwrap_or_else(|e| panic!("mkdir {}: {e}", parent.display()));
+    }
+    std::fs::write(path, content).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+}
+
+pub(crate) fn canonical_root(root: &Path) -> PathBuf {
+    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
+pub(crate) fn mask_text(text: &str, root: &Path) -> String {
+    let canonical = canonical_root(root).to_string_lossy().into_owned();
+    let raw = root.to_string_lossy().into_owned();
+    text.replace(&canonical, "$ROOT").replace(&raw, "$ROOT")
+}
+
+pub(crate) fn mask_value_with(value: &Value, mask: &impl Fn(&str) -> String) -> Value {
+    match value {
+        Value::String(text) => Value::String(mask(text)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| mask_value_with(item, mask))
+                .collect(),
+        ),
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, item)| (mask(key), mask_value_with(item, mask)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+pub(crate) fn mask_value(value: &Value, root: &Path) -> Value {
+    mask_value_with(value, &|text| mask_text(text, root))
+}
+
+pub(crate) fn tree(dir: &Path) -> Value {
+    fn walk(base: &Path, current: &Path, out: &mut Vec<String>) {
+        let mut entries = std::fs::read_dir(current)
+            .unwrap_or_else(|e| panic!("read_dir {}: {e}", current.display()))
+            .map(|entry| entry.unwrap_or_else(|e| panic!("entry: {e}")))
+            .collect::<Vec<_>>();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(base)
+                .unwrap_or(path.as_path())
+                .to_string_lossy()
+                .replace('\\', "/");
+            let meta = std::fs::symlink_metadata(&path)
+                .unwrap_or_else(|e| panic!("meta {}: {e}", path.display()));
+            if meta.is_dir() {
+                out.push(format!("{rel}/"));
+                walk(base, &path, out);
+            } else {
+                out.push(rel);
+            }
+        }
+    }
+    if !dir.exists() {
+        return Value::Null;
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    Value::Array(out.into_iter().map(Value::String).collect())
+}
 
 #[test]
 fn lock_error_lost_is_publicly_matchable() {

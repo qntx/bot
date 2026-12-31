@@ -409,11 +409,15 @@ pub fn has_trust_requiring_project_resources(cwd: &Path, home: &Path) -> bool {
     }
 }
 
+fn parent_of_normalized(normalized: &Path) -> Option<PathBuf> {
+    let mut parent = normalized.to_path_buf();
+    parent.pop().then_some(parent)
+}
+
 /// The parent path offered by the trust prompt, except at the filesystem root.
 #[must_use]
 pub fn project_trust_parent(cwd: &Path) -> Option<PathBuf> {
-    let mut parent = normalize_cwd(cwd);
-    if parent.pop() { Some(parent) } else { None }
+    parent_of_normalized(&normalize_cwd(cwd))
 }
 
 /// The upstream trust prompt choices in display order.
@@ -430,7 +434,7 @@ pub fn project_trust_options(cwd: &Path, include_session_only: bool) -> Vec<Trus
         updates: vec![update(&trust_path, Some(true))],
         saved_path: Some(trust_path.clone()),
     }];
-    if let Some(parent) = project_trust_parent(cwd) {
+    if let Some(parent) = parent_of_normalized(&trust_path) {
         options.push(TrustOption {
             label: format!("Trust parent folder ({})", parent.display()),
             trusted: true,
