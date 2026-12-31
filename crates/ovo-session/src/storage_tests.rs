@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use crate::session::NewEntry;
+use crate::session::{AppendError, NewEntry};
 use crate::sources::Sources;
 use crate::storage::{CreateOptions, ForkOptions, OpenOptions, SessionStore};
 use crate::test_support::{TestSources, user};
@@ -88,6 +88,223 @@ fn export_crash_before_rename_keeps_previous_output() {
     let expected = create(root);
     assert_eq!(expected.session().cwd(), root.to_str().unwrap());
     assert_eq!(read_file(&sibling), expected.session().to_jsonl().unwrap());
+}
+
+#[test]
+fn failed_branch_keeps_original_manager() {
+    for occupied in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (original, _) = store(temp.path());
+        let mut created = original
+            .create(
+                "/repo",
+                CreateOptions {
+                    id: Some("original".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let root = created.append(NewEntry::Message(user("root"))).unwrap();
+        let leaf = created.append(NewEntry::Message(user("leaf"))).unwrap();
+        let file = created.session_file().unwrap();
+        let before = read_file(file);
+        let dir = temp.path().join("branch");
+        let options = OpenOptions {
+            session_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+        // Independent deterministic sources select the same branch destination.
+        let blocker = if occupied {
+            let mut other = store(temp.path()).0.open(file, options.clone()).unwrap();
+            other.create_branched_session(&leaf).unwrap().unwrap()
+        } else {
+            fs::write(&dir, "not a directory").unwrap();
+            dir
+        };
+        let blocked_bytes = read_file(&blocker);
+        let mut manager = store(temp.path()).0.open(file, options).unwrap();
+        assert!(matches!(
+            manager.create_branched_session(&root),
+            Err(crate::storage::CreateBranchedSessionError::Write { .. })
+        ));
+        assert_eq!(read_file(&blocker), blocked_bytes);
+        assert_eq!(
+            manager.session().session_id(),
+            created.session().session_id()
+        );
+        assert_eq!(manager.session().leaf_id(), Some(leaf.as_str()));
+        assert_eq!(manager.session_file(), Some(file));
+        assert_eq!(manager.session().to_jsonl().unwrap(), before);
+        assert_eq!(read_file(file), before);
+        append_user(&mut manager, "after");
+        let reopened = original.open(file, OpenOptions::default()).unwrap();
+        assert_eq!(
+            reopened.session().leaf_entry().unwrap().parent_id(),
+            Some(leaf.as_str())
+        );
+    }
+}
+
+#[test]
+fn removed_flushed_file_is_not_recreated() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, _) = store(temp.path());
+    let mut manager = store.create("/repo", CreateOptions::default()).unwrap();
+    let target = manager.append(NewEntry::Message(user("first"))).unwrap();
+    let label = |value| NewEntry::Label {
+        target_id: target.clone(),
+        label: value,
+    };
+    let leaf = manager.append(label(Some("keep".to_owned()))).unwrap();
+    let path = manager.session_file().unwrap().to_path_buf();
+    let moved = temp.path().join("moved");
+    let before = read_file(&path);
+    fs::rename(&path, &moved).unwrap();
+    assert!(
+        matches!(manager.append(label(None)), Err(AppendError::Write { source, .. }) if source.kind() == std::io::ErrorKind::NotFound)
+    );
+    assert!(!path.exists());
+    assert_eq!(read_file(&moved), before);
+    assert_eq!(manager.session().entry_count(), 2);
+    assert_eq!(manager.session().leaf_id(), Some(leaf.as_str()));
+    assert!(manager.session().entry(&leaf).is_some());
+    assert_eq!(manager.session().label(&target), Some("keep"));
+    assert_eq!(manager.session().to_jsonl().unwrap(), before);
+    fs::rename(&moved, &path).unwrap();
+    append_user(&mut manager, "after restore");
+    assert_eq!(read_file(&path), manager.session().to_jsonl().unwrap());
+}
+
+thread_local! {
+    static FAIL_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn fault_writer(file: &mut fs::File) -> impl std::io::Write + '_ {
+    struct Limited<'a> {
+        file: &'a mut fs::File,
+        remaining: Option<usize>,
+    }
+    impl std::io::Write for Limited<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let Some(left) = &mut self.remaining else {
+                return self.file.write(bytes);
+            };
+            if *left == 0 {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            let n = self.file.write(&bytes[..bytes.len().min(*left)])?;
+            *left -= n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.file.flush()
+        }
+    }
+    Limited {
+        file,
+        remaining: FAIL_AFTER.take(),
+    }
+}
+
+#[test]
+fn short_write_requires_reopen() {
+    let temp = tempfile::tempdir().unwrap();
+    let make = || {
+        let (store, _) = store(temp.path());
+        let mut manager = store.create("/repo", CreateOptions::default()).unwrap();
+        append_user(&mut manager, "first");
+        (store, manager)
+    };
+    let (_, mut control) = make();
+    let file = control.session_file().unwrap().to_path_buf();
+    let prefix = fs::read(&file).unwrap();
+    let leaf = control.session().leaf_id().unwrap().to_owned();
+    let attempted = control.append(NewEntry::Message(user("cut 🐈"))).unwrap();
+    let full = fs::read(&file).unwrap();
+    let record = &full[prefix.len()..];
+    for cut in 0..record.len() {
+        fs::remove_file(&file).unwrap();
+        let (store, mut manager) = make();
+        FAIL_AFTER.set(Some(cut));
+        let failure = manager
+            .append(NewEntry::Message(user("cut 🐈")))
+            .unwrap_err();
+        assert!(
+            matches!(failure, AppendError::Write { source, .. } if source.kind() == std::io::ErrorKind::StorageFull && source.to_string().contains("reopen") == (cut > 0)),
+            "cut {cut}"
+        );
+        let partial = &full[..prefix.len() + cut];
+        assert_eq!(fs::read(&file).unwrap(), partial);
+        assert_eq!(manager.session().leaf_id(), Some(leaf.as_str()));
+        assert!(manager.session().entry(&attempted).is_none());
+        if cut == 0 {
+            append_user(&mut manager, "safe retry");
+            continue;
+        }
+        assert!(
+            matches!(
+                manager.append(NewEntry::Message(user("blocked"))),
+                Err(AppendError::Write { .. })
+            ),
+            "cut {cut}"
+        );
+        assert_eq!(fs::read(&file).unwrap(), partial);
+        assert!(manager.create_branched_session(&leaf).is_err());
+        assert!(
+            manager
+                .new_session(crate::session::NewSessionOptions::default())
+                .is_err()
+        );
+        assert!(
+            manager
+                .export_jsonl(temp.path(), temp.path(), None, |_, _| Vec::new())
+                .is_err()
+        );
+        let mut reopened = store.open(&file, OpenOptions::default()).unwrap();
+        let parent = if cut == record.len() - 1 {
+            &attempted
+        } else {
+            &leaf
+        };
+        assert_eq!(reopened.session().leaf_id(), Some(parent.as_str()));
+        let after = reopened.append(NewEntry::Message(user("after"))).unwrap();
+        let saved = store.open(&file, OpenOptions::default()).unwrap();
+        assert_eq!(
+            saved.session().entry(&after).unwrap().parent_id(),
+            Some(parent.as_str())
+        );
+        assert_eq!(fs::read(&file).unwrap()[partial.len()], b'\n');
+    }
+}
+
+#[test]
+fn failed_first_flush_never_publishes_prefix() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, _) = store(temp.path());
+    let mut manager = store.create("/repo", CreateOptions::default()).unwrap();
+    let file = manager.session_file().unwrap().to_path_buf();
+    manager
+        .append(NewEntry::SessionInfo {
+            name: "setup".to_owned(),
+        })
+        .unwrap();
+    let setup = manager.session().to_jsonl().unwrap();
+    for cut in [0, 1, setup.len() - 1, setup.len(), setup.len() + 1] {
+        FAIL_AFTER.set(Some(cut));
+        assert!(
+            matches!(manager.append(NewEntry::Message(user("first"))), Err(AppendError::Write { source, .. }) if source.kind() == std::io::ErrorKind::StorageFull)
+        );
+        assert!(!file.exists(), "published prefix at cut {cut}");
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 0);
+        assert_eq!(manager.session().to_jsonl().unwrap(), setup);
+    }
+    fs::write(&file, "occupied").unwrap();
+    assert!(manager.append(NewEntry::Message(user("first"))).is_err());
+    assert_eq!(read_file(&file), "occupied");
+    fs::remove_file(&file).unwrap();
+    append_user(&mut manager, "first");
+    assert_eq!(read_file(&file), manager.session().to_jsonl().unwrap());
 }
 
 mod flush {
@@ -177,6 +394,34 @@ mod flush {
         assert_eq!(manager.session().entry_count(), count_before);
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     }
+}
+
+#[test]
+fn unsupported_unterminated_source_is_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, _) = store(temp.path());
+    let file = temp.path().join("source.jsonl");
+    for version in [json!(2), json!(null), json!("3"), json!(false)] {
+        let text =
+            json!({"type":"session", "id":"s", "cwd":"/repo", "version":version}).to_string();
+        fs::write(&file, &text).unwrap();
+        assert!(matches!(
+            store.open(&file, OpenOptions::default()),
+            Err(crate::storage::OpenError::UnsupportedVersion { .. })
+        ));
+        assert_eq!(read_file(&file), text);
+        assert!(matches!(
+            store.fork_from(&file, "/other", ForkOptions::default()),
+            Err(crate::storage::ForkError::UnsupportedVersion { .. })
+        ));
+        assert_eq!(read_file(&file), text);
+    }
+    let valid = r#"{"type":"session","id":"s","cwd":"/repo","version":3}"#;
+    fs::write(&file, valid).unwrap();
+    store
+        .fork_from(&file, "/other", ForkOptions::default())
+        .unwrap();
+    assert_eq!(read_file(&file), format!("{valid}\n"));
 }
 
 mod open {
@@ -381,6 +626,83 @@ mod fork {
                 .fork_from(&source, "/other", ForkOptions::default())
                 .is_err()
         );
+    }
+}
+
+#[test]
+fn default_dir_collision_is_not_project_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, _) = store(temp.path());
+    let dir = store.default_session_dir("/a-b").unwrap();
+    let mut original = store.create("/a-b", CreateOptions::default()).unwrap();
+    append_user(&mut original, "original");
+    let file = original.session_file().unwrap();
+    let id = original.session().session_id();
+    let text = read_file(file);
+    let unterminated = text.trim_end();
+    fs::write(file, unterminated).unwrap();
+    for cwd in ["/a/b", "/a:b", "/a/./b"] {
+        assert_eq!(store.default_session_dir(cwd).unwrap(), dir);
+        for scope in [None, Some(dir.as_path())] {
+            let recent = store.continue_recent(cwd, scope).unwrap();
+            assert_eq!(recent.session().entry_count(), 0);
+            assert_ne!(recent.session_file(), Some(file));
+            assert!(store.find_by_id(cwd, id, scope).is_none());
+            assert!(store.list(cwd, scope, None).unwrap().is_empty());
+            assert_eq!(read_file(file), unterminated);
+        }
+    }
+    assert_eq!(store.list_all(None, None).unwrap().len(), 1);
+    assert_eq!(store.find_by_id("/./a-b", id, None).as_deref(), Some(file));
+    assert_eq!(store.list("/a-b", None, None).unwrap().len(), 1);
+    assert_eq!(
+        store.continue_recent("/a-b", None).unwrap().session_file(),
+        Some(file)
+    );
+
+    for cwd in [
+        None,
+        Some(json!(false)),
+        Some(json!("")),
+        Some(json!("relative")),
+    ] {
+        let mut header = json!({"type":"session", "version":3, "id":id});
+        if let Some(value) = cwd {
+            header["cwd"] = value;
+        }
+        let bytes = header.to_string();
+        fs::write(file, &bytes).unwrap();
+        assert_ne!(
+            store.continue_recent("/a-b", None).unwrap().session_file(),
+            Some(file)
+        );
+        assert!(store.find_by_id("/a-b", id, None).is_none());
+        assert!(store.list("/a-b", None, None).unwrap().is_empty());
+        assert_eq!(read_file(file), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn continue_checks_loaded_header_before_repair() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (store, _) = store(root);
+    // Native lookup follows the link before `..`; open resolves it lexically.
+    // Give the header scan and the full load different files without timing a race.
+    fs::create_dir_all(root.join("scan/child")).unwrap();
+    std::os::unix::fs::symlink(root.join("scan/child"), root.join("link")).unwrap();
+    let dir = root.join("link/..");
+    let header = r#"{"type":"session","version":3,"id":"s","cwd":"/a-b"}"#;
+    fs::write(dir.join("s.jsonl"), header).unwrap();
+    let other = root.join("s.jsonl");
+    let foreign = header.replace("/a-b", "/a/b");
+    for bytes in [foreign.as_str(), ""] {
+        fs::write(&other, bytes).unwrap();
+        let recent = store.continue_recent("/a-b", Some(&dir)).unwrap();
+        assert_eq!(read_file(&other), bytes);
+        assert_ne!(recent.session().session_id(), "s");
+        assert_ne!(recent.session_file(), Some(other.as_path()));
     }
 }
 

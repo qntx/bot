@@ -436,10 +436,6 @@ impl Session {
     /// # Errors
     /// Returns [`NewSessionError`] when `cwd` is not absolute or the
     /// explicit id is invalid.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the options are owned by the constructor call per the public API"
-    )]
     pub fn new(
         cwd: &str,
         options: NewSessionOptions,
@@ -457,7 +453,7 @@ impl Session {
             cwd,
             sources,
         };
-        session.start_new_session(&options, options.parent_session.as_deref())?;
+        session.new_session(options)?;
         Ok(session)
     }
 
@@ -473,10 +469,6 @@ impl Session {
     /// Returns [`LoadError::UnsupportedVersion`] when the header version is
     /// not a JSON number ≥ 3, and the `NewSessionError` variants when no
     /// header exists and the options or cwd are invalid.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the options are owned by the constructor call per the public API"
-    )]
     pub fn from_records(
         cwd: &str,
         options: NewSessionOptions,
@@ -517,9 +509,7 @@ impl Session {
             session.header = SessionHeader::from_map_unchecked(header.clone());
             session.lines = objects.into_iter().map(Entry::from_map).collect();
         } else {
-            session
-                .start_new_session(&options, options.parent_session.as_deref())
-                .map_err(LoadError::from)?;
+            session.new_session(options)?;
             session
                 .lines
                 .extend(objects.into_iter().map(Entry::from_map));
@@ -528,20 +518,25 @@ impl Session {
         Ok(session)
     }
 
-    fn start_new_session(
-        &mut self,
-        options: &NewSessionOptions,
-        parent_session: Option<&str>,
-    ) -> Result<(), NewSessionError> {
+    /// Start a new session in place: new header, cleared lines and index.
+    ///
+    /// # Errors
+    /// Returns [`NewSessionError::InvalidSessionId`] for an invalid explicit id.
+    pub fn new_session(&mut self, options: NewSessionOptions) -> Result<(), NewSessionError> {
         if let Some(id) = &options.id {
             if !is_valid_session_id(id) {
                 return Err(NewSessionError::InvalidSessionId);
             }
         }
         // The id is generated before the timestamp, as upstream.
-        let id = options.id.clone().unwrap_or_else(|| self.sources.uuid_v7());
+        let id = options.id.unwrap_or_else(|| self.sources.uuid_v7());
         let timestamp = js::to_iso_string(self.sources.now_ms());
-        let header = session_header(&id, &timestamp, &self.cwd, parent_session);
+        let header = session_header(
+            &id,
+            &timestamp,
+            &self.cwd,
+            options.parent_session.as_deref(),
+        );
         self.header = SessionHeader::from_map_unchecked(header.clone());
         self.lines = vec![Entry::from_map(header)];
         self.last_info = None;
@@ -1154,18 +1149,6 @@ impl Session {
         self.leaf = None;
     }
 
-    /// Start a new session in place: new header, cleared lines and index.
-    ///
-    /// # Errors
-    /// Returns [`NewSessionError::InvalidSessionId`] for an invalid explicit id.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the options are owned by the call per the public API"
-    )]
-    pub fn new_session(&mut self, options: NewSessionOptions) -> Result<(), NewSessionError> {
-        self.start_new_session(&options, options.parent_session.as_deref())
-    }
-
     /// Replace this session with the root-to-leaf path of `leaf_id`
     /// (`createBranchedSession`, in-memory variant: no parent session path).
     ///
@@ -1176,14 +1159,15 @@ impl Session {
     /// # Errors
     /// Returns [`BranchError::EntryNotFound`] when the path is empty.
     pub fn create_branched_session(&mut self, leaf_id: &str) -> Result<(), BranchError> {
-        self.create_branched_session_with_parent(leaf_id, None)
+        *self = self.branched_session(leaf_id, None)?;
+        Ok(())
     }
 
-    pub(crate) fn create_branched_session_with_parent(
-        &mut self,
+    pub(crate) fn branched_session(
+        &self,
         leaf_id: &str,
-        parent_session: Option<&str>,
-    ) -> Result<(), BranchError> {
+        parent_session: Option<String>,
+    ) -> Result<Self, BranchError> {
         let path = self.branch_path(Some(leaf_id));
         if path.is_empty() {
             return Err(BranchError::EntryNotFound(leaf_id.to_owned()));
@@ -1229,32 +1213,29 @@ impl Session {
             .iter()
             .filter_map(|map| map.get("id").and_then(Value::as_str).map(str::to_owned))
             .collect();
-        // Collect the label rows before `start_new_session` clears the map.
-        let label_rows: Vec<(String, String, Option<String>)> = self
-            .labels
-            .entries
-            .iter()
-            .filter(|(target, _)| kept_ids.iter().any(|id| id == target))
-            .map(|(target, (label, timestamp))| (target.clone(), label.clone(), timestamp.clone()))
-            .collect();
-
-        let default_options = NewSessionOptions::default();
-        self.start_new_session(&default_options, parent_session)
-            .map_err(|_| BranchError::EntryNotFound(leaf_id.to_owned()))?;
-
-        let mut used: Vec<String> = kept_ids.clone();
-        let last_kept = kept_ids.last().cloned();
-        let mut label_lines: Vec<Map<String, Value>> = Vec::new();
-        let mut parent_id = last_kept;
-        for (target, label, timestamp) in label_rows {
-            let used_ref = &used;
+        let mut branch = Self::new(
+            &self.cwd,
+            NewSessionOptions {
+                id: None,
+                parent_session,
+            },
+            Arc::clone(&self.sources),
+        )
+        .map_err(|_| BranchError::EntryNotFound(leaf_id.to_owned()))?;
+        branch.lines.extend(kept.into_iter().map(Entry::from_map));
+        let mut used = kept_ids.clone();
+        let mut parent_id = kept_ids.last().cloned();
+        for (target, (label, timestamp)) in &self.labels.entries {
+            if !kept_ids.contains(target) {
+                continue;
+            }
             let id = generate_id(&self.sources, &|id| {
-                used_ref.iter().any(|used_id| used_id == id)
+                used.iter().any(|used_id| used_id == id)
             });
             used.push(id.clone());
             let mut map = Map::new();
             map.insert("type".to_owned(), Value::String("label".to_owned()));
-            map.insert("id".to_owned(), Value::String(id));
+            map.insert("id".to_owned(), Value::String(id.clone()));
             match &parent_id {
                 Some(parent) => {
                     map.insert("parentId".to_owned(), Value::String(parent.clone()));
@@ -1263,24 +1244,17 @@ impl Session {
                     map.insert("parentId".to_owned(), Value::Null);
                 }
             }
-            let timestamp_value = match timestamp {
-                Some(timestamp) => Value::String(timestamp),
-                None => Value::Null,
-            };
-            map.insert("timestamp".to_owned(), timestamp_value);
-            map.insert("targetId".to_owned(), Value::String(target));
-            map.insert("label".to_owned(), Value::String(label));
-            parent_id = map.get("id").and_then(Value::as_str).map(str::to_owned);
-            label_lines.push(map);
+            map.insert(
+                "timestamp".to_owned(),
+                timestamp.clone().map_or(Value::Null, Value::String),
+            );
+            map.insert("targetId".to_owned(), Value::String(target.clone()));
+            map.insert("label".to_owned(), Value::String(label.clone()));
+            parent_id = Some(id);
+            branch.lines.push(Entry::from_map(map));
         }
-
-        self.lines = kept.into_iter().map(Entry::from_map).collect();
-        let header_line = Entry::from_map(self.header.as_map().clone());
-        self.lines.insert(0, header_line);
-        self.lines
-            .extend(label_lines.into_iter().map(Entry::from_map));
-        self.rebuild_index();
-        Ok(())
+        branch.rebuild_index();
+        Ok(branch)
     }
 
     /// Serialize the active branch as version 3 JSONL without changing the session.
@@ -1430,11 +1404,6 @@ impl Session {
             .collect()
     }
 
-    /// All raw lines in file order, for storage persistence.
-    pub(crate) fn raw_lines(&self) -> impl Iterator<Item = &Map<String, Value>> {
-        self.lines.iter().map(Entry::as_map)
-    }
-
     /// True when any line is a user or assistant message entry.
     pub(crate) fn has_conversation(&self) -> bool {
         self.lines.iter().any(|entry| {
@@ -1453,7 +1422,7 @@ impl Session {
 
 /// The version check of `_loadEntries`: `version` must be a JSON number
 /// ≥ 3; absent or null reads as v1, anything else is its JSON text.
-fn check_version(version: Option<&Value>) -> Result<(), LoadError> {
+pub(crate) fn check_version(version: Option<&Value>) -> Result<(), LoadError> {
     let ok =
         matches!(version, Some(Value::Number(number)) if number.as_f64().is_some_and(|v| v >= 3.0));
     if ok {
