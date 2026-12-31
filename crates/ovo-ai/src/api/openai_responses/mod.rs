@@ -384,8 +384,7 @@ impl RequestSetup {
         Ok(OpenAiResponsesRequest {
             url: endpoint_url(&model.base_url, "responses")?,
             headers,
-            body: crate::json::to_vec(&Value::Object(params.clone()))
-                .map_err(|error| error.to_string())?,
+            body: crate::json::to_vec(&params).map_err(|error| error.to_string())?,
             params,
             grammar_tool_input_properties,
         })

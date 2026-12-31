@@ -110,8 +110,8 @@ async fn run(
     let request = build_request(model, context, options)?;
     let body = crate::api::stream_support::on_payload_body(
         base,
-        &Value::Object(request.params.clone()),
-        &request.body,
+        &Value::Object(request.params),
+        request.body,
         model,
         crate::api::stream_support::PayloadMerge::ReplaceReadingStream,
         None,

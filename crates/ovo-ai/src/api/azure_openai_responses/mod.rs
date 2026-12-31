@@ -641,7 +641,7 @@ async fn build_request_with_target(
     let body = crate::api::stream_support::on_payload_body(
         base,
         &params_value,
-        &initial_body,
+        initial_body,
         model,
         crate::api::stream_support::PayloadMerge::ReplaceReadingStream,
         None,

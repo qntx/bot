@@ -164,8 +164,8 @@ async fn run(
         // `stream` forced on like `{ ...nextParams, stream: true }`.
         let body = crate::api::stream_support::on_payload_body(
             base,
-            &Value::Object(request.params.clone()),
-            &request.body,
+            &Value::Object(request.params),
+            request.body,
             model,
             PayloadMerge::Stream,
             request.thread.as_ref().map(|thread| ("thread", thread)),

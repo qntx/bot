@@ -2568,8 +2568,7 @@ pub(crate) mod stream {
                 arguments_error: None,
             };
             self.saw_tool_call = true;
-            let delta = crate::json::to_string(&Value::Object(tool_call.arguments.clone()))
-                .unwrap_or_default();
+            let delta = crate::json::to_string(&tool_call.arguments).unwrap_or_default();
             let index = sender
                 .toolcall_start(tool_call)
                 .await

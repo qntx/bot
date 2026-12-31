@@ -92,12 +92,12 @@ impl PiMessagesApi {
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
     ) -> Result<ServerTerminal, LocalFailure> {
-        let request = tokio::select! {
+        let mut request = tokio::select! {
             biased;
             () = signal.cancelled() => return Err(LocalFailure::new("This operation was aborted")),
             result = self.prepare(model, context, options) => result.map_err(LocalFailure::new)?,
         };
-        self.exchange(&request, model, options, signal, sender)
+        self.exchange(&mut request, model, options, signal, sender)
             .await
             .map_err(|failure| local_failure(failure, model, &request.url, sender))
     }
@@ -107,7 +107,7 @@ impl PiMessagesApi {
     /// conversion in `run`.
     async fn exchange(
         &self,
-        request: &PiMessagesRequest,
+        request: &mut PiMessagesRequest,
         model: &Model,
         options: &PiMessagesOptions,
         signal: &CancellationToken,
@@ -122,7 +122,7 @@ impl PiMessagesApi {
 
     async fn exchange_records(
         &self,
-        request: &PiMessagesRequest,
+        request: &mut PiMessagesRequest,
         model: &Model,
         options: &PiMessagesOptions,
         signal: &CancellationToken,
@@ -140,11 +140,12 @@ impl PiMessagesApi {
                     .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes))),
             );
         }
+        let body = bytes::Bytes::from(std::mem::take(&mut request.body));
         let mut response = self
             .http
             .send_single(
                 &request.url,
-                &request.body.clone().into(),
+                &body,
                 &headers,
                 sender.redactor_mut(),
                 Some(Duration::from_millis(timeout)),
