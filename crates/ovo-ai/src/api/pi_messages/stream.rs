@@ -140,12 +140,12 @@ impl PiMessagesApi {
                     .map(|(name, bytes)| (*name, String::from_utf8_lossy(bytes))),
             );
         }
-        let body = bytes::Bytes::from(std::mem::take(&mut request.body));
+        let request_body = bytes::Bytes::from(std::mem::take(&mut request.body));
         let mut response = self
             .http
             .send_single(
                 &request.url,
-                &body,
+                &request_body,
                 &headers,
                 sender.redactor_mut(),
                 Some(Duration::from_millis(timeout)),

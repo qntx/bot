@@ -395,11 +395,9 @@ fn convert_collapsed_messages(model: &Model, messages: &[Message]) -> Vec<Value>
                 .collect();
             crate::text::owned_slice(&replaced, 0, 64)
         };
-    let transformed = crate::transform::transform_messages(
-        conversation,
-        model,
-        requires_id.then_some(&normalize as crate::transform::NormalizeToolCallId<'_>),
-    );
+    let normalizer: Option<crate::transform::NormalizeToolCallId<'_>> =
+        requires_id.then_some(&normalize);
+    let transformed = crate::transform::transform_messages(conversation, model, normalizer);
 
     for msg in &transformed {
         match msg {
