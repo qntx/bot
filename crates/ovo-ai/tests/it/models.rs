@@ -1646,7 +1646,7 @@ impl CredentialStore for CountingStore {
 async fn check_auth_and_get_available_read_credential_store_once_per_provider() {
     let store = Arc::new(CountingStore::default());
     let mut options = CreateModelsOptions::default();
-    options.credentials = Some(Arc::clone(&store));
+    options.credentials = Some(Arc::<CountingStore>::clone(&store));
     let models = create_models(options);
     let ids = ["ambient", "missing", "oauth", "stored"];
     for id in ids {
@@ -3676,12 +3676,12 @@ async fn stream_simple_clears_transform_headers_and_image_classify_apply_auth_ba
 
     let credentials = Arc::new(InMemoryCredentialStore::new());
     let mut setup = CreateModelsOptions::default();
-    setup.credentials = Some(Arc::clone(&credentials));
+    setup.credentials = Some(Arc::<InMemoryCredentialStore>::clone(&credentials));
     let models = create_models(setup);
     let mut provider = TestProvider::new("p1");
     provider.auth.api_key = Some(deferred_account_auth());
     let provider = Arc::new(provider);
-    models.set_provider(Arc::clone(&provider));
+    models.set_provider(Arc::<TestProvider>::clone(&provider));
     let chat = test_model("p1", "chat");
     let (image, classifier) = test_non_chat_models();
     let classify = ClassifierContext {
