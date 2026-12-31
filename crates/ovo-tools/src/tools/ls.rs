@@ -52,6 +52,53 @@ impl LsTool {
     }
 }
 
+fn format_ls_result(
+    results: &[String],
+    entry_limit_reached: bool,
+    effective_limit: usize,
+) -> AgentToolResult {
+    if results.is_empty() {
+        let mut result = AgentToolResult::text(String::from("(empty directory)"));
+        result.details = None;
+        return result;
+    }
+    let truncation = truncate_head(
+        &results.join("\n"),
+        crate::TruncationOptions {
+            max_lines: Some(9_007_199_254_740_991),
+            max_bytes: None,
+        },
+    );
+    let mut notices = Vec::new();
+    let mut details = Vec::new();
+    if entry_limit_reached {
+        notices.push(format!(
+            "{effective_limit} entries limit reached. Use limit={} for more",
+            effective_limit.saturating_mul(2)
+        ));
+        details.push(("entryLimitReached", json!(effective_limit)));
+    }
+    if truncation.truncated {
+        notices.push(format!(
+            "{} limit reached",
+            format_size(DEFAULT_MAX_BYTES as u64)
+        ));
+        details.push((
+            "truncation",
+            serde_json::to_value(&truncation).unwrap_or(Value::Null),
+        ));
+    }
+    let mut output = truncation.content;
+    if !notices.is_empty() {
+        output.push_str("\n\n[");
+        output.push_str(&notices.join(". "));
+        output.push(']');
+    }
+    let mut result = AgentToolResult::text(output);
+    result.details = search::details_with(details);
+    result
+}
+
 impl AgentTool for LsTool {
     fn tool(&self) -> &Tool {
         &self.declaration
@@ -61,10 +108,6 @@ impl AgentTool for LsTool {
         "ls"
     }
 
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "ls execution mirrors upstream's validation, collation, per-entry stat, and truncation branches"
-    )]
     fn execute(&self, call: ToolCallRequest) -> ToolRun {
         let context = self.context.clone();
         super::single_run(async move {
@@ -77,12 +120,9 @@ impl AgentTool for LsTool {
             )?;
             let effective_limit =
                 search::effective_limit(search::value_number(&call.params, "limit"), DEFAULT_LIMIT);
-            if !tokio::fs::try_exists(&dir_path).await.unwrap_or(false) {
-                return Err(format!("Path not found: {dir_path}"));
-            }
             let metadata = tokio::fs::metadata(&dir_path)
                 .await
-                .map_err(|error| node_error::fs_error_with_path(&error, "stat", &dir_path))?;
+                .map_err(|_| format!("Path not found: {dir_path}"))?;
             if !metadata.is_dir() {
                 return Err(format!("Not a directory: {dir_path}"));
             }
@@ -99,15 +139,17 @@ impl AgentTool for LsTool {
                     node_error::fs_error_with_path(&error, "scandir", &dir_path)
                 )
             })? {
-                entries.push(entry.file_name().to_string_lossy().into_owned());
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let lower = name.to_lowercase();
+                entries.push((name, lower));
             }
-            entries.sort_by(|a, b| crate::locale_compare(&a.to_lowercase(), &b.to_lowercase()));
+            entries.sort_by(|(_, a), (_, b)| crate::locale_compare(a, b));
             if call.signal.is_cancelled() {
                 return Err(String::from("Operation aborted"));
             }
             let mut results = Vec::new();
             let mut entry_limit_reached = false;
-            for entry in entries {
+            for (entry, _) in entries {
                 if results.len() >= effective_limit {
                     entry_limit_reached = true;
                     break;
@@ -122,46 +164,11 @@ impl AgentTool for LsTool {
                     entry
                 });
             }
-            if results.is_empty() {
-                let mut result = AgentToolResult::text(String::from("(empty directory)"));
-                result.details = None;
-                return Ok(result);
-            }
-            let truncation = truncate_head(
-                &results.join("\n"),
-                crate::TruncationOptions {
-                    max_lines: Some(9_007_199_254_740_991),
-                    max_bytes: None,
-                },
-            );
-            let mut output = truncation.content.clone();
-            let mut notices = Vec::new();
-            let mut details = Vec::new();
-            if entry_limit_reached {
-                notices.push(format!(
-                    "{effective_limit} entries limit reached. Use limit={} for more",
-                    effective_limit.saturating_mul(2)
-                ));
-                details.push(("entryLimitReached", json!(effective_limit)));
-            }
-            if truncation.truncated {
-                notices.push(format!(
-                    "{} limit reached",
-                    format_size(DEFAULT_MAX_BYTES as u64)
-                ));
-                details.push((
-                    "truncation",
-                    serde_json::to_value(&truncation).unwrap_or(Value::Null),
-                ));
-            }
-            if !notices.is_empty() {
-                output.push_str("\n\n[");
-                output.push_str(&notices.join(". "));
-                output.push(']');
-            }
-            let mut result = AgentToolResult::text(output);
-            result.details = search::details_with(details);
-            Ok(result)
+            Ok(format_ls_result(
+                &results,
+                entry_limit_reached,
+                effective_limit,
+            ))
         })
     }
 }

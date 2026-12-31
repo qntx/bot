@@ -1,43 +1,6 @@
 // Ported from earendil-works/pi packages/coding-agent/src/core/tools/grep.ts (MIT).
 //! The `grep` search tool.
 
-#![expect(
-    clippy::unnecessary_first_then_check,
-    reason = "the path.relative port mirrors Node's segment-pair consumption loop"
-)]
-#![expect(
-    clippy::map_unwrap_or,
-    reason = "base64 decoding uses the same empty-text fallback as upstream decodeRgText"
-)]
-#![expect(
-    clippy::semicolon_if_nothing_returned,
-    reason = "the ripgrep JSON callback mirrors upstream statement-oriented event processing"
-)]
-#![expect(
-    clippy::significant_drop_tightening,
-    reason = "the grep-state mutex is deliberately held while upstream's close/error/result branches are mirrored"
-)]
-#![expect(
-    clippy::missing_const_for_fn,
-    reason = "the line-terminator helper is a trivial upstream string rule and remains non-const because str stripping is not const here"
-)]
-#![expect(
-    clippy::cast_sign_loss,
-    reason = "the context conversion is guarded to finite positive values"
-)]
-#![expect(
-    clippy::cast_possible_truncation,
-    reason = "the context value is explicitly clamped to MAX_SAFE_INTEGER before conversion"
-)]
-#![expect(
-    clippy::cast_possible_wrap,
-    reason = "grep output is capped near 50KiB before the signed byte-cap arithmetic"
-)]
-#![expect(
-    clippy::struct_excessive_bools,
-    reason = "GrepState mirrors upstream's independent ripgrep parser booleans rather than inventing a new state encoding"
-)]
-
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -46,7 +9,7 @@ use ovo_agent::{AgentTool, AgentToolResult, ToolCallRequest, ToolRun};
 use ovo_ai::types::tool::Tool;
 use serde_json::{Value, json};
 
-use super::search;
+use super::search::{self, PathFlavor};
 use crate::context::ToolContext;
 use crate::truncate::{
     DEFAULT_MAX_BYTES, GREP_MAX_LINE_LENGTH, format_size, truncate_head, truncate_line,
@@ -102,10 +65,10 @@ fn decode_rg_text(value: Option<&Value>) -> String {
         return text.to_owned();
     }
     if let Some(bytes) = value.get("bytes").and_then(Value::as_str) {
-        return STANDARD
-            .decode(bytes)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
+        return STANDARD.decode(bytes).map_or_else(
+            |_| String::new(),
+            |decoded| String::from_utf8_lossy(&decoded).into_owned(),
+        );
     }
     String::new()
 }
@@ -122,30 +85,10 @@ fn lexical_join(root: &str, path: &str) -> String {
     }
 }
 
-fn relative_path(from: &str, to: &str) -> String {
-    let mut a = from
-        .trim_end_matches('/')
-        .split('/')
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>();
-    let mut b = to
-        .trim_end_matches('/')
-        .split('/')
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>();
-    while a.first().is_some() && a.first() == b.first() {
-        a.remove(0);
-        b.remove(0);
-    }
-    let mut parts = vec![".."; a.len()];
-    parts.extend(b);
-    parts.join("/")
-}
-
 fn format_path(file_path: &str, search_path: &str, is_directory: bool) -> String {
     if is_directory {
         let resolved = lexical_join(search_path, file_path);
-        let relative = relative_path(search_path, &resolved);
+        let relative = search::relative_path(search_path, &resolved, PathFlavor::Posix);
         if !relative.is_empty() && !relative.starts_with("..") {
             return normalize_slashes(&relative);
         }
@@ -156,12 +99,20 @@ fn format_path(file_path: &str, search_path: &str, is_directory: bool) -> String
     )
 }
 
+#[expect(
+    clippy::missing_const_for_fn,
+    reason = "str::strip_suffix is not const in this toolchain"
+)]
 fn strip_line_terminator(text: &str) -> &str {
     text.strip_suffix("\r\n")
         .or_else(|| text.strip_suffix('\n'))
         .unwrap_or(text)
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "GrepState mirrors upstream's independent ripgrep parser booleans"
+)]
 struct GrepState {
     search_path: String,
     is_directory: bool,
@@ -190,10 +141,11 @@ impl GrepState {
         }
         let separator = if is_match { ':' } else { '-' };
         let line = format!("{relative}{separator}{line_number}{separator} {truncated}");
-        if (self.output_bytes as isize) - 1 <= DEFAULT_MAX_BYTES as isize {
-            self.output_lines.push(line.clone());
+        let byte_len = line.len() + 1;
+        if self.output_bytes <= DEFAULT_MAX_BYTES + 1 {
+            self.output_lines.push(line);
         }
-        self.output_bytes += line.len() + 1;
+        self.output_bytes += byte_len;
         self.output_line_count += 1;
     }
 
@@ -245,10 +197,120 @@ impl GrepState {
             self.done = true;
         }
     }
+}
 
-    fn finished(&self) -> bool {
-        self.done
+#[expect(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    reason = "context value is guarded to finite positive values and clamped to MAX_SAFE_INTEGER"
+)]
+fn parse_context_value(params: &Value) -> u64 {
+    let context_number = search::value_number(params, "context").unwrap_or(0.0);
+    if context_number > 0.0 && context_number.is_finite() {
+        context_number.floor().min(9_007_199_254_740_991.0) as u64
+    } else {
+        0
     }
+}
+
+fn build_rg_args(
+    params: &Value,
+    pattern: String,
+    search_path: &str,
+    is_directory: bool,
+    context_value: u64,
+) -> Vec<String> {
+    let mut args = vec![
+        String::from("--no-config"),
+        String::from("--json"),
+        String::from("--line-number"),
+        String::from("--color=never"),
+        String::from("--hidden"),
+    ];
+    if search::value_bool(params, "ignoreCase") {
+        args.push(String::from("--ignore-case"));
+    }
+    if search::value_bool(params, "literal") {
+        args.push(String::from("--fixed-strings"));
+    }
+    if let Some(glob) = search::value_string(params, "glob") {
+        let mut rest = glob.as_str();
+        let prefix = if let Some(stripped) = rest.strip_prefix('!') {
+            rest = stripped;
+            "!"
+        } else {
+            ""
+        };
+        while let Some(stripped) = rest.strip_prefix("./") {
+            rest = stripped;
+        }
+        args.push(String::from("--glob"));
+        args.push(format!("{prefix}{rest}"));
+    }
+    if context_value > 0 {
+        args.push(String::from("--context"));
+        args.push(context_value.to_string());
+    }
+    args.push(String::from("--"));
+    args.push(pattern);
+    args.push(if is_directory {
+        String::from(".")
+    } else {
+        search_path.to_owned()
+    });
+    args
+}
+
+fn format_grep_result(state: &GrepState, effective_limit: usize) -> AgentToolResult {
+    if state.match_count == 0 {
+        let mut result = AgentToolResult::text(String::from("No matches found"));
+        result.details = None;
+        return result;
+    }
+    let raw = state.output_lines.join("\n");
+    let mut truncation = truncate_head(
+        raw.as_str(),
+        crate::TruncationOptions {
+            max_lines: Some(9_007_199_254_740_991),
+            max_bytes: None,
+        },
+    );
+    truncation.total_lines = state.output_line_count;
+    truncation.total_bytes = state.output_bytes.saturating_sub(1);
+    let mut notices = Vec::new();
+    let mut details = Vec::new();
+    if state.match_limit_reached {
+        notices.push(format!(
+            "{effective_limit} matches limit reached. Use limit={} for more, or refine pattern",
+            effective_limit.saturating_mul(2)
+        ));
+        details.push(("matchLimitReached", json!(effective_limit)));
+    }
+    if truncation.truncated {
+        notices.push(format!(
+            "{} limit reached",
+            format_size(DEFAULT_MAX_BYTES as u64)
+        ));
+        details.push((
+            "truncation",
+            serde_json::to_value(&truncation).unwrap_or(Value::Null),
+        ));
+    }
+    if state.lines_truncated {
+        notices.push(format!(
+            "Some lines truncated to {GREP_MAX_LINE_LENGTH} chars. Use read tool to see full lines"
+        ));
+        details.push(("linesTruncated", json!(true)));
+    }
+    let mut output = truncation.content;
+    if !notices.is_empty() {
+        output.push_str("\n\n[");
+        output.push_str(&notices.join(". "));
+        output.push(']');
+    }
+    let mut result = AgentToolResult::text(output);
+    result.details = search::details_with(details);
+    result
 }
 
 impl AgentTool for GrepTool {
@@ -260,11 +322,6 @@ impl AgentTool for GrepTool {
         "grep"
     }
 
-    #[expect(
-        clippy::excessive_nesting,
-        clippy::too_many_lines,
-        reason = "grep execution mirrors upstream's single ripgrep JSON state machine"
-    )]
     fn execute(&self, call: ToolCallRequest) -> ToolRun {
         let context = self.context.clone();
         super::single_run(async move {
@@ -285,58 +342,23 @@ impl AgentTool for GrepTool {
                 .await
                 .map_err(|_| format!("Path not found: {search_path}"))?;
             let is_directory = metadata.is_dir();
-            let context_number = search::value_number(&call.params, "context").unwrap_or(0.0);
-            let context_value = if context_number > 0.0 && context_number.is_finite() {
-                context_number.floor().min(9_007_199_254_740_991.0) as u64
-            } else {
-                0
-            };
+            let context_value = parse_context_value(&call.params);
             let effective_limit =
                 search::effective_limit(search::value_number(&call.params, "limit"), DEFAULT_LIMIT);
-            let mut args = vec![
-                String::from("--no-config"),
-                String::from("--json"),
-                String::from("--line-number"),
-                String::from("--color=never"),
-                String::from("--hidden"),
-            ];
-            if search::value_bool(&call.params, "ignoreCase") {
-                args.push(String::from("--ignore-case"));
-            }
-            if search::value_bool(&call.params, "literal") {
-                args.push(String::from("--fixed-strings"));
-            }
-            if let Some(glob) = search::value_string(&call.params, "glob") {
-                let mut chars = glob.as_str();
-                let mut negated = false;
-                if let Some(rest) = chars.strip_prefix('!') {
-                    negated = true;
-                    chars = rest;
-                }
-                while let Some(rest) = chars.strip_prefix("./") {
-                    chars = rest;
-                }
-                args.push(String::from("--glob"));
-                args.push(format!("{}{}", if negated { "!" } else { "" }, chars));
-            }
-            if context_value > 0 {
-                args.push(String::from("--context"));
-                args.push(context_value.to_string());
-            }
-            args.push(String::from("--"));
-            args.push(pattern);
-            args.push(if is_directory {
-                String::from(".")
-            } else {
-                search_path.clone()
-            });
+            let args = build_rg_args(
+                &call.params,
+                pattern,
+                &search_path,
+                is_directory,
+                context_value,
+            );
             let cwd = if is_directory {
                 PathBuf::from(&search_path)
             } else {
                 context.cwd.clone()
             };
-            let state = std::sync::Arc::new(std::sync::Mutex::new(GrepState {
-                search_path: search_path.clone(),
+            let mut state = GrepState {
+                search_path,
                 is_directory,
                 effective_limit,
                 context_value,
@@ -350,42 +372,27 @@ impl AgentTool for GrepTool {
                 limit_hit: false,
                 trailing_context_end: 0,
                 last_file: None,
-            }));
-            let state_lines = std::sync::Arc::clone(&state);
-            let state_stop = std::sync::Arc::clone(&state);
-            let run = search::run_program_killable(
+            };
+            let (code, stderr) = search::run_program_killable(
                 &context,
                 rg,
                 args,
                 cwd,
-                call.signal.clone(),
-                move |line| {
-                    state_lines
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .line(&line)
-                },
-                move || {
-                    state_stop
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .finished()
+                call.signal,
+                |line| {
+                    state.line(line);
+                    state.done
                 },
             )
-            .await;
-            let state = state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(error) = run {
-                return Err(if error.starts_with("spawn ") {
+            .await
+            .map_err(|error| {
+                if error.starts_with("spawn ") {
                     format!("Failed to run ripgrep: {error}")
                 } else {
                     error
-                });
-            }
-            let (code, stderr) = run.unwrap_or((1, String::new()));
-            let killed_due_to_limit = state.match_limit_reached;
-            if !killed_due_to_limit && code != 0 && code != 1 {
+                }
+            })?;
+            if !state.match_limit_reached && code != 0 && code != 1 {
                 let trimmed = stderr.trim();
                 return Err(if trimmed.is_empty() {
                     format!("ripgrep exited with code {code}")
@@ -393,55 +400,59 @@ impl AgentTool for GrepTool {
                     trimmed.to_owned()
                 });
             }
-            if state.match_count == 0 {
-                let mut result = AgentToolResult::text(String::from("No matches found"));
-                result.details = None;
-                return Ok(result);
-            }
-            let raw = state.output_lines.join("\n");
-            let mut truncation = truncate_head(
-                raw.as_str(),
-                crate::TruncationOptions {
-                    max_lines: Some(9_007_199_254_740_991),
-                    max_bytes: None,
-                },
-            );
-            truncation.total_lines = state.output_line_count;
-            truncation.total_bytes = state.output_bytes.saturating_sub(1);
-            let mut output = truncation.content.clone();
-            let mut notices = Vec::new();
-            let mut details = Vec::new();
-            if state.match_limit_reached {
-                notices.push(format!(
-                    "{effective_limit} matches limit reached. Use limit={} for more, or refine pattern",
-                    effective_limit.saturating_mul(2)
-                ));
-                details.push(("matchLimitReached", json!(effective_limit)));
-            }
-            if truncation.truncated {
-                notices.push(format!(
-                    "{} limit reached",
-                    format_size(DEFAULT_MAX_BYTES as u64)
-                ));
-                details.push((
-                    "truncation",
-                    serde_json::to_value(&truncation).unwrap_or(Value::Null),
-                ));
-            }
-            if state.lines_truncated {
-                notices.push(format!(
-                    "Some lines truncated to {GREP_MAX_LINE_LENGTH} chars. Use read tool to see full lines"
-                ));
-                details.push(("linesTruncated", json!(true)));
-            }
-            if !notices.is_empty() {
-                output.push_str("\n\n[");
-                output.push_str(&notices.join(". "));
-                output.push(']');
-            }
-            let mut result = AgentToolResult::text(output);
-            result.details = search::details_with(details);
-            Ok(result)
+            Ok(format_grep_result(&state, effective_limit))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::GrepState;
+
+    fn rg_event(kind: &str, path: &str, line_number: u64, text: &str) -> Vec<u8> {
+        ovo_ai::json::to_string(&json!({
+            "type": kind,
+            "data": {
+                "path": { "text": path },
+                "line_number": line_number,
+                "lines": { "text": text }
+            }
+        }))
+        .expect("rg event json")
+        .into_bytes()
+    }
+
+    #[test]
+    fn grep_state_stops_after_trailing_context_and_extra_match() {
+        let mut state = GrepState {
+            search_path: String::from("/workspace"),
+            is_directory: true,
+            effective_limit: 1,
+            context_value: 2,
+            output_lines: Vec::new(),
+            output_bytes: 0,
+            output_line_count: 0,
+            match_count: 0,
+            match_limit_reached: false,
+            done: false,
+            lines_truncated: false,
+            limit_hit: false,
+            trailing_context_end: 0,
+            last_file: None,
+        };
+        state.line(&rg_event("match", "a.rs", 10, "hit\n"));
+        assert!(!state.done, "should wait for trailing context");
+        state.line(&rg_event("context", "a.rs", 11, "ctx1\n"));
+        assert!(!state.done, "still inside trailing context window");
+        state.line(&rg_event("match", "a.rs", 12, "hit2\n"));
+        assert!(state.match_limit_reached, "limit reached flag set");
+        assert!(state.done, "stops at end of trailing context window");
+        state.line(&rg_event("context", "a.rs", 13, "outside\n"));
+        assert_eq!(
+            state.output_lines,
+            vec!["a.rs:10: hit", "a.rs-11- ctx1", "a.rs-12- hit2"]
+        );
     }
 }
