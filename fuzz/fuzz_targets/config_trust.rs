@@ -30,9 +30,30 @@ fuzz_target!(|bytes: &[u8]| {
     let lookup_path = Path::new("/project/child");
     let _ = fuzz_trust::nearest_entry(&document, lookup_path);
 
+    let expected_child_decision = document
+        .iter()
+        .find_map(|(key, value)| {
+            if fuzz_trust::paths_equal(Path::new(key), lookup_path) {
+                value.as_bool()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(true);
+
     let updated = fuzz_trust::apply_update(&document, update_path, Some(true));
-    let entry = fuzz_trust::nearest_entry(&updated, lookup_path).expect("updated trust entry");
-    assert!(entry.decision, "updated trust decision is not trusted");
+    let updated_entry =
+        fuzz_trust::nearest_entry(&updated, update_path).expect("updated trust entry");
+    assert!(
+        updated_entry.decision,
+        "updated trust decision at /project is not trusted"
+    );
+    let child_entry =
+        fuzz_trust::nearest_entry(&updated, lookup_path).expect("updated child trust entry");
+    assert_eq!(
+        child_entry.decision, expected_child_decision,
+        "updated child trust decision did not match expected override"
+    );
 
     let mut unrelated = 0_usize;
     for (key, value) in &document {

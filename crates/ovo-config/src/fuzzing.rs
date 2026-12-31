@@ -31,7 +31,7 @@ pub mod settings {
     /// # Errors
     /// Returns the JSON writer error.
     pub fn serialize(document: &Map<String, Value>) -> Result<String, JsonError> {
-        super::serialize_object(document)
+        ovo_ai::json::to_string_pretty_exact(document)
     }
 
     /// Applies the store's pure modified-fields merge.
@@ -205,5 +205,37 @@ pub mod models {
     #[must_use]
     pub fn apply_model_override(model: &Value, overlay: &Value) -> Value {
         crate::models::apply_model_override(model, overlay)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests unwrap fixture setup")]
+mod tests {
+    use std::fs;
+
+    use serde_json::Value;
+
+    use super::settings;
+    use crate::{AgentDir, SettingsManager};
+
+    #[test]
+    fn settings_fuzz_serializer_preserves_u64_max() {
+        let raw = format!(r#"{{"max":{},"theme":"dark"}}"#, u64::MAX);
+        let document = settings::parse(&raw).unwrap();
+        let encoded = settings::serialize(&document).unwrap();
+
+        let temp = tempfile::tempdir().unwrap();
+        let agent = AgentDir::new(temp.path().join("agent"));
+        fs::create_dir_all(agent.path()).unwrap();
+        fs::write(agent.settings_path(), &raw).unwrap();
+        let mut manager = SettingsManager::load(&agent, &temp.path().join("project"), true);
+        manager.set_theme("dark").unwrap();
+        let on_disk = fs::read_to_string(agent.settings_path()).unwrap();
+
+        assert_eq!(encoded, on_disk);
+        let reparsed = settings::parse(&encoded).unwrap();
+        assert_eq!(reparsed.get("max").and_then(Value::as_u64), Some(u64::MAX));
+        let reencoded = settings::serialize(&reparsed).unwrap();
+        assert_eq!(encoded, reencoded);
     }
 }
