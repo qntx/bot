@@ -44,8 +44,9 @@ impl HeaderRecord {
     }
 
     /// `(name, value)` pairs in order, keeping the original casing.
+    #[cfg(feature = "http")]
     #[must_use]
-    pub fn from_pairs<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+    pub(crate) fn from_pairs<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
         Self {
             entries: pairs
                 .into_iter()

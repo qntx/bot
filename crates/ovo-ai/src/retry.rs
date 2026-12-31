@@ -334,14 +334,11 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<AssistantMessage, E>>,
 {
-    let max_attempts = if policy.is_some_and(|p| p.enabled) {
-        policy.map_or(0, |p| p.max_retries)
-    } else {
-        0
+    let Some(policy) = policy.filter(|policy| policy.enabled) else {
+        return produce().await;
     };
-
+    let max_attempts = policy.max_retries;
     let mut attempt = 0u32;
-    let mut last_retry: Option<u32> = None;
     loop {
         let response = match produce().await {
             Ok(response) => response,
@@ -350,47 +347,39 @@ where
 
         // Abort: terminal but not successful. Never retry an aborted message.
         if response.stop_reason == StopReason::Aborted {
-            if let Some(finished) = last_retry
+            if attempt != 0
                 && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
             {
-                cb(false, finished, None);
+                cb(false, attempt, None);
             }
             return Ok(response);
         }
 
         // Success: non-error, non-abort responses return as-is.
         if response.stop_reason != StopReason::Error {
-            if let Some(finished) = last_retry
+            if attempt != 0
                 && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
             {
-                cb(true, finished, None);
+                cb(true, attempt, None);
             }
             return Ok(response);
         }
 
         // Non-retryable, or budget exhausted: return the final error message.
         if attempt >= max_attempts || !is_retryable_assistant_error(&response) {
-            if let Some(finished) = last_retry
+            if attempt != 0
                 && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
             {
-                cb(false, finished, response.error_message.as_deref());
+                cb(false, attempt, response.error_message.as_deref());
             }
             return Ok(response);
         }
 
         attempt += 1;
-        let error_message = response
-            .error_message
-            .clone()
-            .unwrap_or_else(|| "Unknown error".to_owned());
-        last_retry = Some(attempt);
-        // Retries only happen under an enabled policy; a disabled one
-        // contributes no delay.
-        let delay_ms = policy
-            .filter(|p| p.enabled)
-            .map_or(0.0, |p| retry_delay_ms(p, attempt));
+        let error_message = response.error_message.as_deref().unwrap_or("Unknown error");
+        let delay_ms = retry_delay_ms(policy, attempt);
         if let Some(cb) = callbacks.on_retry_scheduled.as_deref_mut() {
-            cb(attempt, max_attempts, delay_ms, &error_message);
+            cb(attempt, max_attempts, delay_ms, error_message);
         }
 
         // The reported delay stays upstream-exact (it can be negative when
@@ -408,7 +397,7 @@ where
             () = tokio::time::sleep(std::time::Duration::from_secs_f64(sleep_seconds)) => {},
             () = token.cancelled() => {
                 if let Some(cb) = callbacks.on_retry_finished.as_deref_mut() {
-                    cb(false, attempt, Some(&error_message));
+                    cb(false, attempt, Some(error_message));
                 }
                 let mut aborted = response;
                 aborted.stop_reason = StopReason::Aborted;
@@ -779,10 +768,16 @@ mod tests {
             counting_produce(&cap_calls, err_until_five),
             Some(&negative_cap),
             &CancellationToken::new(),
-            &mut RetryCallbacks::default(),
+            &mut callbacks,
         )
         .await;
         assert_eq!(cap_calls.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            *delays
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![-500.0, -1000.0, -1.0, -1.0]
+        );
     }
 
     /// Upstream "stops retrying once a call succeeds".

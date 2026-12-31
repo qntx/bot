@@ -353,12 +353,15 @@ impl StreamingJsonParser {
 
     /// Append decoded escape units the same way.
     fn push_units(&mut self, open: &mut OpenString, units: Vec<u16>) {
+        let start = open.text.len();
         open.text.extend(units);
-        if open.target != StringTarget::Value {
+        if open.path.is_none() {
             return;
         }
+        // Units pending from earlier pieces are all high surrogates. Scan
+        // only this piece, even for a long run of unpaired escapes.
         let mut safe_end = open.text.len();
-        while safe_end > open.emitted
+        while safe_end > start
             && open
                 .text
                 .get(safe_end - 1)
@@ -366,7 +369,7 @@ impl StreamingJsonParser {
         {
             safe_end -= 1;
         }
-        if safe_end == open.emitted {
+        if safe_end == start {
             return;
         }
         let text = lossy_slice(&open.text, open.emitted, safe_end);
@@ -587,7 +590,7 @@ impl StreamingJsonParser {
     fn end_string(&mut self, mut open: OpenString) {
         // Flush any units held back (a surrogate that never got its partner
         // becomes U+FFFD, matching `from_str`).
-        if open.emitted < open.text.len() {
+        if open.path.is_some() && open.emitted < open.text.len() {
             let text = lossy_slice(&open.text, open.emitted, open.text.len());
             open.emitted = open.text.len();
             self.report_string_text(&mut open, text);
@@ -1020,6 +1023,22 @@ mod tests {
     }
 
     #[test]
+    fn successive_high_surrogates_stay_pending_until_the_next_unit() {
+        let mut parser = StreamingJsonParser::new();
+        let mut value = Value::Null;
+        for change in parser.append("\"") {
+            change.apply(&mut value);
+        }
+        for _ in 0..4096 {
+            assert_eq!(parser.append(r"\ud83d"), Vec::<JsonChange>::new());
+        }
+        for change in parser.append(r#"\ude00""#) {
+            change.apply(&mut value);
+        }
+        assert_eq!(value, json!(format!("{}😀", "\u{fffd}".repeat(4095))));
+    }
+
+    #[test]
     fn deep_container_reports_once_on_close() {
         let depth = 40;
         let mut text = String::from("[");
@@ -1119,33 +1138,18 @@ mod tests {
     /// `< 32`.
     #[test]
     fn single_large_string_char_at_a_time() {
+        fn chunks(text: &str, size: usize) -> Vec<&str> {
+            text.as_bytes()
+                .chunks(size)
+                .map(|chunk| std::str::from_utf8(chunk).expect("ASCII fixture"))
+                .collect()
+        }
+
         let inner = "x".repeat(100 * 1024);
         let text = format!("{{\"s\":\"{inner}\"}}");
-
-        let feed = |pieces: &[&str]| -> (Vec<JsonChange>, Value) {
-            let mut parser = StreamingJsonParser::new();
-            let mut changes = Vec::new();
-            for piece in pieces {
-                changes.extend(parser.append(piece));
-            }
-            let mut value = Value::Null;
-            for change in &changes {
-                change.apply(&mut value);
-            }
-            (changes, value)
-        };
-
-        let chars: Vec<String> = text.chars().map(String::from).collect();
-        let char_refs: Vec<&str> = chars.iter().map(String::as_str).collect();
-        let chunks: Vec<&str> = text
-            .as_bytes()
-            .chunks(10)
-            .map(|chunk| std::str::from_utf8(chunk).unwrap_or_default())
-            .collect();
-
-        let (char_changes, char_value) = feed(&char_refs);
-        let (chunk_changes, chunk_value) = feed(&chunks);
-        let (whole_changes, whole_value) = feed(&[&text]);
+        let (char_changes, char_value) = collect(&chunks(&text, 1));
+        let (chunk_changes, chunk_value) = collect(&chunks(&text, 10));
+        let (whole_changes, whole_value) = collect(&[&text]);
         assert_eq!(
             char_value.get("s").and_then(Value::as_str),
             Some(inner.as_str())
@@ -1186,10 +1190,8 @@ mod tests {
         for _ in 0..depth {
             deep_text.push(']');
         }
-        let deep_chars: Vec<String> = deep_text.chars().map(String::from).collect();
-        let deep_refs: Vec<&str> = deep_chars.iter().map(String::as_str).collect();
-        let (deep_changes, deep_value) = feed(&deep_refs);
-        let expected: Value = serde_json::from_str(&deep_text).unwrap_or_default();
+        let (deep_changes, deep_value) = collect(&chunks(&deep_text, 1));
+        let expected: Value = serde_json::from_str(&deep_text).expect("nested array");
         assert_eq!(deep_value, expected);
         assert!(
             !deep_changes
