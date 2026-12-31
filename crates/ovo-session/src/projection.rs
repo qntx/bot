@@ -239,7 +239,7 @@ pub fn latest_compaction<'a>(entries: &[&'a Entry]) -> Option<&'a Entry> {
         .copied()
 }
 
-fn context_entries_from_path<'a>(path: Vec<&'a Entry>) -> Vec<&'a Entry> {
+fn context_entries_from_path(path: Vec<&Entry>) -> Vec<&Entry> {
     let Some(compaction) = latest_compaction(&path) else {
         return path;
     };

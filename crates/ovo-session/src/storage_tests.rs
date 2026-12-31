@@ -1046,8 +1046,6 @@ mod session_directory {
 
 #[test]
 fn list_progress_matches_unobserved() {
-    use std::ops::ControlFlow;
-
     let temp = tempfile::tempdir().unwrap();
     let agent_dir = temp.path().join("agent");
     let (store, _) = store(&agent_dir);
@@ -1092,30 +1090,46 @@ fn list_progress_matches_unobserved() {
         pair[0].modified > pair[1].modified
             || (pair[0].modified == pair[1].modified && pair[0].id > pair[1].id)
     }));
-    let unobserved_ids: Vec<String> = unobserved.iter().map(|info| info.id.clone()).collect();
+    check_list_progress(&unobserved, 10, Some("/repo"), |cb| {
+        store.list("/repo", Some(&dir), cb)
+    });
+
+    let unobserved_all = store.list_all(None, None).unwrap();
+    assert_eq!(unobserved_all.len(), 101);
+    check_list_progress(&unobserved_all, 100, None, |cb| store.list_all(None, cb));
+}
+
+fn check_list_progress(
+    unobserved: &[crate::list::SessionInfo],
+    cadence: usize,
+    expected_cwd: Option<&str>,
+    run: impl Fn(
+        Option<&mut crate::list::ListProgressFn<'_>>,
+    ) -> Result<Vec<crate::list::SessionInfo>, crate::storage::ListError>,
+) {
+    use std::ops::ControlFlow;
 
     let mut calls = Vec::new();
     let mut final_partial_ids = Vec::new();
-    let observed = {
-        let mut cb = |progress: crate::list::ListProgress<'_>| {
-            let has_partial = progress.partial.is_some();
-            if let Some(slice) = progress.partial {
-                assert!(slice.iter().all(|info| info.cwd == "/repo"));
-                assert!(
-                    slice
-                        .windows(2)
-                        .all(|pair| pair[0].modified >= pair[1].modified)
-                );
-                if progress.loaded == progress.total {
-                    final_partial_ids = slice.iter().map(|info| info.id.clone()).collect();
-                }
-            }
-            calls.push((progress.loaded, progress.total, has_partial));
-            ControlFlow::Continue(())
+    let mut cb = |progress: crate::list::ListProgress<'_>| {
+        calls.push((progress.loaded, progress.total, progress.partial.is_some()));
+        let Some(slice) = progress.partial else {
+            return ControlFlow::Continue(());
         };
-        let mut cb_ref: &mut crate::list::ListProgressFn<'_> = &mut cb;
-        store.list("/repo", Some(&dir), Some(&mut cb_ref)).unwrap()
+        assert!(expected_cwd.is_none_or(|cwd| slice.iter().all(|info| info.cwd == cwd)));
+        assert!(
+            slice
+                .windows(2)
+                .all(|pair| pair[0].modified >= pair[1].modified)
+        );
+        if progress.loaded == progress.total {
+            final_partial_ids = slice.iter().map(|info| info.id.clone()).collect();
+        }
+        ControlFlow::Continue(())
     };
+    let mut cb_ref: &mut crate::list::ListProgressFn<'_> = &mut cb;
+    let observed = run(Some(&mut cb_ref)).unwrap();
+    drop(cb);
     assert_eq!(calls.len(), 101);
     for (idx, &(loaded, total, has_partial)) in calls.iter().enumerate() {
         let expected_loaded = idx + 1;
@@ -1123,16 +1137,19 @@ fn list_progress_matches_unobserved() {
         assert_eq!(total, 101);
         assert_eq!(
             has_partial,
-            expected_loaded == 1 || expected_loaded.is_multiple_of(10) || expected_loaded == 101
+            expected_loaded == 1
+                || expected_loaded.is_multiple_of(cadence)
+                || expected_loaded == 101
         );
     }
     let observed_ids: Vec<String> = observed.iter().map(|info| info.id.clone()).collect();
+    let unobserved_ids: Vec<String> = unobserved.iter().map(|info| info.id.clone()).collect();
     assert_eq!(final_partial_ids, observed_ids);
     assert_eq!(observed_ids, unobserved_ids);
 
     for break_at in [1usize, 2] {
         let mut seen = 0usize;
-        let mut cb = |_progress: crate::list::ListProgress<'_>| {
+        let mut cancel_cb = |_progress: crate::list::ListProgress<'_>| {
             seen += 1;
             if seen == break_at {
                 ControlFlow::Break(())
@@ -1140,67 +1157,11 @@ fn list_progress_matches_unobserved() {
                 ControlFlow::Continue(())
             }
         };
-        let mut cb_ref: &mut crate::list::ListProgressFn<'_> = &mut cb;
-        let err = store
-            .list("/repo", Some(&dir), Some(&mut cb_ref))
-            .unwrap_err();
-        assert!(matches!(err, crate::storage::ListError::Cancelled));
-        assert_eq!(seen, break_at);
-    }
-
-    let unobserved_all = store.list_all(None, None).unwrap();
-    assert_eq!(unobserved_all.len(), 101);
-    let unobserved_all_ids: Vec<String> =
-        unobserved_all.iter().map(|info| info.id.clone()).collect();
-
-    let mut all_calls = Vec::new();
-    let mut all_final_partial_ids = Vec::new();
-    let observed_all = {
-        let mut cb = |progress: crate::list::ListProgress<'_>| {
-            let has_partial = progress.partial.is_some();
-            if let Some(slice) = progress.partial {
-                assert!(
-                    slice
-                        .windows(2)
-                        .all(|pair| pair[0].modified >= pair[1].modified)
-                );
-                if progress.loaded == progress.total {
-                    all_final_partial_ids = slice.iter().map(|info| info.id.clone()).collect();
-                }
-            }
-            all_calls.push((progress.loaded, progress.total, has_partial));
-            ControlFlow::Continue(())
-        };
-        let mut cb_ref: &mut crate::list::ListProgressFn<'_> = &mut cb;
-        store.list_all(None, Some(&mut cb_ref)).unwrap()
-    };
-    assert_eq!(all_calls.len(), 101);
-    for (idx, &(loaded, total, has_partial)) in all_calls.iter().enumerate() {
-        let expected_loaded = idx + 1;
-        assert_eq!(loaded, expected_loaded);
-        assert_eq!(total, 101);
-        assert_eq!(
-            has_partial,
-            expected_loaded == 1 || expected_loaded.is_multiple_of(100) || expected_loaded == 101
-        );
-    }
-    let observed_all_ids: Vec<String> = observed_all.iter().map(|info| info.id.clone()).collect();
-    assert_eq!(all_final_partial_ids, observed_all_ids);
-    assert_eq!(observed_all_ids, unobserved_all_ids);
-
-    for break_at in [1usize, 2] {
-        let mut seen = 0usize;
-        let mut cb = |_progress: crate::list::ListProgress<'_>| {
-            seen += 1;
-            if seen == break_at {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        };
-        let mut cb_ref: &mut crate::list::ListProgressFn<'_> = &mut cb;
-        let err = store.list_all(None, Some(&mut cb_ref)).unwrap_err();
-        assert!(matches!(err, crate::storage::ListError::Cancelled));
+        let mut cancel_cb_ref: &mut crate::list::ListProgressFn<'_> = &mut cancel_cb;
+        assert!(matches!(
+            run(Some(&mut cancel_cb_ref)),
+            Err(crate::storage::ListError::Cancelled)
+        ));
         assert_eq!(seen, break_at);
     }
 }
@@ -1287,7 +1248,7 @@ fn failed_label_write_preserves_order_and_leaf() {
     let mem_session = crate::session::Session::new(
         "/repo",
         crate::session::NewSessionOptions::default(),
-        store.sources().clone(),
+        Arc::clone(store.sources()),
     )
     .unwrap();
     let mut mem_manager = crate::storage::SessionManager::in_memory(mem_session);

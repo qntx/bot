@@ -692,7 +692,7 @@ proptest! {
         };
 
         // 1. Full-path settings survive compaction omission.
-        let compacted = vec![
+        let compacted = [
             make(&[
                 ("type", Value::String("thinking_level_change".to_owned())),
                 ("id", Value::String("t".to_owned())),
@@ -725,7 +725,7 @@ proptest! {
         prop_assert_eq!((model.provider.as_str(), model.model_id.as_str()), ("p1", "m1"));
 
         // 2. Last-duplicate-wins for direct and child selection.
-        let dups = vec![
+        let dups = [
             user_entry("dup", None, "old"),
             user_entry("dup", None, "new"),
             user_entry("child", Some("dup"), "after"),
@@ -743,7 +743,7 @@ proptest! {
         );
 
         // 3. Cycles and self-parents terminate cleanly.
-        let cycle = vec![
+        let cycle = [
             user_entry("a", Some("b"), "a"),
             user_entry("b", Some("a"), "b"),
         ];
@@ -755,7 +755,7 @@ proptest! {
             .collect();
         prop_assert_eq!(cycle_ids, vec![Some("b"), Some("a")]);
 
-        let self_cycle = vec![user_entry("self", Some("self"), "s")];
+        let self_cycle = [user_entry("self", Some("self"), "s")];
         let self_refs: Vec<&Entry> = self_cycle.iter().collect();
         let self_ids: Vec<Option<&str>> =
             build_session_projection(&self_refs, LeafSelector::Id("self"))
