@@ -4,6 +4,7 @@
 //! Blocking models.json loading and provider catalog composition.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use ovo_ai::text::js_number_to_string;
 use ovo_ai::types::model::{AnyModel, ModelThinkingLevel};
@@ -13,6 +14,11 @@ use serde_json::{Map, Value};
 use crate::paths::lexical;
 
 const SCHEMA_JSON: &str = include_str!("../schemas/models.schema.json");
+static MODELS_SCHEMA_VALIDATOR: LazyLock<Option<ToolSchemaValidator>> = LazyLock::new(|| {
+    serde_json::from_str(SCHEMA_JSON)
+        .ok()
+        .and_then(|schema| ToolSchemaValidator::compile(&schema).ok())
+});
 /// The result of loading a models.json file.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -105,10 +111,7 @@ impl ModelsConfig {
                 };
             }
         };
-        let validator = serde_json::from_str(SCHEMA_JSON)
-            .ok()
-            .and_then(|schema| ToolSchemaValidator::compile(&schema).ok());
-        let Some(validator) = validator else {
+        let Some(validator) = MODELS_SCHEMA_VALIDATOR.as_ref() else {
             return ModelsLoad {
                 config: Self::default(),
                 error: Some(ModelsConfigError::Schema {
@@ -117,9 +120,9 @@ impl ModelsConfig {
                 }),
             };
         };
-        if !validator.check(&parsed) {
-            let errors = validator
-                .errors(&parsed)
+        let validation_errors = validator.errors(&parsed);
+        if !validation_errors.is_empty() {
+            let errors = validation_errors
                 .iter()
                 .map(|error| {
                     format!(
