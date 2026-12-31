@@ -173,6 +173,14 @@ async fn execute_bash_callback_and_public_record_match_upstream_surface() {
 struct ChunkedExecutor(usize);
 
 impl ovo_tools::Executor for ChunkedExecutor {
+    fn open_stdio(
+        &self,
+        _: ovo_tools::ExecRequest,
+    ) -> futures::future::BoxFuture<'static, Result<ovo_tools::StdioRun, ovo_tools::ExecError>>
+    {
+        panic!("unexpected stdio launch")
+    }
+
     fn exec(&self, _request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
         let count = self.0;
         let items = (0..count)
