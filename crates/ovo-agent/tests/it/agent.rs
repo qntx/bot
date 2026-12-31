@@ -1139,12 +1139,21 @@ async fn direct_message_and_tail_queries() {
         AgentMessage::Assistant(Box::new(assistant))
     };
 
-    let earlier = assistant_with("  earlier answer \u{00a0}", ovo_ai::types::content::StopReason::Stop);
+    let earlier = assistant_with(
+        "  earlier answer \u{00a0}",
+        ovo_ai::types::content::StopReason::Stop,
+    );
     let trailing_user = user_text("follow-up");
     agent.replace_messages(vec![earlier.clone(), trailing_user.clone()]);
-    assert_eq!(agent.messages(), vec![earlier.clone(), trailing_user.clone()]);
+    assert_eq!(
+        agent.messages(),
+        vec![earlier.clone(), trailing_user.clone()]
+    );
     assert_eq!(agent.last_message(), Some(trailing_user.clone()));
-    assert_eq!(agent.last_assistant_text().as_deref(), Some("earlier answer"));
+    assert_eq!(
+        agent.last_assistant_text().as_deref(),
+        Some("earlier answer")
+    );
 
     let blank_stop = assistant_with(" \t\n ", ovo_ai::types::content::StopReason::Stop);
     agent.replace_messages(vec![earlier.clone(), blank_stop.clone()]);
@@ -1154,7 +1163,10 @@ async fn direct_message_and_tail_queries() {
     let blank_tool = assistant_with("   ", ovo_ai::types::content::StopReason::ToolUse);
     agent.replace_messages(vec![earlier, blank_tool.clone(), trailing_user.clone()]);
     assert_eq!(agent.last_message(), Some(trailing_user));
-    assert_eq!(agent.last_assistant_text().as_deref(), Some("earlier answer"));
+    assert_eq!(
+        agent.last_assistant_text().as_deref(),
+        Some("earlier answer")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1230,7 +1242,8 @@ async fn empty_loadout_removes_previous_declaration() {
     let alpha = Arc::new(FnTool {
         declaration: text_tool("alpha", "alpha"),
         run: Arc::new(|_call| {
-            stream::once(async { ToolRunEvent::Finished(Ok(AgentToolResult::text("done"))) }).boxed()
+            stream::once(async { ToolRunEvent::Finished(Ok(AgentToolResult::text("done"))) })
+                .boxed()
         }),
     });
     let agent = agent_with_stream(stream_fn, vec![alpha]);
@@ -1245,9 +1258,16 @@ async fn empty_loadout_removes_previous_declaration() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(removals.len(), 1, "expected one removal delta: {first_messages:?}");
     assert_eq!(
-        removals[0].iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        removals.len(),
+        1,
+        "expected one removal delta: {first_messages:?}"
+    );
+    assert_eq!(
+        removals[0]
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
         vec!["alpha"]
     );
     assert!(
@@ -1261,7 +1281,10 @@ async fn empty_loadout_removes_previous_declaration() {
             .all(|system| system.tools_added.is_none()),
         "removal system message must not re-add tools"
     );
-    assert_eq!(*seen_tools.lock().expect("seen"), vec![Vec::<String>::new()]);
+    assert_eq!(
+        *seen_tools.lock().expect("seen"),
+        vec![Vec::<String>::new()]
+    );
 
     let system_count_before = first_messages
         .iter()
@@ -1292,7 +1315,10 @@ async fn empty_loadout_removes_previous_declaration() {
             );
         }
     }
-    assert_eq!(agent_end_roles, Some(vec!["user".to_owned(), "assistant".to_owned()]));
+    assert_eq!(
+        agent_end_roles,
+        Some(vec!["user".to_owned(), "assistant".to_owned()])
+    );
     assert_eq!(
         *seen_tools.lock().expect("seen"),
         vec![Vec::<String>::new(), Vec::<String>::new()]
@@ -1312,10 +1338,12 @@ async fn listener_observes_each_partial_and_one_final() {
         }
     }
 
+    type ObservedEvents = Arc<Mutex<Vec<(String, String, Option<String>)>>>;
+
     struct PartialListener {
         agent: Arc<OnceLock<Arc<Agent>>>,
         abort_on_text: Option<&'static str>,
-        observed: Arc<Mutex<Vec<(String, String, Option<String>)>>>,
+        observed: ObservedEvents,
     }
 
     impl ovo_agent::AgentListener for PartialListener {
@@ -1422,15 +1450,31 @@ async fn listener_observes_each_partial_and_one_final() {
         vec![
             ("start".to_owned(), String::new(), Some(String::new())),
             ("update".to_owned(), String::new(), Some(String::new())),
-            ("update".to_owned(), "hel".to_owned(), Some("hel".to_owned())),
-            ("update".to_owned(), "hello".to_owned(), Some("hello".to_owned())),
-            ("update".to_owned(), "hello".to_owned(), Some("hello".to_owned())),
+            (
+                "update".to_owned(),
+                "hel".to_owned(),
+                Some("hel".to_owned())
+            ),
+            (
+                "update".to_owned(),
+                "hello".to_owned(),
+                Some("hello".to_owned())
+            ),
+            (
+                "update".to_owned(),
+                "hello".to_owned(),
+                Some("hello".to_owned())
+            ),
             ("end".to_owned(), "hello".to_owned(), None),
         ]
     );
     for messages in [
         agent.messages(),
-        captured.lock().expect("captured").clone().expect("captured"),
+        captured
+            .lock()
+            .expect("captured")
+            .clone()
+            .expect("captured"),
     ] {
         let assistants = messages
             .iter()
@@ -1495,19 +1539,31 @@ async fn listener_observes_each_partial_and_one_final() {
         vec![
             ("start".to_owned(), String::new(), Some(String::new())),
             ("update".to_owned(), String::new(), Some(String::new())),
-            ("update".to_owned(), "part".to_owned(), Some("part".to_owned())),
+            (
+                "update".to_owned(),
+                "part".to_owned(),
+                Some("part".to_owned())
+            ),
             ("end".to_owned(), "part".to_owned(), None),
         ]
     );
     for messages in [
         agent.messages(),
-        captured.lock().expect("captured").clone().expect("captured"),
+        captured
+            .lock()
+            .expect("captured")
+            .clone()
+            .expect("captured"),
     ] {
         let assistants = messages
             .iter()
             .filter(|msg| matches!(msg, AgentMessage::Assistant(_)))
             .collect::<Vec<_>>();
-        assert_eq!(assistants.len(), 1, "expected one aborted assistant: {messages:?}");
+        assert_eq!(
+            assistants.len(),
+            1,
+            "expected one aborted assistant: {messages:?}"
+        );
         assert_eq!(assistant_text(assistants[0]), "part");
         assert!(matches!(
             assistants[0],

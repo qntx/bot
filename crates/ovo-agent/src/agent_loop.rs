@@ -513,14 +513,7 @@ async fn run_turn(
         let batch = if message.stop_reason == StopReason::Length {
             fail_tool_calls_from_truncated_message(&tool_calls, environment.emitter).await
         } else {
-            execute_tool_calls(
-                current_context,
-                &message,
-                &tool_calls,
-                config,
-                environment,
-            )
-            .await
+            execute_tool_calls(current_context, &message, &tool_calls, config, environment).await
         };
         tool_results = batch.messages;
         has_more_tool_calls = !batch.terminate;

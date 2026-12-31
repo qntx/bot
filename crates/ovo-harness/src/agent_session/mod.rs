@@ -1938,7 +1938,9 @@ impl AgentSession {
             .messages()
             .into_iter()
             .filter_map(|message| match message {
-                AgentMessage::System(system) => Some(ovo_ai::types::message::Message::System(system)),
+                AgentMessage::System(system) => {
+                    Some(ovo_ai::types::message::Message::System(system))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>();
