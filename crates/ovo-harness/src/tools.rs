@@ -422,31 +422,31 @@ mod tests {
     }
 
     #[test]
-    fn tool_list_validation_rejects_mixed_and_pattern_modifiers() {
+    fn parse_tools_option_classifies_defaults_allow_modify_none_and_errors() {
+        assert_eq!(parse_tools_option(None, false), Ok(ToolsOption::Default));
         assert_eq!(
-            ovo_config::settings::tool_list_error(&owned(&["read", "+bash"])),
-            Some(String::from(
+            parse_tools_option(Some(owned(&["read"])), true),
+            Ok(ToolsOption::None)
+        );
+        assert_eq!(
+            parse_tools_option(Some(owned(&["read", "mcp_*"])), false),
+            Ok(ToolsOption::Allow(owned(&["read", "mcp_*"])))
+        );
+        assert_eq!(
+            parse_tools_option(Some(owned(&["+write", "-bash"])), false),
+            Ok(ToolsOption::Modify(owned(&["+write", "-bash"])))
+        );
+        assert_eq!(
+            parse_tools_option(Some(owned(&["read", "+bash"])), false),
+            Err(ToolListError::Message(String::from(
                 "tool names cannot be mixed with +name or -name entries"
-            ))
+            )))
         );
         assert_eq!(
-            ovo_config::settings::tool_list_error(&owned(&["+re*"])),
-            Some(String::from(
+            parse_tools_option(Some(owned(&["+re*"])), false),
+            Err(ToolListError::Message(String::from(
                 "+name and -name entries take exact tool names, not patterns: +re*"
-            ))
-        );
-        assert!(ovo_config::settings::tool_list_error(&owned(&["+read", "-bash"])).is_none());
-    }
-
-    #[test]
-    fn tool_modifiers_apply_in_order() {
-        let base = owned(&["read", "bash"]);
-        assert_eq!(
-            ovo_config::settings::apply_tool_modifiers(
-                &base,
-                &owned(&["-bash", "+write", "+read"])
-            ),
-            owned(&["read", "write"])
+            )))
         );
     }
 

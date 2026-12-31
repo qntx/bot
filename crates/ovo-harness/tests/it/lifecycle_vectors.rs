@@ -19,9 +19,9 @@ use ovo_tools::LocalExecutor;
 use serde_json::{Map, Value, json};
 
 use super::support::{
-    TokioSpawn, VectorSources, align_duration_presence, assert_json_equal, entries_from,
-    entry_count, faux_for, leaf_id, mask_wall_clock, normalize_runtime_root, padded_root, perform,
-    record_event, request_recorder_during, session_lines, thinking_wire,
+    TokioSpawn, VectorSources, align_duration_presence, assert_json_equal, concurrently,
+    entries_from, entry_count, faux_for, leaf_id, mask_wall_clock, normalize_runtime_root,
+    padded_root, perform, record_event, request_recorder_during, session_lines, thinking_wire,
 };
 
 /// The generator's `createRuntime` factory: in-memory settings, the faux
@@ -180,6 +180,21 @@ async fn perform_lifecycle(
     }
 }
 
+/// Directories the scenario declares (`dirs` in the input) exist before the
+/// runtime starts — nothing more: header cwds of missing-directory scenarios
+/// must stay missing, and expected error strings are assertions, never input.
+pub(super) fn prepare_scenario_dirs(input: &Value, root_text: &str) {
+    for dir in input
+        .get("dirs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        std::fs::create_dir_all(dir.replace("$ROOT", root_text)).expect("scenario dir");
+    }
+}
+
 /// Write the vector's `lines` (already `$ROOT`-normalized) to `path`,
 /// expanding `$ROOT`, joined with `\n` plus a trailing newline.
 fn write_lines(path: &Path, lines: &[Value], root: &str) {
@@ -198,22 +213,26 @@ fn write_lines(path: &Path, lines: &[Value], root: &str) {
     std::fs::write(path, bytes).expect("write lines");
 }
 
-/// Every `.jsonl` file under `root`, sorted by path.
-fn session_files_under(root: &Path) -> Vec<PathBuf> {
+/// Every `.jsonl` file under `root`, sorted by path. An unreadable
+/// directory fails the case: swallowing the error would silently compare a
+/// partial inventory against the full expected one.
+pub(super) fn session_files_under(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.filter_map(Result::ok) {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().ends_with(".jsonl"))
-                {
-                    out.push(path);
-                }
+        let entries = std::fs::read_dir(&dir)
+            .unwrap_or_else(|error| panic!("read_dir {}: {error}", dir.display()));
+        for entry in entries {
+            let path = entry
+                .unwrap_or_else(|error| panic!("dir entry in {}: {error}", dir.display()))
+                .path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".jsonl"))
+            {
+                out.push(path);
             }
         }
     }
@@ -252,6 +271,38 @@ fn project_lines(store: &SessionStore, scratch: &Path, lines: &[Value], root: &s
     })
 }
 
+/// Execute one lifecycle step while pumping `session`'s subscription
+/// concurrently so streams exceeding the 256-event channel bound never stall.
+async fn execute_lifecycle_step(
+    runtime: &mut AgentSessionRuntime,
+    step: &Value,
+    session: &Arc<AgentSession>,
+    subscriber: &mut ovo_harness::SessionEvents,
+    refs: &HashMap<String, String>,
+    root_text: &str,
+) -> (Map<String, Value>, Vec<Value>) {
+    let mut pumped = Vec::new();
+    let recorded = concurrently(
+        subscriber,
+        &mut pumped,
+        perform_lifecycle(runtime, step, session, refs, root_text),
+    )
+    .await;
+    tokio::task::yield_now().await;
+    let mut events = Vec::new();
+    for event in pumped {
+        if let Some(recorded_event) = record_event(&event) {
+            events.push(recorded_event);
+        }
+    }
+    while let Some(Some(event)) = subscriber.next().now_or_never() {
+        if let Some(recorded_event) = record_event(&event) {
+            events.push(recorded_event);
+        }
+    }
+    (recorded, events)
+}
+
 async fn run_case(case: &Value) {
     let name = case.get("name").and_then(Value::as_str).expect("case name");
     let input = case.get("input").expect("input");
@@ -288,55 +339,7 @@ async fn run_case(case: &Value) {
     let sources = Arc::new(VectorSources::new(now, ids));
     let store = SessionStore::new(&agent, sources.clone());
 
-    // Directories the scenario declares (`dirs` in the input) exist before
-    // the runtime starts.
-    for dir in input
-        .get("dirs")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        std::fs::create_dir_all(dir.replace("$ROOT", &root_text)).expect("scenario dir");
-    }
-    // The generator mkdirs the existing cwds of its scenario (cross-cwd's
-    // `elsewhere`) but records only files: reconstruct them from the input
-    // files' header cwds, except the ones the case expects to be missing.
-    let missing_cwds: std::collections::HashSet<String> = expected
-        .get("steps")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|step| step.get("error").and_then(Value::as_str))
-        .filter_map(|error| {
-            error
-                .strip_prefix("Stored session working directory does not exist: ")
-                .and_then(|rest| rest.split('\n').next())
-                .map(str::to_owned)
-        })
-        .collect();
-    for file in input
-        .get("files")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .chain(input.get("seed"))
-    {
-        for line in file
-            .get("lines")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if line.get("type").and_then(Value::as_str) == Some("session")
-                && let Some(cwd) = line.get("cwd").and_then(Value::as_str)
-                && !cwd.is_empty()
-                && !missing_cwds.contains(cwd)
-            {
-                std::fs::create_dir_all(cwd.replace("$ROOT", &root_text)).expect("cwd dir");
-            }
-        }
-    }
+    prepare_scenario_dirs(input, &root_text);
 
     // Files written before the runtime starts (`files` in the generator).
     for file in input
@@ -465,14 +468,15 @@ async fn run_case(case: &Value) {
             Arc::clone(&during_record),
         ));
         let entries_before = entry_count(&session).await;
-        let recorded = perform_lifecycle(&mut runtime, step, &session, &refs, &root_text).await;
-        tokio::task::yield_now().await;
-        let mut events = Vec::new();
-        while let Some(Some(event)) = subscriber.next().now_or_never() {
-            if let Some(recorded_event) = record_event(&event) {
-                events.push(recorded_event);
-            }
-        }
+        let (recorded, events) = execute_lifecycle_step(
+            &mut runtime,
+            step,
+            &session,
+            &mut subscriber,
+            &refs,
+            &root_text,
+        )
+        .await;
         let current = Arc::clone(runtime.session());
         // A replaced session's entries are all new to the step.
         let from = if Arc::ptr_eq(&current, &session) {
@@ -644,4 +648,131 @@ async fn runtime_lifecycle_vectors() {
     for case in vector_cases("vectors/harness/lifecycle.json") {
         run_case(&case).await;
     }
+}
+
+/// A prompt step emitting >256 subscription events completes without stalling
+/// because `execute_lifecycle_step` drains the subscriber concurrently with
+/// `perform_lifecycle`.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn long_prompt_subscription() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let root_text = root.to_string_lossy().into_owned();
+    let work = root.join("work");
+    let agent = root.join("agent");
+    let sessions = root.join("sessions");
+    for dir in [&work, &agent, &sessions] {
+        std::fs::create_dir_all(dir).expect("dir");
+    }
+    let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions {
+        token_size: Some(ovo_testkit::faux::FauxTokenSize {
+            min: Some(1),
+            max: Some(1),
+        }),
+        ..ovo_testkit::faux::FauxOptions::default()
+    })
+    .expect("faux");
+    // 300 1-token (4-char) chunks -> 300 TextDelta events (> 256-event channel capacity).
+    faux.set_responses(vec![super::text_message(&"abcd".repeat(300))]);
+    let models = create_models(CreateModelsOptions::default());
+    models.set_provider(Arc::clone(&faux.provider));
+    let sources = Arc::new(VectorSources::new(
+        1_767_323_045_678,
+        std::collections::VecDeque::from([String::from("019b7ca9-8f2e-7000-8000-000000000001")]),
+    ));
+    let store = SessionStore::new(&agent, sources.clone());
+    let manager = store
+        .create(&work.to_string_lossy(), {
+            let mut options = CreateOptions::default();
+            options.session_dir = Some(sessions);
+            options
+        })
+        .expect("session");
+    let factory = Arc::new(VectorFactory {
+        models,
+        settings: Map::new(),
+        sources,
+        package_dir: root.to_path_buf(),
+    });
+    let mut runtime =
+        AgentSessionRuntime::start(store, factory, SessionRequest::new(work, manager))
+            .await
+            .expect("runtime");
+    let session = Arc::clone(runtime.session());
+    let mut subscriber = session.subscribe();
+    let step = json!({"op": "prompt", "text": "stream long"});
+    let refs = HashMap::new();
+    let (recorded, events) = super::support::bounded(
+        &session,
+        execute_lifecycle_step(
+            &mut runtime,
+            &step,
+            &session,
+            &mut subscriber,
+            &refs,
+            &root_text,
+        ),
+    )
+    .await;
+    assert_eq!(recorded.get("result"), Some(&Value::Null));
+    let deltas = events
+        .iter()
+        .filter(|event| {
+            event
+                .pointer("/assistantMessageEvent/type")
+                .and_then(Value::as_str)
+                == Some("text_delta")
+        })
+        .count();
+    assert_eq!(
+        deltas, 300,
+        "all 300 text_delta events beyond the 256-event bound are drained"
+    );
+    runtime.dispose().await;
+}
+
+/// Scenario directories come solely from explicit `input.dirs` declarations,
+/// never by parsing expected English error strings or inferring header cwds
+/// from `input.files`.
+#[test]
+fn cwd_comes_from_input() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let root_text = root.to_string_lossy().into_owned();
+    let input = json!({
+        "dirs": ["$ROOT/declared"],
+        "files": [
+            {
+                "path": "$ROOT/sessions/other.jsonl",
+                "lines": [
+                    {"type": "session", "version": 3, "id": "s1", "timestamp": "2026-01-02T03:04:05.678Z", "cwd": "$ROOT/undeclared-header-cwd"}
+                ]
+            }
+        ]
+    });
+    prepare_scenario_dirs(&input, &root_text);
+    assert!(
+        root.join("declared").is_dir(),
+        "declared input.dirs directory is created"
+    );
+    assert!(
+        !root.join("undeclared-header-cwd").exists(),
+        "header cwds in input.files must not be synthesized without an input.dirs declaration"
+    );
+
+    // The frozen cross-cwd vector itself declares `$ROOT/elsewhere` in `input.dirs`.
+    let cross_cwd = vector_cases("vectors/harness/lifecycle.json")
+        .into_iter()
+        .find(|case| case["name"] == "switch-session/cross-cwd")
+        .expect("switch-session/cross-cwd vector");
+    let dirs: Vec<&str> = cross_cwd["input"]["dirs"]
+        .as_array()
+        .expect("cross-cwd input.dirs")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        dirs.contains(&"$ROOT/elsewhere"),
+        "cross-cwd declares $ROOT/elsewhere in input.dirs: {dirs:?}"
+    );
 }

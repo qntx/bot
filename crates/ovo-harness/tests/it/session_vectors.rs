@@ -1,6 +1,5 @@
 //! Replay of upstream harness session vectors.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -22,10 +21,10 @@ use ovo_tools::{LocalExecutor, UserBashResult};
 use serde_json::{Map, Value, json};
 
 use super::support::{
-    HeldTask, VectorSources, Workers, align_duration_presence, assert_json_equal, bounded,
-    faux_for, has_masked_field, mask_wall_clock, normalize_root, normalize_root_text, padded_root,
-    pi_to_ovo, record_event, request_recorder, session_lines, sorted_session_files, strings,
-    thinking, thinking_wire,
+    VectorSources, Workers, align_duration_presence, assert_json_equal, bounded, faux_for,
+    has_masked_field, mask_wall_clock, normalize_root, normalize_root_text, padded_root, pi_to_ovo,
+    record_event, request_recorder, session_lines, sorted_session_files, strings, thinking,
+    thinking_wire,
 };
 
 fn print_outcome(runtime: &AgentSession) -> Value {
@@ -42,11 +41,14 @@ fn print_outcome(runtime: &AgentSession) -> Value {
     }
     let stop = last.get("stopReason").and_then(Value::as_str).unwrap_or("");
     if matches!(stop, "error" | "aborted") {
-        let fallback = format!("Request {stop}");
+        // print-mode.ts L145-L155: `errorMessage || "Request <stop>"` — the
+        // empty string is falsy in JavaScript and falls back exactly like an
+        // absent message.
         let error = last
             .get("errorMessage")
             .and_then(Value::as_str)
-            .unwrap_or(&fallback);
+            .filter(|message| !message.is_empty())
+            .map_or_else(|| format!("Request {stop}"), str::to_owned);
         return json!({"stdout":"","stderr":format!("{error}\n"),"exitCode":1});
     }
     let mut stdout = String::new();
@@ -91,41 +93,19 @@ fn work_files(dir: &Path) -> Value {
     Value::Object(files)
 }
 
-async fn collect_compaction_run(
-    mut run: ovo_harness::CompactionRun,
-    runtime: Arc<AgentSession>,
-    abort_delay: Option<u64>,
-    action_driver: &mut Option<ActionDriver>,
-) -> (Vec<Value>, Value) {
-    let mut events = Vec::new();
-    let mut abort_spawned = false;
-    while let Some(event) = run.next().await {
-        if !abort_spawned
-            && let Some(delay) = abort_delay
-            && matches!(event, SessionEvent::CompactionStart { .. })
-        {
-            abort_spawned = true;
-            let runtime = Arc::clone(&runtime);
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                runtime.abort().await;
-            });
-        }
-        if let Some(driver) = action_driver {
-            driver.handle_event(&event).await;
-        }
-        if let Some(recorded) = record_event(&event) {
-            events.push(recorded);
-        }
-    }
-    let compact = match run.outcome().await {
+/// Drive a compaction run's private stream to completion and read its
+/// outcome. The events are recorded from the session subscription in
+/// production order, never from this private copy: upstream records exactly
+/// one listener, so the replay must not filter or re-append.
+async fn compact_outcome(mut run: ovo_harness::CompactionRun) -> Value {
+    while run.next().await.is_some() {}
+    match run.outcome().await {
         Ok(result) => json!({
             "result": serde_json::to_value(result).expect("compaction result"),
             "error": Value::Null,
         }),
         Err(error) => json!({"error": error.to_string()}),
-    };
-    (events, compact)
+    }
 }
 
 type BashTask = tokio::task::JoinHandle<Result<UserBashResult, ovo_tools::UserBashError>>;
@@ -165,13 +145,7 @@ fn queue_mode_wire(mode: QueueMode) -> &'static str {
     }
 }
 
-fn bash_result_json(result: &UserBashResult, spill_paths: &Arc<Mutex<BTreeSet<PathBuf>>>) -> Value {
-    if let Some(path) = &result.full_output_path {
-        spill_paths
-            .lock()
-            .expect("spill paths")
-            .insert(path.clone());
-    }
+fn bash_result_json(result: &UserBashResult) -> Value {
     let mut object = Map::new();
     object.insert("output".to_owned(), json!(result.output));
     if let Some(exit_code) = result.exit_code {
@@ -234,11 +208,6 @@ async fn run_action(
                 .unwrap_or_default()
                 .to_owned();
             let images = vector_images(operation_object.get("images"));
-            // ovo has no extension input handlers, so the wire disposition
-            // is always "queued". The expansion error is deliberately
-            // dropped here: upstream steer/followUp report it only through
-            // extensionRunner.emitError, which the vector format does not
-            // record; the dedicated queue_vectors assertion covers it.
             // ovo has no extension input handlers, so the wire disposition
             // is always "queued". The expansion error is deliberately
             // dropped here: upstream steer/followUp report it only through
@@ -383,45 +352,131 @@ fn action_event_matches(on: &str, event: &SessionEvent) -> bool {
     }
 }
 
-/// The declared actions plus upstream's chained-but-unawaited execution
-/// bookkeeping. Every action after the first waits for the previous action
-/// body, while shell executions settle independently through `pending_bash`.
-struct ActionDriver {
+/// One declared action: unfired until its triggering event arrives, pending
+/// while its chained body runs, done when the body settles. Exactly one slot
+/// exists per declared action, so a trigger never fires twice and a pending
+/// action is never mistaken for an unfired one. Actions run one at a time in
+/// fire order on the runner task (upstream's `actionChain.then(...)`);
+/// shell executions settle independently through `pending_bash`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionSlot {
+    Unfired,
+    Pending,
+    Done,
+}
+
+type SettlementHold = Arc<Mutex<Option<(usize, tokio::sync::oneshot::Sender<()>)>>>;
+
+pub(super) struct ActionDriver {
     runtime: Arc<AgentSession>,
     actions: Vec<Value>,
-    fired: Vec<bool>,
-    settlement: Option<(usize, HeldTask)>,
+    slots: Arc<Mutex<Vec<ActionSlot>>>,
+    settlement: SettlementHold,
     results: Arc<Mutex<Vec<Value>>>,
     pending_bash: Arc<Mutex<Vec<Option<BashTask>>>>,
-    spill_paths: Arc<Mutex<BTreeSet<PathBuf>>>,
+    chain: Arc<ChainState>,
+    watch: tokio::sync::watch::Receiver<usize>,
+    queue: tokio::sync::mpsc::UnboundedSender<usize>,
     root: PathBuf,
 }
 
+/// The chain runner's shared state: every fired index, in fire order, and
+/// a watch of the count of bodies the runner has settled. The watch closes
+/// the lost-wake race `Notify` would open: `borrow_and_update` marks the
+/// current count seen, so a completion landing between the quiescence check
+/// and the wait still wakes the waiter through `changed`.
+struct ChainState {
+    fired: Mutex<Vec<usize>>,
+    completed: tokio::sync::watch::Sender<usize>,
+}
+
+impl ChainState {
+    fn new() -> (Arc<Self>, tokio::sync::watch::Receiver<usize>) {
+        let (completed, watch) = tokio::sync::watch::channel(0usize);
+        (
+            Arc::new(Self {
+                fired: Mutex::new(Vec::new()),
+                completed,
+            }),
+            watch,
+        )
+    }
+
+    /// The queue is empty and the runner is idle.
+    fn quiescent(&self) -> bool {
+        *self.completed.borrow() == self.fired.lock().expect("chain").len()
+    }
+
+    fn complete(&self) {
+        self.completed.send_modify(|count| *count += 1);
+    }
+}
+
 impl ActionDriver {
-    fn new(
-        runtime: Arc<AgentSession>,
-        actions: Vec<Value>,
-        spill_paths: Arc<Mutex<BTreeSet<PathBuf>>>,
-        root: PathBuf,
-    ) -> Self {
+    pub(super) fn new(runtime: Arc<AgentSession>, actions: Vec<Value>, root: PathBuf) -> Self {
         let action_count = actions.len();
+        let slots = Arc::new(Mutex::new(vec![ActionSlot::Unfired; action_count]));
+        let settlement: SettlementHold = Arc::new(Mutex::new(None));
+        let results = Arc::new(Mutex::new(vec![Value::Null; action_count]));
+        let pending_bash = Arc::new(Mutex::new(
+            std::iter::repeat_with(|| None).take(action_count).collect(),
+        ));
+        let (chain, watch) = ChainState::new();
+        let (queue, mut receiver) = tokio::sync::mpsc::unbounded_channel::<usize>();
+        {
+            let runtime = Arc::clone(&runtime);
+            let actions = actions.clone();
+            let slots = Arc::clone(&slots);
+            let settlement_runner = Arc::clone(&settlement);
+            let results = Arc::clone(&results);
+            let pending_bash = Arc::clone(&pending_bash);
+            let chain = Arc::clone(&chain);
+            let root = root.clone();
+            tokio::spawn(async move {
+                while let Some(index) = receiver.recv().await {
+                    let mut action = actions[index].clone();
+                    action["i"] = json!(index);
+                    run_action(
+                        Arc::clone(&runtime),
+                        action,
+                        Arc::clone(&results),
+                        Arc::clone(&pending_bash),
+                        &root,
+                    )
+                    .await;
+                    slots.lock().expect("slots")[index] = ActionSlot::Done;
+                    let release = settlement_runner
+                        .lock()
+                        .expect("settlement")
+                        .take_if(|(trigger, _)| *trigger == index)
+                        .map(|(_, release)| release);
+                    if let Some(release) = release {
+                        release.send(()).expect("release held task");
+                    }
+                    chain.complete();
+                }
+            });
+        }
         Self {
             runtime,
             actions,
-            fired: vec![false; action_count],
-            settlement: None,
-            results: Arc::new(Mutex::new(vec![Value::Null; action_count])),
-            pending_bash: Arc::new(Mutex::new(
-                std::iter::repeat_with(|| None).take(action_count).collect(),
-            )),
-            spill_paths,
+            slots,
+            settlement,
+            results,
+            pending_bash,
+            chain,
+            watch,
+            queue,
             root,
         }
     }
 
     // Subscription delivery can lag settlement. Keep the post-run worker behind
     // the last agent_end action, or the first delta reload if no end action exists.
-    fn hold_settlement(&mut self, workers: &Workers) {
+    // The returned receiver fires when the held worker is parked: regression
+    // tests of the settlement ordering checkpoint on it before releasing the
+    // hold through a delta.
+    fn hold_settlement(&self, workers: &Workers) -> Option<tokio::sync::oneshot::Receiver<()>> {
         let trigger = self
             .actions
             .iter()
@@ -431,16 +486,36 @@ impl ActionDriver {
                     action["on"] == "text_delta" && action["op"]["type"] == "reload"
                 })
             });
-        self.settlement = trigger.map(|index| (index, workers.hold_after(1)));
+        trigger.map(|index| {
+            let held = workers.hold_after(1);
+            *self.settlement.lock().expect("settlement") = Some((index, held.release));
+            held.entered
+        })
     }
 
-    async fn handle_event(&mut self, event: &SessionEvent) {
+    fn has_settlement(&self) -> bool {
+        self.settlement.lock().expect("settlement").is_some()
+    }
+
+    fn fire(&self, index: usize) {
+        {
+            let mut slots = self.slots.lock().expect("slots");
+            if slots[index] != ActionSlot::Unfired {
+                return;
+            }
+            slots[index] = ActionSlot::Pending;
+        }
+        self.chain.fired.lock().expect("chain").push(index);
+        self.queue.send(index).expect("action runner alive");
+    }
+
+    fn handle_event(&self, event: &SessionEvent) {
         let indices = self
             .actions
             .iter()
             .enumerate()
             .filter_map(|(index, action)| {
-                (!self.fired[index]
+                (self.slots.lock().expect("slots")[index] == ActionSlot::Unfired
                     && action_event_matches(
                         action.get("on").and_then(Value::as_str).unwrap_or(""),
                         event,
@@ -449,20 +524,21 @@ impl ActionDriver {
             })
             .collect::<Vec<_>>();
         for index in indices {
-            self.fired[index] = true;
-            let mut action = self.actions[index].clone();
-            action["i"] = json!(index);
-            run_action(
-                Arc::clone(&self.runtime),
-                action,
-                Arc::clone(&self.results),
-                Arc::clone(&self.pending_bash),
-                &self.root,
-            )
-            .await;
-            if let Some((_, task)) = self.settlement.take_if(|(trigger, _)| *trigger == index) {
-                task.release();
+            self.fire(index);
+        }
+    }
+
+    /// Await the chain's quiescence: every action body that will ever run has
+    /// finished and transitioned its slot to `Done`. Actions declared but never
+    /// fired stay `Unfired` and count into `unfiredActions`.
+    async fn settle_chain(&self) {
+        let mut watch = self.watch.clone();
+        loop {
+            let target = self.chain.fired.lock().expect("chain").len();
+            if *watch.borrow_and_update() >= target {
+                break;
             }
+            watch.changed().await.expect("chain runner alive");
         }
     }
 
@@ -481,7 +557,7 @@ impl ActionDriver {
                 continue;
             };
             let value = match handle.await.expect("bash task") {
-                Ok(result) => json!({"result": bash_result_json(&result, &self.spill_paths)}),
+                Ok(result) => json!({"result": bash_result_json(&result)}),
                 Err(error) => json!({"error": error.to_string()}),
             };
             self.results.lock().expect("action results")[index] = value;
@@ -513,49 +589,43 @@ impl ActionDriver {
     }
 
     fn unfired_count(&self) -> usize {
-        self.fired.iter().filter(|fired| !**fired).count()
+        self.slots
+            .lock()
+            .expect("slots")
+            .iter()
+            .filter(|slot| **slot == ActionSlot::Unfired)
+            .count()
     }
 
-    fn results(&self) -> Vec<Value> {
+    pub(super) fn results(&self) -> Vec<Value> {
         self.results.lock().expect("action results").clone()
     }
 }
 
-async fn handle_prompt_event(
+/// One subscription event of the replay: record it in emission order,
+/// fire matching actions into the chain, and trigger the declared abort or
+/// chained compaction exactly once. Recording never filters the compaction
+/// events of a manual compact chained off an abort: the subscription is the
+/// single upstream listener, so its order is the expectation's order.
+fn handle_prompt_event(
     runtime: &Arc<AgentSession>,
     prompt_input: &Value,
     event: &SessionEvent,
     abort_spawned: &mut bool,
-    compaction_task: &mut Option<tokio::task::JoinHandle<(Vec<Value>, Value)>>,
-    action_driver: &mut Option<ActionDriver>,
+    compaction_task: &mut Option<tokio::task::JoinHandle<Value>>,
+    action_driver: Option<&ActionDriver>,
     events: &mut Vec<Value>,
 ) {
-    let manual_compaction_duplicate = prompt_input
-        .get("abort")
-        .and_then(|abort| abort.get("action"))
-        .and_then(Value::as_str)
-        == Some("compact")
-        && matches!(
-            event,
-            SessionEvent::CompactionStart { .. }
-                | SessionEvent::CompactionEnd { .. }
-                | SessionEvent::SummarizationRetryScheduled { .. }
-                | SessionEvent::SummarizationRetryAttemptStart { .. }
-                | SessionEvent::SummarizationRetryFinished
-        );
     let omit_bash_chunk = prompt_input
         .get("omitBashChunkEvents")
         .and_then(Value::as_bool)
         .unwrap_or(false)
         && matches!(event, SessionEvent::BashExecutionUpdate { .. });
-    if !manual_compaction_duplicate
-        && !omit_bash_chunk
-        && let Some(recorded) = record_event(event)
-    {
+    if !omit_bash_chunk && let Some(recorded) = record_event(event) {
         events.push(recorded);
     }
     if let Some(driver) = action_driver {
-        driver.handle_event(event).await;
+        driver.handle_event(event);
     }
     if *abort_spawned {
         return;
@@ -577,7 +647,7 @@ async fn handle_prompt_event(
             let runtime = Arc::clone(runtime);
             *compaction_task = Some(tokio::spawn(async move {
                 let run = runtime.compact(None).await;
-                collect_compaction_run(run, Arc::clone(&runtime), None, &mut None).await
+                compact_outcome(run).await
             }));
         } else {
             let runtime = Arc::clone(runtime);
@@ -599,26 +669,131 @@ async fn handle_prompt_event(
     }
 }
 
-async fn drain_prompt_events(
-    subscription: &mut ovo_harness::SessionEvents,
-    runtime: &Arc<AgentSession>,
-    prompt_input: &Value,
-    abort_spawned: &mut bool,
-    compaction_task: &mut Option<tokio::task::JoinHandle<(Vec<Value>, Value)>>,
-    action_driver: &mut Option<ActionDriver>,
-    events: &mut Vec<Value>,
-) {
-    while let Some(Some(event)) = subscription.next().now_or_never() {
+struct PromptDrainState<'a> {
+    runtime: &'a Arc<AgentSession>,
+    prompt_input: &'a Value,
+    abort_spawned: bool,
+    compaction_task: Option<tokio::task::JoinHandle<Value>>,
+}
+
+impl PromptDrainState<'_> {
+    fn process(
+        &mut self,
+        event: &SessionEvent,
+        action_driver: Option<&ActionDriver>,
+        events: &mut Vec<Value>,
+    ) {
         handle_prompt_event(
-            runtime,
-            prompt_input,
-            &event,
-            abort_spawned,
-            compaction_task,
+            self.runtime,
+            self.prompt_input,
+            event,
+            &mut self.abort_spawned,
+            &mut self.compaction_task,
             action_driver,
             events,
+        );
+    }
+
+    /// Every immediately available subscription event, in order.
+    fn drain_ready(
+        &mut self,
+        subscription: &mut ovo_harness::SessionEvents,
+        action_driver: Option<&ActionDriver>,
+        events: &mut Vec<Value>,
+    ) {
+        while let Some(Some(event)) = subscription.next().now_or_never() {
+            self.process(&event, action_driver, events);
+        }
+    }
+
+    /// Await `work` while the subscription keeps flowing into the event
+    /// record: upstream's listener never pauses, and ovo's routes stall the
+    /// producer at 256 unpolled events, so no replay await is monolithic.
+    async fn concurrently<T>(
+        &mut self,
+        subscription: &mut ovo_harness::SessionEvents,
+        action_driver: Option<&ActionDriver>,
+        events: &mut Vec<Value>,
+        work: impl Future<Output = T>,
+    ) -> T {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                event = subscription.next() => {
+                    match event {
+                        Some(event) => self.process(&event, action_driver, events),
+                        None => return (&mut work).await,
+                    }
+                }
+                output = &mut work => return output,
+            }
+        }
+    }
+
+    /// Process events until the action chain is quiescent and no further
+    /// event is immediately available. The chain settles actions upstream
+    /// awaited before reading `actionResults`; events the actions themselves
+    /// cause are part of the record, so quiescence and channel emptiness are
+    /// both required before the loop may end.
+    async fn settle(
+        &mut self,
+        subscription: &mut ovo_harness::SessionEvents,
+        action_driver: Option<&ActionDriver>,
+        events: &mut Vec<Value>,
+    ) {
+        let Some(driver) = action_driver else {
+            self.drain_ready(subscription, None, events);
+            tokio::task::yield_now().await;
+            self.drain_ready(subscription, None, events);
+            return;
+        };
+        let mut watch = driver.watch.clone();
+        loop {
+            self.drain_ready(subscription, Some(driver), events);
+            if driver.chain.quiescent() {
+                break;
+            }
+            tokio::select! {
+                biased;
+                event = subscription.next() => {
+                    match event {
+                        Some(event) => self.process(&event, Some(driver), events),
+                        None => break,
+                    }
+                }
+                _changed = watch.changed() => {}
+            }
+        }
+        driver.settle_chain().await;
+        // The chain's last completions can emit trailing events through the
+        // runtime's own tasks; yield once so they land before the final pass.
+        tokio::task::yield_now().await;
+        self.drain_ready(subscription, Some(driver), events);
+    }
+
+    async fn finish_idle_actions(
+        &mut self,
+        subscription: &mut ovo_harness::SessionEvents,
+        driver: &ActionDriver,
+        after_idle: &[Value],
+        events: &mut Vec<Value>,
+    ) {
+        self.concurrently(
+            subscription,
+            Some(driver),
+            events,
+            driver.resolve_pending_bash(),
         )
         .await;
+        self.concurrently(
+            subscription,
+            Some(driver),
+            events,
+            driver.run_after_idle(after_idle),
+        )
+        .await;
+        self.settle(subscription, Some(driver), events).await;
     }
 }
 
@@ -636,16 +811,57 @@ fn set_tmp_mode(tmp: &Path, mode: u32) {
     }
 }
 
-fn spill_files_json(paths: &Arc<Mutex<BTreeSet<PathBuf>>>) -> Option<Value> {
-    let paths = paths.lock().expect("spill paths").clone();
-    if paths.is_empty() {
+pub(super) async fn run_idle_actions(
+    runtime: &Arc<AgentSession>,
+    prompt_input: &Value,
+    subscription: &mut ovo_harness::SessionEvents,
+    driver: &ActionDriver,
+    after_idle: &[Value],
+    events: &mut Vec<Value>,
+) {
+    let mut drain = PromptDrainState {
+        runtime,
+        prompt_input,
+        abort_spawned: false,
+        compaction_task: None,
+    };
+    drain
+        .finish_idle_actions(subscription, driver, after_idle, events)
+        .await;
+}
+
+/// The scenario tmp dir's complete `pi-bash-*.log` inventory, exactly like
+/// upstream's `readdirSync(tmpDir)` scan. Results report the spill paths
+/// they know about, but the expectation covers every spill file the shell
+/// wrote — including one no result path mentions — so the replay enumerates
+/// the directory rather than trusting result bookkeeping. Multiple spill
+/// files keep distinct keys so a stray second file can never be hidden by
+/// overwriting the first.
+pub(super) fn spill_files_json(tmp: &Path) -> Option<Value> {
+    let mut names = std::fs::read_dir(tmp)
+        .expect("tmp dir")
+        .map(|entry| {
+            entry
+                .expect("tmp entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.starts_with("pi-bash-") && name.to_ascii_lowercase().ends_with(".log"))
+        .collect::<Vec<_>>();
+    names.sort();
+    if names.is_empty() {
         return None;
     }
     let mut files = Map::new();
-    for path in paths {
-        let content = std::fs::read_to_string(&path).expect("spill file");
-        files.insert("pi-bash-$HEX.log".to_owned(), json!(content));
-        std::fs::remove_file(path).expect("remove spill file");
+    for (index, name) in names.into_iter().enumerate() {
+        let content = std::fs::read_to_string(tmp.join(&name)).expect("spill file");
+        let key = if index == 0 {
+            "pi-bash-$HEX.log".to_owned()
+        } else {
+            name
+        };
+        files.insert(key, json!(content));
     }
     Some(Value::Object(files))
 }
@@ -824,7 +1040,6 @@ pub(super) async fn run_case(case: &Value) -> usize {
     }
     let sources = Arc::new(VectorSources::new(now, ids));
 
-    let spill_paths = Arc::new(Mutex::new(BTreeSet::new()));
     let mut actual_phases = Vec::new();
     let mut previous_file: Option<PathBuf> = input
         .get("seed")
@@ -969,24 +1184,22 @@ pub(super) async fn run_case(case: &Value) -> usize {
                 .unwrap_or_default();
             let has_action_replay =
                 prompt_input.get("actions").is_some() || prompt_input.get("afterIdle").is_some();
-            let mut action_driver = has_action_replay.then(|| {
-                ActionDriver::new(
-                    Arc::clone(&runtime),
-                    actions,
-                    Arc::clone(&spill_paths),
-                    root.clone(),
-                )
-            });
+            let action_driver = has_action_replay
+                .then(|| ActionDriver::new(Arc::clone(&runtime), actions, root.clone()));
             let compact_input = prompt_input.get("compact");
             if compact_input.is_none()
-                && let Some(driver) = &mut action_driver
+                && let Some(driver) = &action_driver
             {
                 driver.hold_settlement(&workers);
             }
             let gated = action_driver
                 .as_ref()
-                .is_some_and(|driver| driver.settlement.is_some());
+                .is_some_and(ActionDriver::has_settlement);
             if let Some(compact_input) = compact_input {
+                // The upstream vector records the session subscription in
+                // production order; the compaction run's private stream only
+                // drives the outcome.
+                let mut subscription = runtime.subscribe();
                 let run = runtime
                     .compact(
                         compact_input
@@ -995,25 +1208,30 @@ pub(super) async fn run_case(case: &Value) -> usize {
                             .map(str::to_owned),
                     )
                     .await;
-                let abort_delay = prompt_input
-                    .get("abort")
-                    .filter(|abort| {
-                        abort.get("on").and_then(Value::as_str) == Some("compaction_start")
-                    })
-                    .and_then(|abort| abort.get("delayMs").and_then(Value::as_u64));
-                let (compact_events, outcome) = collect_compaction_run(
-                    run,
-                    Arc::clone(&runtime),
-                    abort_delay,
-                    &mut action_driver,
-                )
-                .await;
-                events.extend(compact_events);
+                let mut drain = PromptDrainState {
+                    runtime: &runtime,
+                    prompt_input: &prompt_input,
+                    abort_spawned: false,
+                    compaction_task: None,
+                };
+                let outcome = drain
+                    .concurrently(
+                        &mut subscription,
+                        action_driver.as_ref(),
+                        &mut events,
+                        compact_outcome(run),
+                    )
+                    .await;
                 compact = Some(outcome);
-                if let Some(driver) = &mut action_driver {
-                    driver.resolve_pending_bash().await;
-                    driver.run_after_idle(&after_idle).await;
+                drain
+                    .settle(&mut subscription, action_driver.as_ref(), &mut events)
+                    .await;
+                if let Some(driver) = &action_driver {
+                    drain
+                        .finish_idle_actions(&mut subscription, driver, &after_idle, &mut events)
+                        .await;
                 }
+                drain.drain_ready(&mut subscription, action_driver.as_ref(), &mut events);
             } else {
                 // The upstream vector records the session subscription, not a
                 // prompt-private copy. That subscription is also the only channel
@@ -1035,8 +1253,12 @@ pub(super) async fn run_case(case: &Value) -> usize {
                     .await;
                 match prompt_result {
                     Ok(PromptOutcome::Started(mut run)) => {
-                        let mut abort_spawned = false;
-                        let mut compaction_task = None;
+                        let mut drain = PromptDrainState {
+                            runtime: &runtime,
+                            prompt_input: &prompt_input,
+                            abort_spawned: false,
+                            compaction_task: None,
+                        };
                         loop {
                             tokio::select! {
                                 biased;
@@ -1048,16 +1270,10 @@ pub(super) async fn run_case(case: &Value) -> usize {
                                     }
                                 } => {
                                     if let Some(event) = event {
-                                        handle_prompt_event(
-                                            &runtime,
-                                            &prompt_input,
-                                            &event,
-                                            &mut abort_spawned,
-                                            &mut compaction_task,
-                                            &mut action_driver,
-                                            &mut events,
-                                        )
-                                        .await;
+                                        drain.process(&event, action_driver.as_ref(), &mut events);
+                                    } else {
+                                        while run.next().await.is_some() {}
+                                        break;
                                     }
                                 }
                                 next = run.next() => {
@@ -1067,59 +1283,37 @@ pub(super) async fn run_case(case: &Value) -> usize {
                                 }
                             }
                         }
-                        drain_prompt_events(
-                            &mut subscription,
-                            &runtime,
-                            &prompt_input,
-                            &mut abort_spawned,
-                            &mut compaction_task,
-                            &mut action_driver,
-                            &mut events,
-                        )
-                        .await;
-                        if action_driver.is_some() {
-                            drain_prompt_events(
-                                &mut subscription,
-                                &runtime,
-                                &prompt_input,
-                                &mut abort_spawned,
-                                &mut compaction_task,
-                                &mut action_driver,
-                                &mut events,
-                            )
+                        drain
+                            .settle(&mut subscription, action_driver.as_ref(), &mut events)
                             .await;
-                            if let Some(driver) = &mut action_driver {
-                                driver.resolve_pending_bash().await;
-                            }
-                            drain_prompt_events(
-                                &mut subscription,
-                                &runtime,
-                                &prompt_input,
-                                &mut abort_spawned,
-                                &mut compaction_task,
-                                &mut action_driver,
-                                &mut events,
-                            )
-                            .await;
-                            if let Some(driver) = &mut action_driver {
-                                driver.run_after_idle(&after_idle).await;
-                            }
-                            drain_prompt_events(
-                                &mut subscription,
-                                &runtime,
-                                &prompt_input,
-                                &mut abort_spawned,
-                                &mut compaction_task,
-                                &mut action_driver,
-                                &mut events,
-                            )
-                            .await;
+                        if let Some(driver) = &action_driver {
+                            drain
+                                .finish_idle_actions(
+                                    &mut subscription,
+                                    driver,
+                                    &after_idle,
+                                    &mut events,
+                                )
+                                .await;
                         }
-                        if let Some(task) = compaction_task {
-                            let (compact_events, outcome) = task.await.expect("compaction task");
-                            events.extend(compact_events);
+                        if let Some(task) = drain.compaction_task.take() {
+                            // The chained compaction's events were recorded
+                            // from the subscription in production order
+                            // already; the join carries only its outcome.
+                            let outcome = drain
+                                .concurrently(
+                                    &mut subscription,
+                                    action_driver.as_ref(),
+                                    &mut events,
+                                    async move { task.await.expect("compaction task") },
+                                )
+                                .await;
                             compact = Some(outcome);
+                            drain
+                                .settle(&mut subscription, action_driver.as_ref(), &mut events)
+                                .await;
                         }
+                        drain.drain_ready(&mut subscription, action_driver.as_ref(), &mut events);
                         // Upstream's `prompt` promise rejects when the post-run
                         // compaction check throws; the runner's outcome channel
                         // is that rejection.
@@ -1135,30 +1329,35 @@ pub(super) async fn run_case(case: &Value) -> usize {
                         // wrongful `agent_settled` would land here. A rejected
                         // prompt has no run events that could spawn aborts or
                         // compactions, so those drivers stay empty.
-                        let mut abort_spawned = false;
-                        let mut compaction_task = None;
-                        drain_prompt_events(
-                            &mut subscription,
-                            &runtime,
-                            &prompt_input,
-                            &mut abort_spawned,
-                            &mut compaction_task,
-                            &mut action_driver,
-                            &mut events,
-                        )
-                        .await;
+                        let mut drain = PromptDrainState {
+                            runtime: &runtime,
+                            prompt_input: &prompt_input,
+                            abort_spawned: false,
+                            compaction_task: None,
+                        };
+                        drain.drain_ready(&mut subscription, action_driver.as_ref(), &mut events);
                         // After-idle actions (write, reload) run regardless of
                         // the prompt outcome upstream, so a rejected prompt can
                         // still correct the settings for the next one.
-                        if let Some(driver) = &mut action_driver {
-                            driver.run_after_idle(&after_idle).await;
+                        if let Some(driver) = &action_driver {
+                            drain
+                                .concurrently(
+                                    &mut subscription,
+                                    action_driver.as_ref(),
+                                    &mut events,
+                                    driver.run_after_idle(&after_idle),
+                                )
+                                .await;
+                            drain
+                                .settle(&mut subscription, action_driver.as_ref(), &mut events)
+                                .await;
                         }
                     }
                 }
             }
             if gated {
                 assert!(
-                    action_driver.as_ref().expect("driver").settlement.is_none(),
+                    !action_driver.as_ref().expect("driver").has_settlement(),
                     "missing settlement trigger"
                 );
                 bounded(&runtime, workers.join()).await;
@@ -1263,13 +1462,17 @@ pub(super) async fn run_case(case: &Value) -> usize {
         }));
     }
 
+    assert!(
+        sources.ids_exhausted(),
+        "{name}: over-derived routing ids — the derivation minted session or summarization ids upstream never consumed"
+    );
     let mut actual_object = Map::new();
     actual_object.insert("phases".to_owned(), json!(actual_phases));
     actual_object.insert("workFiles".to_owned(), work_files(&work));
     if input.get("tmpMode").is_some() {
         set_tmp_mode(&tmp, 0o755);
     }
-    if let Some(spill_files) = spill_files_json(&spill_paths) {
+    if let Some(spill_files) = spill_files_json(&tmp) {
         actual_object.insert("spillFiles".to_owned(), spill_files);
     }
     let mut actual = normalize_root(&Value::Object(actual_object), &root_text);
@@ -1402,11 +1605,12 @@ async fn reload_order(case: &Value, order: &[ReloadOp], gated: bool) {
     );
     let runtime = Arc::new(AgentSession::new(options, session).await.expect("runtime"));
     let actions = prompt["actions"].as_array().expect("actions").clone();
-    let mut driver = ActionDriver::new(runtime.clone(), actions, Arc::default(), root.to_owned());
+    let driver = ActionDriver::new(runtime.clone(), actions, root.to_owned());
     let mut subscription = runtime.subscribe();
     let field = "/phases/0/prompts/0/actionResults/0/error";
+    let mut held_entered = None;
     let expected = if gated {
-        driver.hold_settlement(&workers);
+        held_entered = driver.hold_settlement(&workers);
         case["expected"].pointer(field).expect("pi reload error")
     } else {
         &Value::Null
@@ -1422,8 +1626,8 @@ async fn reload_order(case: &Value, order: &[ReloadOp], gated: bool) {
                         run.next().await.expect("agent end"),
                         SessionEvent::AgentEnd { .. }
                     ) {}
-                    if let Some((_, task)) = &mut driver.settlement {
-                        (&mut task.entered).await.expect("post-run worker");
+                    if let Some(entered) = &mut held_entered {
+                        entered.await.expect("post-run worker");
                         assert!(run.next().now_or_never().is_none(), "{order:?}");
                         continue;
                     }
@@ -1431,17 +1635,25 @@ async fn reload_order(case: &Value, order: &[ReloadOp], gated: bool) {
                 Delta => {
                     loop {
                         let event = subscription.next().await.expect("first delta");
-                        driver.handle_event(&event).await;
+                        driver.handle_event(&event);
                         if action_event_matches("text_delta", &event) {
                             break;
                         }
                     }
+                    // The chain runner needs its own tick: the reload body
+                    // completes on the runner task before its result can be
+                    // read, exactly like upstream's awaited actionChain.
+                    driver.settle_chain().await;
                     assert_eq!(
                         driver.results()[0].get("error"),
                         Some(expected),
                         "{order:?} {field}"
                     );
-                    assert!(driver.settlement.is_none(), "{order:?}");
+                    assert!(!driver.has_settlement(), "{order:?}");
+                    // The trigger fired and released the hold: settlement is
+                    // ungated from here, so a later Finish consumes the
+                    // settled event instead of checkpointing the park.
+                    held_entered = None;
                     if !prior.contains(&Finish) || !gated {
                         continue;
                     }
@@ -1473,7 +1685,7 @@ async fn reload_order(case: &Value, order: &[ReloadOp], gated: bool) {
         run.outcome().await.expect("outcome");
         loop {
             let event = subscription.next().await.expect("subscription settlement");
-            driver.handle_event(&event).await;
+            driver.handle_event(&event);
             if matches!(event, SessionEvent::AgentSettled { .. }) {
                 break;
             }
@@ -1517,4 +1729,378 @@ async fn harness_reload_vectors() {
     for case in vector_cases("vectors/harness/reload.json") {
         run_case(&case).await;
     }
+}
+
+/// Recording a manual compaction chained off `text_delta` keeps the session
+/// subscription's real emission order without filtering compaction events or
+/// re-appending a private stream at the end.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn compact_on_delta_order() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = super::provider();
+    let runtime = Arc::new(super::runtime(temp.path(), &faux).await);
+    let prompt_input = json!({"abort": {"on": "text_delta", "action": "compact"}});
+    let mut drain = PromptDrainState {
+        runtime: &runtime,
+        prompt_input: &prompt_input,
+        abort_spawned: false,
+        compaction_task: None,
+    };
+    let mut events = Vec::new();
+    // Feed a deliberately interleaved sequence: if `handle_prompt_event`
+    // filtered compaction events out of the subscription, `compaction_start`
+    // and `compaction_end` would vanish instead of being recorded in order.
+    let interleaved = [
+        SessionEvent::CompactionStart {
+            reason: ovo_harness::agent_session::events::CompactionReason::Manual,
+        },
+        SessionEvent::AgentSettled { aborted: true },
+        SessionEvent::CompactionEnd {
+            reason: ovo_harness::agent_session::events::CompactionReason::Manual,
+            result: None,
+            aborted: false,
+            will_retry: false,
+            error_message: Some(String::from("nothing to compact")),
+        },
+    ];
+    for event in &interleaved {
+        drain.process(event, None, &mut events);
+    }
+    let types: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event.get("type").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        types,
+        vec!["compaction_start", "agent_settled", "compaction_end"],
+        "compaction events on the subscription must be recorded in emission order"
+    );
+    runtime.close().await;
+
+    // Also prove the real production compact-on-delta scenario replays with
+    // subscription order intact.
+    let case = vector_cases("vectors/harness/compaction-session.json")
+        .into_iter()
+        .find(|case| case["name"] == "manual-compact-during-response")
+        .expect("manual-compact-during-response vector");
+    run_case(&case).await;
+}
+
+/// `print_outcome` mirrors upstream's `errorMessage || "Request <stop>"`:
+/// an empty `errorMessage` is falsy in JavaScript and falls back to
+/// `"Request error"` / `"Request aborted"`, never printing a blank line.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn empty_terminal_error() {
+    use ovo_ai::types::content::StopReason;
+    use ovo_testkit::faux::{
+        FauxMessageOptions, FauxResponseStep, faux_assistant_message_with, faux_text,
+    };
+
+    for (stop_reason, error_message, expected_stderr) in [
+        (StopReason::Error, Some(String::new()), "Request error\n"),
+        (
+            StopReason::Aborted,
+            Some(String::new()),
+            "Request aborted\n",
+        ),
+        (StopReason::Error, Some(String::from("boom")), "boom\n"),
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let faux = super::provider();
+        faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+            faux_assistant_message_with(
+                vec![faux_text("partial")],
+                &FauxMessageOptions {
+                    stop_reason: Some(stop_reason),
+                    error_message,
+                    ..FauxMessageOptions::default()
+                },
+            ),
+        ))]);
+        let sources = super::sources();
+        let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+        let session = store
+            .create(&temp.path().to_string_lossy(), CreateOptions::default())
+            .expect("session");
+        let options = AgentSessionOptions::new(
+            temp.path().to_path_buf(),
+            super::models_with(&faux),
+            SettingsManager::in_memory(
+                json!({"retry": {"enabled": false}})
+                    .as_object()
+                    .expect("settings")
+                    .clone(),
+            ),
+            Arc::new(LocalExecutor::new()),
+            Arc::new(super::TokioSpawn),
+            sources,
+            temp.path().to_path_buf(),
+        );
+        let runtime = Arc::new(AgentSession::new(options, session).await.expect("runtime"));
+        super::support::prompt_to_end(&runtime, "hi").await;
+        assert_eq!(
+            print_outcome(&runtime),
+            json!({"stdout": "", "stderr": expected_stderr, "exitCode": 1}),
+            "stop_reason={stop_reason:?}"
+        );
+        runtime.close().await;
+    }
+}
+
+/// `ActionDriver` keeps one `Unfired | Pending | Done` slot per declared
+/// action: triggers fire at most once even when a second matching event
+/// arrives while the first is still `Pending`, bodies execute strictly in
+/// fire order, and unfired declarations remain `Unfired`.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn ordered_actions() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = super::provider();
+    let runtime = Arc::new(super::runtime(temp.path(), &faux).await);
+    let actions = vec![
+        json!({"on": "text_delta", "op": {"type": "steer", "text": "first"}}),
+        json!({"on": "text_delta", "op": {"type": "steer", "text": "second"}}),
+        json!({"on": "agent_end", "op": {"type": "steer", "text": "never"}}),
+    ];
+    let driver = ActionDriver::new(Arc::clone(&runtime), actions, temp.path().to_path_buf());
+    let delta = SessionEvent::MessageUpdate {
+        message: ovo_agent::AgentMessage::Assistant(Box::new(
+            ovo_testkit::faux::faux_assistant_message_with(
+                vec![ovo_testkit::faux::faux_text("x")],
+                &ovo_testkit::faux::FauxMessageOptions::default(),
+            ),
+        )),
+        assistant_message_event: AssistantMessageEvent::TextDelta {
+            content_index: 0,
+            delta: String::from("x"),
+        },
+    };
+    // Deliver two matching deltas before the runner task gets a turn:
+    // slots 0 and 1 move Unfired -> Pending on the first delta and must not
+    // re-fire on the second.
+    driver.handle_event(&delta);
+    driver.handle_event(&delta);
+    {
+        let slots = driver.slots.lock().expect("slots");
+        assert_eq!(
+            *slots,
+            vec![
+                ActionSlot::Pending,
+                ActionSlot::Pending,
+                ActionSlot::Unfired
+            ]
+        );
+    }
+    assert_eq!(driver.unfired_count(), 1, "pending slots are not unfired");
+
+    driver.settle_chain().await;
+    {
+        let slots = driver.slots.lock().expect("slots");
+        assert_eq!(
+            *slots,
+            vec![ActionSlot::Done, ActionSlot::Done, ActionSlot::Unfired]
+        );
+    }
+    assert_eq!(driver.unfired_count(), 1, "untriggered slot stays unfired");
+    assert_eq!(
+        runtime.steering_messages(),
+        vec![String::from("first"), String::from("second")],
+        "actions execute once each in strict fire order"
+    );
+    let results = driver.results();
+    assert_eq!(results[0], json!({"disposition": "queued"}));
+    assert_eq!(results[1], json!({"disposition": "queued"}));
+    assert_eq!(results[2], Value::Null);
+    runtime.close().await;
+}
+
+/// `run_case` asserts `sources.ids_exhausted()`: a vector declaring more
+/// `unobservedRoutingIds` than production actually consumes must fail
+/// instead of silently passing with unused derived ids.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn unobserved_summary_id() {
+    let case = vector_cases("vectors/harness/session.json")
+        .into_iter()
+        .find(|case| case["name"] == "invalid-http-idle-timeout-summary")
+        .expect("invalid-http-idle-timeout-summary vector");
+    // Exact count (1 unobserved summarization routing id) passes.
+    run_case(&case).await;
+
+    // Over-deriving by one extra unobserved id must panic on `ids_exhausted`.
+    let mut over_derived = case.clone();
+    over_derived["input"]["unobservedRoutingIds"] = json!(2);
+    let panic = std::panic::AssertUnwindSafe(run_case(&over_derived))
+        .catch_unwind()
+        .await
+        .expect_err("over-derived unobserved routing id must fail ids_exhausted");
+    let message = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+        .expect("panic message");
+    assert!(
+        message.contains("over-derived routing ids"),
+        "expected ids_exhausted failure, got: {message}"
+    );
+}
+
+/// A held post-run settlement worker must remain parked until the triggering
+/// action (and any preceding action in the FIFO chain) completes its async
+/// body (`ActionSlot::Done`), never when the trigger is merely enqueued
+/// (`ActionSlot::Pending`).
+#[tokio::test(flavor = "current_thread")]
+async fn settlement_waits_for_async_action_completion() {
+    async fn runtime_with_skill(
+        temp: &Path,
+        responses: Vec<ovo_testkit::faux::FauxResponseStep>,
+    ) -> (Arc<AgentSession>, Arc<Workers>) {
+        let skill_dir = temp.join("skills").join("demo");
+        std::fs::create_dir_all(&skill_dir).expect("skill dir");
+        let skill_file = skill_dir.join("SKILL.md");
+        std::fs::write(
+            &skill_file,
+            "---\nname: demo\ndescription: Demo.\n---\nExpanded skill body.\n",
+        )
+        .expect("write skill");
+        let mut resources = ovo_harness::resources::Resources::default();
+        resources
+            .skills
+            .push(ovo_harness::resources::skills::Skill::new(
+                String::from("demo"),
+                String::from("Demo."),
+                skill_file.clone(),
+                skill_dir,
+                false,
+                ovo_harness::resources::source_info::SourceInfo::local(
+                    &skill_file,
+                    ovo_harness::resources::source_info::SourceScope::Temporary,
+                    None,
+                ),
+            ));
+
+        let faux = super::provider();
+        faux.set_responses(responses);
+        let sources = super::sources();
+        let store = SessionStore::new(temp.join("agent"), Arc::clone(&sources));
+        let session = store
+            .create(&temp.to_string_lossy(), CreateOptions::default())
+            .expect("session");
+        let workers = Arc::new(Workers::default());
+        let mut options = AgentSessionOptions::new(
+            temp.to_path_buf(),
+            super::models_with(&faux),
+            SettingsManager::in_memory(Map::new()),
+            Arc::new(LocalExecutor::new()),
+            workers.clone(),
+            sources,
+            temp.to_path_buf(),
+        );
+        options.resource_loader = ovo_harness::resources::ResourceLoader::fixed(resources);
+        let runtime = Arc::new(AgentSession::new(options, session).await.expect("runtime"));
+        (runtime, workers)
+    }
+
+    // Case A: `agent_end` followUp with async skill expansion must keep
+    // settlement held until the follow-up is queued so turn 2 consumes it.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (runtime, workers) = runtime_with_skill(
+        temp.path(),
+        vec![super::text_message("first"), super::text_message("second")],
+    )
+    .await;
+    let actions = vec![json!({
+        "on": "agent_end",
+        "op": {"type": "followUp", "text": "/skill:demo"}
+    })];
+    let driver = ActionDriver::new(Arc::clone(&runtime), actions, temp.path().to_path_buf());
+    let held_entered = driver.hold_settlement(&workers).expect("settlement hold");
+    let mut subscription = runtime.subscribe();
+    let mut run = super::support::prompt_run(&runtime, "go".to_owned(), Vec::new()).await;
+    while !matches!(
+        run.next().await.expect("agent end"),
+        SessionEvent::AgentEnd { .. }
+    ) {}
+    held_entered.await.expect("post-run worker parked");
+    loop {
+        let event = subscription.next().await.expect("subscription agent_end");
+        driver.handle_event(&event);
+        if action_event_matches("agent_end", &event) {
+            break;
+        }
+    }
+    assert!(
+        driver.has_settlement(),
+        "settlement must stay held while agent_end followUp is still Pending"
+    );
+    driver.settle_chain().await;
+    assert!(
+        !driver.has_settlement(),
+        "settlement is released once agent_end followUp reaches Done"
+    );
+    while run.next().await.is_some() {}
+    run.outcome().await.expect("outcome");
+    workers.join().await;
+    assert!(
+        runtime.follow_up_messages().is_empty(),
+        "follow-up turn must have consumed /skill:demo"
+    );
+    let assistants = runtime
+        .messages()
+        .iter()
+        .filter(|message| matches!(message, ovo_agent::AgentMessage::Assistant(_)))
+        .count();
+    assert_eq!(assistants, 2, "agent_end followUp triggers a second turn");
+    runtime.close().await;
+
+    // Case B: `text_delta` steer with async skill expansion chained before
+    // `text_delta` reload must keep settlement held until reload finishes
+    // so reload observes the streaming state.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (runtime, workers) = runtime_with_skill(
+        temp.path(),
+        vec![
+            super::text_message("first"),
+            super::text_message("after-steer"),
+        ],
+    )
+    .await;
+    let actions = vec![
+        json!({"on": "text_delta", "op": {"type": "steer", "text": "/skill:demo"}}),
+        json!({"on": "text_delta", "op": {"type": "reload"}}),
+    ];
+    let driver = ActionDriver::new(Arc::clone(&runtime), actions, temp.path().to_path_buf());
+    let held_entered = driver.hold_settlement(&workers).expect("settlement hold");
+    let mut subscription = runtime.subscribe();
+    let mut run = super::support::prompt_run(&runtime, "go".to_owned(), Vec::new()).await;
+    while !matches!(
+        run.next().await.expect("agent end"),
+        SessionEvent::AgentEnd { .. }
+    ) {}
+    held_entered.await.expect("post-run worker parked");
+    loop {
+        let event = subscription.next().await.expect("subscription text_delta");
+        driver.handle_event(&event);
+        if action_event_matches("text_delta", &event) {
+            break;
+        }
+    }
+    assert!(
+        driver.has_settlement(),
+        "settlement must stay held while text_delta steer and reload are still Pending"
+    );
+    driver.settle_chain().await;
+    assert!(
+        !driver.has_settlement(),
+        "settlement is released once text_delta reload reaches Done"
+    );
+    assert_eq!(
+        driver.results()[1].get("error"),
+        Some(&json!(
+            "Wait for the current response to finish before reloading."
+        )),
+        "reload must observe streaming before settlement is released"
+    );
+    while run.next().await.is_some() {}
+    run.outcome().await.expect("outcome");
+    workers.join().await;
+    runtime.close().await;
 }

@@ -13,9 +13,10 @@ use ovo_tools::LocalExecutor;
 use serde_json::{Value, json};
 
 use super::support::{
-    TokioSpawn, VectorSources, align_duration_presence, assert_json_equal, entries_from,
-    entry_count, faux_for, leaf_id, mask_wall_clock, normalize_runtime_root, padded_root, perform,
-    record_event, request_recorder_during, session_lines, summarization_ids, thinking_wire,
+    TokioSpawn, VectorSources, align_duration_presence, assert_json_equal, concurrently,
+    entries_from, entry_count, faux_for, leaf_id, mask_wall_clock, normalize_runtime_root,
+    padded_root, perform, record_event, request_recorder_during, session_lines, summarization_ids,
+    thinking_wire,
 };
 
 async fn run_case(case: &Value) {
@@ -135,9 +136,23 @@ async fn run_case(case: &Value) {
             Arc::clone(&during_record),
         ));
         let entries_before = entry_count(runtime.as_ref()).await;
-        let recorded = perform(Arc::clone(&runtime), step.clone(), Arc::clone(&refs)).await;
+        // The step's events arrive while `perform` awaits the run; pump the
+        // subscription concurrently so a long stream never stalls the
+        // producer against the 256-event backpressure.
+        let mut pumped = Vec::new();
+        let recorded = concurrently(
+            &mut subscriber,
+            &mut pumped,
+            perform(Arc::clone(&runtime), step.clone(), Arc::clone(&refs)),
+        )
+        .await;
         tokio::task::yield_now().await;
         let mut events = Vec::new();
+        for event in pumped {
+            if let Some(recorded_event) = record_event(&event) {
+                events.push(recorded_event);
+            }
+        }
         while let Some(Some(event)) = subscriber.next().now_or_never() {
             if let Some(recorded_event) = record_event(&event) {
                 events.push(recorded_event);
@@ -186,6 +201,10 @@ async fn run_case(case: &Value) {
         .expect("session id");
     let file = runtime.session_file().expect("session file");
     runtime.close().await;
+    assert!(
+        sources.ids_exhausted(),
+        "{name}: over-derived summarization routing ids — the derivation minted ids upstream never consumed"
+    );
     let actual = normalize_runtime_root(
         &json!({
             "sessionIds": [session_id],

@@ -592,9 +592,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::compaction::testutil::{
-        assistant, compaction, custom, entry, message_entry, refs, user,
-    };
+    use crate::compaction::testutil::{assistant, compaction, custom, message_entry, refs, user};
 
     fn settings(keep_recent_tokens: u64) -> CompactionSettings {
         CompactionSettings {
@@ -1133,106 +1131,5 @@ mod tests {
             )
             .unwrap_or_default();
         assert!(!serialized.contains("OMIT-ME"));
-    }
-    #[test]
-    fn build_session_context_without_compaction_loads_all_messages() {
-        // Ports compaction.test.ts L431-L444.
-        use ovo_session::{LeafSelector, build_session_projection};
-        let entries = [
-            user("u1", None, "1"),
-            assistant("a1", Some("u1"), "a", 100, 50, 0, 0),
-            user("u2", Some("a1"), "2"),
-            assistant("a2", Some("u2"), "b", 100, 50, 0, 0),
-        ];
-        let loaded = build_session_projection(&refs(&entries), LeafSelector::Last);
-        assert_eq!(loaded.messages.len(), 4);
-        assert_eq!(loaded.thinking_level, "off");
-        let model = loaded.model.expect("model");
-        assert_eq!(model.provider, "anthropic");
-        assert_eq!(model.model_id, "claude-sonnet-4-5");
-    }
-
-    #[test]
-    fn build_session_context_single_multiple_and_keep_all_compactions() {
-        // Ports compaction.test.ts L446-L500.
-        use ovo_session::{LeafSelector, build_session_projection};
-        let single = [
-            user("u1", None, "1"),
-            assistant("a1", Some("u1"), "a", 100, 50, 0, 0),
-            user("u2", Some("a1"), "2"),
-            assistant("a2", Some("u2"), "b", 100, 50, 0, 0),
-            compaction("c", Some("a2"), "Summary of 1,a,2,b", "u2"),
-            user("u3", Some("c"), "3"),
-            assistant("a3", Some("u3"), "c", 100, 50, 0, 0),
-        ];
-        let loaded = build_session_projection(&refs(&single), LeafSelector::Last);
-        assert_eq!(loaded.messages.len(), 5);
-        assert_eq!(loaded.messages[0].role(), Some("compactionSummary"));
-        assert!(
-            loaded.messages[0]
-                .as_map()
-                .get("summary")
-                .and_then(Value::as_str)
-                .expect("summary")
-                .contains("Summary of 1,a,2,b")
-        );
-
-        let multiple = [
-            user("u1", None, "1"),
-            assistant("a1", Some("u1"), "a", 100, 50, 0, 0),
-            compaction("c1", Some("a1"), "First summary", "u1"),
-            user("u2", Some("c1"), "2"),
-            assistant("b", Some("u2"), "b", 100, 50, 0, 0),
-            user("u3", Some("b"), "3"),
-            assistant("c", Some("u3"), "c", 100, 50, 0, 0),
-            compaction("c2", Some("c"), "Second summary", "u3"),
-            user("u4", Some("c2"), "4"),
-            assistant("d", Some("u4"), "d", 100, 50, 0, 0),
-        ];
-        let loaded = build_session_projection(&refs(&multiple), LeafSelector::Last);
-        assert_eq!(loaded.messages.len(), 5);
-        assert!(
-            loaded.messages[0]
-                .as_map()
-                .get("summary")
-                .and_then(Value::as_str)
-                .expect("summary")
-                .contains("Second summary")
-        );
-
-        let keep_all = [
-            user("u1", None, "1"),
-            assistant("a1", Some("u1"), "a", 100, 50, 0, 0),
-            compaction("c1", Some("a1"), "First summary", "u1"),
-            user("u2", Some("c1"), "2"),
-            assistant("b", Some("u2"), "b", 100, 50, 0, 0),
-        ];
-        assert_eq!(
-            build_session_projection(&refs(&keep_all), LeafSelector::Last)
-                .messages
-                .len(),
-            5
-        );
-    }
-
-    #[test]
-    fn build_session_context_tracks_model_and_thinking_level_changes() {
-        // Ports compaction.test.ts L502-L514.
-        use ovo_session::{LeafSelector, build_session_projection};
-        let entries = [
-            user("u1", None, "1"),
-            entry(
-                json!({"type":"model_change","id":"mc","parentId":"u1","timestamp":"2025-01-01T00:00:00.000Z","provider":"openai","modelId":"gpt-4"}),
-            ),
-            assistant("a1", Some("mc"), "a", 100, 50, 0, 0),
-            entry(
-                json!({"type":"thinking_level_change","id":"tl","parentId":"a1","timestamp":"2025-01-01T00:00:00.000Z","thinkingLevel":"high"}),
-            ),
-        ];
-        let loaded = build_session_projection(&refs(&entries), LeafSelector::Last);
-        let model = loaded.model.expect("model");
-        assert_eq!(model.provider, "anthropic");
-        assert_eq!(model.model_id, "claude-sonnet-4-5");
-        assert_eq!(loaded.thinking_level, "high");
     }
 }

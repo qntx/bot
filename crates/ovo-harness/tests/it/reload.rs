@@ -195,6 +195,7 @@ async fn reload_block_images_then_next_request_has_no_images() {
     let mut first =
         super::support::prompt_run(&runtime, "look".to_owned(), vec![png_image()]).await;
     drop(collect(&mut first).await);
+    first.outcome().await.expect("first run outcome");
     {
         let requests = records.lock().expect("records");
         let count = requests.len();
@@ -210,6 +211,7 @@ async fn reload_block_images_then_next_request_has_no_images() {
     let mut second =
         super::support::prompt_run(&runtime, "look again".to_owned(), vec![png_image()]).await;
     drop(collect(&mut second).await);
+    second.outcome().await.expect("second run outcome");
     {
         let requests = records.lock().expect("records");
         let count = requests.len();
@@ -261,6 +263,7 @@ async fn reload_disabled_retry_does_not_retry() {
             .any(|event| matches!(event, SessionEvent::AutoRetryStart { .. })),
         "control: retry enabled by default retries the first error: {first_events:?}"
     );
+    first.outcome().await.expect("first run outcome");
 
     write_project_settings(temp.path(), r#"{"retry": {"enabled": false}}"#);
     runtime.reload().expect("reload");
@@ -278,6 +281,7 @@ async fn reload_disabled_retry_does_not_retry() {
         SessionEvent::MessageEnd { message: ovo_agent::AgentMessage::Assistant(assistant) }
             if assistant.stop_reason == ovo_ai::types::content::StopReason::Error
     )));
+    second.outcome().await.expect("second run outcome");
     runtime.close().await;
 }
 
@@ -321,6 +325,7 @@ async fn reload_disabled_compaction_does_not_compact() {
             .any(|event| matches!(event, SessionEvent::AgentSettled { aborted: false })),
         "the run still settles: {events:?}"
     );
+    run.outcome().await.expect("run outcome");
     runtime.close().await;
 }
 
@@ -359,6 +364,7 @@ async fn reload_then_navigation_bash_uses_new_shell_command_prefix() {
     let mut first =
         super::support::prompt_run(&runtime, "first question".to_owned(), Vec::new()).await;
     drop(collect(&mut first).await);
+    first.outcome().await.expect("first run outcome");
     let target = runtime
         .read_session(|session| {
             session
@@ -422,6 +428,7 @@ async fn reload_then_navigation_bash_uses_new_shell_command_prefix() {
         !output.contains("oldprefix"),
         "the construction-time prefix is gone: {output:?}"
     );
+    second.outcome().await.expect("second run outcome");
     runtime.close().await;
 }
 
@@ -609,6 +616,7 @@ async fn reload_during_authentication_probe_is_rejected() {
             .any(|event| matches!(event, SessionEvent::AgentSettled { aborted: false })),
         "the prompt completes after the failed reload: {events:?}"
     );
+    run.outcome().await.expect("prompt outcome");
     runtime.close().await;
 }
 
@@ -675,18 +683,15 @@ async fn prompt_start_waits_for_reload_to_finish() {
     paired_rx.await.expect("reload reached the settings read");
 
     gate.armed.store(true, Ordering::SeqCst);
-    let prompting = Arc::clone(&runtime);
-    let start = tokio::spawn(async move {
-        prompting
-            .prompt(
-                "concurrent".to_owned(),
-                ovo_harness::PromptOptions::default(),
-            )
-            .await
-    });
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
+    let start = runtime.prompt(
+        "concurrent".to_owned(),
+        ovo_harness::PromptOptions::default(),
+    );
+    tokio::pin!(start);
+    assert!(
+        futures::poll!(&mut start).is_pending(),
+        "prompt start must wait on the activity lock while reload holds it"
+    );
     assert!(
         !gate.entered_flag.load(Ordering::SeqCst),
         "the start must not reach its probe while the reload holds the write lock"
@@ -702,11 +707,13 @@ async fn prompt_start_waits_for_reload_to_finish() {
         "the reload completes once the writer closes: {reload_result:?}"
     );
 
-    tokio::time::timeout(std::time::Duration::from_secs(30), gate.entered.notified())
-        .await
-        .expect("the probe runs after the reload");
-    gate.release.notify_one();
-    let outcome = start.await.expect("prompt task").expect("prompt starts");
+    let (outcome, ()) = tokio::join!(start, async {
+        tokio::time::timeout(std::time::Duration::from_secs(30), gate.entered.notified())
+            .await
+            .expect("the probe runs after the reload");
+        gate.release.notify_one();
+    });
+    let outcome = outcome.expect("prompt starts");
     let PromptOutcome::Started(mut run) = outcome else {
         panic!("the waiting prompt starts, never queues: {outcome:?}");
     };
@@ -717,5 +724,6 @@ async fn prompt_start_waits_for_reload_to_finish() {
             .any(|event| matches!(event, SessionEvent::AgentSettled { aborted: false })),
         "the prompt completes after waiting out the reload: {events:?}"
     );
+    run.outcome().await.expect("prompt outcome");
     runtime.close().await;
 }
