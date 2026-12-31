@@ -987,12 +987,14 @@ impl ReasoningDetail {
 
     /// `target[name] += source[name]` for string fields.
     fn concat(&mut self, source: &Self, name: &str) {
-        let joined = format!(
-            "{}{}",
-            self.get(name).and_then(Value::as_str).unwrap_or_default(),
-            source.get(name).and_then(Value::as_str).unwrap_or_default()
-        );
-        self.set(name, Some(Value::from(joined)));
+        let addition = source.get(name).and_then(Value::as_str).unwrap_or_default();
+        if let Some((_, Some(Value::String(existing)))) =
+            self.fields.iter_mut().find(|(field, _)| field == name)
+        {
+            existing.push_str(addition);
+        } else {
+            self.set(name, Some(Value::from(addition)));
+        }
     }
 
     fn to_value(&self) -> Value {

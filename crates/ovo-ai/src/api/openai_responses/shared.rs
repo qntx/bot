@@ -110,10 +110,7 @@ enum Slot {
         index: usize,
         thinking: String,
     },
-    Text {
-        index: usize,
-        text: String,
-    },
+    Text { index: usize },
     ToolCall {
         index: usize,
         call: Box<ToolCall>,
@@ -265,11 +262,9 @@ impl<'a> ResponsesState<'a> {
                 self.thinking_delta(key, "\n\n", sender).await?;
             }
             Some("response.output_text.delta" | "response.refusal.delta") => {
-                if let Some(Slot::Text { index, text: block }) = self.slots.get_mut(&key) {
-                    let delta = text("delta");
-                    block.push_str(delta);
+                if let Some(Slot::Text { index }) = self.slots.get(&key) {
                     sender
-                        .text_delta(*index, delta)
+                        .text_delta(*index, text("delta"))
                         .await
                         .map_err(|_| closed())?;
                 }
@@ -366,7 +361,6 @@ impl<'a> ResponsesState<'a> {
             },
             Some("message") => Slot::Text {
                 index: sender.text_start().await.map_err(|_| closed())?,
-                text: String::new(),
             },
             Some("function_call") => {
                 let mut call = self.provider.tool_call(item, sender)?;
@@ -473,7 +467,7 @@ impl<'a> ResponsesState<'a> {
             Slot::Thinking { index, thinking } => {
                 self.reasoning_done(index, thinking, item, sender).await
             }
-            Slot::Text { index, .. } => {
+            Slot::Text { index } => {
                 let block = TextContent {
                     text: message_text(item),
                     text_signature: self.provider.replay_metadata(text_signature(item)?, sender),

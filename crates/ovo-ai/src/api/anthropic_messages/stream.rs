@@ -518,14 +518,14 @@ impl<'a> EventState<'a> {
                 }
             }
             Some("tool_use") => {
-                let name = string_field(block, "name");
+                let name = if self.claude_code_tool_names {
+                    from_claude_code_name(str_field(block, "name"), self.tools)
+                } else {
+                    string_field(block, "name")
+                };
                 let call = ToolCall {
                     id: string_field(block, "id"),
-                    name: if self.claude_code_tool_names {
-                        from_claude_code_name(&name, self.tools)
-                    } else {
-                        name
-                    },
+                    name,
                     arguments: block
                         .get("input")
                         .and_then(Value::as_object)
@@ -557,25 +557,25 @@ impl<'a> EventState<'a> {
         };
         let sent = match (delta.get("type").and_then(Value::as_str), open) {
             (Some("text_delta"), OpenBlock::Text { index, text }) => {
-                let piece = string_field(delta, "text");
-                text.push_str(&piece);
-                sender.text_delta(*index, &piece).await
+                let piece = str_field(delta, "text");
+                text.push_str(piece);
+                sender.text_delta(*index, piece).await
             }
             (Some("thinking_delta"), OpenBlock::Thinking { index, block }) => {
-                let piece = string_field(delta, "thinking");
-                block.thinking.push_str(&piece);
-                sender.thinking_delta(*index, &piece).await
+                let piece = str_field(delta, "thinking");
+                block.thinking.push_str(piece);
+                sender.thinking_delta(*index, piece).await
             }
             (Some("input_json_delta"), OpenBlock::ToolCall { index }) => {
                 sender
-                    .toolcall_delta(*index, &string_field(delta, "partial_json"))
+                    .toolcall_delta(*index, str_field(delta, "partial_json"))
                     .await
             }
             (Some("signature_delta"), OpenBlock::Thinking { block, .. }) => {
                 block
                     .thinking_signature
                     .get_or_insert_with(String::new)
-                    .push_str(&string_field(delta, "signature"));
+                    .push_str(str_field(delta, "signature"));
                 Ok(())
             }
             _ => Ok(()),
@@ -765,11 +765,15 @@ fn cache_write_1h(usage: &Value) -> Option<u64> {
         .and_then(|creation| token(creation, "ephemeral_1h_input_tokens"))
 }
 
-/// A string field, `""` when absent (upstream's `?? ""`).
-fn string_field(value: &Value, name: &str) -> String {
+/// A borrowed string field, `""` when absent (upstream's `?? ""`).
+fn str_field<'a>(value: &'a Value, name: &str) -> &'a str {
     value
         .get(name)
         .and_then(Value::as_str)
         .unwrap_or_default()
-        .to_owned()
+}
+
+/// A string field, `""` when absent (upstream's `?? ""`).
+fn string_field(value: &Value, name: &str) -> String {
+    str_field(value, name).to_owned()
 }
