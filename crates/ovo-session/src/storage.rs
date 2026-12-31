@@ -1118,7 +1118,7 @@ impl SessionManager {
         if file.file == path {
             return Ok(true);
         }
-        if !file.flushed || !file.file.try_exists()? || !path.try_exists()? {
+        if file.status == FileStatus::Pending || !file.file.try_exists()? || !path.try_exists()? {
             return Ok(false);
         }
         is_same_file(&file.file, path)
