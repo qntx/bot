@@ -1431,6 +1431,139 @@ async fn streams_an_exact_event_order_for_fixed_size_chunks() {
     );
 }
 
+#[derive(Clone, Copy)]
+enum DeltaKind {
+    Thinking,
+    Text,
+    ToolCall,
+}
+
+fn delta_strings(events: &[AssistantMessageEvent], kind: DeltaKind) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|event| match (kind, event) {
+            (DeltaKind::Thinking, AssistantMessageEvent::ThinkingDelta { delta, .. })
+            | (DeltaKind::Text, AssistantMessageEvent::TextDelta { delta, .. })
+            | (DeltaKind::ToolCall, AssistantMessageEvent::ToolcallDelta { delta, .. }) => {
+                Some(delta.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn reference_utf16_chunks(text: &str, char_size: usize) -> Vec<String> {
+    let len = ovo_ai::text::js_len(text);
+    if len == 0 {
+        return vec![String::new()];
+    }
+    (0..len)
+        .step_by(char_size)
+        .map(|start| ovo_ai::text::js_slice(text, start, start + char_size).to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn fixed_chunk_boundaries_match_utf16() {
+    let (models, faux) = seeded_with(FauxOptions {
+        token_size: Some(FauxTokenSize {
+            min: Some(1),
+            max: Some(1),
+        }),
+        ..FauxOptions::default()
+    });
+    let long = "abcd".repeat(1000);
+    faux.set_responses(vec![
+        message_step(vec![
+            faux_thinking("abc😀def"),
+            faux_text("abc😀def"),
+            faux_tool_call("echo", args(json!({"ab": "😀x"})), Some("tool-1")),
+        ]),
+        message_step(vec![faux_thinking(""), faux_text("")]),
+        message_step(vec![faux_text(&long)]),
+    ]);
+
+    let first = collect_events(models.stream(faux.get_model(), &user_context("hi"), None)).await;
+    assert_eq!(
+        delta_strings(&first, DeltaKind::Thinking),
+        ["abc", "def"],
+        "thinking split surrogate"
+    );
+    assert_eq!(
+        delta_strings(&first, DeltaKind::Text),
+        ["abc", "def"],
+        "text split surrogate"
+    );
+    assert_eq!(
+        delta_strings(&first, DeltaKind::ToolCall),
+        ["{\"ab", "\":\"", "x\"}"],
+        "tool-call serialized arguments split surrogate"
+    );
+
+    let empty = collect_events(models.stream(faux.get_model(), &user_context("hi"), None)).await;
+    assert_eq!(
+        delta_strings(&empty, DeltaKind::Thinking),
+        [""],
+        "empty thinking emits one empty chunk"
+    );
+    assert_eq!(
+        delta_strings(&empty, DeltaKind::Text),
+        [""],
+        "empty text emits one empty chunk"
+    );
+
+    let large = collect_events(models.stream(faux.get_model(), &user_context("hi"), None)).await;
+    let large_chunks = delta_strings(&large, DeltaKind::Text);
+    assert_eq!(
+        large_chunks.len(),
+        1000,
+        "4,000 ASCII chars -> 1,000 chunks"
+    );
+    assert!(
+        large_chunks.iter().all(|chunk| *chunk == "abcd"),
+        "every 4-char chunk matches"
+    );
+
+    let samples = [
+        "",
+        "😀",
+        "😀abcdef",
+        "a😀bcdef",
+        "ab😀cdef",
+        "abc😀def",
+        "abc😀",
+        "😀😀😀",
+        "ééééé",
+        "0123456😀789",
+    ];
+    for token_size in [1u32, 2u32] {
+        let (sized_models, sized_faux) = seeded_with(FauxOptions {
+            token_size: Some(FauxTokenSize {
+                min: Some(token_size),
+                max: Some(token_size),
+            }),
+            ..FauxOptions::default()
+        });
+        sized_faux.set_responses(
+            samples
+                .iter()
+                .map(|sample| message_step(vec![faux_text(sample)]))
+                .collect(),
+        );
+        for sample in samples {
+            let events = collect_events(sized_models.stream(
+                sized_faux.get_model(),
+                &user_context("hi"),
+                None,
+            ))
+            .await;
+            let got = delta_strings(&events, DeltaKind::Text);
+            let want = reference_utf16_chunks(sample, usize::try_from(token_size * 4).unwrap_or(4));
+            assert_eq!(got, want, "token_size={token_size} sample={sample:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn streams_multiple_tool_calls_in_one_message() {
     let (models, faux) = seeded();

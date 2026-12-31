@@ -717,13 +717,34 @@ const fn message_role(message: &Message) -> &'static str {
 /// size drawn from `[min, max]` like `Math.floor(Math.random() * ...)`.
 fn split_string_by_token_size(text: &str, min_token_size: u32, max_token_size: u32) -> Vec<String> {
     let mut chunks = Vec::new();
-    let mut index = 0;
-    while index < ovo_ai::text::js_len(text) {
-        let spread = u64::from(max_token_size - min_token_size + 1);
+    let mut chars = text.char_indices().peekable();
+    let mut units = 0usize;
+    let mut index = 0usize;
+    let spread = u64::from(max_token_size - min_token_size) + 1;
+    while let Some(&(start_offset, first)) = chars.peek() {
         let token_size = u64::from(min_token_size) + next_random() % spread;
         let char_size = usize::try_from((token_size * 4).max(1)).unwrap_or(usize::MAX);
-        chunks.push(ovo_ai::text::js_slice(text, index, index + char_size).to_owned());
-        index += char_size;
+        let end = index.saturating_add(char_size);
+        let from = if index == units {
+            start_offset
+        } else {
+            // `index` fell inside a surrogate pair on the previous chunk; drop the trailing half.
+            chars.next();
+            units += first.len_utf16();
+            start_offset + first.len_utf8()
+        };
+        let mut to = from;
+        while let Some(&(offset, ch)) = chars.peek() {
+            let next = units + ch.len_utf16();
+            if next > end {
+                break;
+            }
+            chars.next();
+            units = next;
+            to = offset + ch.len_utf8();
+        }
+        chunks.push(text.get(from..to).unwrap_or_default().to_owned());
+        index = end;
     }
     if chunks.is_empty() {
         chunks.push(String::new());
