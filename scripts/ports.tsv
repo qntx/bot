@@ -358,6 +358,8 @@ crates/ovo-tools/src/tools/ls.rs	packages/coding-agent/src/core/tools/ls.ts
 crates/ovo-tools/src/tools/powershell.rs	packages/coding-agent/src/core/tools/powershell.ts
 crates/ovo-tools/src/tools/read.rs	packages/coding-agent/src/core/tools/read.ts
 crates/ovo-tools/src/tools/search.rs	packages/coding-agent/src/utils/tools-manager.ts
+crates/ovo-tools/src/tools/shell_tool.rs	packages/coding-agent/src/core/tools/bash.ts
+crates/ovo-tools/src/tools/shell_tool.rs	packages/coding-agent/src/core/tools/powershell.ts
 crates/ovo-tools/src/tools/write.rs	packages/coding-agent/src/core/tools/write.ts
 crates/ovo-tools/src/truncate.rs	packages/coding-agent/src/core/tools/truncate.ts
 crates/ovo-tools/src/userbash.rs	packages/coding-agent/src/core/bash-executor.ts
