@@ -127,11 +127,6 @@ pub enum ModelError {
     Auth(ovo_ai::models_error::ModelsError),
 }
 
-/// A compiled scope pattern matches a model by `provider/id` or bare `id`.
-fn glob_scoped_match(glob: &globset::GlobMatcher, model: &Model) -> bool {
-    glob.is_match(format!("{}/{}", model.provider, model.id)) || glob.is_match(&model.id)
-}
-
 fn split_thinking_suffix(text: &str) -> Option<(String, ModelThinkingLevel)> {
     let (base, suffix) = text.rsplit_once(':')?;
     let level = ModelThinkingLevel::deserialize(serde::de::value::StrDeserializer::<
@@ -876,20 +871,31 @@ fn ambiguous_scope_diagnostic(pattern: &str, candidates: &[Model]) -> ScopeDiagn
     }
 }
 
-/// One glob compiled in minimatch's `nocase` mode (`*`/`?` never cross
-/// `/`, backslash escapes), once per pattern rather than once per model.
+/// Match catalog models against one glob compiled in minimatch's `nocase`
+/// mode (`*`/`?` never cross `/`, backslash escapes), once per pattern
+/// rather than once per model. Matches either `provider/id` or bare `id`.
 /// Extglob forms (`+(a|b)`, `!(x)`) are unsupported (class
 /// `minimatch-extglob`): they simply fail to match. A pattern globset
 /// cannot parse (an unterminated `[`, which minimatch treats as a
-/// literal) compiles to a never-matching `None`.
-fn compile_scope_glob(pattern: &str) -> Option<globset::GlobMatcher> {
-    globset::GlobBuilder::new(pattern)
+/// literal) matches nothing.
+fn match_scope_glob(pattern: &str, models: &[Model]) -> Vec<Model> {
+    let Ok(glob) = globset::GlobBuilder::new(pattern)
         .case_insensitive(true)
         .literal_separator(true)
         .backslash_escape(true)
         .build()
-        .ok()
-        .map(|glob| glob.compile_matcher())
+    else {
+        return Vec::new();
+    };
+    let matcher = glob.compile_matcher();
+    models
+        .iter()
+        .filter(|model| {
+            matcher.is_match(format!("{}/{}", model.provider, model.id))
+                || matcher.is_match(&model.id)
+        })
+        .cloned()
+        .collect()
 }
 
 /// `resolveModelScopeFromModels` (model-resolver.ts L336-L410).
@@ -938,13 +944,7 @@ pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult
                     matches = candidates;
                 }
                 ReferenceResult::NotFound { .. } => {
-                    matches = compile_scope_glob(&glob_pattern).map_or_else(Vec::new, |glob| {
-                        models
-                            .iter()
-                            .filter(|model| glob_scoped_match(&glob, model))
-                            .cloned()
-                            .collect()
-                    });
+                    matches = match_scope_glob(&glob_pattern, models);
                 }
             }
             if matches.is_empty() {
