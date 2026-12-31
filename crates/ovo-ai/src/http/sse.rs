@@ -221,6 +221,15 @@ pub struct SseEvent {
     pub raw: Vec<String>,
 }
 
+/// Keep the public event and Stream item shape independent of how the
+/// transport finished the record.
+#[cfg(feature = "http")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordEnd {
+    Delimiter,
+    EofFlushed,
+}
+
 /// `EndOfStream`: what to do with a record left pending when the
 /// stream ends without a trailing blank line — a real difference
 /// between the two vendored SDKs, observable on truncated streams.
@@ -365,6 +374,21 @@ where
     S: Stream<Item = Result<bytes::Bytes, E>> + Unpin,
     E: std::fmt::Debug,
 {
+    /// The queue drains before polling the source again. Only EOF can add
+    /// a record after `done` becomes true.
+    #[cfg(feature = "http")]
+    pub(crate) async fn next_record(
+        &mut self,
+    ) -> Option<Result<(SseEvent, RecordEnd), SseStreamError<E>>> {
+        let event = futures::StreamExt::next(self).await?;
+        let end = if self.done {
+            RecordEnd::EofFlushed
+        } else {
+            RecordEnd::Delimiter
+        };
+        Some(event.map(|event| (event, end)))
+    }
+
     /// Wrap a reqwest-style `bytes` stream under `policy`.
     pub fn new(inner: S, policy: EndOfStream) -> Self {
         Self {

@@ -425,12 +425,13 @@ mod stream {
         resolve_project,
     };
     use crate::api::google_shared::build_params;
-    use crate::api::stream_support::{STREAM_CAPACITY, finish, initial_message};
+    use crate::api::stream_support::{STREAM_CAPACITY, finish_provider, initial_message};
     use crate::auth::env::Env;
     use crate::http::client::HttpClient;
     use crate::options::{SimpleStreamOptions, StreamOptions};
     use crate::provider::ChatApi;
     use crate::stream::AssistantStream;
+    use crate::stream::publication::ProviderFailure;
     use crate::transcript::TranscriptContext;
     use crate::types::model::Model;
 
@@ -553,7 +554,7 @@ mod stream {
             AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
                 let signal = options.base.signal.clone().unwrap_or_default();
                 let outcome = run(&api, &model, &context, &options, &mut sender).await;
-                finish(sender, outcome, signal.is_cancelled()).await;
+                finish_provider(sender, outcome, signal.is_cancelled()).await;
             })
             .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
         }
@@ -595,7 +596,7 @@ mod stream {
         context: &TranscriptContext,
         options: &GoogleVertexOptions,
         sender: &mut crate::stream::AssistantStreamSender,
-    ) -> Result<crate::stream::DoneReason, String> {
+    ) -> Result<crate::stream::DoneReason, ProviderFailure> {
         let base = &options.base;
         let signal = base.signal.clone().unwrap_or_default();
         let prepared = api.prepare(model, context, options).await?;

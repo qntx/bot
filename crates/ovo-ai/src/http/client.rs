@@ -17,10 +17,11 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::redact::CredentialRedactor;
-use crate::http::error_body::{display_body, format_provider_error, normalize_provider_error};
+use crate::http::error_body::{format_provider_error, normalize_provider_error};
 use crate::http::headers::HeaderRecord;
 use crate::http::proxy::resolve_http_proxy_url_for_target;
 use crate::http::retry::{RetryDecision, provider_retry_decision};
+use crate::stream::publication::CredentialPublication;
 
 /// Transport settings shared by every request.
 #[derive(Clone)]
@@ -107,6 +108,39 @@ pub(crate) struct PostHeaders<'a> {
     pub redactor: Option<&'a mut CredentialRedactor>,
 }
 
+pub(crate) struct PreparedPost {
+    route: Route,
+    headers: HeaderMap,
+}
+
+impl PreparedPost {
+    /// Use the actual last-write-wins map and only the selected proxy.
+    pub(crate) fn credentials(&self) -> CredentialRedactor {
+        let mut matcher = CredentialRedactor::from_headers(
+            self.headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
+        );
+        matcher.add_proxy(self.route.proxy.as_ref());
+        matcher
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StatusHeaders {
+    Fetch,
+    Sdk,
+}
+
+pub(crate) enum PostRequest<'a> {
+    Standard(PostHeaders<'a>),
+    Published {
+        post: PreparedPost,
+        publication: &'a CredentialPublication,
+        status_headers: StatusHeaders,
+    },
+}
+
 /// A server-requested retry delay rejected by `maxRetryDelayMs`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RetryDelayCap {
@@ -127,19 +161,30 @@ pub struct HttpError {
     /// The credential-redacted response content type.
     pub content_type: Option<String>,
     /// Protocol selection must not depend on the redacted display text.
-    protocol_body: Option<secrecy::SecretString>,
-    pub(crate) json_content: bool,
+    pub(crate) protocol: Box<ProtocolError>,
     /// Set when this response failed because its requested retry delay
     /// exceeded the cap; adapters render the plain upstream failover error.
     pub retry_delay_cap: Option<RetryDelayCap>,
 }
 
+/// Raw protocol inputs never participate in `HttpError`'s Debug rendering.
+pub(crate) enum ProtocolError {
+    Text {
+        body: secrecy::SecretString,
+        status: secrecy::SecretString,
+    },
+    Notice(&'static str),
+    SdkJson(Result<Value, crate::json::JsonError>),
+}
+
 impl HttpError {
     /// Bounded wire data for adapter classification only, never for display.
     pub(crate) fn protocol_body(&self) -> Option<&str> {
-        self.protocol_body
-            .as_ref()
-            .map(secrecy::ExposeSecret::expose_secret)
+        match self.protocol.as_ref() {
+            ProtocolError::Text { body, .. } => Some(secrecy::ExposeSecret::expose_secret(body)),
+            ProtocolError::Notice(notice) => Some(notice),
+            ProtocolError::SdkJson(_) => None,
+        }
     }
 }
 
@@ -329,10 +374,10 @@ impl HttpClient {
         self.post_json_inner(
             url,
             body,
-            PostHeaders {
+            PostRequest::Standard(PostHeaders {
                 pairs: headers,
                 redactor: None,
-            },
+            }),
             policy,
             token,
             rand,
@@ -363,10 +408,10 @@ impl HttpClient {
         self.post_json_inner(
             url,
             body,
-            PostHeaders {
+            PostRequest::Standard(PostHeaders {
                 pairs: headers,
                 redactor: None,
-            },
+            }),
             policy,
             token,
             rand,
@@ -383,31 +428,40 @@ impl HttpClient {
         &self,
         url: &str,
         body: &Bytes,
-        request: PostHeaders<'_>,
+        request: PostRequest<'_>,
         policy: &RequestPolicy,
         token: &CancellationToken,
         rand: &(dyn Fn() -> f64 + Send + Sync),
         error_observer: Option<&ErrorResponseObserver>,
     ) -> Result<reqwest::Response, SendError> {
-        // Credentialed key requests use `redirect: manual`: a redirect must
-        // never forward the key. Cloudflare AI Gateway's bearer is such a key.
-        let disable_redirects = request.pairs.iter().any(|(name, _)| {
-            name.eq_ignore_ascii_case("api-key")
-                || name.eq_ignore_ascii_case("cf-aig-authorization")
-        });
-        let route = self.client_for(url, disable_redirects)?;
-        let headers = request_headers(request.pairs)?;
-        if let Some(redactor) = request.redactor {
-            redactor.add_proxy(route.proxy.as_ref());
-        }
+        let (post, published, cap) = match request {
+            PostRequest::Standard(request) => {
+                let post = self.prepare_post(url, request.pairs)?;
+                let cap = request.redactor.map_or(Cap::Probe, |redactor| {
+                    redactor.add_proxy(post.route.proxy.as_ref());
+                    self.adapter_cap()
+                });
+                (post, None, cap)
+            }
+            PostRequest::Published {
+                post,
+                publication,
+                status_headers,
+            } => (post, Some((publication, status_headers)), Cap::Probe),
+        };
+        let observation = Observation {
+            published,
+            hook: error_observer,
+            cap,
+        };
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
             let sent = send_once(
-                &route.client,
+                &post.route.client,
                 url,
                 body,
-                headers.clone(),
+                post.headers.clone(),
                 Some(policy.timeout),
                 token,
             )
@@ -422,8 +476,8 @@ impl HttpClient {
                 }
                 _ => return sent,
             };
-            if let (Some(status), Some(observer)) = (status, error_observer) {
-                observer(status, response_headers.clone()).await;
+            if let Ok(response) = &sent {
+                observation.transport(response, &response_headers).await;
             }
             let outcome = decide(
                 status.map(u32::from),
@@ -433,16 +487,15 @@ impl HttpClient {
                 policy,
                 rand,
             );
+            if matches!(outcome, Outcome::Wait(_))
+                && let Ok(response) = &sent
+            {
+                observation.sdk(response, true).await;
+            }
             match outcome {
                 Outcome::Error { retry_delay_cap } => {
-                    let error = self
-                        .finish_error(
-                            sent?,
-                            &headers,
-                            route.proxy.as_ref(),
-                            token,
-                            retry_delay_cap,
-                        )
+                    let error = observation
+                        .finish_error(sent?, token, &post, retry_delay_cap)
                         .await?;
                     return Err(SendError::Provider(error));
                 }
@@ -454,6 +507,23 @@ impl HttpClient {
             }
             attempt += 1;
         }
+    }
+
+    pub(crate) fn prepare_post(
+        &self,
+        url: &str,
+        pairs: &[(&str, &str)],
+    ) -> Result<PreparedPost, SendError> {
+        // Credentialed key requests use `redirect: manual`: a redirect must
+        // never forward the key. Cloudflare AI Gateway's bearer is such a key.
+        let disable_redirects = pairs.iter().any(|(name, _)| {
+            name.eq_ignore_ascii_case("api-key")
+                || name.eq_ignore_ascii_case("cf-aig-authorization")
+        });
+        Ok(PreparedPost {
+            route: self.client_for(url, disable_redirects)?,
+            headers: request_headers(pairs)?,
+        })
     }
 
     /// The pooled client for `url`'s proxy decision and redirect mode,
@@ -622,81 +692,193 @@ pub(crate) fn now_ms() -> f64 {
 /// An HTTP error body must reach EOF within 65,536 bytes.
 ///
 /// A read failure is a transport error. At byte 65,537 the entire body is
-/// replaced with `response body exceeded 65536 bytes`. Only when idle timeouts
-/// are disabled does a one-second stall at the limit yield `<truncated>`.
+/// replaced with `response body exceeded 65536 bytes`. A one-second stall
+/// at the limit yields `<truncated>` even when idle timeouts are disabled.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+#[derive(Clone, Copy)]
+enum Cap {
+    Probe,
+    TransportTimeout,
+}
+
+/// Only confirmed EOF carries provider bytes beyond the read boundary.
+enum ErrorBody {
+    Complete(String),
+    Unconfirmed,
+    Disconnected(reqwest::Error),
+    Overflow,
+}
+
+impl ErrorBody {
+    async fn read(
+        response: &mut reqwest::Response,
+        token: &CancellationToken,
+        cap: Cap,
+    ) -> Result<Self, SendError> {
+        let mut out = Vec::new();
+        let mut probe = None;
+        loop {
+            let next = tokio::select! {
+                biased;
+                () = token.cancelled() => return Err(SendError::Aborted),
+                () = async { if let Some(timer) = &mut probe { timer.await; } }, if probe.is_some() => return Ok(Self::Unconfirmed),
+                next = response.chunk() => next,
+            };
+            let chunk = match next {
+                Err(error) => return Ok(Self::Disconnected(error)),
+                Ok(None) => return Ok(Self::Complete(String::from_utf8_lossy(&out).into_owned())),
+                Ok(Some(chunk)) => chunk,
+            };
+            if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
+                return Ok(Self::Overflow);
+            }
+            out.extend_from_slice(&chunk);
+            if out.len() == MAX_ERROR_BODY_BYTES && matches!(cap, Cap::Probe) {
+                probe.get_or_insert_with(|| Box::pin(tokio::time::sleep(Duration::from_secs(1))));
+            }
+        }
+    }
+
+    fn into_wire(
+        self,
+        response: &mut reqwest::Response,
+    ) -> Result<Result<String, &'static str>, SendError> {
+        let notice = match self {
+            Self::Complete(text) => return Ok(Ok(text)),
+            Self::Disconnected(error) => return Err(SendError::Request(error)),
+            Self::Unconfirmed => "<truncated>",
+            Self::Overflow => "response body exceeded 65536 bytes",
+        };
+        response.headers_mut().remove(CONTENT_TYPE);
+        Ok(Err(notice))
+    }
+}
+
 impl HttpClient {
-    /// Wait for EOF even at the limit. An incomplete prefix can expose part
-    /// of a credential that the redactor cannot recognize.
+    // Single-send and OpenAI adapters wait for delayed chunk terminators
+    // under their own idle timeout, unless that timeout is disabled.
+    const fn adapter_cap(&self) -> Cap {
+        if self.config.idle_timeout.is_some() {
+            Cap::TransportTimeout
+        } else {
+            Cap::Probe
+        }
+    }
+
     pub(crate) async fn read_error_body(
         &self,
         response: &mut reqwest::Response,
         token: &CancellationToken,
     ) -> Result<String, SendError> {
-        let mut out = Vec::new();
-        loop {
-            let next = tokio::select! {
-                biased;
-                () = token.cancelled() => return Err(SendError::Aborted),
-                next = response.chunk() => next.map_err(SendError::Request)?,
-                // Otherwise reqwest's read timeout already bounds the EOF check.
-                () = tokio::time::sleep(Duration::from_secs(1)),
-                    if self.config.idle_timeout.is_none() && out.len() == MAX_ERROR_BODY_BYTES => {
-                    response.headers_mut().remove(CONTENT_TYPE);
-                    return Ok(String::from("<truncated>"));
-                }
-            };
-            let Some(chunk) = next else {
-                return Ok(String::from_utf8_lossy(&out).into_owned());
-            };
-            if chunk.len() > MAX_ERROR_BODY_BYTES - out.len() {
-                // The local notice is plain text even when the withheld body was JSON.
-                response.headers_mut().remove(CONTENT_TYPE);
-                return Ok(String::from("response body exceeded 65536 bytes"));
+        Ok(ErrorBody::read(response, token, self.adapter_cap())
+            .await?
+            .into_wire(response)?
+            .unwrap_or_else(str::to_owned))
+    }
+}
+
+struct Observation<'a> {
+    published: Option<(&'a CredentialPublication, StatusHeaders)>,
+    hook: Option<&'a ErrorResponseObserver>,
+    cap: Cap,
+}
+
+impl Observation<'_> {
+    async fn transport(&self, response: &reqwest::Response, headers: &HeaderRecord) {
+        let Some(observer) = self.hook else { return };
+        let observed = match self.published {
+            None => headers.clone(),
+            Some((publication, StatusHeaders::Fetch)) => {
+                HeaderRecord::from_record(&publication.response(response).headers)
             }
-            out.extend_from_slice(&chunk);
-        }
+            Some((_, StatusHeaders::Sdk)) => return,
+        };
+        observer(response.status().as_u16(), observed).await;
     }
 
-    /// Only an actual final HTTP response needs a credential snapshot for display.
+    /// SDK status errors lose their headers. Conversion and local limit
+    /// failures instead observe the underlying transport response.
+    async fn sdk(&self, response: &reqwest::Response, converted: bool) {
+        let (Some((publication, StatusHeaders::Sdk)), Some(observer)) = (self.published, self.hook)
+        else {
+            return;
+        };
+        let headers = if converted {
+            HeaderRecord::default()
+        } else {
+            HeaderRecord::from_record(&publication.response(response).headers)
+        };
+        observer(response.status().as_u16(), headers).await;
+    }
+
     async fn finish_error(
         &self,
         mut response: reqwest::Response,
-        headers: &HeaderMap,
-        proxy: Option<&url::Url>,
         token: &CancellationToken,
+        post: &PreparedPost,
         retry_delay_cap: Option<RetryDelayCap>,
     ) -> Result<HttpError, SendError> {
         let status = response.status().as_u16();
-        let wire = self.read_error_body(&mut response, token).await?;
-        let mut content_type = response
+        let completion = ErrorBody::read(&mut response, token, self.cap).await?;
+        let sdk = matches!(self.published, Some((_, StatusHeaders::Sdk)));
+        let json = match &completion {
+            ErrorBody::Complete(body)
+                if sdk
+                    && response
+                        .headers()
+                        .get(CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|s| s.contains("application/json")) =>
+            {
+                Some(crate::json::from_str(body))
+            }
+            _ => None,
+        };
+        let complete = matches!(completion, ErrorBody::Complete(_));
+        self.sdk(
+            &response,
+            complete && json.as_ref().is_none_or(Result::is_ok),
+        )
+        .await;
+        let wire = completion.into_wire(&mut response)?;
+        let local;
+        let publication = if let Some((publication, _)) = self.published {
+            publication
+        } else {
+            local = CredentialPublication::new(post.credentials());
+            &local
+        };
+        let content_type = response
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let mut redactor = CredentialRedactor::from_headers(
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
-        );
-        redactor.add_proxy(proxy);
-        let json_content = content_type
-            .as_ref()
-            .is_some_and(|mime| mime.contains("application/json"));
-        if let Some(mime) = &mut content_type {
-            redactor.redact_field(mime);
-        }
-        let body = display_body(&redactor, &Value::String(wire.clone()))
-            .unwrap_or_else(|error| error.to_string());
+            .map(|text| publication.text(text.to_owned()));
+        let (body, protocol) = match wire {
+            Ok(text) => {
+                let body = publication.http_body(&text);
+                let protocol = json.map_or_else(
+                    || ProtocolError::Text {
+                        body: text.into(),
+                        status: if sdk {
+                            crate::http::headers::response_status_text(&response).into()
+                        } else {
+                            String::new().into()
+                        },
+                    },
+                    ProtocolError::SdkJson,
+                );
+                (body, protocol)
+            }
+            Err(notice) => (notice.to_owned(), ProtocolError::Notice(notice)),
+        };
         let fields = serde_json::json!({"status":status,"body":body});
         let message = format_provider_error(&normalize_provider_error("", Some(&fields)), None);
         Ok(HttpError {
             message,
             status: Some(status),
             body: Some(body),
-            protocol_body: Some(wire.into()),
-            json_content,
+            protocol: Box::new(protocol),
             content_type,
             retry_delay_cap,
         })

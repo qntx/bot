@@ -9,12 +9,13 @@ use futures::{Stream, StreamExt, TryStreamExt};
 use serde_json::{Map, Value};
 
 use crate::http::client::{
-    ErrorResponseObserver, HttpClient, PostHeaders, RequestPolicy, SendError,
+    ErrorResponseObserver, HttpClient, PostHeaders, PostRequest, RequestPolicy, SendError,
 };
 use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
+use crate::stream::publication::ProviderFailure;
 use crate::stream::{AssistantStreamSender, DoneReason, ErrorReason, Metadata};
 use crate::types::message::AssistantMessage;
 use crate::types::model::Model;
@@ -63,15 +64,7 @@ pub(super) fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Ve
         .collect()
 }
 
-/// Fetch's HTTP/1 status text preserves one Unicode character per byte.
-pub(super) fn response_status_text(response: &reqwest::Response) -> String {
-    response
-        .extensions()
-        .get::<hyper::ext::ReasonPhrase>()
-        .map(|phrase| phrase.as_bytes().iter().copied().map(char::from).collect())
-        .or_else(|| response.status().canonical_reason().map(str::to_owned))
-        .unwrap_or_default()
-}
+pub(super) use crate::http::headers::response_status_text;
 
 #[derive(Debug)]
 enum BodyError {
@@ -128,6 +121,20 @@ pub(super) async fn notify_response(
     }
 }
 
+/// Google's SDK attaches the very same projected headers to every chunk.
+pub(super) async fn publish_response(
+    sender: &AssistantStreamSender,
+    options: &StreamOptions,
+    response: &reqwest::Response,
+    model: &Model,
+) -> Map<String, Value> {
+    let metadata = sender.publication().response(response);
+    if let Some(hook) = &options.on_response {
+        hook(&metadata, model).await;
+    }
+    metadata.headers
+}
+
 /// The retry-loop error-response observer that forwards upstream's
 /// `onErrorResponse` notifications to `options.onResponse`.
 pub(super) fn error_response_observer(
@@ -152,14 +159,20 @@ pub(super) fn error_response_observer(
     }))
 }
 
+impl<'a> From<PostHeaders<'a>> for PostRequest<'a> {
+    fn from(headers: PostHeaders<'a>) -> Self {
+        Self::Standard(headers)
+    }
+}
+
 /// POST one JSON body through the shared retrying client, notifying
 /// `onResponse` for error responses inside the retry loop as well as for
 /// the successful response the caller reports after this returns.
-pub(super) async fn post_json(
+pub(super) async fn post_json<'a>(
     http: &HttpClient,
     url: &str,
     body: &bytes::Bytes,
-    headers: PostHeaders<'_>,
+    headers: impl Into<PostRequest<'a>>,
     options: &StreamOptions,
     signal: &tokio_util::sync::CancellationToken,
     model: &Model,
@@ -168,7 +181,7 @@ pub(super) async fn post_json(
     http.post_json_inner(
         url,
         body,
-        headers,
+        headers.into(),
         &request_policy(options),
         signal,
         &jitter,
@@ -197,16 +210,23 @@ pub(super) async fn finish(
     outcome: Result<DoneReason, String>,
     aborted: bool,
 ) {
+    finish_provider(sender, outcome.map_err(ProviderFailure::Text), aborted).await;
+}
+
+pub(super) async fn finish_provider(
+    sender: AssistantStreamSender,
+    outcome: Result<DoneReason, ProviderFailure>,
+    aborted: bool,
+) {
+    let reason = if aborted {
+        ErrorReason::Aborted
+    } else {
+        ErrorReason::Error
+    };
     let sent = match outcome {
-        Ok(reason) => sender.done(reason).await,
-        Err(message) => {
-            let reason = if aborted {
-                ErrorReason::Aborted
-            } else {
-                ErrorReason::Error
-            };
-            sender.error(reason, message).await
-        }
+        Ok(done) => sender.done(done).await,
+        Err(ProviderFailure::Text(message)) => sender.error(reason, message).await,
+        Err(ProviderFailure::Rendered(diagnostic)) => sender.terminal(reason, diagnostic).await,
     };
     // A closed stream means the consumer dropped it; nothing is left to notify.
     sent.ok();
@@ -283,6 +303,18 @@ pub(super) async fn on_payload_body(
         map.insert(String::from(name), field.clone());
     }
     crate::json::to_vec(&value).map_err(|error| error.to_string())
+}
+
+/// The callback receives a display copy. Only the original enters the fold.
+pub(super) async fn publish_provider_event(
+    sender: &AssistantStreamSender,
+    base: &StreamOptions,
+    event: &Value,
+    model: &Model,
+) {
+    if let Some(hook) = &base.on_provider_stream_event {
+        hook(&sender.publication().provider_event(event), model).await;
+    }
 }
 
 /// `onProviderStreamEvent` at upstream's call site: awaited for every

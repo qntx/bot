@@ -7,13 +7,13 @@ use tokio::sync::mpsc;
 #[cfg(feature = "http")]
 use crate::auth::redact::CredentialRedactor;
 use crate::stream::event::{AssistantMessageEvent, DoneReason, ErrorReason};
+#[cfg(feature = "http")]
+use crate::stream::publication::{CredentialPublication, TerminalDiagnostic, classify};
 use crate::types::content::{
     AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
 };
 use crate::types::deferred::DeferredHandle;
 use crate::types::diagnostic::AssistantMessageDiagnostic;
-#[cfg(feature = "http")]
-use crate::types::diagnostic::DiagnosticCode;
 use crate::types::message::{AssistantMessage, ErrorClassification};
 use crate::types::usage::Usage;
 
@@ -99,74 +99,6 @@ pub(crate) enum Item {
     },
 }
 
-/// Metadata can be observed on a partial before the terminal error arrives.
-#[cfg(feature = "http")]
-fn redact_item(redactor: &CredentialRedactor, mut item: Item) -> Item {
-    match &mut item {
-        Item::Event(AssistantMessageEvent::Error { error_message, .. }, classification) => {
-            redact_error(redactor, error_message, classification);
-        }
-        Item::Meta(
-            Metadata::RawStopReason(text)
-            | Metadata::ResponseId(text)
-            | Metadata::ResponseModel(text)
-            | Metadata::ProviderThinkingLevel(text),
-        ) => redactor.redact_field(text),
-        Item::Meta(Metadata::Diagnostic(diagnostic)) => redactor.redact_diagnostic(diagnostic),
-        Item::Replace(message) => redact_message(redactor, message),
-        Item::DeferredTerminal { message, event, .. } => {
-            redact_message(redactor, message);
-            if let AssistantMessageEvent::Error { error_message, .. } = event {
-                redactor.redact_field(error_message);
-            }
-        }
-        _ => {}
-    }
-    item
-}
-
-#[cfg(feature = "http")]
-fn classify(text: &str) -> ErrorClassification {
-    ErrorClassification {
-        retryable: crate::retry::retryable_error(text),
-        overflow: crate::overflow::overflow_match(text),
-    }
-}
-
-#[cfg(feature = "http")]
-fn redact_error(
-    redactor: &CredentialRedactor,
-    text: &mut String,
-    class: &mut Option<ErrorClassification>,
-) {
-    let original = text.clone();
-    redactor.redact_field(text);
-    if *text != original {
-        class.get_or_insert_with(|| classify(&original));
-    }
-}
-
-#[cfg(feature = "http")]
-fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage) {
-    if let Some(error) = &mut message.error_message {
-        redact_error(redactor, error, &mut message.error_classification);
-    }
-    for text in [
-        &mut message.raw_stop_reason,
-        &mut message.response_id,
-        &mut message.response_model,
-        &mut message.provider_thinking_level,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        redactor.redact_field(text);
-    }
-    for diagnostic in message.diagnostics.iter_mut().flatten() {
-        redactor.redact_diagnostic(diagnostic);
-    }
-}
-
 /// The producer half of `AssistantStream::channel`.
 ///
 /// Adapter code calls its methods and they emit the wire events. Ordering
@@ -186,8 +118,11 @@ fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage)
 /// tokens, form encoding and JSON string escaping. For pi-messages and Codex
 /// it includes both the prepared value and the UTF-8 interpretation of the
 /// transmitted bytes. Codex treats all final request headers as confidential
-/// and omits replay signatures containing echoes. Generated content and raw
-/// hooks are unchanged.
+/// and omits replay signatures containing echoes. Anthropic, Gemini and Vertex
+/// also protect response callbacks and provider-event metadata, including
+/// Fetch byte strings, normalized header names and rounded decimal echoes.
+/// Generated content and the original values used for protocol decisions
+/// are unchanged.
 ///
 /// A field or key becomes `<redacted>` if different credentials overlap,
 /// decoding escapes reveals a remaining match, the string still changes
@@ -197,7 +132,7 @@ fn redact_message(redactor: &CredentialRedactor, message: &mut AssistantMessage)
 pub struct AssistantStreamSender {
     sender: mpsc::Sender<Item>,
     #[cfg(feature = "http")]
-    redactor: CredentialRedactor,
+    publication: CredentialPublication,
     started: bool,
     terminated: bool,
     next_index: usize,
@@ -224,7 +159,7 @@ impl AssistantStreamSender {
         Self {
             sender,
             #[cfg(feature = "http")]
-            redactor: CredentialRedactor::unconfigured(),
+            publication: CredentialPublication::new(CredentialRedactor::unconfigured()),
             started: false,
             terminated: false,
             next_index: 0,
@@ -238,17 +173,27 @@ impl AssistantStreamSender {
 
     #[cfg(feature = "http")]
     pub(crate) fn set_request_headers(&mut self, headers: &crate::http::headers::ProviderHeaders) {
-        self.redactor = headers.into();
+        self.publication = CredentialPublication::new(headers.into());
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) fn bind_provider(&mut self, post: &crate::http::client::PreparedPost) {
+        self.publication = CredentialPublication::provider(post.credentials());
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) const fn publication(&self) -> &CredentialPublication {
+        &self.publication
     }
 
     #[cfg(feature = "http")]
     pub(crate) const fn redactor(&self) -> &CredentialRedactor {
-        &self.redactor
+        &self.publication.matcher
     }
 
     #[cfg(feature = "http")]
     pub(crate) const fn redactor_mut(&mut self) -> &mut CredentialRedactor {
-        &mut self.redactor
+        &mut self.publication.matcher
     }
 
     /// Non-async send for pre-filled channels (`AssistantStream::failed`):
@@ -260,10 +205,40 @@ impl AssistantStreamSender {
         self.sender.try_send(item).ok();
     }
 
-    /// The one channel send path: terminated errs, a pending violation is
-    /// flushed as the terminal `error` event (the item is dropped), else
-    /// the item is sent.
     async fn send(&mut self, item: Item) -> Result<(), StreamClosed> {
+        #[cfg(feature = "http")]
+        let item = self.publication.item(item);
+        self.enqueue(item).await
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) async fn terminal(
+        mut self,
+        reason: ErrorReason,
+        diagnostic: TerminalDiagnostic,
+    ) -> Result<(), StreamClosed> {
+        self.enqueue(diagnostic.into_error(reason)).await
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) async fn strict_fallback(
+        &mut self,
+        diagnostic: TerminalDiagnostic,
+    ) -> Result<(), StreamClosed> {
+        self.enqueue(diagnostic.into_strict_fallback()).await
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) async fn input_transformations(
+        &mut self,
+        entries: Vec<serde_json::Value>,
+    ) -> Result<(), StreamClosed> {
+        let item = self.publication.input_transformations(entries);
+        self.enqueue(item).await
+    }
+
+    /// All published items share the same ordering and close checks.
+    async fn enqueue(&mut self, item: Item) -> Result<(), StreamClosed> {
         if self.terminated {
             return Err(StreamClosed);
         }
@@ -281,18 +256,12 @@ impl AssistantStreamSender {
             self.terminated = true;
             return Ok(());
         }
-        #[cfg(feature = "http")]
-        let item = if self.redactor.is_configured() {
-            redact_item(&self.redactor, item)
-        } else {
-            item
-        };
         self.sender.send(item).await.map_err(|_| StreamClosed)
     }
 
     /// Adapters that must sanitize before truncating or assembling a
     /// diagnostic supply the original terminal error here, never its bytes
-    /// to the channel. Ordinary errors are classified by `redact_item`.
+    /// to the channel. Ordinary errors are classified during publication.
     #[cfg(feature = "http")]
     pub(crate) fn classify_terminal(&mut self, original: &str) {
         self.terminal_class = Some(classify(original));
@@ -752,47 +721,5 @@ impl AssistantStreamSender {
 
     fn close(&mut self, index: usize) {
         self.open.retain(|(i, _)| *i != index);
-    }
-}
-
-#[cfg(feature = "http")]
-pub(crate) const INPUT_TRANSFORMATIONS: &str = "anthropic_input_transformations";
-
-#[cfg(feature = "http")]
-impl CredentialRedactor {
-    fn redact_diagnostic(&self, diagnostic: &mut AssistantMessageDiagnostic) {
-        let transformations = diagnostic.kind == INPUT_TRANSFORMATIONS;
-        self.redact_field(&mut diagnostic.kind);
-        if let Some(error) = &mut diagnostic.error {
-            self.redact_field(&mut error.message);
-            for text in [&mut error.name, &mut error.stack].into_iter().flatten() {
-                self.redact_field(text);
-            }
-            match &mut error.code {
-                Some(DiagnosticCode::Text(code)) => self.redact_field(code),
-                Some(DiagnosticCode::Number(n))
-                    if self.contains_form(&crate::text::js_number_to_string(*n))
-                        || self.contains_form(&format!("{n:?}")) =>
-                {
-                    error.code = Some(DiagnosticCode::Text("<redacted>".into()));
-                }
-                _ => {}
-            }
-        }
-        let Some(details) = &mut diagnostic.details else {
-            return;
-        };
-        for value in details.values_mut() {
-            // The adapter constructs each transformation record too.
-            if transformations && let serde_json::Value::Array(entries) = value {
-                entries
-                    .iter_mut()
-                    .filter_map(serde_json::Value::as_object_mut)
-                    .flat_map(serde_json::Map::values_mut)
-                    .for_each(|field| self.redact_json(field));
-            } else {
-                self.redact_json(value);
-            }
-        }
     }
 }

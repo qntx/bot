@@ -611,6 +611,41 @@ async fn error_body_never_waits_for_a_byte_beyond_the_cap() {
 }
 
 #[tokio::test]
+async fn http_client_error_body_completion() {
+    use ovo_ai::http::client::MAX_ERROR_BODY_BYTES as CAP;
+    let body = "a".repeat(CAP);
+    for (ending, expected) in [
+        ("0\r\n\r\n", body.as_str()),
+        ("1\r\nb\r\n0\r\n\r\n", "response body exceeded 65536 bytes"),
+        ("", "<truncated>"),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let server = async {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            socket.read_exact(&mut [0; 4]).await.expect("request");
+            let reply = format!(
+                "HTTP/1.1 400 Busy\r\nTransfer-Encoding: chunked\r\n\r\n{CAP:x}\r\n{body}\r\n{ending}"
+            );
+            socket.write_all(reply.as_bytes()).await.expect("response");
+            socket
+        };
+        let client = client();
+        let (_socket, result) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(server, post_keyed(&client, &url))
+        })
+        .await
+        .expect("single EOF probe, independent of idle timeout");
+        let Err(SendError::Provider(error)) = result else {
+            panic!("provider error")
+        };
+        assert_eq!(error.body.as_deref(), Some(expected));
+    }
+}
+
+#[tokio::test]
 async fn error_body_is_capped() {
     let server = MockServer::start().await;
     let big = "x".repeat(10 * 1024 * 1024);

@@ -187,6 +187,34 @@ impl CredentialRedactor {
                 add(id, trimmed);
             }
         }
+        self.deduplicate();
+    }
+
+    /// Project intact spellings, retaining their source for overlap checks.
+    pub(crate) fn project(&self, projection: impl Fn(&str) -> Option<String>) -> Self {
+        let mut projected = Self {
+            forms: Some(
+                self.forms()
+                    .iter()
+                    .filter_map(|(form, id)| {
+                        projection(form.expose_secret()).map(|text| (SecretString::from(text), *id))
+                    })
+                    .collect(),
+            ),
+        };
+        projected.deduplicate();
+        projected
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.forms
+            .get_or_insert_default()
+            .extend(other.forms.into_iter().flatten());
+        self.deduplicate();
+    }
+
+    fn deduplicate(&mut self) {
+        let forms = self.forms.get_or_insert_default();
         forms.sort_unstable_by(|(a, i), (b, j)| {
             let (a, b) = (a.expose_secret(), b.expose_secret());
             b.len()
@@ -237,6 +265,30 @@ impl CredentialRedactor {
         self.forms()
             .iter()
             .any(|(form, _)| text.contains(form.expose_secret()))
+    }
+
+    /// A transport EOF can split a literal, a form escape or one of the
+    /// JSON escape levels that `checked_text` would otherwise decode.
+    pub(crate) fn has_partial_suffix(&self, text: &str) -> bool {
+        let mut level = std::borrow::Cow::Borrowed(text);
+        for _ in 0..=8 {
+            if self
+                .forms()
+                .iter()
+                .any(|(form, _)| partial_suffix(&level, form.expose_secret()))
+            {
+                return true;
+            }
+            if !level.contains('\\') {
+                break;
+            }
+            let decoded = unescape_json_level(&level);
+            if decoded == level {
+                break;
+            }
+            level = decoded.into();
+        }
+        false
     }
 
     // Masking before and after rendering must agree. Otherwise a match
@@ -300,6 +352,19 @@ impl CredentialRedactor {
         self.redact_strings(value, Self::redact_field);
     }
 
+    /// SDK JSON is itself embedded in a string. Check that extra escape
+    /// layer on each payload, never on the surrounding SDK punctuation.
+    pub(crate) fn redact_diagnostic_json(&self, value: &mut Value) {
+        self.redact_strings(value, |matcher, text| {
+            matcher.redact_field(text);
+            let quoted = crate::json::to_string(text).ok();
+            let payload = quoted.as_deref().and_then(quoted_payload);
+            if !payload.is_some_and(|s| s == text || matcher.safe_to_replay(s)) {
+                *text = "<redacted>".into();
+            }
+        });
+    }
+
     /// A field that needs no edit stays intact until the JSON display is
     /// rendered. A literal in that display can still be replaced in place.
     pub(crate) fn prepare_display(&self, value: &mut Value) {
@@ -337,6 +402,54 @@ impl CredentialRedactor {
             Value::Null | Value::Bool(_) => {}
         }
     }
+}
+
+/// Linear suffix/prefix matching, even for a repeated-byte credential. The
+/// last scalar may itself be partway through a JSON UTF-16 escape pair.
+#[cfg(feature = "http")]
+fn partial_suffix(text: &str, form: &str) -> bool {
+    let pattern = form.as_bytes();
+    let advance = |links: &[usize], matched: usize, byte: u8| {
+        prefixes(links, matched)
+            .find(|&n| pattern.get(n) == Some(&byte))
+            .map_or(0, |n| n + 1)
+    };
+    let mut links = vec![0];
+    let mut border = 0;
+    for &byte in pattern.iter().skip(1) {
+        border = advance(&links, border, byte);
+        links.push(border);
+    }
+    let mut matched = 0;
+    let start = text.len().saturating_sub(pattern.len() + 11);
+    for (offset, &byte) in text.as_bytes().iter().enumerate().skip(start) {
+        if byte == b'\\'
+            && text.len() - offset < 12
+            && let Some(tail) = text.get(offset..)
+            && prefixes(&links, matched)
+                .filter_map(|n| form.get(n..)?.chars().next())
+                .any(|c| cuts_escape(tail, c))
+        {
+            return true;
+        }
+        matched = advance(&links, matched, byte);
+    }
+    matched > 0 && matched < pattern.len()
+}
+
+#[cfg(feature = "http")]
+fn prefixes(links: &[usize], matched: usize) -> impl Iterator<Item = usize> {
+    std::iter::successors(Some(matched), |n| links.get(n.checked_sub(1)?).copied())
+}
+
+#[cfg(feature = "http")]
+fn cuts_escape(tail: &str, next: char) -> bool {
+    let mut units = [0; 2];
+    let escape = match next.encode_utf16(&mut units) {
+        [high, low] => format!("\\u{high:04x}\\u{low:04x}"),
+        _ => format!("\\u{:04x}", u32::from(next)),
+    };
+    tail.len() < escape.len() && escape.starts_with(&tail.to_ascii_lowercase())
 }
 
 #[cfg(feature = "http")]
