@@ -50,36 +50,7 @@ pub(crate) fn utf16_last_index_of(haystack: &str, needle: &str, position: usize)
         .map(|byte| byte_to_utf16_offset(haystack, byte))
 }
 
-/// `text.slice(start, end)` where both are UTF-16 offsets known to be scalar
-/// boundaries in this port's valid-Unicode input domain.
-pub(crate) fn utf16_slice(text: &str, start: usize, end: usize) -> &str {
-    if start >= end {
-        return "";
-    }
-    let mut from = text.len();
-    let mut to = text.len();
-    let mut units = 0usize;
-    for (offset, ch) in text.char_indices() {
-        let next = units + ch.len_utf16();
-        if units <= start && start < next {
-            from = if start == units {
-                offset
-            } else {
-                offset + ch.len_utf8()
-            };
-        }
-        if units < end && end <= next {
-            to = if end == next {
-                offset + ch.len_utf8()
-            } else {
-                offset
-            };
-            break;
-        }
-        units = next;
-    }
-    text.get(from.min(to)..to).unwrap_or_default()
-}
+pub(crate) use ovo_ai::text::js_slice as utf16_slice;
 
 /// `Buffer.byteLength(text, "utf8")`.
 pub(crate) const fn utf8_len(text: &str) -> usize {
