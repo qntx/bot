@@ -20,9 +20,7 @@ use std::sync::LazyLock;
 
 use serde_json::{Map, Value, json};
 
-use crate::api::constrained_sampling::{
-    resolve_json_schema_strict_sampling, resolve_tool_parameters,
-};
+use crate::api::constrained_sampling::resolve_tool_parameters;
 use crate::text::{js_trim, sanitize_surrogates};
 use crate::transcript::{
     TranscriptContext, collapse_system_messages, get_initial_system_message,
@@ -258,16 +256,6 @@ pub fn is_thinking_part(part: &Value) -> bool {
     part.get("thought").and_then(Value::as_bool) == Some(true)
 }
 
-/// `retainThoughtSignature`: the last non-empty signature within one
-/// streamed block.
-#[must_use]
-pub fn retain_thought_signature(existing: Option<&str>, incoming: Option<&str>) -> Option<String> {
-    match incoming {
-        Some(incoming) if !incoming.is_empty() => Some(incoming.to_owned()),
-        _ => existing.map(str::to_owned),
-    }
-}
-
 /// `isValidThoughtSignature`: base64-ish and a multiple of four.
 fn is_valid_thought_signature(signature: &str) -> bool {
     !signature.is_empty()
@@ -369,14 +357,8 @@ fn convert_assistant_block(
     }
 }
 
-/// `convertMessages`: the transcript as Gemini `Content[]` in pi's
+/// `convertMessages`: the collapsed transcript as Gemini `Content[]` in pi's
 /// construction key order (the SDK reordering happens in [`wire`]).
-#[must_use]
-pub fn convert_messages(model: &Model, context: &TranscriptContext) -> Vec<Value> {
-    let collapsed = collapse_system_messages(context);
-    convert_collapsed_messages(model, collapsed.messages())
-}
-
 fn convert_collapsed_messages(model: &Model, messages: &[Message]) -> Vec<Value> {
     let conversation = without_initial_system_message(messages);
     let mut contents: Vec<Value> = Vec::new();
@@ -562,35 +544,6 @@ fn content(role: &str, parts: Vec<Value>) -> Value {
     Value::Object(content)
 }
 
-/// `JSON_SCHEMA_META_DECLARATIONS` — the keys `sanitizeForOpenApi` strips.
-const JSON_SCHEMA_META_DECLARATIONS: [&str; 8] = [
-    "$schema",
-    "$id",
-    "$anchor",
-    "$dynamicAnchor",
-    "$vocabulary",
-    "$comment",
-    "$defs",
-    "definitions",
-];
-
-/// `sanitizeForOpenApi`: strip meta-declarations from a schema object.
-/// Arrays pass through unrecursed, like upstream.
-#[must_use]
-pub fn sanitize_for_open_api(schema: &Value) -> Value {
-    let Value::Object(map) = schema else {
-        return schema.clone();
-    };
-    let mut result = Map::new();
-    for (key, value) in crate::json::js_entries(map) {
-        if JSON_SCHEMA_META_DECLARATIONS.contains(&key.as_str()) {
-            continue;
-        }
-        result.insert(key.clone(), sanitize_for_open_api(value));
-    }
-    Value::Object(result)
-}
-
 /// `JSON_SCHEMA_NAME_MAPS` — keywords whose values map names to subschemas.
 const JSON_SCHEMA_NAME_MAPS: [&str; 6] = [
     "properties",
@@ -661,24 +614,14 @@ pub fn rewrite_const_as_enum(schema: &Value, is_name_map: bool) -> Value {
     }
 }
 
-/// `convertTools`: Gemini function declarations. `use_parameters` selects
-/// the legacy OpenAPI field over `parametersJsonSchema`.
+/// `convertTools`: Gemini function declarations using `parametersJsonSchema`
+/// and whether any tool resolved to strict mode.
 ///
 /// # Errors
 /// Upstream's strict-sampling error when a tool requires what the model or
 /// its schema cannot provide.
-pub fn convert_tools(
-    tools: &[Tool],
-    use_parameters: bool,
-    supports_strict_mode: bool,
-) -> Result<Option<Value>, String> {
-    convert_tools_with_strict(tools, use_parameters, supports_strict_mode)
-        .map(|converted| converted.map(|(value, _)| value))
-}
-
 fn convert_tools_with_strict(
     tools: &[Tool],
-    use_parameters: bool,
     supports_strict_mode: bool,
 ) -> Result<Option<(Value, bool)>, String> {
     if tools.is_empty() {
@@ -695,17 +638,10 @@ fn convert_tools_with_strict(
         let mut declaration = Map::new();
         declaration.insert("name".into(), Value::from(tool.name.clone()));
         declaration.insert("description".into(), Value::from(tool.description.clone()));
-        if use_parameters {
-            declaration.insert(
-                "parameters".into(),
-                sanitize_for_open_api(&Value::Object(resolved.parameters)),
-            );
-        } else {
-            declaration.insert(
-                "parametersJsonSchema".into(),
-                rewrite_const_as_enum(&Value::Object(resolved.parameters), false),
-            );
-        }
+        declaration.insert(
+            "parametersJsonSchema".into(),
+            rewrite_const_as_enum(&Value::Object(resolved.parameters), false),
+        );
         declarations.push(Value::Object(declaration));
     }
     Ok(Some((
@@ -742,29 +678,6 @@ fn function_calling_mode(tool_choice: Option<&str>, use_strict: bool) -> Option<
         _ if use_strict => Some("VALIDATED"),
         _ => tool_choice.map(map_tool_choice),
     }
-}
-
-/// `resolveGoogleFunctionCallingMode`: `VALIDATED` when a strict tool is
-/// present, else the choice or no config.
-///
-/// # Errors
-/// Upstream's strict-sampling error (a `require`d strict tool the model or
-/// schema cannot serve).
-pub fn resolve_google_function_calling_mode(
-    tools: &[Tool],
-    tool_choice: Option<&str>,
-    supports_strict_mode: bool,
-) -> Result<Option<&'static str>, String> {
-    let mut use_strict = false;
-    for tool in tools {
-        if resolve_json_schema_strict_sampling(tool, supports_strict_mode, None)
-            .map_err(|error| error.to_string())?
-            == Some(true)
-        {
-            use_strict = true;
-        }
-    }
-    Ok(function_calling_mode(tool_choice, use_strict))
 }
 
 /// `formatGooglePromptBlockError`.
@@ -882,7 +795,7 @@ pub fn build_params(
     }
 
     let supports_strict_mode = supports_google_strict_tool_sampling(model);
-    let converted_tools = convert_tools_with_strict(current_tools, false, supports_strict_mode)?;
+    let converted_tools = convert_tools_with_strict(current_tools, supports_strict_mode)?;
     let function_calling_mode = converted_tools
         .as_ref()
         .and_then(|(_, use_strict)| function_calling_mode(tool_choice, *use_strict));

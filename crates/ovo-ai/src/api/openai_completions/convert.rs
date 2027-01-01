@@ -455,7 +455,10 @@ fn reasoning_details(thinking: &[&ThinkingContent], calls: &[&ToolCall]) -> Opti
             .iter()
             .find_map(|block| match parse(block.thinking_signature.as_deref())? {
                 Value::Array(details)
-                    if !details.is_empty() && details.iter().all(is_reasoning_detail) =>
+                    if !details.is_empty()
+                        && details
+                            .iter()
+                            .all(|detail| validated_reasoning_detail(detail).is_some()) =>
                 {
                     Some(details)
                 }
@@ -472,42 +475,45 @@ fn reasoning_details(thinking: &[&ThinkingContent], calls: &[&ToolCall]) -> Opti
     (!legacy.is_empty()).then_some(legacy)
 }
 
-/// `isOpenAIReasoningDetail`.
-pub(super) fn is_reasoning_detail(detail: &Value) -> bool {
-    let Value::Object(detail) = detail else {
-        return false;
+/// `isOpenAIReasoningDetail`: returns the validated object when `detail`
+/// has valid common fields and one of the three detail shapes.
+pub(super) fn validated_reasoning_detail(detail: &Value) -> Option<&Map<String, Value>> {
+    let Value::Object(object) = detail else {
+        return None;
     };
-    let common = detail
+    let common = object
         .get("id")
         .is_none_or(|id| id.is_null() || id.is_string())
-        && detail.get("format").is_none_or(Value::is_string)
-        && detail.get("index").is_none_or(Value::is_number);
-    let string = |key: &str| detail.get(key).is_some_and(Value::is_string);
-    common
-        && match detail.get("type").and_then(Value::as_str) {
-            Some("reasoning.summary") => string("summary"),
-            Some("reasoning.encrypted") => string("data"),
-            Some("reasoning.text") => {
-                string("text")
-                    && detail
-                        .get("signature")
-                        .is_none_or(|signature| signature.is_null() || signature.is_string())
-            }
-            _ => false,
+        && object.get("format").is_none_or(Value::is_string)
+        && object.get("index").is_none_or(Value::is_number);
+    let string = |key: &str| object.get(key).is_some_and(Value::is_string);
+    let valid_type = match object.get("type").and_then(Value::as_str) {
+        Some("reasoning.summary") => string("summary"),
+        Some("reasoning.encrypted") => string("data"),
+        Some("reasoning.text") => {
+            string("text")
+                && object
+                    .get("signature")
+                    .is_none_or(|signature| signature.is_null() || signature.is_string())
         }
+        _ => false,
+    };
+    (common && valid_type).then_some(object)
 }
 
 /// `parseLegacyEncryptedReasoningDetail`: an encrypted detail with an id
 /// and data.
 fn is_legacy_encrypted_detail(detail: &Value) -> bool {
+    let Some(object) = validated_reasoning_detail(detail) else {
+        return false;
+    };
     let non_empty = |key: &str| {
-        detail
+        object
             .get(key)
             .and_then(Value::as_str)
             .is_some_and(|value| !value.is_empty())
     };
-    is_reasoning_detail(detail)
-        && detail.get("type").and_then(Value::as_str) == Some("reasoning.encrypted")
+    object.get("type").and_then(Value::as_str) == Some("reasoning.encrypted")
         && non_empty("id")
         && non_empty("data")
 }
