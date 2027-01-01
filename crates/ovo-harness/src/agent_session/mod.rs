@@ -7,7 +7,7 @@
 pub mod bash;
 pub mod compaction;
 pub mod events;
-mod extensions;
+pub(crate) mod extensions;
 pub mod queue;
 mod recovery;
 mod reload;
@@ -975,7 +975,7 @@ pub struct AgentSession {
     settings_writer: Mutex<ovo_config::SettingsManager>,
     shared: Arc<Shared>,
     models: Arc<ovo_ai::models::Models>,
-    spawner: Arc<dyn Spawn>,
+    pub(crate) spawner: Arc<dyn Spawn>,
     sources: Arc<dyn Sources>,
     package_dir: PathBuf,
     cwd: PathBuf,
@@ -2749,6 +2749,23 @@ impl AgentSession {
         drop(self.close_with_manager(None).await);
     }
 
+    /// Retire synchronously so retained handles cannot admit work while the
+    /// owner hands settlement to the session executor.
+    pub(crate) fn close_admission(&self) {
+        let mut state = self.shared.lock();
+        if matches!(state.admission, Admission::Closed) {
+            return;
+        }
+        state.admission = Admission::Closed;
+        if let reload::Generation::Staging(token) = &state.generation {
+            token.cancel();
+        }
+        for (_, token) in &state.bash_tokens {
+            token.cancel();
+        }
+        drop(state.abort(&self.agent));
+    }
+
     /// Abort, flush, and join the writer, handing back the session manager
     /// it owned (`None` when the writer was already closed). The runtime
     /// needs the manager of an in-memory session after teardown: the
@@ -2759,17 +2776,8 @@ impl AgentSession {
         shutdown: Option<(ovo_ext::SessionShutdownReason, Option<PathBuf>)>,
     ) -> Option<SessionManager> {
         let _activity = self.activity().await;
-        let settled = {
-            let mut state = self.shared.lock();
-            state.admission = Admission::Closed;
-            if let reload::Generation::Staging(token) = &state.generation {
-                token.cancel();
-            }
-            for (_, token) in &state.bash_tokens {
-                token.cancel();
-            }
-            state.abort(&self.agent)
-        };
+        self.close_admission();
+        let settled = self.shared.lock().settled.clone();
         if let Some(settled) = settled {
             settled.wait().await;
         }

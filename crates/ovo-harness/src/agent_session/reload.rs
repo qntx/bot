@@ -59,7 +59,7 @@ pub(super) enum Generation {
 }
 
 /// An admitted operation pins its generation without locking callbacks.
-struct Activity(Arc<Shared>);
+pub(crate) struct Activity(pub(super) Arc<Shared>);
 
 impl Drop for Activity {
     fn drop(&mut self) {
@@ -113,7 +113,7 @@ impl AgentSession {
         Ok(Activity(Arc::clone(&self.shared)))
     }
 
-    pub(crate) async fn activity(&self) -> impl Drop + use<> {
+    pub(crate) async fn activity(&self) -> Activity {
         loop {
             match self.try_activity() {
                 Ok(activity) => return activity,
@@ -190,7 +190,7 @@ impl AgentSession {
                 .await
                 .map_err(|_| ReloadError::Worker)?;
             session.shared.extensions.install(next);
-            session
+            let start = session
                 .start_extensions(
                     ovo_ext::SessionStartReason::Reload,
                     ovo_ext::ResourcesDiscoverReason::Reload,
@@ -204,6 +204,7 @@ impl AgentSession {
                 .filter(|name| !previous_defaults.contains(name))
                 .collect::<Vec<_>>();
             session.rebuild_runtime(&added_defaults)?;
+            start.claim();
             publication.finish();
             Ok(())
         })

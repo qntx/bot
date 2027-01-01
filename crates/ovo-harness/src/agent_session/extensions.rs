@@ -10,27 +10,32 @@ use ovo_ext::{
 
 use super::{AgentSession, SessionEvent};
 
-/// Until the final handoff no caller can dispose this session. Keep the
-/// executor that owns startup even if the waiter is dropped on another thread.
-struct UnclaimedStart<'a> {
-    session: Option<&'a Arc<AgentSession>>,
-    executor: tokio::runtime::Handle,
+/// Keep cleanup armed until the owner actually receives the started session.
+#[must_use]
+pub(crate) struct UnclaimedStart(Option<Arc<AgentSession>>);
+
+impl UnclaimedStart {
+    pub(crate) fn claim(mut self) {
+        drop(self.0.take());
+    }
 }
 
-impl Drop for UnclaimedStart<'_> {
+impl Drop for UnclaimedStart {
     fn drop(&mut self) {
-        if let Some(session) = self.session.take() {
-            let session = Arc::clone(session);
-            self.executor.spawn(async move {
-                session
-                    .close_with_manager(Some((SessionShutdownReason::Quit, None)))
-                    .await;
-            });
+        if let Some(session) = self.0.take() {
+            session.close_admission();
+            let executor = Arc::clone(&session.spawner);
+            executor.spawn(Box::pin(async move { session.quit().await }));
         }
     }
 }
 
 impl AgentSession {
+    pub(crate) async fn quit(&self) {
+        self.close_with_manager(Some((SessionShutdownReason::Quit, None)))
+            .await;
+    }
+
     /// The extension runner bound to this session.
     #[must_use]
     pub fn extensions(&self) -> Arc<Runner> {
@@ -44,16 +49,13 @@ impl AgentSession {
         reason: SessionStartReason,
         discover_reason: ResourcesDiscoverReason,
         previous_session_file: Option<PathBuf>,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<UnclaimedStart> {
         let runner = self.extensions();
         let header = self
             .read_session(|manager| manager.session().header().clone())
             .await
             .map_err(std::io::Error::other)?;
-        let mut start = UnclaimedStart {
-            session: Some(self),
-            executor: tokio::runtime::Handle::try_current().map_err(std::io::Error::other)?,
-        };
+        let start = UnclaimedStart(Some(Arc::clone(self)));
         runner
             .emit_session_start(&SessionStartEvent {
                 header,
@@ -91,8 +93,7 @@ impl AgentSession {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .skills = skills;
         }
-        start.session = None;
-        Ok(())
+        Ok(start)
     }
 
     /// Emit `session_shutdown` for this session.

@@ -57,6 +57,8 @@ pub(super) fn ext(
 struct ExtSessionFactory {
     cwd: PathBuf,
     models: Arc<ovo_ai::models::Models>,
+    model: Option<ovo_ai::types::model::Model>,
+    spawner: Arc<dyn ovo_agent::Spawn>,
     runner: RunnerBinding,
     settings: serde_json::Map<String, serde_json::Value>,
 }
@@ -66,22 +68,19 @@ impl SessionFactory for ExtSessionFactory {
         &self,
         request: SessionRequest,
     ) -> BoxFuture<'_, Result<ovo_harness::CreatedSession, ovo_harness::FactoryError>> {
-        let cwd = self.cwd.clone();
-        let models = Arc::clone(&self.models);
-        let runner = self.runner.clone();
-        let settings = self.settings.clone();
         Box::pin(async move {
             let mut options = AgentSessionOptions::new(
                 request.cwd,
-                models,
-                ovo_config::SettingsManager::in_memory(settings),
+                Arc::clone(&self.models),
+                ovo_config::SettingsManager::in_memory(self.settings.clone()),
                 Arc::new(LocalExecutor::new()),
-                Arc::new(super::TokioSpawn),
+                Arc::clone(&self.spawner),
                 Arc::new(SystemSources),
-                cwd,
+                self.cwd.clone(),
             );
             options.home = options.cwd.join("home");
-            options.extensions = runner;
+            options.model.clone_from(&self.model);
+            options.extensions = self.runner.clone();
             let session = ovo_harness::AgentSession::new(options, request.manager).await?;
             Ok(ovo_harness::CreatedSession::new(session, Vec::new()))
         })
@@ -102,21 +101,84 @@ async fn start_runtime_with_settings(
     runner: RunnerBinding,
     settings: serde_json::Map<String, serde_json::Value>,
 ) -> AgentSessionRuntime {
-    let cwd = temp.path().to_path_buf();
-    let sources: Arc<dyn ovo_session::Sources> = Arc::new(SystemSources);
-    let store = SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
+    start_persisted(ExtSessionFactory {
+        cwd: temp.path().into(),
+        models: super::models_with(faux),
+        model: None,
+        spawner: Arc::new(super::TokioSpawn),
+        runner,
+        settings,
+    })
+    .await
+}
+
+async fn start_persisted(factory: ExtSessionFactory) -> AgentSessionRuntime {
+    let cwd = factory.cwd.clone();
+    let store = SessionStore::new(cwd.join("agent"), super::sources());
     let manager = store
         .create(&cwd.to_string_lossy(), CreateOptions::default())
         .expect("session");
-    let factory = Arc::new(ExtSessionFactory {
-        cwd: cwd.clone(),
-        models: super::models_with(faux),
-        runner,
-        settings,
-    });
-    AgentSessionRuntime::start(store, factory, SessionRequest::new(cwd, manager))
+    AgentSessionRuntime::start(store, Arc::new(factory), SessionRequest::new(cwd, manager))
         .await
         .expect("runtime start")
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_plain_executor() {
+    for tokio_start in [false, true] {
+        replace_outside_tokio(tokio_start);
+    }
+}
+
+fn replace_outside_tokio(tokio_start: bool) {
+    use futures::executor::block_on;
+    let temp = tempfile::tempdir().expect("temp");
+    let cwd = temp.path();
+    let store = SessionStore::new(cwd.join("agent"), super::sources());
+    let session = ovo_session::Session::new(
+        &cwd.to_string_lossy(),
+        ovo_session::NewSessionOptions::default(),
+        super::sources(),
+    )
+    .expect("in-memory session");
+    let request = SessionRequest::new(cwd.into(), ovo_session::SessionManager::in_memory(session));
+    let faux = super::provider();
+    let factory = ExtSessionFactory {
+        cwd: cwd.into(),
+        models: super::models_with(&faux),
+        model: Some(faux.get_model().clone()),
+        spawner: Arc::new(|task: BoxFuture<'static, ()>| {
+            std::thread::spawn(|| block_on(task));
+        }),
+        runner: Runner::empty().into(),
+        settings: serde_json::Map::new(),
+    };
+    let start = AgentSessionRuntime::start(store, Arc::new(factory), request);
+    let mut runtime = if tokio_start {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(start)
+    } else {
+        block_on(start)
+    }
+    .expect("startup");
+    let old = Arc::clone(runtime.session());
+    block_on(runtime.new_session(None)).expect("plain replacement");
+    assert_ne!(
+        old.session_id(),
+        runtime.session().session_id(),
+        "replacement kept the old identity"
+    );
+    assert!(
+        matches!(
+            block_on(old.session_name()),
+            Err(ovo_harness::WriteError::Closed)
+        ),
+        "replacement kept the old writer open"
+    );
+    block_on(runtime.dispose());
 }
 
 /// parity: EXT-EVENTS
@@ -1620,6 +1682,73 @@ async fn extension_fixed_discovery() {
 
 /// parity: EXT-EVENTS
 #[tokio::test]
+async fn extension_reload_rename() {
+    use futures::FutureExt as _;
+
+    let pause = Arc::new(Pause::default());
+    let gate = Arc::clone(&pause);
+    let runner = Runner::load(vec![ext("rename", move |r| {
+        let gate = Arc::clone(&gate);
+        r.on(Handler::SessionShutdown(Box::new(move |event| {
+            let gate = Arc::clone(&gate);
+            let reload = event.reason == SessionShutdownReason::Reload;
+            Box::pin(async move {
+                if reload {
+                    gate.wait().await;
+                }
+                Ok(())
+            })
+        })));
+        Ok(())
+    })])
+    .await;
+    let temp = tempfile::tempdir().expect("temp");
+    let rt = start_runtime(&temp, &super::provider(), runner.into()).await;
+    let session = rt.session();
+    let mut observer = session.extensions().observe(4);
+    let release = super::session_model::hold_writer(session).await;
+    assert!(
+        session
+            .set_session_name("committed")
+            .now_or_never()
+            .is_none()
+    );
+    assert!(
+        matches!(
+            session.reload().now_or_never(),
+            Some(Err(ovo_harness::ReloadError::Streaming))
+        ),
+        "dropping the receipt released the generation before publication"
+    );
+    release.send(()).expect("release writer");
+    assert_eq!(
+        session.session_name().await.expect("read").as_deref(),
+        Some("committed")
+    );
+    let mut reload = Box::pin(session.reload());
+    tokio::select! {
+        () = pause.entered.notified() => {},
+        result = &mut reload => panic!("premature reload: {result:?}"),
+    }
+    for event in [
+        ObservedEvent::SessionInfoChanged {
+            name: Some("committed".into()),
+        },
+        ObservedEvent::SessionShutdown(SessionShutdownReason::Reload),
+    ] {
+        assert_eq!(
+            observer.next().now_or_never(),
+            Some(Some(ObserveItem::Event(event)))
+        );
+    }
+    pause.release.notify_one();
+    reload.await.expect("reload");
+    assert_eq!(observer.next().now_or_never(), Some(None));
+    rt.dispose().await;
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
 async fn extension_shutdown_admission() {
     use futures::FutureExt as _;
 
@@ -1730,6 +1859,193 @@ async fn extension_shutdown_admission() {
         "late provider call"
     );
     rt.dispose().await;
+}
+
+struct PendingRetire(Arc<Pause>);
+
+impl ovo_harness::RebindSession for PendingRetire {
+    fn retire(&mut self) -> BoxFuture<'static, ()> {
+        let gate = Arc::clone(&self.0);
+        Box::pin(async move { gate.wait().await })
+    }
+
+    fn rebind<'a>(&'a mut self, _: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()> {
+        panic!("disposed replacement rebound")
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_dispose_retire() {
+    use futures::FutureExt as _;
+    let temp = tempfile::tempdir().expect("temp");
+    let mut rt = start_runtime(&temp, &super::provider(), Runner::empty().into()).await;
+    let old = Arc::clone(rt.session());
+    let mut observer = old.extensions().observe(8);
+    let retire = Arc::new(Pause::default());
+    rt.set_rebind_session(PendingRetire(Arc::clone(&retire)));
+    tokio::select! {
+        () = retire.entered.notified() => {},
+        result = rt.new_session(None) => panic!("premature transition: {result:?}"),
+    }
+    time::timeout(Duration::from_secs(3), rt.dispose())
+        .await
+        .expect("dispose blocked on retire");
+    assert_eq!(
+        observer.next().now_or_never(),
+        Some(Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
+            SessionShutdownReason::Quit
+        ))))
+    );
+    assert!(observer.next().now_or_never().is_none());
+    assert!(matches!(
+        old.session_name().await,
+        Err(ovo_harness::WriteError::Closed)
+    ));
+}
+
+async fn tracked_runtime(
+    temp: &tempfile::TempDir,
+    runner: Runner,
+) -> (AgentSessionRuntime, Arc<super::support::Workers>) {
+    let workers = Arc::new(super::support::Workers::default());
+    let rt = start_persisted(ExtSessionFactory {
+        cwd: temp.path().into(),
+        models: super::models_with(&super::provider()),
+        model: None,
+        spawner: workers.clone(),
+        runner: runner.into(),
+        settings: serde_json::Map::new(),
+    })
+    .await;
+    (rt, workers)
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_dispose_admission() {
+    use futures::FutureExt as _;
+    let temp = tempfile::tempdir().expect("temp");
+    let (rt, workers) = tracked_runtime(&temp, Runner::empty()).await;
+    let session = Arc::clone(rt.session());
+    let cleanup = workers.hold_after(0);
+    assert!(rt.dispose().now_or_never().is_none());
+    let result = session
+        .steer("late".into(), vec![], ovo_ext::InputSource::Rpc)
+        .await;
+    cleanup.release();
+    workers.join().await;
+    assert!(
+        matches!(
+            result,
+            Err(ovo_harness::PromptError::Persist(
+                ovo_harness::WriteError::Closed
+            ))
+        ),
+        "admitted after disposal: {result:?}"
+    );
+    assert!(matches!(
+        session.session_name().await,
+        Err(ovo_harness::WriteError::Closed)
+    ));
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_dispose_cancel() {
+    use futures::FutureExt as _;
+    use tokio_util::sync::CancellationToken;
+
+    for dispose in [true, false] {
+        let pause = Arc::new(Pause::default());
+        let gate = Arc::clone(&pause);
+        let stopped = CancellationToken::new();
+        let done = stopped.clone();
+        let runner = Runner::load(vec![ext("dispose", move |r| {
+            let token = CancellationToken::new();
+            let worker = token.clone();
+            let done = done.clone();
+            r.on(Handler::SessionStart(Box::new(move |event, _| {
+                if event.reason == SessionStartReason::New {
+                    let worker = worker.clone();
+                    let done = done.clone();
+                    tokio::spawn(async move {
+                        worker.cancelled().await;
+                        done.cancel();
+                    });
+                }
+                Box::pin(std::future::ready(Ok(())))
+            })));
+            let gate = Arc::clone(&gate);
+            r.on(Handler::ResourcesDiscover(Box::new(move |_| {
+                let gate = Arc::clone(&gate);
+                Box::pin(async move {
+                    gate.wait().await;
+                    Ok(ResourcesDiscovery::default())
+                })
+            })));
+            r.on(Handler::SessionShutdown(Box::new(move |event| {
+                if event.reason == SessionShutdownReason::Quit {
+                    token.cancel();
+                }
+                Box::pin(std::future::ready(Ok(())))
+            })));
+            Ok(())
+        })])
+        .await;
+        pause.release.notify_one();
+        let temp = tempfile::tempdir().expect("temp");
+        let (mut rt, workers) = tracked_runtime(&temp, runner).await;
+        pause.entered.notified().await;
+        let retire = Arc::new(Pause::default());
+        rt.set_rebind_session(PendingRetire(Arc::clone(&retire)));
+        retire.release.notify_one();
+        tokio::select! {
+            () = pause.entered.notified() => {},
+            result = rt.new_session(None) => panic!("premature transition: {result:?}"),
+        }
+        let next = Arc::clone(rt.session());
+        let mut observer = next.extensions().observe(4);
+        let mut queued = Box::pin(next.steer("late".into(), vec![], ovo_ext::InputSource::Rpc));
+        assert!(futures::poll!(&mut queued).is_pending());
+        let cleanup = workers.hold_after(0);
+        if dispose {
+            assert!(rt.dispose().now_or_never().is_none());
+        } else {
+            drop(rt);
+        }
+        pause.release.notify_one();
+        let result = time::timeout(Duration::from_secs(3), queued)
+            .await
+            .expect("publication stalled");
+        cleanup.release();
+        assert!(
+            matches!(
+                result,
+                Err(ovo_harness::PromptError::Persist(
+                    ovo_harness::WriteError::Closed
+                ))
+            ),
+            "disposed input: {result:?}"
+        );
+        time::timeout(Duration::from_secs(3), stopped.cancelled())
+            .await
+            .expect("replacement worker leaked");
+        time::timeout(Duration::from_secs(3), workers.join())
+            .await
+            .expect("cleanup stalled");
+        assert!(matches!(
+            next.session_name().await,
+            Err(ovo_harness::WriteError::Closed)
+        ));
+        assert_eq!(
+            observer.next().now_or_never(),
+            Some(Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
+                SessionShutdownReason::Quit
+            ))))
+        );
+        assert!(observer.next().now_or_never().is_none());
+    }
 }
 
 struct PendingRebind(Arc<tokio::sync::Notify>);

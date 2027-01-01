@@ -599,7 +599,7 @@ impl Drop for NavigationOccupancy {
 }
 
 struct Rename {
-    shared: Arc<Shared>,
+    activity: Arc<super::reload::Activity>,
     name: String,
 }
 
@@ -609,7 +609,7 @@ impl crate::writer::AppendEntry for Rename {
     fn append_to(self, manager: &mut SessionManager) -> Result<(), WriteError> {
         manager.append(NewEntry::SessionInfo { name: self.name })?;
         let name = manager.session().session_name();
-        let mut state = self.shared.lock();
+        let mut state = self.activity.0.lock();
         if !state.closing() {
             state.push(
                 &SessionEvent::SessionInfoChanged { name },
@@ -764,7 +764,9 @@ impl AgentSession {
     /// # Errors
     /// Returns the session persistence failure.
     pub async fn set_session_name(&self, name: &str) -> Result<(), WriteError> {
-        let _activity = self.activity().await;
+        // The writer owns the pin through publication, independent of the receipt.
+        // Keep a local reference until unlock in case enqueue itself fails.
+        let activity = Arc::new(self.activity().await);
         let reply = {
             let state = self.shared.lock();
             if state.closing() {
@@ -773,13 +775,14 @@ impl AgentSession {
             let write = self.shared.append(
                 AppendSource::Session,
                 Rename {
-                    shared: Arc::clone(&self.shared),
+                    activity: Arc::clone(&activity),
                     name: name.to_owned(),
                 },
             );
             drop(state);
             write
         };
+        drop(activity);
         reply.await
     }
 

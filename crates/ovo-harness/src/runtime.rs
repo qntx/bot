@@ -18,7 +18,10 @@ use ovo_session::{
 };
 use serde_json::Value;
 use tempfile::NamedTempFile;
+use tokio::sync::oneshot;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
+use crate::agent_session::extensions::UnclaimedStart;
 use crate::agent_session::tree::content_text;
 use crate::diagnostics::Diagnostic;
 use crate::{AgentSession, WriteError};
@@ -31,7 +34,8 @@ use crate::{AgentSession, WriteError};
 /// Implementations must not start another replacement inside the callback.
 pub trait RebindSession: Send + Sync {
     /// Stop session-bound work after validation but before the writer closes.
-    /// The replacement worker owns this wait. Drain events until `rebind`.
+    /// The replacement worker waits for acknowledgement unless disposed.
+    /// Drain events until `rebind`.
     fn retire(&mut self) -> BoxFuture<'static, ()> {
         Box::pin(std::future::ready(()))
     }
@@ -310,7 +314,30 @@ struct Installed {
 /// installed session. Session admission waits for discovery, not for rebind.
 struct Replacement {
     installed: Arc<OnceLock<Arc<Installed>>>,
-    worker: tokio::sync::oneshot::Receiver<Result<Arc<Installed>, RuntimeError>>,
+    owner: Option<DropGuard>,
+    worker: oneshot::Receiver<Result<Option<UnclaimedStart>, RuntimeError>>,
+}
+
+// Factories can read configuration synchronously and themselves need the
+// blocking pool. Isolate this work from both pools, forwarding the executor's
+// Tokio context for factories using async I/O, without requiring one.
+async fn create_replacement(
+    factory: Arc<dyn SessionFactory>,
+    request: SessionRequest,
+) -> Result<CreatedSession, RuntimeError> {
+    let context = tokio::runtime::Handle::try_current().ok();
+    let (send, result) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("ovo-session-factory".into())
+        .spawn(move || {
+            let _entered = context.as_ref().map(tokio::runtime::Handle::enter);
+            let created = futures::executor::block_on(factory.create(request));
+            let _closed = send.send(created);
+        })?;
+    result
+        .await
+        .map_err(std::io::Error::other)?
+        .map_err(RuntimeError::Factory)
 }
 
 /// Owns the current [`AgentSession`] and the factory that builds its
@@ -402,7 +429,8 @@ impl AgentSessionRuntime {
                 ovo_ext::ResourcesDiscoverReason::Startup,
                 None,
             )
-            .await?;
+            .await?
+            .claim();
         Ok(Self {
             current: Arc::new(Installed {
                 session,
@@ -486,18 +514,21 @@ impl AgentSessionRuntime {
         let slot = Arc::clone(&installed);
         let activity = outgoing.activity().await;
         let retire = self.rebind_session.as_mut().map(|binding| binding.retire());
+        let disposed = CancellationToken::new();
+        let owner = disposed.clone().drop_guard();
         let replace = async move {
             if let Some(retire) = retire {
-                retire.await;
+                tokio::select! {
+                    biased;
+                    () = disposed.cancelled() => return Ok(None),
+                    () = retire => {},
+                }
             }
             let manager = outgoing.close_with_manager(Some((shutdown, target))).await;
             drop(activity);
             let request = prepare(manager).await?;
             let cwd = request.cwd.clone();
-            let created = factory
-                .create(request)
-                .await
-                .map_err(RuntimeError::Factory)?;
+            let created = create_replacement(factory, request).await?;
             let session = Arc::new(created.session);
             let publication = session
                 .begin_publication()
@@ -509,26 +540,31 @@ impl AgentSessionRuntime {
                     diagnostics: created.diagnostics,
                 })
             });
-            next.session
+            let start = next
+                .session
                 .start_extensions(
                     reason,
                     ovo_ext::ResourcesDiscoverReason::Startup,
                     previous_file,
                 )
                 .await?;
-            publication.finish();
-            Ok(Arc::clone(next))
+            // An abandoned replacement finishes discovery but must not admit
+            // waiting inputs before its cleanup worker can run.
+            if !disposed.is_cancelled() {
+                publication.finish();
+            }
+            Ok(Some(start))
         };
-        // The factory reads configuration synchronously and can itself need
-        // the blocking pool. Keep it off both pools even after waiter cancellation.
-        let handle = tokio::runtime::Handle::try_current().map_err(std::io::Error::other)?;
-        let (done, worker) = tokio::sync::oneshot::channel();
-        std::thread::Builder::new()
-            .name("ovo-session-replacement".into())
-            .spawn(move || {
-                let _closed = done.send(handle.block_on(replace));
-            })?;
-        self.pending = Some(Replacement { installed, worker });
+        let (done, worker) = oneshot::channel();
+        self.session().spawner.spawn(Box::pin(async move {
+            // Dropping an undelivered result also drops its unclaimed start.
+            drop(done.send(replace.await));
+        }));
+        self.pending = Some(Replacement {
+            installed,
+            owner: Some(owner),
+            worker,
+        });
         self.finish_replacement().await
     }
 
@@ -537,8 +573,13 @@ impl AgentSessionRuntime {
             return Ok(false);
         };
         let result = (&mut pending.worker).await;
+        let installed = Arc::clone(self.installed());
         self.pending = None;
-        self.current = result.map_err(std::io::Error::other)??;
+        let Some(start) = result.map_err(std::io::Error::other)?? else {
+            return Ok(false);
+        };
+        self.current = installed;
+        start.claim();
         Ok(true)
     }
 
@@ -964,14 +1005,25 @@ impl AgentSessionRuntime {
         Ok(TransitionOutcome::Applied(()))
     }
 
-    /// Adopt any committed replacement without rebinding the frontend, then
-    /// close admission, settle active work, emit `session_shutdown` and join the writer.
+    /// Close admission and adopt any committed replacement without rebinding
+    /// the frontend. Settle active work, emit `session_shutdown` and join the writer.
+    /// Dropping the waiter cannot interrupt adoption or teardown.
     pub async fn dispose(mut self) {
-        if self.adopt_replacement().await.is_err() {
-            return;
+        if let Some(pending) = &mut self.pending {
+            // Only a frontend acknowledgement is interruptible. After it, the
+            // worker must finish installing the session we are going to close.
+            drop(pending.owner.take());
         }
-        self.session()
-            .close_with_manager(Some((ovo_ext::SessionShutdownReason::Quit, None)))
-            .await;
+        let session = self.session();
+        session.close_admission();
+        let executor = Arc::clone(&session.spawner);
+        let (done, wait) = oneshot::channel();
+        executor.spawn(Box::pin(async move {
+            if self.adopt_replacement().await.is_ok() {
+                self.session().quit().await;
+            }
+            let _closed = done.send(());
+        }));
+        drop(wait.await);
     }
 }
