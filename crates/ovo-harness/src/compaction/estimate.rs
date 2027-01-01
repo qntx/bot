@@ -216,13 +216,9 @@ pub fn estimate_projected_context_tokens(
         let latest_invalidating_entry_index = branch_entries
             .iter()
             .rposition(|entry| matches!(entry.entry_type(), Some("context_edit" | "compaction")));
-        if let (Some(usage_index), invalidating) =
-            (usage_entry_index, latest_invalidating_entry_index)
-            && invalidating.is_none_or(|invalidating| usage_index > invalidating)
+        if let Some(usage_index) = usage_entry_index
+            && latest_invalidating_entry_index.is_none_or(|invalidating| usage_index > invalidating)
         {
-            return estimate;
-        }
-        if usage_entry_index.is_some() && latest_invalidating_entry_index.is_none() {
             return estimate;
         }
     }
@@ -278,49 +274,6 @@ impl Default for CompactionSettings {
             reserve_tokens: 16_384,
             keep_recent_tokens: 20_000,
         }
-    }
-}
-
-/// Per-model compaction override (`settings-manager.ts` model overrides).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct CompactionModelOverride {
-    /// Override for reserved response tokens.
-    pub reserve_tokens: Option<u64>,
-    /// Override for retained recent tokens.
-    pub keep_recent_tokens: Option<u64>,
-}
-
-/// Runtime compaction configuration.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct CompactionOptions {
-    /// Ordinary compaction settings.
-    pub settings: CompactionSettings,
-    /// Overrides keyed as `provider/modelId`.
-    pub model_overrides: std::collections::BTreeMap<String, CompactionModelOverride>,
-}
-
-impl CompactionOptions {
-    /// Settings for one selected model: a `provider/modelId` override first,
-    /// then the ordinary values (`settings-manager.ts` L872–L919).
-    #[must_use]
-    pub fn settings_for(&self, model: Option<&ovo_ai::types::model::Model>) -> CompactionSettings {
-        let Some(model) = model else {
-            return self.settings;
-        };
-        let key = format!("{}/{}", model.provider, model.id);
-        let Some(override_settings) = self.model_overrides.get(&key) else {
-            return self.settings;
-        };
-        let mut settings = self.settings;
-        if let Some(reserve) = override_settings.reserve_tokens {
-            settings.reserve_tokens = reserve;
-        }
-        if let Some(keep) = override_settings.keep_recent_tokens {
-            settings.keep_recent_tokens = keep;
-        }
-        settings
     }
 }
 
@@ -494,48 +447,6 @@ mod tests {
             estimate_context_tokens(&included_messages).trailing_tokens,
             202
         );
-    }
-
-    #[test]
-    fn compaction_options_settings_for_merge_rules() {
-        // Ports settings-manager.ts L872-L919.
-        use ovo_testkit::faux::{FauxOptions, faux_provider};
-
-        let ordinary = CompactionSettings {
-            enabled: false,
-            reserve_tokens: 1_000,
-            keep_recent_tokens: 2_000,
-        };
-        let faux = faux_provider(FauxOptions::default()).expect("faux");
-        let model = faux.get_model().clone();
-        let matching_key = format!("{}/{}", model.provider, model.id);
-        let mut model_overrides = std::collections::BTreeMap::new();
-        model_overrides.insert(
-            "other/model".to_owned(),
-            CompactionModelOverride {
-                reserve_tokens: Some(9_000),
-                keep_recent_tokens: Some(8_000),
-            },
-        );
-        let mut options = CompactionOptions {
-            settings: ordinary,
-            model_overrides,
-        };
-
-        assert_eq!(options.settings_for(None), ordinary);
-        assert_eq!(options.settings_for(Some(&model)), ordinary);
-
-        options.model_overrides.insert(
-            matching_key,
-            CompactionModelOverride {
-                reserve_tokens: Some(3_000),
-                keep_recent_tokens: None,
-            },
-        );
-        let merged = options.settings_for(Some(&model));
-        assert_eq!(merged.reserve_tokens, 3_000);
-        assert_eq!(merged.keep_recent_tokens, 2_000);
-        assert!(!merged.enabled);
     }
 
     #[test]

@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::estimate::{CompactionSettings, estimate_projected_context_tokens, estimate_tokens};
-use super::summary::{FileOperations, extract_file_ops_from_message};
+use super::summary::{
+    FileOperations, extract_file_ops_from_entry_details, extract_file_ops_from_message,
+};
 
 /// Result of cut-point detection. Upstream's `-1` indices are `None`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,51 +440,6 @@ fn projected_conversation_messages(entry: &ProjectedEntry<'_>) -> Vec<ContextMes
         .collect()
 }
 
-fn extract_previous_file_ops(
-    entries: &[ProjectedEntry<'_>],
-    index: Option<usize>,
-    file_ops: &mut FileOperations,
-) {
-    let Some(index) = index else {
-        return;
-    };
-    let Some(entry) = entries.get(index) else {
-        return;
-    };
-    if entry.source.entry_type() != Some("compaction")
-        || entry
-            .source
-            .as_map()
-            .get("fromHook")
-            .and_then(Value::as_bool)
-            == Some(true)
-    {
-        return;
-    }
-    let Some(details) = entry
-        .source
-        .as_map()
-        .get("details")
-        .and_then(Value::as_object)
-    else {
-        return;
-    };
-    if let Some(read_files) = details.get("readFiles").and_then(Value::as_array) {
-        for path in read_files.iter().filter_map(Value::as_str) {
-            if !file_ops.read.iter().any(|existing| existing == path) {
-                file_ops.read.push(path.to_owned());
-            }
-        }
-    }
-    if let Some(modified_files) = details.get("modifiedFiles").and_then(Value::as_array) {
-        for path in modified_files.iter().filter_map(Value::as_str) {
-            if !file_ops.edited.iter().any(|existing| existing == path) {
-                file_ops.edited.push(path.to_owned());
-            }
-        }
-    }
-}
-
 /// `prepareCompaction`: choose the retained suffix and the projected messages
 /// that must be summarized. `None` means there is nothing useful to compact.
 #[must_use]
@@ -557,7 +514,9 @@ pub fn prepare_compaction(
     }
 
     let mut file_ops = FileOperations::default();
-    extract_previous_file_ops(projected_entries, previous_compaction_index, &mut file_ops);
+    if let Some(entry) = previous_compaction_index.and_then(|index| projected_entries.get(index)) {
+        extract_file_ops_from_entry_details(entry.source, "compaction", &mut file_ops);
+    }
     for message in &messages_to_summarize {
         extract_file_ops_from_message(message.as_map(), &mut file_ops);
     }

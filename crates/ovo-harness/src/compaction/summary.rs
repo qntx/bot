@@ -87,6 +87,31 @@ fn extract_assistant_file_ops(message: &Map<String, Value>, file_ops: &mut FileO
     }
 }
 
+pub(super) fn extract_file_ops_from_entry_details(
+    entry: &ovo_session::Entry,
+    expected_type: &str,
+    file_ops: &mut FileOperations,
+) {
+    if entry.entry_type() != Some(expected_type)
+        || entry.as_map().get("fromHook").and_then(Value::as_bool) == Some(true)
+    {
+        return;
+    }
+    let Some(details) = entry.as_map().get("details").and_then(Value::as_object) else {
+        return;
+    };
+    if let Some(read_files) = details.get("readFiles").and_then(Value::as_array) {
+        for path in read_files.iter().filter_map(Value::as_str) {
+            add_unique(&mut file_ops.read, path);
+        }
+    }
+    if let Some(modified_files) = details.get("modifiedFiles").and_then(Value::as_array) {
+        for path in modified_files.iter().filter_map(Value::as_str) {
+            add_unique(&mut file_ops.edited, path);
+        }
+    }
+}
+
 /// `extractFileOpsFromMessage`: collect read/write/edit paths from assistant
 /// tool calls and the nested calls recorded on a tool result, duck-typed on
 /// the raw message object.
