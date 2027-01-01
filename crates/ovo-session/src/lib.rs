@@ -44,7 +44,7 @@ mod storage_tests;
 
 pub use entry::{Entry, EntryError, EntryKind, SessionHeader};
 pub use js::to_iso_string;
-pub use lines::{parse_session_lines, session_header_id};
+pub use lines::{open_session_reader, parse_session_lines, session_header_id};
 pub use list::{ListProgress, ListProgressFn, SessionInfo};
 pub use messages::{
     BashExecutionMessage, BranchSummaryMessage, CompactionSummaryMessage, CustomRoleMessage,
@@ -65,6 +65,6 @@ pub use session_import::retarget_parent_session;
 pub use sources::{Sources, SystemSources};
 pub use storage::{
     CreateBranchedSessionError, CreateError, CreateOptions, ForkError, ForkOptions, ListError,
-    OpenError, OpenOptions, PathError, SessionManager, SessionStore,
+    OpenCwd, OpenError, OpenOptions, PathError, SessionManager, SessionStore,
 };
 pub use tree::{SessionTree, TreeNode};

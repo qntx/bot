@@ -356,6 +356,42 @@ mod tests {
 
     /// parity: RPC-COMMANDS
     #[test]
+    fn all_rpc_commands_match_pi() {
+        let cases = ovo_testkit::support::vector_cases("vectors/harness/rpc.json");
+        let covered = cases
+            .iter()
+            .flat_map(|case| case["expected"]["stdout"].as_array().expect("records"))
+            .filter(|record| record["success"] == true)
+            .map(|record| record["command"].as_str().expect("command"))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(covered.len(), 33, "{covered:?}");
+        let export = case("export");
+        assert_eq!(export["classes"], json!(["rpc-export-unsupported"]));
+        assert_eq!(
+            export["expected"]["stdout"],
+            json!([{
+                "type":"response", "command":"export_html", "id":"export_html",
+                "success":true, "data":{"path":"$ROOT/work/branch.html"}
+            }])
+        );
+        let actual = super::rpc::run_case(&export["input"]);
+        assert_eq!(
+            actual["stdout"],
+            json!([{
+                "type":"response", "command":"export_html", "id":"export_html",
+                "success":false, "error":"export_html is not supported by ovo yet"
+            }])
+        );
+        for field in ["exitCode", "stderr", "files"] {
+            assert_eq!(actual[field], export["expected"][field]);
+        }
+        for name in ["memory-replacement", "replacement"] {
+            super::rpc::replay(&case(name));
+        }
+    }
+
+    /// parity: RPC-COMMANDS
+    #[test]
     fn queue_and_bash_match_pi() {
         let mut input = case("memory")["input"].take();
         input["steps"] = json!([
@@ -581,6 +617,11 @@ mod tests {
             json!({"type":"prompt","message":"private","streamingBehavior":"invalid"}),
             json!({"type":"follow_up","message":"private","images":null}),
             json!({"type":"steer","images":[]}),
+            json!({"type":"new_session","parentSession":false}),
+            json!({"type":"switch_session","sessionPath":null}),
+            json!({"type":"fork"}),
+            json!({"type":"set_session_name","name":42}),
+            json!({"type":"export_html","outputPath":[]}),
         ] {
             let name = payload["type"].as_str().expect("command");
             check(
@@ -624,6 +665,58 @@ mod tests {
         ) -> std::task::Poll<std::io::Result<()>> {
             std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
         }
+    }
+
+    #[tokio::test]
+    async fn failed_factory_replies_once_and_stops_admission() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use tokio::io::AsyncWriteExt as _;
+
+        let dir = tempfile::tempdir().expect("temp");
+        let mut options = ovo_host::HostOptions::new(
+            dir.path().to_owned(),
+            ovo_config::AgentDir::new(dir.path().join("agent")),
+            Arc::new(ovo_session::SystemSources),
+        );
+        options.session.mode = ovo_host::SessionMode::InMemory;
+        let initial = AtomicBool::new(true);
+        options.providers.push(Arc::new(move |_| {
+            initial
+                .swap(false, Ordering::SeqCst)
+                .then_some(())
+                .ok_or_else(|| "factory unavailable".into())
+        }));
+        let executor = Arc::new(LocalExecutor::new());
+        let runtime = ovo_host::start(options, Arc::<LocalExecutor>::clone(&executor), |_| {})
+            .await
+            .expect("host");
+        let (mut client, input) = tokio::io::duplex(256);
+        client
+            .write_all(b"{\"type\":\"new_session\",\"id\":\"fail\"}\n{\"type\":\"get_state\"}\n")
+            .await
+            .expect("batch");
+        let (tx, mut rx) = mpsc::channel(2);
+        let server = run_rpc_mode(
+            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input,
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |e| panic!("duplicate failure: {e}"),
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), server)
+                .await
+                .expect("server must close before EOF"),
+            1
+        );
+        assert_eq!(
+            record(&mut rx).await,
+            json!({"type":"response","id":"fail","command":"new_session","success":false,"error":"factory unavailable"})
+        );
+        assert!(rx.recv().await.is_none());
     }
 
     #[tokio::test]

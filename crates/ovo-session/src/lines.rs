@@ -27,6 +27,27 @@ pub(crate) fn parse_line(line: &str) -> Option<Value> {
     json::from_str::<Value>(line).ok().filter(json::is_truthy)
 }
 
+/// Open a session for a raw read or import, without parsing or repair. Blocking.
+///
+/// # Errors
+/// Returns an I/O error for inaccessible or non-regular targets.
+pub fn open_session_reader(path: &Path) -> io::Result<std::fs::File> {
+    // Check before open: a FIFO can wait indefinitely for its other endpoint.
+    if !path.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular session file",
+        ));
+    }
+    std::fs::File::open(path)
+}
+
+pub(crate) fn read_session_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open_session_reader(path)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Read the first truthy record's session ID without repair or loading history.
 ///
 /// Returns `None` if the session loader would not recognize a header.
@@ -35,7 +56,7 @@ pub(crate) fn parse_line(line: &str) -> Option<Value> {
 /// # Errors
 /// Returns filesystem and UTF-8 errors encountered while reading the header.
 pub fn session_header_id(path: &Path) -> io::Result<Option<String>> {
-    let file = std::fs::File::open(path)?;
+    let file = open_session_reader(path)?;
     let length = file.metadata()?.len();
     let mut reader = BufReader::new(file.take(length));
     let mut line = String::new();

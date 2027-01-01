@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::session::{AppendError, NewEntry};
 use crate::sources::Sources;
-use crate::storage::{CreateOptions, ForkOptions, OpenOptions, SessionStore};
+use crate::storage::{CreateOptions, ForkOptions, OpenCwd, OpenOptions, SessionStore};
 use crate::test_support::{TestSources, user};
 
 fn store(dir: &std::path::Path) -> (SessionStore, Arc<TestSources>) {
@@ -437,7 +437,7 @@ mod open {
             .open(
                 &file,
                 OpenOptions {
-                    cwd: Some("/repo".to_owned()),
+                    cwd: OpenCwd::Override("/repo".to_owned()),
                     ..Default::default()
                 },
             )
@@ -456,7 +456,7 @@ mod open {
         let result = store.open(
             &file,
             OpenOptions {
-                cwd: Some("/repo".to_owned()),
+                cwd: OpenCwd::Override("/repo".to_owned()),
                 ..Default::default()
             },
         );
@@ -525,7 +525,7 @@ mod open {
                 .open(
                     &path,
                     OpenOptions {
-                        cwd: Some("/repo".into()),
+                        cwd: OpenCwd::Override("/repo".into()),
                         ..Default::default()
                     },
                 )
@@ -544,7 +544,7 @@ mod open {
             .open(
                 &file,
                 OpenOptions {
-                    cwd: Some("/repo".to_owned()),
+                    cwd: OpenCwd::Override("/repo".to_owned()),
                     ..Default::default()
                 },
             )
@@ -933,7 +933,7 @@ mod session_directory {
             .open(
                 &file_a,
                 OpenOptions {
-                    cwd: Some(cwd_b.clone()),
+                    cwd: OpenCwd::Override(cwd_b.clone()),
                     ..Default::default()
                 },
             )
@@ -974,7 +974,7 @@ mod session_directory {
                 &file_a,
                 OpenOptions {
                     session_dir: Some(custom.clone()),
-                    cwd: Some(cwd_b),
+                    cwd: OpenCwd::Override(cwd_b),
                 },
             )
             .unwrap();
