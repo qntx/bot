@@ -393,15 +393,29 @@ fn take_two_digits(bytes: &[u8], pos: &mut usize) -> Option<i64> {
     Some(parse_date_digits(pair))
 }
 
-/// V8's ISO date-time parser (not the legacy parser).
+/// Result of parsing an ECMAScript ISO date-time string.
 ///
-/// Date-only and date-time forms without an offset read as UTC — a
-/// documented deviation from V8, which uses local time for offset-less
-/// date-times; vectors are generated with `TZ=UTC` where both agree. Forms
-/// outside the ISO grammar that V8's legacy parser accepts (`Jan 1 2025`,
-/// `2025/01/01`) are `None`.
+/// Date-only strings (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`) and strings with an
+/// explicit offset (`Z`, `±HH:MM`, `±HHMM`) resolve directly to UTC
+/// milliseconds. Date-time strings with a time component and no trailing
+/// offset must be interpreted in the process local timezone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParsedJsIsoDate {
+    /// Already resolved to UTC milliseconds within `±8.64e15`.
+    UtcMs(i64),
+    /// Naive date-time milliseconds relative to `1970-01-01T00:00:00` (with
+    /// day overflow and `24:00:00` already normalized), awaiting local TZ
+    /// resolution. Guaranteed within `±(8.64e15 + 86_400_000)`.
+    LocalNaiveMs(i64),
+}
+
+/// Parse an ECMAScript ISO date-time string, preserving whether an explicit
+/// offset or time component was present.
+///
+/// Forms outside the ISO grammar that V8's legacy parser accepts (`Jan 1 2025`,
+/// `2025/01/01`) return `None`.
 #[must_use]
-pub fn js_iso_date_parse(text: &str) -> Option<i64> {
+pub fn parse_js_iso_date(text: &str) -> Option<ParsedJsIsoDate> {
     let bytes = text.as_bytes();
     let mut pos = 0usize;
 
@@ -431,22 +445,21 @@ pub fn js_iso_date_parse(text: &str) -> Option<i64> {
 
     let mut month = 1i64;
     let mut day = 1i64;
-    let mut precision = 1;
+    let mut has_day = false;
     if bytes.get(pos) == Some(&b'-') {
         pos += 1;
         month = take_two_digits(bytes, &mut pos)?;
-        precision = 2;
         if bytes.get(pos) == Some(&b'-') {
             pos += 1;
             day = take_two_digits(bytes, &mut pos)?;
-            precision = 3;
+            has_day = true;
         }
     }
 
-    let time = if matches!(bytes.get(pos), Some(b'T' | b't' | b' ')) {
-        if precision < 3 {
-            return None;
-        }
+    // ISO permits T after a year or year-month. Only a full date admits a space.
+    let separator = bytes.get(pos);
+    let has_time = matches!(separator, Some(b'T' | b't')) || (has_day && separator == Some(&b' '));
+    let time = if has_time {
         pos += 1;
         iso_time_and_offset(bytes, &mut pos)?
     } else {
@@ -475,10 +488,30 @@ pub fn js_iso_date_parse(text: &str) -> Option<i64> {
         + time.second * 1000
         + time.millis
         - time.offset_ms;
+    if has_time && !time.has_offset {
+        if time_ms.abs() > MAX_JS_TIME_MS + MS_PER_DAY {
+            return None;
+        }
+        return Some(ParsedJsIsoDate::LocalNaiveMs(time_ms));
+    }
     if time_ms.abs() > MAX_JS_TIME_MS {
         return None;
     }
-    Some(time_ms)
+    Some(ParsedJsIsoDate::UtcMs(time_ms))
+}
+
+/// V8's ISO date-time parser (not the legacy parser), defaulting offset-less
+/// date-times to UTC.
+///
+/// Used by timezone-independent callers such as HTTP retry headers. Session
+/// callers use [`parse_js_iso_date`] to apply the local timezone to
+/// offset-less date-times.
+#[must_use]
+pub fn js_iso_date_parse(text: &str) -> Option<i64> {
+    match parse_js_iso_date(text)? {
+        ParsedJsIsoDate::UtcMs(ms) => Some(ms),
+        ParsedJsIsoDate::LocalNaiveMs(ms) => (ms.abs() <= MAX_JS_TIME_MS).then_some(ms),
+    }
 }
 
 #[derive(Default)]
@@ -488,6 +521,7 @@ struct IsoTime {
     second: i64,
     millis: i64,
     offset_ms: i64,
+    has_offset: bool,
 }
 
 /// `HH:mm` with optional seconds, fraction and zone in an ISO date-time.
@@ -525,8 +559,12 @@ fn iso_time_and_offset(bytes: &[u8], pos: &mut usize) -> Option<IsoTime> {
         }
     }
     let mut offset_ms = 0;
+    let mut has_offset = false;
     match bytes.get(*pos) {
-        Some(b'Z' | b'z') => *pos += 1,
+        Some(b'Z' | b'z') => {
+            *pos += 1;
+            has_offset = true;
+        }
         Some(b'+' | b'-') => {
             let sign = if bytes.get(*pos) == Some(&b'-') {
                 -1i64
@@ -543,6 +581,7 @@ fn iso_time_and_offset(bytes: &[u8], pos: &mut usize) -> Option<IsoTime> {
                 return None;
             }
             offset_ms = sign * (offset_hour * 3_600_000 + offset_minute * 60_000);
+            has_offset = true;
         }
         _ => {}
     }
@@ -552,6 +591,7 @@ fn iso_time_and_offset(bytes: &[u8], pos: &mut usize) -> Option<IsoTime> {
         second,
         millis,
         offset_ms,
+        has_offset,
     })
 }
 

@@ -17,6 +17,7 @@
 /// <reference types="node" />
 /* oxlint-disable no-await-in-loop -- scenarios and their steps run strictly in order */
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null and "no leaf" */
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import {
   appendFileSync,
@@ -3076,6 +3077,8 @@ const DATE_STRINGS: Array<[string, boolean]> = [
   ["Jan 1 2025", true],
   ["2025/01/01", true],
   ["2025-1-1", true],
+  ["2025 00:00:00", true],
+  ["2025-07 12:00:00", true],
   ["Thu, 01 Jan 2025 00:00:00 GMT", true],
 ];
 const DATE_VALUES: Json[] = [0, -1, 1.9, -1.9, 8.64e15, 8.64e15 + 1, null, true, false, [], {}];
@@ -3094,30 +3097,87 @@ const ISO_VALUES = [
   4_107_542_400_000,
 ];
 
+const TZ_DATE_ZONES = ["UTC", "America/New_York", "Asia/Kolkata", "Etc/GMT+4", "Asia/Tokyo"];
+const TZ_DATE_STRINGS = [
+  "2025",
+  "2025-01",
+  "2025-01-01",
+  "2025-07-01",
+  "2025T00:00:00",
+  "2025-07T12:00:00",
+  "2025T00:00Z",
+  "2025-07T12:00:00+02:00",
+  "2025-01-01T00:00:00Z",
+  "2025-07-01T12:30:00+02:00",
+  "2025-01-01T00:00:00-0500",
+  "2025-01-01T00:00:00",
+  "2025-01-01T00:00",
+  "2025-01-01 00:00:00",
+  "2025-01-01t00:00:00.123",
+  "2025-07-01T12:00:00",
+  "2025-03-09T01:30:00",
+  "2025-03-09T02:00:00",
+  "2025-03-09T02:30:00",
+  "2025-03-09T03:00:00",
+  "2025-11-02T00:30:00",
+  "2025-11-02T01:00:00",
+  "2025-11-02T01:30:00",
+  "2025-11-02T02:00:00",
+  "9999-03-14T02:30:00",
+  "9999-03-14T03:00:00",
+  "9999-11-07T01:30:00",
+  "2025-02-30T12:00:00",
+  "2025-01-01T24:00:00",
+  "+275760-09-13T00:00:00",
+  "+275760-09-13T00:00:00.001",
+  "-271821-04-20T00:00:00",
+  "-271821-04-20T00:00:00.000",
+];
+
+function parseDatesInTz(tz: string, strings: ReadonlyArray<string>): Array<number | null> {
+  const script =
+    "const xs = JSON.parse(process.argv[1]); console.log(JSON.stringify(xs.map((s) => { const v = Date.parse(s); return Number.isNaN(v) ? null : v; })));";
+  const stdout = execFileSync(process.execPath, ["-e", script, JSON.stringify(strings)], {
+    encoding: "utf8",
+    env: { ...process.env, TZ: tz },
+  });
+  const parsed: unknown = JSON.parse(stdout);
+  if (!Array.isArray(parsed)) {
+    throw new TypeError(`unexpected Date.parse output for TZ=${tz}`);
+  }
+  const out: Array<number | null> = [];
+  for (const item of parsed as unknown[]) {
+    if (item === null || typeof item === "number") {
+      out.push(item);
+    } else {
+      throw new TypeError(`unexpected Date.parse element for TZ=${tz}`);
+    }
+  }
+  return out;
+}
+
 function dateCases(): Case[] {
+  const parseStrings = DATE_STRINGS.map(([text]) => text);
+  const legacyStrings = DATE_STRINGS.filter(([, legacy]) => legacy).map(([text]) => text);
   return [
     {
       name: "parse",
-      input: { strings: DATE_STRINGS.map(([text]) => text) },
-      expected: {
-        values: DATE_STRINGS.map(([text]) => {
-          const value = RealDate.parse(text);
-          return Number.isNaN(value) ? null : value;
-        }),
-      },
+      input: { strings: parseStrings },
+      expected: { values: parseDatesInTz("UTC", parseStrings) },
       classes: [],
     },
     {
       name: "parse-legacy",
-      input: { strings: DATE_STRINGS.filter(([, legacy]) => legacy).map(([text]) => text) },
-      expected: {
-        values: DATE_STRINGS.filter(([, legacy]) => legacy).map(([text]) => {
-          const value = RealDate.parse(text);
-          return Number.isNaN(value) ? null : value;
-        }),
-      },
+      input: { strings: legacyStrings },
+      expected: { values: parseDatesInTz("UTC", legacyStrings) },
       classes: ["js-date-legacy"],
     },
+    ...TZ_DATE_ZONES.map((tz) => ({
+      name: `parse-tz/${tz}`,
+      input: { tz, strings: TZ_DATE_STRINGS },
+      expected: { values: parseDatesInTz(tz, TZ_DATE_STRINGS) },
+      classes: [],
+    })),
     {
       name: "date-value",
       input: { values: DATE_VALUES },
@@ -3337,6 +3397,39 @@ const piToRust: PiToRust[] = [
     rustSteps: [
       msg(user("ovo appended", 300), undefined, "r"),
       op("appendLabelChange", { targetId: "f1", label: "future" }, "r"),
+    ],
+  },
+  {
+    name: "branched-labelled",
+    piSteps: [
+      {
+        op: "create",
+        as: "s",
+        cwd: "$ROOT/project",
+        sessionDir: "$ROOT/sessions",
+        options: { id: "pi-branched-labelled" },
+      },
+      msg(user("root question"), "u1"),
+      msg(assistant("first answer"), "a1"),
+      msg(user("mainline follow-up"), "u2"),
+      msg(assistant("mainline answer"), "a2"),
+      op("appendLabelChange", { targetId: ref("u1"), label: "root-label" }),
+      op("appendLabelChange", { targetId: ref("a2"), label: "main-leaf" }),
+      op("branch", { id: ref("a1") }),
+      msg(user("alt branch question"), "u3"),
+      msg(assistant("alt branch answer"), "a3"),
+      op("appendLabelChange", { targetId: ref("u3"), label: "alt-branch" }),
+      op("appendSessionInfo", { name: "pi branched" }),
+      snap(),
+    ],
+    rustSteps: [
+      msg(user("ovo follow-up", 400), "u4", "r"),
+      op("appendLabelChange", { targetId: ref("u4"), label: "ovo-follow" }, "r"),
+      op("branch", { id: "00000001" }, "r"),
+      msg(user("third branch question", 401), undefined, "r"),
+      msg(assistant("third branch answer", {}, 402), "a5", "r"),
+      op("appendLabelChange", { targetId: ref("a5"), label: "third-leaf" }, "r"),
+      op("appendSessionInfo", { name: "ovo resumed" }, "r"),
     ],
   },
 ];

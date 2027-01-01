@@ -75,6 +75,11 @@ name              = "rpc_shutdown"
 path              = "tests/rpc_shutdown.rs"
 required-features = ["test-faux"]
 
+[[test]]
+name              = "rpc_interop_live"
+path              = "tests/rpc_interop_live.rs"
+required-features = ["test-faux"]
+
 [dev-dependencies]
 tokio-util = { workspace = true }
 tokio      = { workspace = true, features = ["process", "io-util", "time", "macros"] }
