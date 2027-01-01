@@ -156,6 +156,7 @@ pub(crate) fn serialize_tool_call<S: serde::Serializer>(
 /// Reasons a response finished normally (`stop`, `length`, `toolUse`,
 /// `deferred`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[non_exhaustive]
 pub enum DoneReason {
     /// Model finished its turn.
@@ -174,6 +175,7 @@ pub enum DoneReason {
 
 /// Reasons a response failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[non_exhaustive]
 pub enum ErrorReason {
     /// The caller aborted.

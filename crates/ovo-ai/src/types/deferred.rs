@@ -7,6 +7,7 @@ use serde_json::Value;
 /// Handle identifying a deferred response on the provider side. It does not
 /// pin the registry's provider across independent fetch and cancel calls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct DeferredHandle {
     /// Provider that owns the deferred response.

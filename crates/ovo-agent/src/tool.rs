@@ -103,6 +103,7 @@ where
 
 /// Final or partial result produced by a tool.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct AgentToolResult {
@@ -115,6 +116,7 @@ pub struct AgentToolResult {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_some"
     )]
+    #[cfg_attr(feature = "specta", specta(type = Option<Value>))]
     pub details: Option<Value>,
     /// Machine-readable result, not sent to the model.
     #[serde(
@@ -122,6 +124,7 @@ pub struct AgentToolResult {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_some"
     )]
+    #[cfg_attr(feature = "specta", specta(type = Option<Value>))]
     pub structured_content: Option<Value>,
     /// Usage of the tool execution itself.
     #[serde(skip_serializing_if = "Option::is_none")]
