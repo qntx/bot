@@ -122,7 +122,7 @@ async fn build_models(
             ))
         };
     }
-    let http = ovo_ai::http::client::HttpClient::new(http_config);
+    let http = Arc::new(ovo_ai::http::client::HttpClient::new(http_config));
     let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(ovo_ai::auth::env::ProcessEnv);
     let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> =
         Arc::<ovo_ai::auth::resolve::ProcessCommandRunner>::clone(&options.command_runner);
@@ -146,7 +146,7 @@ async fn build_models(
     let credentials: Arc<dyn ovo_ai::auth::store::CredentialStore> =
         Arc::<ovo_ai::auth::store::RuntimeCredentials>::clone(&runtime_credentials);
     let mut create = CreateModelsOptions::default();
-    create.env = Some(env);
+    create.env = Some(Arc::clone(&env));
     create.file_exists = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
     create.file_read = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
     create.credentials = Some(credentials);
@@ -154,13 +154,33 @@ async fn build_models(
     create.models_store = Some(Arc::new(ovo_harness::providers::FileModelsStore::new(
         catalog_store,
     )));
-    let models = ovo_ai::providers::builtin_models(create, &Arc::new(http))?;
+    let models = ovo_ai::providers::builtin_models(create, &http)?;
 
     for register in &options.providers {
         register(models.as_ref()).map_err(HostError::ProviderRegistration)?;
     }
 
     let load = ovo_config::ModelsConfig::load(&options.agent_dir.models_path());
+    if load.error.is_none() {
+        for provider_id in load.config.providers() {
+            let Some(config) = load.config.provider(provider_id) else {
+                continue;
+            };
+            if config.oauth() != Some("radius") {
+                continue;
+            }
+            let Some(base_url) = config.base_url().filter(|url| !url.trim().is_empty()) else {
+                continue;
+            };
+            let trimmed = base_url.trim_end_matches('/');
+            let gateway = trimmed.strip_suffix("/v1").unwrap_or(trimmed).to_owned();
+            let mut radius_opts = ovo_ai::providers::RadiusOptions::default();
+            radius_opts.id = Some(provider_id.to_owned());
+            radius_opts.name = Some(config.name().unwrap_or(provider_id).to_owned());
+            radius_opts.gateway = Some(gateway);
+            models.set_provider(ovo_ai::providers::radius(&http, &env, radius_opts)?);
+        }
+    }
     for diagnostic in ovo_harness::providers::compose_providers(
         &models,
         &load,

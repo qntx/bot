@@ -20,7 +20,7 @@ use crate::types::model::AnyModel;
 pub const PIN: &str = include_str!("../catalog/PIN").trim_ascii();
 
 /// The embedded catalog files, by provider id.
-const CATALOGS: [(&str, &str); 41] = [
+const CATALOGS: [(&str, &str); 42] = [
     (
         "amazon-bedrock",
         include_str!("../catalog/amazon-bedrock.json"),
@@ -83,6 +83,7 @@ const CATALOGS: [(&str, &str); 41] = [
         "qwen-token-plan-individual-cn",
         include_str!("../catalog/qwen-token-plan-individual-cn.json"),
     ),
+    ("radius", include_str!("../catalog/radius.json")),
     ("together", include_str!("../catalog/together.json")),
     (
         "vercel-ai-gateway",

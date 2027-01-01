@@ -82,7 +82,9 @@ the same documentation lives at the source of each public surface:
 - Feature flags: [`src/lib.rs`](src/lib.rs) documents the `runtime`,
   `http`, `host` and optional `bedrock` surfaces and constraints.
 - Providers and models: [`src/providers.rs`](src/providers.rs) registers the
-  built-in providers; [`src/catalog.rs`](src/catalog.rs) owns the embedded
+  built-in providers (including dynamic [`providers::radius`](src/providers/radius.rs)
+  configured via `RadiusOptions` and fetched through
+  `HttpClient::get_bounded`); [`src/catalog.rs`](src/catalog.rs) owns the embedded
   model catalogs. Provider-specific request preparation and options live in
   the adapter modules listed by [`src/api.rs`](src/api.rs). Anthropic
   workload identity federation is enabled via

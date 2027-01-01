@@ -291,6 +291,21 @@
       }
     },
     {
+      "id": "AI-PROVIDER-DYNAMIC",
+      "upstream": [
+        "packages/ai/src/providers/radius.ts",
+        "packages/ai/src/providers/radius-config.ts"
+      ],
+      "vectors": ["vectors/ai/providers.json"],
+      "rust": ["crates/ovo-ai/tests/it/providers.rs", "crates/ovo-host/tests/it/start.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "AI-AUTH-STORE",
       "upstream": [
         "packages/ai/src/auth/",
@@ -2399,10 +2414,7 @@
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
     },
-    "packages/ai/test/radius-provider.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-PROVIDER-DYNAMIC"
-    },
+    "packages/ai/test/radius-provider.test.ts": ["AI-PROVIDER-DYNAMIC"],
     "packages/ai/test/radius-thinking-replay-e2e.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
