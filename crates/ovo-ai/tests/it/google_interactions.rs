@@ -60,10 +60,12 @@ fn stream_options(case: &Value) -> StreamOptions {
         .map(|v| u32::try_from(v).unwrap_or(u32::MAX));
     value.max_retry_delay_ms = options["maxRetryDelayMs"].as_f64();
     if case["payloadUndefined"].as_bool() == Some(true) {
-        value.on_payload = Some(Arc::new(|_params, _model| Box::pin(async move { None })));
+        value.on_payload = Some(Arc::new(|_params, _model| {
+            Box::pin(async move { Ok(None) })
+        }));
     } else if case["payloadNull"].as_bool() == Some(true) {
         value.on_payload = Some(Arc::new(|_params, _model| {
-            Box::pin(async move { Some(Value::Null) })
+            Box::pin(async move { Ok(Some(Value::Null)) })
         }));
     } else if let Some(patch) = case.get("payloadPatch").filter(|patch| patch.is_object()) {
         let delete: Vec<String> = patch["delete"]
@@ -85,7 +87,7 @@ fn stream_options(case: &Value) -> StreamOptions {
                 for (key, entry) in &set {
                     object.insert(key.clone(), entry.clone());
                 }
-                Some(Value::Object(object))
+                Ok(Some(Value::Object(object)))
             })
         }));
     }
@@ -889,7 +891,7 @@ async fn google_interactions_rejects_wide_header_before_dispatch() {
     let observed = Arc::clone(&payloads);
     options.base.on_payload = Some(Arc::new(move |_, _| {
         observed.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { None })
+        Box::pin(async { Ok(None) })
     }));
     let message = api
         .stream_with(&model, normalize_context(&context), options)
@@ -1447,7 +1449,7 @@ async fn assert_payload_hook_cancellation() {
         let hook_notify = Arc::clone(&hook_entered);
         Box::pin(async move {
             hook_notify.notify_one();
-            std::future::pending::<Option<Value>>().await
+            std::future::pending::<Result<Option<Value>, ovo_ai::options::TransformError>>().await
         })
     }));
     let stream = api.stream_with(&model, normalize_context(&context), options);
@@ -1637,7 +1639,7 @@ async fn google_interactions_payload_hook_runs_once_across_retries() {
     options.base.on_payload = Some(Arc::new(move |params, _model| {
         counting_hook.fetch_add(1, Ordering::SeqCst);
         let params = params.clone();
-        Box::pin(async move { Some(params) })
+        Box::pin(async move { Ok(Some(params)) })
     }));
     let message = api
         .stream_with(&model, normalize_context(&context), options)
