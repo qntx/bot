@@ -390,6 +390,31 @@ describe("OvoRpcClient", () => {
     expect(harness.clientWritable.locked).toBe(false);
   });
 
+  /// parity: EXT-EVENTS
+  test.each([{ cancelled: true }, { cancelled: false, text: "root" }])(
+    "keeps the connection open after a fork reply %j",
+    async (data) => {
+      const h = createHarness();
+      await expect(
+        roundTrip(h, h.client.fork("first"), { id: "req_1", type: "fork", entryId: "first" }, data),
+      ).resolves.toStrictEqual(data);
+      await roundTrip(h, h.client.abort(), { id: "req_2", type: "abort" });
+      await h.client.close();
+    },
+  );
+
+  test.each([
+    { cancelled: true, text: "root" },
+    { cancelled: false },
+    { cancelled: false, text: null },
+  ])("rejects an inconsistent fork reply %j", async (data) => {
+    const h = createHarness();
+    await expect(
+      roundTrip(h, h.client.fork("first"), { id: "req_1", type: "fork", entryId: "first" }, data),
+    ).rejects.toThrow("Invalid RPC record");
+    await h.client.close();
+  });
+
   test("drives all 33 camelCase methods with exact wire shapes", async () => {
     const harness = createHarness();
     const image = { type: "image" as const, data: "AA==", mimeType: "image/png" };

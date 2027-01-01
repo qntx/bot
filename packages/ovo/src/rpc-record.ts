@@ -427,7 +427,11 @@ const dataChecks: { [K in Command]: Check<RpcData<K>> } = {
   }),
   export_html: shape({ path: string }),
   switch_session: cancelled,
-  fork: shape({ text: string, cancelled: bool }),
+  fork: (value): value is Wire.ForkResultData =>
+    record(value) &&
+    (value["cancelled"] === true
+      ? absent(value["text"])
+      : value["cancelled"] === false && string(value["text"])),
   clone: cancelled,
   get_fork_messages: shape({ messages: list(shape({ entryId: string, text: string })) }),
   get_entries: shape({ entries: list(record), leafId: nullable(string) }),

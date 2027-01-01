@@ -239,10 +239,18 @@ struct CancelledData {
 }
 
 #[derive(Serialize, Type)]
+#[serde(untagged)]
 #[allow(dead_code, reason = "wire schema definition for specta export")]
-struct ForkResultData {
-    text: String,
-    cancelled: bool,
+enum ForkResultData {
+    Cancelled {
+        #[specta(type = LiteralTrue)]
+        cancelled: bool,
+    },
+    Applied {
+        #[specta(type = LiteralFalse)]
+        cancelled: bool,
+        text: String,
+    },
 }
 
 #[derive(Serialize, Type)]

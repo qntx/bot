@@ -275,10 +275,7 @@ export type ForkMessagesData = {
 	messages: ForkMessage[],
 };
 
-export type ForkResultData = {
-	text: string,
-	cancelled: boolean,
-};
+export type ForkResultData = ({ cancelled: true }) & { text?: never } | { cancelled: false; text: string };
 
 /**  Grammar string per `OpenAI` grammar format. */
 export type GrammarVariants = {

@@ -135,7 +135,7 @@ impl AgentSession {
                     };
                     let progress = binding
                         .current()
-                        .emit_session_shutdown(event, Arc::clone(&self.spawner))
+                        .emit_session_shutdown(event)
                         .boxed()
                         .shared();
                     state.extensions = ExtensionRoute::Shutdown(progress.clone());

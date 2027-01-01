@@ -46,6 +46,10 @@ function summarizeResponse(res: RpcResponse): {
     const disposition: "started" | "queued" = res.data.disposition;
     return { kind: "success", command: res.command, detail: disposition };
   }
+  if (res.command === "fork") {
+    const detail: string = res.data.cancelled ? "veto" : res.data.text;
+    return { kind: "success", command: res.command, detail };
+  }
   if (res.command === "get_last_assistant_text") {
     const text: string | null = res.data.text;
     return { kind: "success", command: res.command, detail: String(text) };
@@ -77,6 +81,15 @@ function eventChange(
 
 /// parity: SDK-PROTOCOL-TYPES
 describe("protocol types", () => {
+  /// parity: EXT-EVENTS
+  test("narrows the selected text only for applied forks", () => {
+    const fork = { command: "fork", type: "response", success: true } as const;
+    expect(summarizeResponse({ ...fork, data: { cancelled: true } }).detail).toBe("veto");
+    expect(summarizeResponse({ ...fork, data: { cancelled: false, text: "root" } }).detail).toBe(
+      "root",
+    );
+  });
+
   test("narrows_protocol_records", () => {
     const commands: RpcCommand[] = [
       { type: "prompt", message: "hi", id: "req_1" },

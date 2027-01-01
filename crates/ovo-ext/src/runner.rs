@@ -10,7 +10,8 @@ use ovo_ai::provider::BoxFuture;
 use ovo_ai::types::content::ImageContent;
 use ovo_session::SessionHeader;
 use serde_json::{Map, Value};
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, watch};
+use tokio::task::JoinSet;
 use tokio::time::{self, Instant};
 
 use crate::registrar::Registrations;
@@ -1078,29 +1079,34 @@ impl Runner {
 
     /// Dispatch `session_shutdown` sequentially in load and registration order.
     /// Notification errors are isolated into [`Self::notification_errors`].
-    /// Each callback and its deadline stay on the same executor. If that task
-    /// is lost, the host can resume at its receipt without replaying the event.
-    pub async fn emit_session_shutdown(
-        self: Arc<Self>,
-        event: SessionShutdownEvent,
-        spawner: Arc<dyn ovo_agent::Spawn>,
-    ) {
+    /// Each timed callback runs on the active Tokio runtime, never on the
+    /// driver queue whose only worker may be awaiting this shutdown.
+    pub async fn emit_session_shutdown(self: Arc<Self>, event: SessionShutdownEvent) {
         self.publish_observed(&ObservedEvent::SessionShutdown(event.reason));
+        // Keep only the join receipt across recovery. Dropping the dispatch
+        // aborts the in-flight callback rather than detaching it.
+        let mut callbacks = JoinSet::new();
         for listener in self.snapshot() {
             let Handler::SessionShutdown(shutdown) = &listener.handler else {
+                continue;
+            };
+            let failed = || ExtensionError::Failed.at(&listener.owner, "session_shutdown");
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                self.errors.send_replace(Some(failed()));
                 continue;
             };
             let shutdown = Arc::clone(shutdown);
             let event = event.clone();
             let owner = listener.owner.clone();
-            let (done, receipt) = oneshot::channel();
-            spawner.spawn(Box::pin(async move {
-                let result = timed(&owner, "session_shutdown", || shutdown(&event)).await;
-                let _closed = done.send(result);
-            }));
-            let result = receipt.await.unwrap_or_else(|_| {
-                Err(ExtensionError::Failed.at(&listener.owner, "session_shutdown"))
-            });
+            callbacks.spawn_on(
+                async move { timed(&owner, "session_shutdown", || shutdown(&event)).await },
+                &runtime,
+            );
+            let result = callbacks
+                .join_next()
+                .await
+                .and_then(Result::ok)
+                .unwrap_or_else(|| Err(failed()));
             if let Err(error) = result {
                 self.errors.send_replace(Some(error));
             }

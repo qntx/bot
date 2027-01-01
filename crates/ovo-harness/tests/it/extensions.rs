@@ -124,6 +124,87 @@ async fn start_persisted(factory: ExtSessionFactory) -> AgentSessionRuntime {
 }
 
 /// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_serial_shutdown() {
+    serial_shutdown(false).await;
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_serial_reload() {
+    serial_shutdown(true).await;
+}
+
+async fn serial_shutdown(reload: bool) {
+    for listen in [false, true] {
+        let temp = tempfile::tempdir().expect("temp");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<BoxFuture<'static, ()>>();
+        let driver = tokio::spawn(async move {
+            while let Some(task) = rx.recv().await {
+                task.await;
+            }
+        });
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&calls);
+        let runner = if listen {
+            Runner::load(vec![ext("serial", move |r| {
+                let log = Arc::clone(&log);
+                r.on(Handler::SessionShutdown(Arc::new(move |event| {
+                    log.lock().expect("shutdowns").push(event.reason);
+                    Box::pin(std::future::ready(Ok(())))
+                })));
+                Ok(())
+            })])
+            .await
+        } else {
+            Runner::empty()
+        };
+        let runtime = start_persisted(ExtSessionFactory {
+            cwd: temp.path().into(),
+            models: super::models_with(&super::provider()),
+            model: None,
+            spawner: Arc::new(move |task| tx.send(task).expect("driver")),
+            runner: runner.into(),
+            settings: serde_json::Map::new(),
+        })
+        .await;
+        let retained = Arc::clone(runtime.session());
+        let limit = Duration::from_secs(3);
+        if reload {
+            time::timeout(limit, retained.reload())
+                .await
+                .expect("reload blocked its driver")
+                .expect("reload");
+        }
+        time::timeout(limit, runtime.dispose())
+            .await
+            .expect("dispose blocked its driver");
+        assert!(
+            matches!(
+                retained.session_name().await,
+                Err(ovo_harness::WriteError::Closed)
+            ),
+            "writer still open"
+        );
+        let expected = match (listen, reload) {
+            (false, _) => vec![],
+            (true, false) => vec![SessionShutdownReason::Quit],
+            (true, true) => vec![SessionShutdownReason::Reload, SessionShutdownReason::Quit],
+        };
+        assert_eq!(
+            *calls.lock().expect("shutdowns"),
+            expected,
+            "shutdown order"
+        );
+        drop(retained);
+        time::timeout(limit, driver)
+            .await
+            .expect("driver still live")
+            .expect("driver joined");
+    }
+}
+
+/// parity: EXT-EVENTS
 #[test]
 fn extension_plain_executor() {
     for tokio_start in [false, true] {
