@@ -2912,11 +2912,15 @@ impl BashTask {
             exclude_from_context: self.options.exclude_from_context.unwrap_or(false),
             cwd: self.request.policy.cwd.clone(),
         };
+        let cancelled = ovo_ext::ShellOutput {
+            output: String::new(),
+            exit_code: None,
+            cancelled: true,
+            truncated: false,
+        };
         let decision = tokio::select! {
             biased;
-            () = self.token.cancelled() => {
-                return Err(ovo_tools::UserBashError::Exec(ovo_tools::ExecError::Aborted));
-            }
+            () = self.token.cancelled() => return Ok(Some(cancelled)),
             decision = self.extensions.user_bash(&event) => decision,
         };
         match decision {
@@ -2931,12 +2935,7 @@ impl BashTask {
                 });
                 let output = tokio::select! {
                     biased;
-                    () = self.token.cancelled() => ovo_ext::ShellOutput {
-                        output: String::new(),
-                        exit_code: None,
-                        cancelled: true,
-                        truncated: false,
-                    },
+                    () = self.token.cancelled() => cancelled,
                     res = exec => res.map_err(|_| {
                         ovo_tools::UserBashError::Exec(ovo_tools::ExecError::Backend(
                             "user_bash operations failed".to_owned(),

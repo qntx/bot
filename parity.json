@@ -1310,7 +1310,8 @@
       "rust": [
         "crates/ovo-harness/tests/it/extensions.rs",
         "crates/ovo-host/tests/it/start.rs",
-        "crates/ovo-ai/tests/it/models.rs"
+        "crates/ovo-ai/tests/it/models.rs",
+        "crates/ovo-cli/tests/rpc_vectors.rs"
       ],
       "classes": [],
       "audit": {

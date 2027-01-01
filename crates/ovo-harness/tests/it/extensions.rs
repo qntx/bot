@@ -831,6 +831,102 @@ async fn extension_gate_composition() {
     rt_c.dispose().await;
 }
 
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_bash_cancellation_before_worker_poll() {
+    check_bash_cancellation(Arc::new(Runner::empty()), None).await;
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_bash_cancellation_during_user_bash() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&entered);
+    let runner = Runner::load(vec![ext("pending-bash", move |r| {
+        let signal = Arc::clone(&signal);
+        r.on(Handler::UserBash(Box::new(move |_| {
+            signal.notify_one();
+            Box::pin(std::future::pending())
+        })));
+        Ok(())
+    })])
+    .await;
+    check_bash_cancellation(Arc::new(runner), Some(&entered)).await;
+}
+
+async fn check_bash_cancellation(runner: Arc<Runner>, entered: Option<&tokio::sync::Notify>) {
+    use futures::FutureExt as _;
+
+    for close in [false, true] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let faux = super::provider();
+        faux.set_responses(vec![super::text_message("done")]);
+        let rt = start_runtime(&temp, &faux, Arc::clone(&runner)).await;
+        let session = rt.session();
+        super::support::prompt_to_end(session, "start").await;
+        let file = session.session_file().expect("session file");
+        let mut shell = Box::pin(session.execute_bash(
+            "echo unexpected".into(),
+            ovo_harness::BashExecutionOptions::default(),
+        ));
+        assert!(
+            shell.as_mut().now_or_never().is_none(),
+            "first poll must queue the worker without running it"
+        );
+        assert!(session.is_bash_running(), "shell was not admitted");
+        if let Some(entered) = entered {
+            time::timeout(Duration::from_secs(5), entered.notified())
+                .await
+                .expect("user_bash entry");
+        }
+        let result = time::timeout(Duration::from_secs(5), async {
+            if close {
+                session.close().await;
+            } else {
+                session.abort_bash();
+            }
+            shell.await
+        })
+        .await
+        .expect("cancellation must not wait for the handler deadline")
+        .expect("an admitted command returns a cancellation result");
+        assert!(
+            result.cancelled && !result.truncated,
+            "expected cancellation without truncation"
+        );
+        assert!(
+            result.output.is_empty() && result.exit_code.is_none(),
+            "no command should have run"
+        );
+        assert!(
+            !session.is_bash_running(),
+            "cancelled shell still registered"
+        );
+        rt.dispose().await;
+
+        let reopened = SessionStore::new(temp.path().join("agent"), Arc::new(SystemSources))
+            .open(&file, ovo_session::OpenOptions::default())
+            .expect("reopen session");
+        let context = reopened.session().build_session_context();
+        let mut records = context
+            .messages
+            .iter()
+            .filter(|m| m.role() == Some("bashExecution"));
+        let record = records.next().expect("persisted shell result").as_map();
+        assert_eq!(
+            record.get("command"),
+            Some(&serde_json::json!("echo unexpected")),
+            "history must preserve the admitted command"
+        );
+        assert_eq!(
+            record.get("cancelled"),
+            Some(&serde_json::json!(true)),
+            "history lost cancellation"
+        );
+        assert!(records.next().is_none(), "duplicate shell record");
+    }
+}
+
 struct PendingOps {
     seen_cmd: Arc<Mutex<Option<String>>>,
     entered: Arc<tokio::sync::Notify>,

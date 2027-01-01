@@ -354,6 +354,51 @@ mod tests {
         assert!(rx.recv().await.is_none());
     }
 
+    /// parity: EXT-COMPOSE
+    #[tokio::test]
+    async fn extension_bash_cancellation_in_one_batch() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let dir = tempfile::tempdir().expect("temp");
+        let (runtime, executor) = in_memory(dir.path()).await;
+        let (mut client, input) = tokio::io::duplex(256);
+        let (tx, mut rx) = mpsc::channel(2);
+        let server = Box::pin(run_rpc_mode(
+            std::future::ready(Startup::Session(runtime, CatalogRefresh::Offline)),
+            executor,
+            tokio::runtime::Handle::current(),
+            input,
+            Box::new(Output(tx)),
+            futures::stream::pending(),
+            |e| panic!("{e}"),
+        ));
+        let exercise = async move {
+            let batch = br#"{"id":"1","type":"bash","command":"echo unexpected"}
+{"id":"2","type":"abort_bash"}
+"#;
+            client.write_all(batch).await.expect("send batch");
+            let replies = [record(&mut rx).await, record(&mut rx).await];
+            assert!(
+                replies.contains(&json!({
+                    "type":"response", "command":"bash", "id":"1", "success":true,
+                    "data":{"output":"", "cancelled":true, "truncated":false}
+                })),
+                "{replies:?}"
+            );
+            assert!(replies.contains(&json!({
+                "type":"response", "command":"abort_bash", "id":"2", "success":true
+            })));
+            drop(client);
+            assert!(rx.recv().await.is_none());
+        };
+        let (code, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, exercise)
+        })
+        .await
+        .expect("shell cancellation stalled");
+        assert_eq!(code, 0);
+    }
+
     /// parity: RPC-COMMANDS
     #[test]
     fn queue_and_bash_match_pi() {
