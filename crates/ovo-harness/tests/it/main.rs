@@ -306,16 +306,26 @@ async fn runtime_real_tools_complete_multi_turn() {
 async fn runtime_retries_retryable_error_and_omits_failed_attempt() {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
+    let records: RecordedContexts = Arc::new(Mutex::new(Vec::new()));
     faux.set_responses(vec![
-        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
-            vec![faux_text("temporary")],
-            &FauxMessageOptions {
-                stop_reason: Some(ovo_ai::types::content::StopReason::Error),
-                error_message: Some("provider overloaded".to_owned()),
-                ..FauxMessageOptions::default()
-            },
-        ))),
-        text_message("recovered"),
+        recording_step(
+            faux_assistant_message_with(
+                vec![faux_text("temporary")],
+                &FauxMessageOptions {
+                    stop_reason: Some(ovo_ai::types::content::StopReason::Error),
+                    error_message: Some("provider overloaded".to_owned()),
+                    ..FauxMessageOptions::default()
+                },
+            ),
+            &records,
+        ),
+        recording_step(
+            faux_assistant_message_with(
+                vec![faux_text("recovered")],
+                &FauxMessageOptions::default(),
+            ),
+            &records,
+        ),
     ]);
     let runtime = runtime(temp.path(), &faux).await;
     let mut run = support::prompt_run(&runtime, "retry".to_owned(), Vec::new()).await;
@@ -340,12 +350,276 @@ async fn runtime_retries_retryable_error_and_omits_failed_attempt() {
         event,
         SessionEvent::EntryAppended { entry } if entry.get("type").and_then(serde_json::Value::as_str) == Some("context_edit")
     )));
+    {
+        let requests = records.lock().expect("records");
+        assert_eq!(requests.len(), 2, "initial failed attempt plus retry");
+        let retried = serde_json::to_value(&requests[1]).expect("retried request json");
+        drop(requests);
+        assert!(
+            !retried.to_string().contains("temporary"),
+            "retried request must omit failed attempt: {retried}"
+        );
+    }
+    let last_agent_end = events.iter().rev().find_map(|event| match event {
+        SessionEvent::AgentEnd { messages, .. } => Some(messages),
+        _ => None,
+    });
+    let end_json = serde_json::to_value(last_agent_end.expect("AgentEnd")).expect("end json");
+    assert!(end_json.to_string().contains("recovered"));
+    assert!(!end_json.to_string().contains("temporary"));
     let assistants = runtime
         .messages()
         .iter()
         .filter(|message| matches!(message, ovo_agent::AgentMessage::Assistant(_)))
         .count();
     assert_eq!(assistants, 1);
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn summary_preserves_options_and_cut() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let captured: Arc<Mutex<Vec<ovo_ai::options::SimpleStreamOptions>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let capture_step = |text: &'static str| {
+        let captured = Arc::clone(&captured);
+        FauxResponseStep::Factory(Box::new(move |_context, options, _state, _model| {
+            captured.lock().expect("captured").push(options.clone());
+            let message =
+                faux_assistant_message_with(vec![faux_text(text)], &FauxMessageOptions::default());
+            Box::pin(async move { Ok(message) })
+        }))
+    };
+    faux.set_responses(vec![
+        capture_step("history summary"),
+        capture_step("turn prefix summary"),
+    ]);
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let mut session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    seed_history(&mut session);
+    let expected_kept = session
+        .session()
+        .branch_path(None)
+        .last()
+        .and_then(|entry| entry.id().map(str::to_owned))
+        .expect("last seeded entry");
+    let options = AgentSessionOptions::new(
+        temp.path().to_path_buf(),
+        models_with(&faux),
+        SettingsManager::in_memory(
+            serde_json::json!({
+                "thinkingBudgets": {"minimal": 111, "medium": 333},
+                "compaction": {"keepRecentTokens": 1},
+            })
+            .as_object()
+            .expect("settings object")
+            .clone(),
+        ),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        temp.path().to_path_buf(),
+    );
+    let runtime = AgentSession::new(options, session).await.expect("runtime");
+    let result = runtime
+        .compact(Some("preserve cut".to_owned()))
+        .await
+        .outcome()
+        .await
+        .expect("compaction outcome");
+    assert_eq!(result.first_kept_entry_id, expected_kept);
+    assert!(result.tokens_before > 0);
+    assert!(result.estimated_tokens_after.is_some());
+    {
+        let calls = captured.lock().expect("captured");
+        assert!(!calls.is_empty());
+        for call in calls.iter() {
+            assert_eq!(
+                call.thinking_budgets,
+                Some(options_thinking_budgets(111, 333))
+            );
+            assert_eq!(
+                call.base.cache_retention,
+                Some(ovo_ai::options::CacheRetention::None)
+            );
+            assert!(call.base.session_id.is_some());
+            assert_ne!(
+                call.base.session_id.as_deref(),
+                Some(runtime.session_id().as_str())
+            );
+        }
+    }
+    let already = runtime.compact(None).await.outcome().await;
+    assert!(matches!(
+        already,
+        Err(ovo_harness::CompactError::AlreadyCompacted)
+    ));
+    runtime.close().await;
+
+    // Exercise threshold_exceeded and check_compaction borrowed branch_path(None) paths.
+    let temp2 = tempfile::tempdir().expect("tempdir2");
+    let faux2 = provider();
+    faux2.set_responses(vec![
+        text_message("first"),
+        text_message("threshold summary"),
+        text_message("threshold prefix"),
+        text_message("second"),
+    ]);
+    let compacting = compacting_runtime(temp2.path(), &faux2).await;
+    let mut run =
+        support::prompt_run(&compacting, "trigger threshold".to_owned(), Vec::new()).await;
+    let events = collect(&mut run).await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::CompactionEnd {
+            reason: ovo_harness::agent_session::events::CompactionReason::Threshold,
+            result: Some(_),
+            ..
+        }
+    )));
+    run.outcome().await.expect("threshold prompt outcome");
+    compacting.close().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn plain_and_normalized_delivery() {
+    use ovo_ai::types::content::ImageContent;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let records: RecordedContexts = Arc::new(Mutex::new(Vec::new()));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = tokio_util::sync::CancellationToken::new();
+    let ready = Arc::clone(&entered);
+    let resume = release.clone();
+    let rec_pause = Arc::clone(&records);
+    faux.set_responses(vec![
+        recording_step(
+            faux_assistant_message_with(
+                vec![faux_text("plain reply")],
+                &FauxMessageOptions::default(),
+            ),
+            &records,
+        ),
+        FauxResponseStep::Factory(Box::new(move |context, _options, _state, _model| {
+            rec_pause
+                .lock()
+                .expect("records")
+                .push(context.messages().to_vec());
+            let ready = Arc::clone(&ready);
+            let resume = resume.clone();
+            Box::pin(async move {
+                ready.notify_one();
+                resume.cancelled().await;
+                Ok(faux_assistant_message_with(
+                    vec![faux_text("before follow-up")],
+                    &FauxMessageOptions::default(),
+                ))
+            })
+        })),
+        recording_step(
+            faux_assistant_message_with(
+                vec![faux_text("after follow-up")],
+                &FauxMessageOptions::default(),
+            ),
+            &records,
+        ),
+        recording_step(
+            faux_assistant_message_with(
+                vec![faux_text("final plain")],
+                &FauxMessageOptions::default(),
+            ),
+            &records,
+        ),
+    ]);
+    let runtime = runtime(temp.path(), &faux).await;
+
+    // 1. Plain prompt (pairs.is_empty() fast path).
+    let mut first = support::prompt_run(&runtime, "hello plain".to_owned(), Vec::new()).await;
+    let first_events = collect(&mut first).await;
+    first.outcome().await.expect("first outcome");
+    assert!(first_events.iter().any(|event| matches!(
+        event,
+        SessionEvent::AgentEnd { messages, will_retry: false }
+            if serde_json::to_value(messages).expect("json").to_string().contains("hello plain")
+                && serde_json::to_value(messages).expect("json").to_string().contains("plain reply")
+    )));
+
+    // 2. Normalized follow-up delivery (unsupported bmp image rewritten to hint).
+    let mut second = support::prompt_run(&runtime, "start paused".to_owned(), Vec::new()).await;
+    let waiter = entered.notified();
+    tokio::pin!(waiter);
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut waiter => break,
+            _ = second.next() => {}
+        }
+    }
+    assert!(
+        runtime
+            .follow_up(
+                "queued bmp".to_owned(),
+                vec![ImageContent {
+                    data: "AAAA".to_owned(),
+                    mime_type: "image/bmp".to_owned(),
+                }],
+            )
+            .await
+            .is_none()
+    );
+    release.cancel();
+    let second_events = collect(&mut second).await;
+    second.outcome().await.expect("second outcome");
+    let third_request = {
+        let calls = records.lock().expect("records");
+        assert_eq!(calls.len(), 3);
+        serde_json::to_value(&calls[2])
+            .expect("third request json")
+            .to_string()
+    };
+    assert!(
+        third_request.contains(
+            "[Image omitted: could not be converted to a supported inline image format.]"
+        ),
+        "normalized follow-up hint missing from request: {third_request}"
+    );
+    assert!(
+        !third_request.contains("image/bmp"),
+        "raw unsupported image leaked into request: {third_request}"
+    );
+    let second_end = second_events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            SessionEvent::AgentEnd { messages, .. } => Some(
+                serde_json::to_value(messages)
+                    .expect("end json")
+                    .to_string(),
+            ),
+            _ => None,
+        })
+        .expect("second AgentEnd");
+    assert!(
+        second_end.contains(
+            "[Image omitted: could not be converted to a supported inline image format.]"
+        )
+    );
+    assert!(!second_end.contains("image/bmp"));
+
+    // 3. Subsequent plain prompt confirms normalized_messages cleared.
+    let mut third = support::prompt_run(&runtime, "plain again".to_owned(), Vec::new()).await;
+    let third_events = collect(&mut third).await;
+    third.outcome().await.expect("third outcome");
+    assert!(third_events.iter().any(|event| matches!(
+        event,
+        SessionEvent::AgentEnd { messages, will_retry: false }
+            if serde_json::to_value(messages).expect("json").to_string().contains("final plain")
+    )));
     runtime.close().await;
 }
 

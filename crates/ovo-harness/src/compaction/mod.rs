@@ -11,8 +11,8 @@ pub use branch_summary::{
     collect_entries_for_branch_summary, generate_branch_summary, prepare_branch_entries,
 };
 pub use estimate::{
-    CompactionModelOverride, CompactionOptions, CompactionSettings, estimate_context_tokens,
-    estimate_projected_context_tokens, estimate_tokens, last_assistant_usage, should_compact,
+    CompactionSettings, estimate_context_tokens, estimate_projected_context_tokens,
+    estimate_tokens, last_assistant_usage, should_compact,
 };
 pub use generate::{
     CompactionResult, SummarizationError, SummarizationRequest, compact, complete_summarization,

@@ -23,7 +23,6 @@ use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::Model;
 use ovo_session::{Entry, LeafSelector, NewEntry, build_session_projection};
 use serde_json::Value;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::events::CompactionReason;
@@ -116,22 +115,6 @@ pub(crate) fn threshold_decision(
     should_compact(context_tokens, context_window, settings)
 }
 
-pub(super) fn stream_parts(
-    shared: &Shared,
-) -> Option<(Arc<dyn ovo_agent::StreamFn>, SimpleStreamOptions)> {
-    let stream_fn = shared
-        .stream_fn
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()?;
-    let options = shared
-        .base_stream_options
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()?;
-    Some((stream_fn, options))
-}
-
 pub(super) fn current_model(shared: &Shared) -> Option<Model> {
     shared.agent()?.selected_model()
 }
@@ -139,49 +122,60 @@ pub(super) fn current_model(shared: &Shared) -> Option<Model> {
 pub(super) fn summarization_request(
     shared: &Arc<Shared>,
     agent: &Arc<ovo_agent::Agent>,
+    fallback_model: Model,
     token: CancellationToken,
-) -> Option<SummarizationRequest> {
-    let (stream_fn, options) = stream_parts(shared)?;
-    let (model, thinking_level) = shared.model_selection(agent);
+) -> SummarizationRequest {
+    let stream_fn = Arc::clone(&shared.stream_fn);
+    let options = shared.base_stream_options.clone();
+    let (selected, thinking_level) = shared.model_selection(agent);
+    let model = selected.unwrap_or(fallback_model);
     // Preparation needs a context budget, but split summaries and retries
     // can span a selection change. Route each attempt like a normal turn.
     let session = Arc::clone(shared);
     let agent = Arc::clone(agent);
     let stream_fn = Arc::new(
         move |_: &Model, context, mut attempt: SimpleStreamOptions| {
-            let (selected, level) = session.model_selection(&agent);
-            let selected = selected
-                .ok_or_else(|| RunFailure("No model available for summarization".into()))?;
+            let (current, level) = session.model_selection(&agent);
+            let current =
+                current.ok_or_else(|| RunFailure("No model available for summarization".into()))?;
             attempt.reasoning = level.thinking();
-            stream_fn.stream(&selected, context, attempt)
+            stream_fn.stream(&current, context, attempt)
         },
     );
-    Some(SummarizationRequest {
+    SummarizationRequest {
         stream_fn,
-        model: model?,
+        model,
         options,
         thinking_level,
         session_id: None,
         retry: Some(shared.summarization_retry()),
         sources: Arc::clone(&shared.sources),
         signal: token,
-    })
+    }
 }
 
-fn retry_callbacks(
-    sender: mpsc::UnboundedSender<SessionEvent>,
-    reason: CompactionReason,
+#[derive(Clone, Copy)]
+pub(super) enum RetrySource {
+    Compaction(CompactionReason),
+    BranchSummary,
+}
+
+/// Build synchronous retry callbacks that emit directly on `shared`.
+/// Callers must never hold `shared.lock()` across summary generation.
+pub(super) fn summarization_retry_callbacks(
+    shared: &Arc<Shared>,
+    source: RetrySource,
 ) -> RetryCallbacks {
-    let scheduled_sender = sender.clone();
-    let attempt_sender = sender.clone();
-    let finished_sender = sender;
+    let scheduled = Arc::clone(shared);
+    let attempt_start = Arc::clone(shared);
+    let finished = Arc::clone(shared);
+    let (source_name, reason) = match source {
+        RetrySource::Compaction(reason) => ("compaction", Some(reason)),
+        RetrySource::BranchSummary => ("branchSummary", None),
+    };
     RetryCallbacks {
         on_retry_scheduled: Some(Box::new(move |attempt, max_attempts, delay_ms, error| {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the summarization drain may already have completed when the final callback fires"
-            )]
-            let _ = scheduled_sender.send(SessionEvent::SummarizationRetryScheduled {
+            scheduled.emit(&SessionEvent::SummarizationRetryScheduled {
                 attempt,
                 max_attempts,
                 delay_ms,
@@ -189,57 +183,15 @@ fn retry_callbacks(
             });
         })),
         on_retry_attempt_start: Some(Box::new(move || {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the summarization drain may already have completed when the final callback fires"
-            )]
-            let _ = attempt_sender.send(SessionEvent::SummarizationRetryAttemptStart {
-                source: "compaction".to_owned(),
-                reason: Some(reason),
+            attempt_start.emit(&SessionEvent::SummarizationRetryAttemptStart {
+                source: source_name.to_owned(),
+                reason,
             });
         })),
         on_retry_finished: Some(Box::new(move |_success, _attempt, _error| {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the summarization drain may already have completed when the final callback fires"
-            )]
-            let _ = finished_sender.send(SessionEvent::SummarizationRetryFinished);
+            finished.emit(&SessionEvent::SummarizationRetryFinished);
         })),
     }
-}
-
-async fn summarize_with_retry_events(
-    preparation: &crate::compaction::CompactionPreparation,
-    request: &SummarizationRequest,
-    custom_instructions: Option<&str>,
-    shared: &Arc<Shared>,
-    reason: CompactionReason,
-) -> Result<CompactionResult, SummarizationError> {
-    let (sender, mut receiver) = mpsc::unbounded_channel();
-    let mut callbacks = retry_callbacks(sender, reason);
-    let mut compaction = Box::pin(crate::compaction::compact(
-        preparation,
-        request,
-        custom_instructions,
-        &mut callbacks,
-    ));
-    let result = loop {
-        tokio::select! {
-            biased;
-            result = &mut compaction => break result,
-            event = receiver.recv() => {
-                if let Some(event) = event {
-                    shared.emit(&event);
-                }
-            }
-        }
-    };
-    drop(compaction);
-    drop(callbacks);
-    while let Ok(event) = receiver.try_recv() {
-        shared.emit(&event);
-    }
-    result
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -257,13 +209,7 @@ async fn prepare_from_writer(
     shared
         .writer
         .read(move |session| {
-            let entries = session
-                .session()
-                .branch_path(None)
-                .iter()
-                .map(|entry| (*entry).clone())
-                .collect::<Vec<_>>();
-            let refs = entries.iter().collect::<Vec<_>>();
+            let refs = session.session().branch_path(None);
             prepare_compaction(&refs, settings)
         })
         .await
@@ -328,7 +274,8 @@ async fn execute_auto_compaction(
     if token.is_cancelled() {
         return Err(SummarizationError::Cancelled.into());
     }
-    let result = summarize_with_retry_events(preparation, request, None, shared, reason).await?;
+    let mut callbacks = summarization_retry_callbacks(shared, RetrySource::Compaction(reason));
+    let result = crate::compaction::compact(preparation, request, None, &mut callbacks).await?;
     persist_compaction_result(shared, agent, token, result, AppendSource::Prompt)
         .await?
         .ok_or_else(|| SummarizationError::Cancelled.into())
@@ -411,10 +358,7 @@ pub(crate) async fn run_auto_compaction(
         );
         token
     };
-    let Some(request) = summarization_request(shared, &agent, token.clone()) else {
-        shared.lock().compaction_token = None;
-        return Ok(false);
-    };
+    let request = summarization_request(shared, &agent, model, token.clone());
     let result =
         execute_auto_compaction(shared, &preparation, &request, &token, &agent, reason).await;
     Ok(finish_auto_compaction(
@@ -448,13 +392,7 @@ async fn threshold_exceeded(
     Ok(shared
         .writer
         .read(move |session| {
-            let entries = session
-                .session()
-                .branch_path(None)
-                .iter()
-                .map(|entry| (*entry).clone())
-                .collect::<Vec<_>>();
-            let refs = entries.iter().collect::<Vec<_>>();
+            let refs = session.session().branch_path(None);
             let projection = build_session_projection(&refs, LeafSelector::Last);
             should_compact(
                 estimate_projected_context_tokens(&projection, &refs).tokens,
@@ -485,6 +423,9 @@ fn request_messages_with_normalized(
     messages: &[AgentMessage],
     pairs: &[(AgentMessage, AgentMessage)],
 ) -> Option<Vec<AgentMessage>> {
+    if pairs.is_empty() {
+        return None;
+    }
     let mut replaced = false;
     let messages = messages
         .iter()
@@ -655,13 +596,7 @@ async fn manual_preparation(
     shared
         .writer
         .read(move |session| {
-            let entries = session
-                .session()
-                .branch_path(None)
-                .iter()
-                .map(|entry| (*entry).clone())
-                .collect::<Vec<_>>();
-            let refs = entries.iter().collect::<Vec<_>>();
+            let refs = session.session().branch_path(None);
             let preparation = prepare_compaction(&refs, settings);
             let already_compacted = refs
                 .last()
@@ -711,15 +646,16 @@ pub(super) async fn run_manual_compaction(
                 CompactError::NothingToCompact
             });
         };
-        let Some(request) = summarization_request(shared, agent, token.clone()) else {
-            return Err(CompactError::Cancelled);
-        };
-        let result = summarize_with_retry_events(
+        let request = summarization_request(shared, agent, model, token.clone());
+        let mut callbacks = summarization_retry_callbacks(
+            shared,
+            RetrySource::Compaction(CompactionReason::Manual),
+        );
+        let result = crate::compaction::compact(
             &preparation,
             &request,
             custom_instructions.as_deref(),
-            shared,
-            CompactionReason::Manual,
+            &mut callbacks,
         )
         .await;
         if let Some(error) = shared.writer.persist_error() {

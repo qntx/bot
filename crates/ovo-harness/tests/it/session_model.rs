@@ -234,6 +234,146 @@ async fn drain_summary(session: &AgentSession, mut run: Events) {
     assert_eq!(expected.len(), 257, "missing queue update");
 }
 
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn summary_retry_under_pressure() {
+    for navigate in [false, true] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let faux = provider();
+        let entered = Arc::new(Notify::new());
+        let release = CancellationToken::new();
+        let ready = Arc::clone(&entered);
+        let resume = release.clone();
+        faux.set_responses(vec![
+            FauxResponseStep::Factory(Box::new(move |_context, _options, _state, _model| {
+                let ready = Arc::clone(&ready);
+                let resume = resume.clone();
+                Box::pin(async move {
+                    ready.notify_one();
+                    resume.cancelled().await;
+                    Ok(faux_assistant_message_with(
+                        Vec::new(),
+                        &FauxMessageOptions {
+                            stop_reason: Some(ovo_ai::types::content::StopReason::Error),
+                            error_message: Some("529 overloaded_error: Overloaded".to_owned()),
+                            ..FauxMessageOptions::default()
+                        },
+                    ))
+                })
+            })),
+            text_message("unexpected retry"),
+        ]);
+        let workers = Arc::new(Workers::default());
+        let session = scripted(
+            temp.path(),
+            super::models_with(&faux),
+            Arc::new(Shell),
+            workers.clone(),
+            super::sources(),
+        )
+        .await;
+        let mut run: Events = if navigate {
+            let target = target(&session).await;
+            let mut options = NavigateTreeOptions::default();
+            options.summarize = true;
+            Box::new(session.navigate_tree(&target, options).await)
+        } else {
+            Box::new(session.compact(None).await)
+        };
+        bounded(&session, entered.notified()).await;
+        let mut shell = fill_shell(&session).await;
+        assert!(
+            tokio::task::unconstrained(shell.as_mut())
+                .now_or_never()
+                .is_none(),
+            "navigate={navigate}: shell finished before route capacity waited"
+        );
+        let mut observer = session.subscribe();
+        release.cancel();
+        let scheduled = bounded(&session, observer.next()).await;
+        assert!(
+            matches!(
+                scheduled,
+                Some(SessionEvent::SummarizationRetryScheduled { attempt: 1, .. })
+            ),
+            "navigate={navigate}: expected retry scheduled, got {scheduled:?}"
+        );
+        assert!(
+            tokio::task::unconstrained(shell.as_mut())
+                .now_or_never()
+                .is_none(),
+            "navigate={navigate}: route must remain full at Scheduled"
+        );
+        bounded(&session, session.abort()).await;
+        let result = bounded(&session, shell)
+            .await
+            .expect("shell released by route retirement");
+        assert!(
+            !result.cancelled,
+            "navigate={navigate}: summary cancellation must not abort shell"
+        );
+        let mut chunks = 0;
+        let mut non_bash = Vec::new();
+        while let Some(event) = bounded(&session, run.next()).await {
+            if matches!(event, SessionEvent::BashExecutionUpdate { .. }) {
+                chunks += 1;
+            } else {
+                non_bash.push(event);
+            }
+        }
+        assert_eq!(
+            chunks, 256,
+            "navigate={navigate}: shell chunks before retirement"
+        );
+        assert!(
+            !non_bash
+                .iter()
+                .any(|event| matches!(event, SessionEvent::SummarizationRetryAttemptStart { .. })),
+            "navigate={navigate}: retry attempt must not start after cancel: {non_bash:?}"
+        );
+        if navigate {
+            assert!(
+                matches!(
+                    non_bash.as_slice(),
+                    [
+                        SessionEvent::SummarizationRetryScheduled { attempt: 1, .. },
+                        SessionEvent::SummarizationRetryFinished,
+                    ]
+                ),
+                "navigate=true: unexpected events: {non_bash:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    non_bash.as_slice(),
+                    [
+                        SessionEvent::CompactionStart {
+                            reason: ovo_harness::agent_session::events::CompactionReason::Manual,
+                        },
+                        SessionEvent::SummarizationRetryScheduled { attempt: 1, .. },
+                        SessionEvent::SummarizationRetryFinished,
+                        SessionEvent::CompactionEnd {
+                            reason: ovo_harness::agent_session::events::CompactionReason::Manual,
+                            result: None,
+                            aborted: true,
+                            will_retry: false,
+                            error_message: None,
+                        },
+                    ]
+                ),
+                "navigate=false: unexpected events: {non_bash:?}"
+            );
+        }
+        assert_eq!(
+            faux.state.lock().expect("state").call_count,
+            1,
+            "navigate={navigate}: zero retry calls after cancelling at Scheduled"
+        );
+        drop(observer);
+        bounded(&session, workers.join()).await;
+        session.close().await;
+    }
+}
+
 #[test]
 fn session_orders() {
     let runtime = tokio::runtime::Builder::new_current_thread()

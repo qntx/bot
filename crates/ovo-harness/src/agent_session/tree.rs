@@ -9,10 +9,8 @@ use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::Shared as SharedFuture;
 use futures::stream::Stream;
-use ovo_ai::retry::RetryCallbacks;
 use ovo_session::{Entry, NewEntry, SessionManager};
 use serde_json::{Map, Value};
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{AgentSession, AppendSource, Route, SessionEvent, SessionEvents, Settled, Shared};
@@ -229,70 +227,6 @@ fn fork_message(entry: &Entry) -> Option<ForkMessage> {
     })
 }
 
-fn navigation_retry_callbacks(sender: mpsc::UnboundedSender<SessionEvent>) -> RetryCallbacks {
-    let scheduled_sender = sender.clone();
-    let attempt_sender = sender.clone();
-    let finished_sender = sender;
-    RetryCallbacks {
-        on_retry_scheduled: Some(Box::new(move |attempt, max_attempts, delay_ms, error| {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the navigation stream may already have been dropped by the caller"
-            )]
-            let _ = scheduled_sender.send(SessionEvent::SummarizationRetryScheduled {
-                attempt,
-                max_attempts,
-                delay_ms,
-                error_message: error.to_owned(),
-            });
-        })),
-        on_retry_attempt_start: Some(Box::new(move || {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the navigation stream may already have been dropped by the caller"
-            )]
-            let _ = attempt_sender.send(SessionEvent::SummarizationRetryAttemptStart {
-                source: "branchSummary".to_owned(),
-                reason: None,
-            });
-        })),
-        on_retry_finished: Some(Box::new(move |_success, _attempt, _error| {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the navigation stream may already have been dropped by the caller"
-            )]
-            let _ = finished_sender.send(SessionEvent::SummarizationRetryFinished);
-        })),
-    }
-}
-
-async fn generate_with_retry_events(
-    entries: &[Entry],
-    mut options: BranchSummaryOptions,
-    shared: &Arc<Shared>,
-) -> crate::compaction::BranchSummaryResult {
-    let (sender, mut receiver) = mpsc::unbounded_channel();
-    options.callbacks = Some(navigation_retry_callbacks(sender));
-    let refs = entries.iter().collect::<Vec<_>>();
-    let mut generation = Box::pin(crate::compaction::generate_branch_summary(&refs, options));
-    let result = loop {
-        tokio::select! {
-            biased;
-            result = &mut generation => break result,
-            event = receiver.recv() => {
-                if let Some(event) = event {
-                    shared.emit(&event);
-                }
-            }
-        }
-    };
-    drop(generation);
-    while let Ok(event) = receiver.try_recv() {
-        shared.emit(&event);
-    }
-    result
-}
-
 fn details_value(read_files: Option<Vec<String>>, modified_files: Option<Vec<String>>) -> Value {
     let mut details = Map::new();
     details.insert(
@@ -329,6 +263,7 @@ struct NavigationContext {
     editor_text: Option<String>,
     entries: Vec<Entry>,
     options: NavigateTreeOptions,
+    summary_model: Option<ovo_ai::types::model::Model>,
     token: CancellationToken,
 }
 
@@ -347,23 +282,30 @@ enum NavigationSummary {
 async fn summarize_navigation(
     context: &NavigationContext,
 ) -> Result<NavigationSummary, NavigateTreeError> {
-    if !context.options.summarize || context.entries.is_empty() {
+    let Some(model) = context.summary_model.clone() else {
+        return Ok(NavigationSummary::None);
+    };
+    if context.entries.is_empty() {
         return Ok(NavigationSummary::None);
     }
-    let Some(request) = super::compaction::summarization_request(
+    let request = super::compaction::summarization_request(
         &context.shared,
         &context.agent,
+        model,
         context.token.clone(),
-    ) else {
-        return Err(NavigateTreeError::Persist(WriteError::Closed));
-    };
+    );
     let mut options = BranchSummaryOptions::new(request);
     options
         .custom_instructions
         .clone_from(&context.options.custom_instructions);
     options.replace_instructions = context.options.replace_instructions;
     options.reserve_tokens = Some(context.shared.branch_summary_reserve_tokens());
-    let result = generate_with_retry_events(&context.entries, options, &context.shared).await;
+    options.callbacks = Some(super::compaction::summarization_retry_callbacks(
+        &context.shared,
+        super::compaction::RetrySource::BranchSummary,
+    ));
+    let refs = context.entries.iter().collect::<Vec<_>>();
+    let result = crate::compaction::generate_branch_summary(&refs, options).await;
     if let Some(error) = context.shared.writer.persist_error() {
         return Err(NavigateTreeError::Persist(error));
     }
@@ -618,9 +560,14 @@ impl AgentSession {
                 summary_entry: None,
             }));
         }
-        if options.summarize && self.model().is_none() {
-            return NavigationRun::finished(Err(NavigateTreeError::NoModel));
-        }
+        let summary_model = if options.summarize {
+            let Some(model) = self.model() else {
+                return NavigationRun::finished(Err(NavigateTreeError::NoModel));
+            };
+            Some(model)
+        } else {
+            None
+        };
 
         let leaf_for_entries = new_leaf.clone();
         let old_for_entries = old_leaf.clone();
@@ -651,6 +598,7 @@ impl AgentSession {
             editor_text,
             entries,
             options,
+            summary_model,
             token,
         };
         run.guard = Some(super::RunGuard::new(self, settled));
