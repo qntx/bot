@@ -32,11 +32,13 @@ use ovo_ai::provider::{
 };
 use ovo_ai::stream::{AssistantStream, DoneReason};
 use ovo_ai::transcript::TranscriptContext;
+use ovo_ai::types::classifier::{ClassifierContext, ClassifierResult};
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::deferred::DeferredHandle;
-use ovo_ai::types::model::ModelThinkingLevel;
+use ovo_ai::types::images::{AssistantImages, ImagesContext};
 use ovo_ai::types::model::{AnyModel, Model, ModelsStoreEntry};
+use ovo_ai::types::model::{ClassifierModel, ImageModel, ModelThinkingLevel};
 use ovo_testkit::faux::{
     FauxDeferredIdSource, FauxDeferredOptions, FauxOptions, FauxResponseStep,
     faux_assistant_message, faux_provider, faux_text,
@@ -81,6 +83,7 @@ struct TestProvider {
     all_models: Option<Vec<AnyModel>>,
     refresh: Option<RefreshFn>,
     calls: Arc<Mutex<Vec<(Model, StreamOptions)>>>,
+    non_chat_calls: Mutex<Vec<(String, RequestOptions)>>,
 }
 
 impl TestProvider {
@@ -107,6 +110,7 @@ impl TestProvider {
             all_models: None,
             refresh: None,
             calls: Arc::new(Mutex::new(Vec::new())),
+            non_chat_calls: Mutex::default(),
         }
     }
 
@@ -180,6 +184,30 @@ impl Provider for TestProvider {
         options: SimpleStreamOptions,
     ) -> AssistantStream {
         self.stream(model, context, options.base)
+    }
+    fn generate_images(
+        &self,
+        model: &ImageModel,
+        _: ImagesContext,
+        options: RequestOptions,
+    ) -> Option<BoxFuture<'static, AssistantImages>> {
+        self.non_chat_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((model.base_url.clone(), options));
+        None
+    }
+    fn classify(
+        &self,
+        model: &ClassifierModel,
+        _: ClassifierContext,
+        options: RequestOptions,
+    ) -> Option<BoxFuture<'static, ClassifierResult>> {
+        self.non_chat_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((model.base_url.clone(), options));
+        None
     }
 }
 
@@ -1567,6 +1595,100 @@ async fn resolves_auth_stored_credential_owns_the_provider() {
         Some("stored-key")
     );
     assert_eq!(stored_resolution.source.as_deref(), Some("stored"));
+}
+
+#[derive(Default)]
+struct CountingStore {
+    inner: Arc<InMemoryCredentialStore>,
+    reads: Mutex<Vec<String>>,
+}
+
+impl CountingStore {
+    fn take_reads(&self) -> Vec<String> {
+        let mut reads = std::mem::take(
+            &mut *self
+                .reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        reads.sort();
+        reads
+    }
+}
+
+impl CredentialStore for CountingStore {
+    fn read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+        self.reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(id.to_owned());
+        self.inner.read(id)
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<CredentialInfo>, AuthError>> {
+        self.inner.list()
+    }
+
+    fn modify<'a>(
+        &'a self,
+        id: &'a str,
+        f: ovo_ai::auth::store::ModifyFn<'a>,
+    ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+        self.inner.modify(id, f)
+    }
+
+    fn delete<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), AuthError>> {
+        self.inner.delete(id)
+    }
+}
+
+#[tokio::test]
+async fn check_auth_and_get_available_read_credential_store_once_per_provider() {
+    let store = Arc::new(CountingStore::default());
+    let mut options = CreateModelsOptions::default();
+    options.credentials = Some(Arc::<CountingStore>::clone(&store));
+    let models = create_models(options);
+    let ids = ["ambient", "missing", "oauth", "stored"];
+    for id in ids {
+        let mut provider = TestProvider::new(id);
+        provider.auth.api_key = Some(env_key_auth((id == "ambient").then_some("test")));
+        provider.auth.oauth = Some(ovo_ai::auth::resolve::openai_codex_oauth());
+        provider.set(&models);
+    }
+    store_api_key_account(&store.inner, "stored", "first", "test").await;
+    models
+        .login(
+            "oauth",
+            Credential::OAuth(OAuthCredential {
+                access: "test".into(),
+                refresh: "test".into(),
+                expires: 0.0,
+                extra: Map::new(),
+                key_order: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+
+    for (id, expected) in ids
+        .into_iter()
+        .zip([Some("env"), None, Some("OAuth"), Some("stored")])
+    {
+        let check = models.check_auth(id).await.unwrap();
+        assert_eq!(check.and_then(|c| c.source).as_deref(), expected);
+    }
+    let checks = store.take_reads();
+    let available = models.get_available(None).await.unwrap();
+    assert_eq!(
+        available
+            .iter()
+            .map(|m| m.provider.as_str())
+            .collect::<Vec<_>>(),
+        ["ambient", "oauth", "stored"]
+    );
+    let chat = store.take_reads();
+    assert_eq!(models.get_all_available(None).await.unwrap().len(), 3);
+    assert_eq!([checks, chat, store.take_reads()], [ids; 3]);
 }
 
 #[tokio::test]
@@ -3503,23 +3625,9 @@ async fn get_auth_merges_model_headers_per_kind() {
         m.headers = model_headers(json!("chat-h"));
         m
     }));
-    let image: AnyModel = serde_json::from_value(json!({
-        "type": "image", "id": "img", "name": "img", "api": "test-images",
-        "provider": "p1", "baseUrl": "https://example.test/v1",
-        "input": ["text"], "output": ["image"],
-        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-        "headers": {"x-model": "img-h"},
-    }))
-    .unwrap_or_else(|e| panic!("image: {e}"));
-    let classifier: AnyModel = serde_json::from_value(json!({
-        "type": "classifier", "id": "cls", "name": "cls",
-        "api": "test-classifier", "provider": "p1",
-        "baseUrl": "https://example.test/v1", "input": ["text"],
-        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-        "contextWindow": 1000,
-        "headers": {"x-model": "cls-h"},
-    }))
-    .unwrap_or_else(|e| panic!("classifier: {e}"));
+    let (image, classifier) = test_non_chat_models();
+    let image = AnyModel::Image(image);
+    let classifier = AnyModel::Classifier(classifier);
     for (model, want) in [(&chat, "chat-h"), (&image, "img-h"), (&classifier, "cls-h")] {
         let resolution = models
             .get_auth(
@@ -3538,6 +3646,106 @@ async fn get_auth_merges_model_headers_per_kind() {
             Some(want),
             "{model:?}"
         );
+    }
+}
+
+fn test_non_chat_models() -> (ImageModel, ClassifierModel) {
+    let image = serde_json::from_value(json!({
+        "type": "image", "id": "img", "name": "img", "api": "test-images",
+        "provider": "p1", "baseUrl": "https://example.test/v1",
+        "input": ["text"], "output": ["image"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "headers": {"x-model": "img-h"},
+    }))
+    .unwrap_or_else(|e| panic!("image: {e}"));
+    let classifier = serde_json::from_value(json!({
+        "type": "classifier", "id": "cls", "name": "cls",
+        "api": "test-classifier", "provider": "p1",
+        "baseUrl": "https://example.test/v1", "input": ["text"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "contextWindow": 1000,
+        "headers": {"x-model": "cls-h"},
+    }))
+    .unwrap_or_else(|e| panic!("classifier: {e}"));
+    (image, classifier)
+}
+
+#[tokio::test]
+async fn stream_simple_clears_transform_headers_and_image_classify_apply_auth_base_url() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let credentials = Arc::new(InMemoryCredentialStore::new());
+    let mut setup = CreateModelsOptions::default();
+    setup.credentials = Some(Arc::<InMemoryCredentialStore>::clone(&credentials));
+    let models = create_models(setup);
+    let mut provider = TestProvider::new("p1");
+    provider.auth.api_key = Some(deferred_account_auth());
+    let provider = Arc::new(provider);
+    models.set_provider(Arc::<TestProvider>::clone(&provider));
+    let chat = test_model("p1", "chat");
+    let (image, classifier) = test_non_chat_models();
+    let classify = ClassifierContext {
+        state: Map::new(),
+        images: None,
+        questions: Map::new(),
+    };
+    for index in 0..3 {
+        let account = format!("account-{index}");
+        store_api_key_account(&credentials, "p1", &account, "test").await;
+        let count = AtomicUsize::new(0);
+        let mut options = RequestOptions::default();
+        options.transform_headers = Some(Arc::new(move |mut headers| {
+            headers.insert(
+                "x-call".into(),
+                json!(count.fetch_add(1, Ordering::Relaxed)),
+            );
+            Box::pin(std::future::ready(headers))
+        }));
+        let mut simple = SimpleStreamOptions::default();
+        simple
+            .base
+            .transform_headers
+            .clone_from(&options.transform_headers);
+        models
+            .complete_simple(&chat, &context(), Some(simple))
+            .await;
+        models
+            .generate_images(
+                &image,
+                &ImagesContext { input: vec![] },
+                Some(options.clone()),
+            )
+            .await;
+        models.classify(&classifier, &classify, Some(options)).await;
+
+        let (model, recorded_simple) = provider
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[index]
+            .clone();
+        let non_chat = provider
+            .non_chat_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let [(img_url, img), (cls_url, cls)] = &non_chat[index * 2..] else {
+            panic!("expected image and classifier calls");
+        };
+        let url = format!("https://deferred.test/{account}");
+        assert_eq!(
+            [
+                (&model.base_url, recorded_simple.transform_headers.is_some()),
+                (img_url, img.transform_headers.is_some()),
+                (cls_url, cls.transform_headers.is_some()),
+            ],
+            [(&url, false); 3]
+        );
+        for (i, headers) in [&recorded_simple.headers, &img.headers, &cls.headers]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(headers.as_ref().unwrap()["x-call"], i);
+        }
     }
 }
 
