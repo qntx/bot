@@ -1910,7 +1910,7 @@
       "vectors": [],
       "rust": [],
       "classes": [],
-      "description": "packages/ovo/tests/rpc-client.test.ts — platform-neutral Web Streams OvoRpcClient",
+      "description": "packages/ovo/tests/rpc-client.test.ts — Web Streams OvoRpcClient, including session events replayed from vectors/harness/rpc.json",
       "audit": {
         "round": 1,
         "status": "proven",

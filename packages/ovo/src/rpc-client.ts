@@ -8,7 +8,7 @@
  * terminal fault.
  */
 
-import { JsonlDecoder, encodeJsonl } from "./jsonl.ts";
+import { JsonlDecoder, JsonlError, encodeJsonl } from "./jsonl.ts";
 import type {
   AgentMessage,
   BashResult,
@@ -23,143 +23,105 @@ import type {
   QueuedInputDisposition,
   RpcCommand,
   RpcImageAttachment,
-  RpcResponse,
   RpcSessionState,
   RpcSlashCommand,
   SessionStats,
   StreamingBehavior,
 } from "./protocol.gen.ts";
+import { isEnvelope, responseData } from "./rpc-record.ts";
+import type { RpcData } from "./rpc-record.ts";
 
 /** Listener invoked for each non-response session event record. */
 export type RpcEventListener = (event: JsonSessionEvent) => void;
 
-type RpcData<K extends RpcCommand["type"]> =
-  Extract<RpcResponse, { command: K; success: true }> extends { data: infer D } ? D : undefined;
-
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 const DEFAULT_WAIT_TIMEOUT_MS = 60_000;
-const MAX_TIMED_OUT_IDS = 1024;
+const MAX_OUTSTANDING = 2048;
+const MAX_EVENTS = 10_000;
+const MAX_EVENT_BYTES = 64 * 1024 * 1024;
 const textEncoder = new TextEncoder();
 
-type PendingRequest = {
-  command: string;
-  timer: ReturnType<typeof setTimeout>;
-  resolve: (data: unknown) => void;
+type Command = RpcCommand["type"];
+type Frame<K extends Command> = { id: string; command: K; bytes: Uint8Array };
+type Prompt = Extract<RpcCommand, { type: "prompt" }>;
+type Request = {
+  command: Command;
+  accept: (data: unknown) => void;
   reject: (error: Error) => void;
 };
-
 type Waiter = {
-  timer: ReturnType<typeof setTimeout>;
-  unsubscribe: () => void;
+  receive: (event: JsonSessionEvent, bytes: number) => void;
   reject: (error: Error) => void;
 };
 
-type ParsedEnvelope = {
-  kind: "event" | "response";
-  id: string;
-  command: string;
-  success: boolean;
-  error: string;
-  data: unknown;
-};
+/** A dispatched command may still take effect. Do not retry it blindly. */
+export class RpcTimeoutError extends Error {
+  readonly outcome: "not_sent" | "unknown";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  constructor(message: string, outcome: "not_sent" | "unknown") {
+    super(message);
+    this.name = "RpcTimeoutError";
+    this.outcome = outcome;
+  }
 }
 
-function toError(value: unknown): Error {
-  return value instanceof Error ? value : new Error(String(value));
-}
-
-function parseEnvelope(raw: unknown): ParsedEnvelope {
-  if (!isRecord(raw) || typeof raw["type"] !== "string") {
-    throw new TypeError("Invalid RPC record");
-  }
-  if (raw["type"] !== "response") {
-    return {
-      kind: "event",
-      id: "",
-      command: raw["type"],
-      success: true,
-      error: "",
-      data: raw,
-    };
-  }
-  const { id, command, success, error, data } = raw;
-  if (typeof id !== "string" || typeof command !== "string" || typeof success !== "boolean") {
-    throw new TypeError("Invalid RPC record");
-  }
-  if (!success) {
-    if (typeof error !== "string") {
-      throw new TypeError("Invalid RPC record");
-    }
-    return { kind: "response", id, command, success: false, error, data: undefined };
-  }
-  return { kind: "response", id, command, success: true, error: "", data };
+function transportError(value: unknown): Error {
+  return value instanceof Error ? value : new Error("RPC stream failed");
 }
 
 function toAttachments(images: ReadonlyArray<ImageContent>): RpcImageAttachment[] {
   return images.map((image) => ({ type: "image", ...image }));
 }
 
-function noop(): void {
-  // No-op cancel callback for an already-closed waiter.
-}
-
-async function observe(promise: Promise<unknown>): Promise<void> {
-  try {
-    await promise;
-  } catch (error) {
-    // Callers observe the rejection directly when awaiting the returned promise.
-    if (error === undefined) {
-      noop();
-    }
-  }
-}
-
-async function ignoreStreamError(operation: Promise<void>): Promise<void> {
-  try {
-    await operation;
-  } catch (error) {
-    // Stream cancel/close/abort may reject when the peer already errored.
-    if (error === undefined) {
-      noop();
-    }
-  }
+function promptCommand(
+  message: string,
+  images?: ReadonlyArray<ImageContent>,
+  streamingBehavior?: StreamingBehavior,
+): Prompt {
+  return {
+    type: "prompt",
+    message,
+    ...(images === undefined ? {} : { images: toAttachments(images) }),
+    ...(streamingBehavior === undefined ? {} : { streamingBehavior }),
+  };
 }
 
 /** Platform-neutral Web Streams client for the ovo RPC protocol. */
 export class OvoRpcClient {
-  readonly #decoder: JsonlDecoder;
   readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
+  readonly #readDone: Promise<void>;
   readonly #writer: WritableStreamDefaultWriter<Uint8Array>;
-  readonly #pending = new Map<string, PendingRequest>();
-  readonly #timedOutIds = new Set<string>();
+  readonly #queued = new Map<string, { request: Request; bytes: Uint8Array }>();
+  // A command tag alone is a tombstone: never retain a timed-out caller or its payload.
+  readonly #dispatched = new Map<string, Request | Command>();
   readonly #waiters = new Set<Waiter>();
   readonly #eventListeners: RpcEventListener[] = [];
-  readonly #readDone: Promise<void>;
   #requestId = 0;
-  #writeChain: Promise<void> = Promise.resolve();
-  #closed = false;
+  #writing = false;
   #terminalError: Error | undefined;
-  #readerReleased = false;
-  #writerReleased = false;
-  #terminatePromise: Promise<void> | undefined;
 
   constructor(
     readable: ReadableStream<Uint8Array>,
     writable: WritableStream<Uint8Array>,
     maxRecordBytes?: number,
   ) {
-    // Validate maxRecordBytes before locking either stream.
-    this.#decoder = new JsonlDecoder(maxRecordBytes);
+    const decoder = new JsonlDecoder(maxRecordBytes);
     this.#reader = readable.getReader();
-    this.#writer = writable.getWriter();
-    this.#readDone = this.#readLoop();
+    try {
+      this.#writer = writable.getWriter();
+    } catch (error) {
+      this.#reader.releaseLock();
+      throw error;
+    }
+    void this.#watchWriter();
+    this.#readDone = this.#readLoop(decoder);
   }
 
   /** Subscribe to session events emitted between or during commands. */
   onEvent(listener: RpcEventListener): () => void {
+    if (this.#terminalError) {
+      throw this.#terminalError;
+    }
     this.#eventListeners.push(listener);
     return () => {
       const index = this.#eventListeners.indexOf(listener);
@@ -171,7 +133,7 @@ export class OvoRpcClient {
 
   /** Close the client, reject in-flight waiters, clear timers, and release both stream locks. */
   async close(): Promise<void> {
-    await this.#terminate(new Error("RPC client closed"), true);
+    this.#terminate(new Error("RPC client closed"), true);
     await this.#readDone;
   }
 
@@ -181,13 +143,7 @@ export class OvoRpcClient {
     images?: ReadonlyArray<ImageContent>,
     streamingBehavior?: StreamingBehavior,
   ): Promise<PromptDisposition> {
-    const command: Extract<RpcCommand, { type: "prompt" }> = {
-      type: "prompt",
-      message,
-      ...(images === undefined ? {} : { images: toAttachments(images) }),
-      ...(streamingBehavior === undefined ? {} : { streamingBehavior }),
-    };
-    const data = await this.#send(command);
+    const data = await this.#send(promptCommand(message, images, streamingBehavior));
     return data.disposition;
   }
 
@@ -398,259 +354,261 @@ export class OvoRpcClient {
 
   /** Wait until `agent_settled` arrives (never settles early on `agent_end`). */
   async waitForIdle(timeoutMs: number = DEFAULT_WAIT_TIMEOUT_MS): Promise<void> {
-    const { promise } = this.#createWaiter<undefined>(
-      timeoutMs,
-      "Timeout waiting for agent to become idle",
-      (event, done) => {
-        if (event.type === "agent_settled") {
-          done(undefined);
-        }
-      },
-    );
-    await promise;
+    await this.#wait(timeoutMs, "idle");
   }
 
-  /** Collect session events until `agent_settled` arrives. */
+  /** Collect up to 10,000 events or 64 MiB through `agent_settled`. */
   async collectEvents(timeoutMs: number = DEFAULT_WAIT_TIMEOUT_MS): Promise<JsonSessionEvent[]> {
-    const events: JsonSessionEvent[] = [];
-    const { promise } = this.#createWaiter<JsonSessionEvent[]>(
-      timeoutMs,
-      "Timeout collecting events",
-      (event, done) => {
-        events.push(event);
-        if (event.type === "agent_settled") {
-          done(events);
-        }
-      },
-    );
-    return promise;
+    return this.#wait(timeoutMs, "collect");
   }
 
-  /** Send a prompt and collect all events through `agent_settled`. */
+  /** One deadline covers both prompt acceptance and subsequent event collection. */
   async promptAndWait(
     message: string,
     images?: ReadonlyArray<ImageContent>,
     timeoutMs: number = DEFAULT_WAIT_TIMEOUT_MS,
   ): Promise<JsonSessionEvent[]> {
-    const events: JsonSessionEvent[] = [];
-    const collector = this.#createWaiter<JsonSessionEvent[]>(
-      timeoutMs,
-      "Timeout collecting events",
-      (event, done) => {
-        events.push(event);
-        if (event.type === "agent_settled") {
-          done(events);
-        }
-      },
-    );
-    // Keep the collector promise observed if prompt() rejects before awaiting it.
-    void observe(collector.promise);
-    try {
-      await this.prompt(message, images);
-    } catch (error) {
-      collector.cancel();
-      throw error;
-    }
-    return collector.promise;
+    return this.#wait(timeoutMs, promptCommand(message, images));
   }
 
-  #createWaiter<T>(
-    timeoutMs: number,
-    timeoutMessage: string,
-    onEvent: (event: JsonSessionEvent, resolve: (value: T) => void) => void,
-  ): { promise: Promise<T>; cancel: () => void } {
-    if (this.#closed) {
-      return {
-        promise: Promise.reject(this.#terminalError ?? new Error("RPC client closed")),
-        cancel: noop,
-      };
-    }
-    let cancel = noop;
-    const promise = new Promise<T>((resolve, reject) => {
-      let finished = false;
-      const finish = (cb: () => void): void => {
-        if (finished) {
-          return;
-        }
-        finished = true;
-        cancel();
-        cb();
-      };
+  async #wait(timeoutMs: number, mode: "idle" | "collect" | Prompt): Promise<JsonSessionEvent[]> {
+    return new Promise((resolve, reject) => {
+      if (this.#terminalError) {
+        throw this.#terminalError;
+      }
+      const collect = mode !== "idle";
+      const frame = typeof mode === "string" ? undefined : this.#prepare(mode);
+      const events: JsonSessionEvent[] = [];
+      let remaining = MAX_EVENT_BYTES;
       const timer = setTimeout(() => {
-        finish(() => reject(new Error(timeoutMessage)));
+        const message = collect
+          ? "Timeout collecting events"
+          : "Timeout waiting for agent to become idle";
+        waiter.reject(frame ? this.#expire(frame, message) : new Error(message));
       }, timeoutMs);
-      const unsubscribe = this.onEvent((event) => {
-        onEvent(event, (value) => finish(() => resolve(value)));
-      });
-      const waiter: Waiter = {
-        timer,
-        unsubscribe,
-        reject: (error) => finish(() => reject(error)),
-      };
-      this.#waiters.add(waiter);
-      cancel = () => {
+      const cleanup = (): void => {
         clearTimeout(timer);
-        unsubscribe();
         this.#waiters.delete(waiter);
       };
+      const waiter: Waiter = {
+        reject: (error) => {
+          cleanup();
+          reject(error);
+        },
+        receive: (event, bytes) => {
+          if (collect) {
+            if (events.length >= MAX_EVENTS || bytes > remaining) {
+              waiter.reject(new RangeError("RPC event collection limit exceeded"));
+              return;
+            }
+            remaining -= bytes;
+            events.push(event);
+          }
+          if (event.type === "agent_settled") {
+            cleanup();
+            resolve(events);
+          }
+        },
+      };
+      // The response and the new run's first events can share a single read.
+      const arm = (): void => {
+        this.#waiters.add(waiter);
+      };
+      if (frame) {
+        this.#enqueue(frame, arm, waiter.reject);
+      } else {
+        arm();
+      }
     });
-    return { promise, cancel };
   }
 
-  async #readLoop(): Promise<void> {
-    let readError: Error | undefined;
+  async #watchWriter(): Promise<void> {
     try {
-      while (!this.#closed) {
+      await this.#writer.closed;
+    } catch (error) {
+      this.#terminate(transportError(error));
+    }
+  }
+
+  async #readLoop(decoder: JsonlDecoder): Promise<void> {
+    let bytes = 0;
+    try {
+      while (!this.#terminalError) {
         // oxlint-disable-next-line no-await-in-loop -- stream reads are strictly sequential
         const result = await this.#reader.read();
+        if (this.#terminalError !== undefined) {
+          return;
+        }
         if (result.done) {
-          break;
+          for (const record of decoder.end()) {
+            this.#handleRecord(record, bytes);
+          }
+          this.#terminate(new Error("RPC stream ended"));
+          return;
         }
-        for (const record of this.#decoder.push(result.value)) {
-          this.#handleRecord(record);
-        }
-      }
-      if (!this.#closed) {
-        for (const record of this.#decoder.end()) {
-          this.#handleRecord(record);
+        // Feed one frame at a time so close, faults and budgets apply in wire order
+        // even if a single source chunk contains the entire transcript.
+        const chunk = result.value;
+        let start = 0;
+        while (start < chunk.length && this.#terminalError === undefined) {
+          const lf = chunk.indexOf(10, start);
+          const end = lf === -1 ? chunk.length : lf + 1;
+          bytes += end - start;
+          for (const record of decoder.push(chunk.subarray(start, end))) {
+            this.#handleRecord(record, bytes);
+          }
+          if (lf !== -1) {
+            bytes = 0;
+          }
+          start = end;
         }
       }
     } catch (error) {
-      readError = toError(error);
-    }
-    if (!this.#closed) {
-      await this.#terminate(readError ?? new Error("RPC stream ended"), false);
+      this.#terminate(
+        error instanceof JsonlError ? new JsonlError("[redacted]") : transportError(error),
+      );
     }
   }
 
-  #handleRecord(raw: unknown): void {
-    const envelope = parseEnvelope(raw);
-    if (envelope.kind === "event") {
-      // oxlint-disable-next-line no-unsafe-type-assertion -- envelope validated as event record
-      const event = envelope.data as JsonSessionEvent;
+  #handleRecord(raw: unknown, bytes: number): void {
+    if (!isEnvelope(raw)) {
+      throw new TypeError("Invalid RPC record");
+    }
+    if (raw.type !== "response") {
+      for (const waiter of this.#waiters) {
+        waiter.receive(raw, bytes);
+      }
       const snapshot = [...this.#eventListeners];
       for (const listener of snapshot) {
-        listener(event);
+        if (this.#terminalError) {
+          break;
+        }
+        listener(raw);
       }
       return;
     }
-    if (this.#timedOutIds.has(envelope.id)) {
-      this.#timedOutIds.delete(envelope.id);
-      return;
+    const request = this.#dispatched.get(raw.id);
+    if (
+      request === undefined ||
+      (typeof request === "string" ? request : request.command) !== raw.command
+    ) {
+      throw new TypeError("Invalid RPC record");
     }
-    const pending = this.#pending.get(envelope.id);
-    if (pending === undefined || pending.command !== envelope.command) {
-      throw new Error("Invalid RPC record");
-    }
-    this.#pending.delete(envelope.id);
-    clearTimeout(pending.timer);
-    if (envelope.success) {
-      pending.resolve(envelope.data);
+    if (typeof request === "string") {
+      if (raw.success) {
+        responseData(request, raw.data);
+      }
+    } else if (raw.success) {
+      request.accept(raw.data);
     } else {
-      pending.reject(new Error(envelope.error));
+      request.reject(new Error(raw.error));
     }
+    this.#dispatched.delete(raw.id);
   }
 
-  #rememberTimedOut(id: string): void {
-    if (this.#timedOutIds.size >= MAX_TIMED_OUT_IDS) {
-      const oldest = this.#timedOutIds.values().next().value;
-      if (oldest !== undefined) {
-        this.#timedOutIds.delete(oldest);
-      }
+  #prepare<K extends Command>(command: RpcCommand & { type: K }): Frame<K> {
+    if (this.#terminalError) {
+      throw this.#terminalError;
     }
-    this.#timedOutIds.add(id);
-  }
-
-  async #enqueueWrite(payload: Uint8Array): Promise<void> {
-    const previous = this.#writeChain;
-    const next = (async () => {
-      await previous;
-      if (this.#closed) {
-        return;
-      }
-      try {
-        await this.#writer.ready;
-        if (this.#closed) {
-          return;
-        }
-        await this.#writer.write(payload);
-      } catch (error) {
-        if (!this.#closed) {
-          await this.#terminate(toError(error), false);
-        }
-      }
-    })();
-    this.#writeChain = next;
-    await next;
-  }
-
-  async #send<K extends RpcCommand["type"]>(
-    command: Extract<RpcCommand, { type: K }>,
-  ): Promise<RpcData<K>> {
-    if (this.#closed) {
-      throw this.#terminalError ?? new Error("RPC client closed");
+    if (this.#queued.size + this.#dispatched.size >= MAX_OUTSTANDING) {
+      throw new RangeError("Too many outstanding RPC requests");
     }
     const id = `req_${++this.#requestId}`;
-    const payload = textEncoder.encode(encodeJsonl({ ...command, id }));
-    const data = await new Promise<unknown>((resolve, reject) => {
+    return {
+      id,
+      command: command.type,
+      bytes: textEncoder.encode(encodeJsonl({ ...command, id })),
+    };
+  }
+
+  async #send<K extends Command>(command: RpcCommand & { type: K }): Promise<RpcData<K>> {
+    return new Promise((resolve, reject) => {
+      const frame = this.#prepare<K>(command);
       const timer = setTimeout(() => {
-        if (!this.#pending.delete(id)) {
-          return;
-        }
-        this.#rememberTimedOut(id);
-        reject(new Error(`Timeout waiting for response to ${command.type}`));
+        reject(this.#expire(frame, `Timeout waiting for response to ${frame.command}`));
       }, DEFAULT_COMMAND_TIMEOUT_MS);
-      this.#pending.set(id, { command: command.type, timer, resolve, reject });
-      void this.#enqueueWrite(payload);
+      this.#enqueue(
+        frame,
+        (data) => {
+          clearTimeout(timer);
+          resolve(data);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
     });
-    // oxlint-disable-next-line no-unsafe-type-assertion -- response envelope validated and correlated by id and command
-    return data as RpcData<K>;
   }
 
-  #releaseReader(): void {
-    if (!this.#readerReleased) {
-      this.#readerReleased = true;
-      this.#reader.releaseLock();
+  #expire({ id, command }: Frame<Command>, message: string): RpcTimeoutError {
+    if (this.#queued.delete(id)) {
+      return new RpcTimeoutError(message, "not_sent");
+    }
+    if (this.#dispatched.has(id)) {
+      this.#dispatched.set(id, command);
+    }
+    return new RpcTimeoutError(message, "unknown");
+  }
+
+  #enqueue<K extends Command>(
+    { id, command, bytes }: Frame<K>,
+    resolve: (data: RpcData<K>) => void,
+    reject: (error: Error) => void,
+  ): void {
+    const request = {
+      command,
+      accept: (data: unknown) => resolve(responseData(command, data)),
+      reject,
+    };
+    this.#queued.set(id, { request, bytes });
+    if (!this.#writing) {
+      void this.#drain();
     }
   }
 
-  #releaseWriter(): void {
-    if (!this.#writerReleased) {
-      this.#writerReleased = true;
-      this.#writer.releaseLock();
+  async #drain(): Promise<void> {
+    this.#writing = true;
+    try {
+      for (const [id, { request, bytes }] of this.#queued) {
+        this.#queued.delete(id);
+        this.#dispatched.set(id, request);
+        // oxlint-disable-next-line no-await-in-loop -- write completion is the backpressure boundary, even at zero capacity
+        await this.#writer.write(bytes);
+      }
+    } catch (error) {
+      this.#terminate(transportError(error));
+    } finally {
+      this.#writing = false;
     }
   }
 
-  async #terminate(error: Error, closeWriter: boolean): Promise<void> {
-    if (this.#terminatePromise !== undefined) {
-      await this.#terminatePromise;
+  #terminate(reason: Error, closeWriter = false): void {
+    if (this.#terminalError) {
       return;
     }
-    this.#closed = true;
-    this.#terminalError = error;
-
-    const cleanup = async (): Promise<void> => {
-      if (!this.#readerReleased) {
-        await ignoreStreamError(this.#reader.cancel(error));
-        this.#releaseReader();
+    this.#terminalError = reason;
+    this.#eventListeners.length = 0;
+    for (const { request } of this.#queued.values()) {
+      request.reject(reason);
+    }
+    this.#queued.clear();
+    for (const request of this.#dispatched.values()) {
+      if (typeof request !== "string") {
+        request.reject(reason);
       }
-      if (!this.#writerReleased) {
-        await ignoreStreamError(closeWriter ? this.#writer.close() : this.#writer.abort(error));
-        this.#releaseWriter();
-      }
-      for (const pending of this.#pending.values()) {
-        clearTimeout(pending.timer);
-        pending.reject(error);
-      }
-      this.#pending.clear();
-      this.#timedOutIds.clear();
-      for (const waiter of this.#waiters) {
-        waiter.reject(error);
-      }
-      this.#waiters.clear();
-    };
-
-    this.#terminatePromise = cleanup();
-    await this.#terminatePromise;
+    }
+    this.#dispatched.clear();
+    for (const waiter of this.#waiters) {
+      waiter.reject(reason);
+    }
+    // Neither a source cancel nor a sink write is guaranteed to finish. The first
+    // failure is authoritative; observe both teardown results without awaiting them.
+    void Promise.allSettled([
+      this.#reader.cancel(reason),
+      closeWriter ? this.#writer.close() : this.#writer.abort(reason),
+    ]);
+    this.#reader.releaseLock();
+    this.#writer.releaseLock();
   }
 }

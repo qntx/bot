@@ -24,16 +24,28 @@ const unsubscribe = client.onEvent((event: JsonSessionEvent) => {
   }
 });
 
-const state = await client.getState();
-const events = await client.promptAndWait(`Summarize session ${state.sessionId}`);
-unsubscribe();
-await client.close();
+try {
+  const state = await client.getState();
+  const events = await client.promptAndWait(`Summarize session ${state.sessionId}`);
+} finally {
+  unsubscribe();
+  await client.close();
+}
 ```
 
-Commands use sequential `req_1`… ids with a 30 s default timeout; `waitForIdle`, `collectEvents`,
-and `promptAndWait` wait up to 60 s by default and settle only on `agent_settled`. Malformed
-envelopes terminate the client with `Invalid RPC record`, clear timers, reject in-flight waiters,
-and release both stream locks.
+Commands use sequential `req_1`… ids and time out after 30 s. `RpcTimeoutError.outcome` is
+`not_sent` for an expired queued command or `unknown` after dispatch. Check session state before
+retrying an operation that may already have taken effect. The client admits up to 2,048 outstanding
+requests, counting dispatched timeouts until their replies arrive.
+
+`waitForIdle`, `collectEvents` and `promptAndWait` settle on `agent_settled` and default to 60 s.
+For `promptAndWait` this includes waiting for acceptance; collection starts at the matching reply.
+Both collectors reject above 10,000 events or 64 MiB of framed events. Use `onEvent` to process
+longer streams without collecting them.
+
+Invalid wire records terminate the client with `Invalid RPC record`. Malformed JSON produces a
+redacted `JsonlError`. Termination rejects pending calls and releases both locks without waiting for
+underlying stream shutdown.
 
 ## JSONL framing
 

@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 
+import rpc from "../../../vectors/harness/rpc.json" with { type: "json" };
 import {
   JsonlDecoder,
   JsonlError,
   JsonlLimitError,
   OvoRpcClient,
+  RpcTimeoutError,
   encodeJsonl,
 } from "../src/index.ts";
 import type {
@@ -192,6 +194,69 @@ function createSlowWritable(
     },
     new CountQueuingStrategy({ highWaterMark: 1 }),
   );
+}
+
+function gatedCommands() {
+  const inbound = new TransformStream<Uint8Array, Uint8Array>();
+  const writes: string[] = [];
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const started = vi.fn();
+  const client = new OvoRpcClient(inbound.readable, createSlowWritable(writes, started, gate));
+  const results = Promise.allSettled([client.getState(), client.setSessionName("sample")]);
+  return { client, writes, started, inbound, results, release };
+}
+
+function partition(frames: unknown[], mask: number): string[] {
+  const chunks: string[] = [];
+  let chunk = "";
+  for (const [index, frame] of frames.entries()) {
+    chunk += encodeJsonl(frame);
+    if (index === frames.length - 1 || Math.floor(mask / 2 ** index) % 2 === 1) {
+      chunks.push(chunk);
+      chunk = "";
+    }
+  }
+  return chunks;
+}
+
+const terminalCases = [
+  { cause: "EOF", reason: "RPC stream ended" },
+  { cause: "close", reason: "RPC client closed" },
+  { cause: "malformed", reason: "Invalid RPC record" },
+  { cause: "writer error", reason: "sink gone" },
+] as const;
+
+function blockedTransport(cause: (typeof terminalCases)[number]["cause"]) {
+  const blocked = new Promise<void>(() => undefined);
+  let end = (): void => undefined;
+  const readable = new ReadableStream<Uint8Array>({
+    start(c) {
+      end = cause === "EOF" ? () => c.close() : () => c.enqueue(encoder.encode("{}\n"));
+    },
+    cancel: async () => blocked,
+  });
+  let fail = (): void => undefined;
+  const write = vi.fn(async () => (cause === "writer error" ? undefined : blocked));
+  const writable = new WritableStream<Uint8Array>({
+    start(c) {
+      fail = () => c.error(new Error("sink gone"));
+    },
+    write,
+  });
+  const client = new OvoRpcClient(readable, writable);
+  function terminate(): void {
+    if (cause === "writer error") {
+      fail();
+    } else if (cause === "close") {
+      void client.close();
+    } else {
+      end();
+    }
+  }
+  return { readable, writable, write, client, terminate };
 }
 
 afterEach(() => {
@@ -759,6 +824,357 @@ describe("OvoRpcClient", () => {
     await expect(wait).rejects.toThrow("Invalid RPC record");
     expect(harness.clientReadable.locked).toBe(false);
     expect(harness.clientWritable.locked).toBe(false);
+  });
+
+  test("releases the reader without cancellation when the writer is locked", async () => {
+    const readable = new ReadableStream<Uint8Array>({
+      start: (c) => c.enqueue(encoder.encode("ok")),
+    });
+    const writable = new WritableStream<Uint8Array>();
+    const owner = writable.getWriter();
+    expect(() => new OvoRpcClient(readable, writable)).toThrow(TypeError);
+    owner.releaseLock();
+    const reader = readable.getReader();
+    const { value } = await reader.read();
+    expect(value).toStrictEqual(encoder.encode("ok"));
+    reader.releaseLock();
+    await writable.close();
+  });
+
+  test("dispatches at zero high-water mark", async () => {
+    vi.useFakeTimers();
+    const inbound = new TransformStream<Uint8Array, Uint8Array>();
+    const write = vi.fn();
+    const client = new OvoRpcClient(
+      inbound.readable,
+      new WritableStream({ write }, { highWaterMark: 0 }),
+    );
+    const result = client.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledTimes(1);
+    await inbound.writable.getWriter().write(encoder.encode(encodeJsonl(reply("req_1", "abort"))));
+    await result;
+    await client.close();
+  });
+
+  test("expires queued commands without dispatch and distinguishes uncertain outcomes", async () => {
+    vi.useFakeTimers();
+    const h = gatedCommands();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.started).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    h.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.writes).toStrictEqual([encodeJsonl({ type: "get_state", id: "req_1" })]);
+    await expect(h.results).resolves.toMatchObject([
+      { status: "rejected", reason: { outcome: "unknown", name: RpcTimeoutError.name } },
+      { status: "rejected", reason: { outcome: "not_sent", name: RpcTimeoutError.name } },
+    ]);
+    await h.client.close();
+  });
+
+  test("rejects replies before dispatch without subsequently writing the command", async () => {
+    vi.useFakeTimers();
+    const h = gatedCommands();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.started).toHaveBeenCalledTimes(1);
+    await h.inbound.writable
+      .getWriter()
+      .write(encoder.encode(encodeJsonl(reply("req_2", "set_session_name"))));
+    h.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.writes).toStrictEqual([encodeJsonl({ type: "get_state", id: "req_1" })]);
+    const failure = { status: "rejected", reason: new TypeError("Invalid RPC record") };
+    await expect(h.results).resolves.toStrictEqual([failure, failure]);
+  });
+
+  test.each(terminalCases)(
+    "settles locally despite blocked I/O: $cause",
+    async ({ cause, reason }) => {
+      vi.useFakeTimers();
+      const { client, write, readable, writable, terminate } = blockedTransport(cause);
+      const results = [captureRejection(client.getState()), captureRejection(client.waitForIdle())];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(write).toHaveBeenCalledTimes(1);
+      terminate();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect([readable.locked, writable.locked]).toStrictEqual([false, false]);
+      await expect(Promise.all(results)).resolves.toStrictEqual([reason, reason]);
+      await client.close();
+    },
+  );
+
+  test("stops dispatch immediately when an event listener closes the client", async () => {
+    const h = createHarness();
+    const pending = captureRejection(h.client.abort());
+    await h.readCommand();
+    const later = vi.fn();
+    h.client.onEvent(() => {
+      void h.client.close();
+    });
+    h.client.onEvent(later);
+    await h.sendRaw(
+      [{ type: "agent_start" }, reply("req_1", "abort"), { type: "turn_start" }]
+        .map(encodeJsonl)
+        .join(""),
+    );
+    await expect(pending).resolves.toBe("RPC client closed");
+    expect(later).not.toHaveBeenCalled();
+  });
+
+  test.each(["\n", ""])("redacts malformed JSON at LF or EOF (%j)", async (suffix) => {
+    const readable = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(
+          encoder.encode(
+            `{"type":"message_end","message":{"role":"user","content":"SYNTHETIC_MARKER${suffix}`,
+          ),
+        );
+        c.close();
+      },
+    });
+    const abort = vi.fn();
+    const client = new OvoRpcClient(readable, new WritableStream({ abort }));
+    const failure = await client.getMessages().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(JsonlError);
+    expect(`${errorMessage(failure)}${JSON.stringify(failure)}`).not.toContain("SYNTHETIC_MARKER");
+    expect(failure).not.toHaveProperty("cause");
+    await expect(client.abort()).rejects.toBe(failure);
+    expect(abort).toHaveBeenCalledWith(failure);
+  });
+
+  test.each([
+    reply("req_1", "get_state"),
+    reply("req_1", "get_state", { ...STATE, model: { ...MODEL, cost: {} } }),
+    { ...reply("req_1", "get_state", STATE), error: "conflict" },
+    { ...reply("req_1", "get_state", STATE), success: false, error: "conflict" },
+    { type: "agent_settled" },
+    { type: "agent_settled", aborted: 1 },
+    { type: "agent_settled", aborted: false, willRetry: true },
+    { type: "agent_start", messages: [] },
+    { type: "constructor" },
+    { type: "unknown" },
+    { type: "bash_execution_update", delta: false },
+    { type: "agent_end", messages: [{ role: "user" }], willRetry: false },
+    { type: "message_end", message: { role: "assistant", timestamp: 0 } },
+    { type: "summarization_retry_attempt_start", source: "branchSummary", reason: "manual" },
+    { type: "summarization_retry_attempt_start", source: "compaction" },
+    { type: "thinking_level_changed", level: "bogus" },
+  ])("rejects invalid wire data before delivery %#", async (record) => {
+    const h = createHarness();
+    const seen = vi.fn();
+    h.client.onEvent(seen);
+    const result = captureRejection(h.client.getState());
+    const idle = captureRejection(h.client.waitForIdle());
+    await h.readCommand();
+    await h.sendJson(record);
+    await h.client.close();
+    expect(seen).not.toHaveBeenCalled();
+    await expect(Promise.all([result, idle])).resolves.toStrictEqual([
+      "Invalid RPC record",
+      "Invalid RPC record",
+    ]);
+  });
+
+  test.each([
+    { command: "abort", data: null, call: async (c: OvoRpcClient) => c.abort() },
+    { command: "cycle_model", data: undefined, call: async (c: OvoRpcClient) => c.cycleModel() },
+    {
+      command: "prompt",
+      data: { disposition: "other" },
+      call: async (c: OvoRpcClient) => c.prompt("test"),
+    },
+    {
+      command: "get_tree",
+      data: { leafId: null, tree: [{ entry: {}, children: [null] }] },
+      call: async (c: OvoRpcClient) => c.getTree(),
+    },
+  ])("checks data presence and shape for $command", async ({ command, call, data }) => {
+    const h = createHarness();
+    const result = captureRejection(call(h.client));
+    await h.readCommand();
+    await h.sendJson(reply("req_1", command, data));
+    await expect(result).resolves.toBe("Invalid RPC record");
+  });
+
+  test("accepts session event payloads from the pinned pi RPC scenarios", async () => {
+    const h = createHarness();
+    const events = rpc.cases.flatMap(({ expected }) =>
+      expected.stdout.filter(({ type }) => type !== "response"),
+    );
+    const received: JsonSessionEvent[] = [];
+    h.client.onEvent((event) => {
+      received.push(event);
+    });
+    await h.sendRaw(events.map(encodeJsonl).join(""));
+    expect(events.length).toBeGreaterThan(0);
+    expect(received).toStrictEqual(events);
+    await h.client.close();
+  });
+
+  test("validates long linear session trees without overflowing the call stack", async () => {
+    const h = createHarness();
+    const pending = h.client.getTree();
+    await h.readCommand();
+    const depth = 5000;
+    const prefix = `[{"entry":{},"children":`.repeat(depth);
+    const tree = `${prefix}[]${"}]".repeat(depth)}`;
+    await h.sendRaw(
+      `{"type":"response","id":"req_1","command":"get_tree","success":true,"data":{"leafId":null,"tree":${tree}}}\n`,
+    );
+    const data = await pending;
+    expect(data.tree).toHaveLength(1);
+    await h.client.close();
+  });
+
+  test("arms collection at prompt acceptance across all 16 record partitions", async () => {
+    const events = [{ type: "agent_start" }, { type: "agent_settled", aborted: false }];
+    const frames = [
+      { type: "agent_end", messages: [], willRetry: false },
+      { type: "agent_settled", aborted: true },
+      reply("req_2", "prompt", { disposition: "started" }),
+      ...events,
+    ];
+    await Promise.all(
+      Array.from({ length: 16 }, async (_, mask) => {
+        const h = createHarness();
+        await roundTrip(
+          h,
+          h.client.prompt("A"),
+          { type: "prompt", message: "A", id: "req_1" },
+          { disposition: "started" },
+        );
+        const result = h.client.promptAndWait("B");
+        await h.readCommand();
+        for (const chunk of partition(frames, mask)) {
+          // oxlint-disable-next-line no-await-in-loop -- preserve wire order across chunk boundaries
+          await h.sendRaw(chunk);
+        }
+        await expect(result).resolves.toStrictEqual(events);
+        await h.client.close();
+      }),
+    );
+  });
+
+  test("prompt acceptance neither shortens nor restarts the 60 second deadline", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const result = captureRejection(h.client.promptAndWait("test"));
+    await h.readCommand();
+    await vi.advanceTimersByTimeAsync(59_999);
+    await expect(Promise.race([result, Promise.resolve("pending")])).resolves.toBe("pending");
+    await h.sendJson(reply("req_1", "prompt", { disposition: "started" }));
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(Promise.race([result, Promise.resolve("pending")])).resolves.toBe(
+      "Timeout collecting events",
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    await h.client.close();
+  });
+
+  test("promptAndWait applies its deadline even before acceptance and ignores a late reply", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const result = captureRejection(h.client.promptAndWait("test", undefined, 1));
+    await h.readCommand();
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(Promise.race([result, Promise.resolve("pending")])).resolves.toBe(
+      "Timeout collecting events",
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    await h.sendJson(reply("req_1", "prompt", { disposition: "started" }));
+    await roundTrip(h, h.client.abort(), { type: "abort", id: "req_2" });
+    await h.client.close();
+  });
+
+  test.each([
+    ["abort", ""],
+    ["abort_retry", "Invalid RPC record"],
+  ] as const)("matches both id and command on late replies: %s", async (command, expected) => {
+    vi.useFakeTimers();
+    const inbound = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = inbound.writable.getWriter();
+    const client = new OvoRpcClient(inbound.readable, new WritableStream());
+    const expired = Array.from({ length: 1025 }, async () => captureRejection(client.abort()));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all(expired);
+    const next = captureRejection(client.abort());
+    await vi.advanceTimersByTimeAsync(0);
+    await writer.write(
+      encoder.encode(
+        encodeJsonl(reply("req_1", command)) + encodeJsonl(reply("req_1026", "abort")),
+      ),
+    );
+    await expect(next).resolves.toBe(expected);
+    await client.close();
+  });
+
+  test("preserves late-reply correlation through saturation and reopens a slot on reply", async () => {
+    vi.useFakeTimers();
+    const inbound = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = inbound.writable.getWriter();
+    const write = vi.fn();
+    const client = new OvoRpcClient(inbound.readable, new WritableStream({ write }));
+    const pending = Array.from({ length: 2048 }, async () => captureRejection(client.abort()));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(new Set(await Promise.all(pending))).toStrictEqual(
+      new Set(["Timeout waiting for response to abort"]),
+    );
+    const refused = captureRejection(client.abort());
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(Promise.race([refused, Promise.resolve("pending")])).resolves.toBe(
+      "Too many outstanding RPC requests",
+    );
+    await writer.write(encoder.encode(encodeJsonl(reply("req_1", "abort"))));
+    const next = client.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledTimes(2049);
+    await writer.write(encoder.encode(encodeJsonl(reply("req_2049", "abort"))));
+    await next;
+    await client.close();
+  });
+
+  test("counts split event bytes across frames before retaining a 64 MiB collection", async () => {
+    const h = createHarness();
+    const result = captureRejection(h.client.collectEvents());
+    const idle = h.client.waitForIdle();
+    const event = (delta: string): string => encodeJsonl({ type: "bash_execution_update", delta });
+    const frame = event("x".repeat(1024 * 1024 - event("").length));
+    const half = frame.length / 2;
+    await h.sendRaw(frame.slice(0, half));
+    const boundary = frame.slice(half) + frame.slice(0, half);
+    for (let i = 1; i < 64; i += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- keep one chunk in flight under backpressure
+      await h.sendRaw(boundary);
+    }
+    await h.sendRaw(frame.slice(half));
+    await h.sendJson({ type: "agent_settled", aborted: false });
+    await expect(result).resolves.toBe("RPC event collection limit exceeded");
+    await idle;
+    await h.client.close();
+  });
+
+  test("bounds both event collectors and detaches on overflow", async () => {
+    vi.useFakeTimers();
+    const h = createHarness(128);
+    const results = Promise.all([
+      captureRejection(h.client.promptAndWait("test")),
+      captureRejection(h.client.collectEvents()),
+    ]);
+    await h.readCommand();
+    await h.sendJson(reply("req_1", "prompt", { disposition: "started" }));
+    const settled = encodeJsonl({ type: "agent_settled", aborted: false });
+    await h.sendRaw(encodeJsonl({ type: "agent_start" }).repeat(10_000) + settled);
+    await expect(results).resolves.toStrictEqual([
+      "RPC event collection limit exceeded",
+      "RPC event collection limit exceeded",
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+    const idle = h.client.waitForIdle();
+    await h.sendRaw(settled);
+    await idle;
+    await h.client.close();
   });
 
   test("rejects invalid maxRecordBytes before locking streams", () => {
