@@ -564,6 +564,44 @@ pub(super) fn message_start_frame() -> Vec<u8> {
 
 /// parity: AI-API-BEDROCK
 #[tokio::test]
+async fn bedrock_full_payload_is_publishable() {
+    let start = r#"{"role":"assistant"}"#;
+    let limit = 16 * 1024 * 1024;
+    for size in [start.len(), limit] {
+        let mut payload = String::with_capacity(size);
+        payload.push_str(start);
+        payload.extend(std::iter::repeat_n(' ', size - start.len()));
+        let mut body = event_frame("messageStart", &payload);
+        body.extend(event_frame("messageStop", r#"{"stopReason":"end_turn"}"#));
+        let (message, _) = published(false, body, "unrelated-marker").await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Stop,
+            "payload size {size}: {:?}",
+            message.error_message
+        );
+        assert_eq!(message.raw_stop_reason.as_deref(), Some("end_turn"));
+    }
+
+    let mut oversized = String::with_capacity(limit + 1);
+    oversized.push_str(start);
+    oversized.extend(std::iter::repeat_n(' ', limit + 1 - start.len()));
+    let mut body = event_frame("messageStart", &oversized);
+    body.extend(event_frame("messageStop", r#"{"stopReason":"end_turn"}"#));
+    let (message, _) = published(false, body, "unrelated-marker").await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    assert!(
+        message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| error.contains("exceeds")),
+        "over-limit error must name the limit: {:?}",
+        message.error_message
+    );
+}
+
+/// parity: AI-API-BEDROCK
+#[tokio::test]
 async fn bedrock_stream_replays_upstream_events() {
     let vectors = vector("vectors/ai/bedrock-stream.json");
     let cases = vectors["cases"].as_array().cloned().unwrap_or_default();

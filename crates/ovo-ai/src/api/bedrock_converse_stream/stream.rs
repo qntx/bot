@@ -176,6 +176,10 @@ impl BedrockConverseStreamApi {
                 base: endpoint_base,
                 token,
             } => (endpoint_base, Auth::Bearer(token)),
+            ResolvedEndpoint::SkipAuth {
+                base: endpoint_base,
+                region,
+            } => (endpoint_base, Auth::skip_auth(region)),
             ResolvedEndpoint::SigV4 {
                 base: endpoint_base,
                 region,

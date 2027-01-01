@@ -207,6 +207,21 @@ impl<E: DeltaEvent> DeltaQueue<E> {
         self.ensure_memory(record_bytes)
     }
 
+    fn ensure_publishable_or_buffered(
+        &self,
+        bytes: usize,
+        record_bytes: usize,
+        hold: &Hold,
+    ) -> Result<(), String> {
+        if matches!(hold, Hold::Ready) && self.held.is_empty() {
+            if bytes > MAX_RESPONSE_BYTES {
+                return Err("Provider delta lookahead limit exceeded".into());
+            }
+            return Ok(());
+        }
+        self.ensure_non_tool(record_bytes)
+    }
+
     pub(super) fn push(
         &mut self,
         mut event: E,
@@ -216,31 +231,35 @@ impl<E: DeltaEvent> DeltaQueue<E> {
         let record_bytes = record_charge::<E>(bytes);
         let (hold, is_tool) = match event.fragment() {
             Fragment::Other => {
-                self.ensure_non_tool(record_bytes)?;
-                (Hold::Ready, false)
+                let hold = Hold::Ready;
+                self.ensure_publishable_or_buffered(bytes, record_bytes, &hold)?;
+                (hold, false)
             }
             Fragment::End(index) => {
                 self.end_block(index, sender)?;
-                self.ensure_non_tool(record_bytes)?;
-                (Hold::Ready, false)
+                let hold = Hold::Ready;
+                self.ensure_publishable_or_buffered(bytes, record_bytes, &hold)?;
+                (hold, false)
             }
             Fragment::Piece {
                 field,
                 text,
                 replaces_block,
             } => {
-                self.ensure_non_tool(record_bytes)?;
                 if replaces_block && let Some(tool) = self.open_tools.remove(&field.index()) {
                     self.release_tool(tool, sender)?;
                 }
-                (self.project(field, text, sender), false)
+                let hold = self.project(field, text, sender);
+                self.ensure_publishable_or_buffered(bytes, record_bytes, &hold)?;
+                (hold, false)
             }
             Fragment::ReplaceBlock(index) => {
-                self.ensure_non_tool(record_bytes)?;
                 if let Some(tool) = self.open_tools.remove(&index) {
                     self.release_tool(tool, sender)?;
                 }
-                (Hold::Ready, false)
+                let hold = Hold::Ready;
+                self.ensure_publishable_or_buffered(bytes, record_bytes, &hold)?;
+                (hold, false)
             }
             Fragment::Tool {
                 index,
@@ -874,5 +893,52 @@ mod tests {
             Err(err) => Err(format!("unexpected error: {err}")),
             Ok(()) => Err("expected non-tool prefix record cap".into()),
         }
+    }
+
+    fn expect_lookahead_limit(result: Result<(), String>, context: &str) -> Result<(), String> {
+        match result {
+            Err(err) if err == "Provider delta lookahead limit exceeded" => Ok(()),
+            Err(err) => Err(format!("{context}: unexpected error: {err}")),
+            Ok(()) => Err(format!("{context}: expected lookahead limit error")),
+        }
+    }
+
+    #[test]
+    fn immediately_publishable_full_wire_payload_succeeds() -> Result<(), String> {
+        let (_stream, sender) = test_sender("secret-marker").map_err(|e| e.to_string())?;
+        let mut queue = DeltaQueue::new();
+
+        queue.push(TestEvent::Other, MAX_RESPONSE_BYTES, &sender)?;
+        if queue.ready().count() != 1 {
+            return Err("expected full-limit Other event to drain immediately".into());
+        }
+
+        queue.push(
+            TestEvent::Text(0, "clean".into()),
+            MAX_RESPONSE_BYTES,
+            &sender,
+        )?;
+        if queue.ready().count() != 1 {
+            return Err("expected full-limit clean Text event to drain immediately".into());
+        }
+
+        expect_lookahead_limit(
+            queue.push(TestEvent::Other, MAX_RESPONSE_BYTES + 1, &sender),
+            "over-limit Other",
+        )?;
+        expect_lookahead_limit(
+            queue.push(
+                TestEvent::Text(0, "sec".into()),
+                MAX_RESPONSE_BYTES,
+                &sender,
+            ),
+            "full-limit held prefix",
+        )?;
+
+        queue.push(TestEvent::Other, MAX_RESPONSE_BYTES, &sender)?;
+        expect_lookahead_limit(
+            queue.push(TestEvent::Other, 1, &sender),
+            "second push behind undrained full-limit event",
+        )
     }
 }

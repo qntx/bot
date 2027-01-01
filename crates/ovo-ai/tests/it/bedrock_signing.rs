@@ -6,12 +6,15 @@
 )]
 
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use futures::StreamExt;
 use ovo_ai::api::bedrock_converse_stream::{BedrockConverseStreamApi, BedrockOptions};
-use ovo_ai::auth::MapEnv;
+use ovo_ai::auth::{AwsCredentialChain, AwsCredentialError, Env, MapEnv};
 use ovo_ai::http::client::HttpClient;
+use ovo_ai::provider::BoxFuture;
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::content::StopReason;
@@ -472,9 +475,9 @@ async fn bedrock_cancels_retry_during_backoff() -> Result<(), Box<dyn std::error
         normalize_context(&context),
         options,
     );
-    tokio::time::timeout(std::time::Duration::from_secs(3), seen.notified()).await?;
+    tokio::time::timeout(Duration::from_secs(3), seen.notified()).await?;
     signal.cancel();
-    let result = tokio::time::timeout(std::time::Duration::from_secs(1), stream.result()).await?;
+    let result = tokio::time::timeout(Duration::from_secs(1), stream.result()).await?;
     assert_eq!(result.stop_reason, StopReason::Aborted);
     assert_eq!(server.received_requests().await.ok_or("capture")?.len(), 1);
     Ok(())
@@ -654,6 +657,102 @@ pub(super) fn assert_offset(
         "unexpected signing time for {offset}s offset"
     );
 
+    Ok(())
+}
+
+#[derive(Debug)]
+struct GatedProfile {
+    skip: AtomicBool,
+    gate: tokio::sync::Barrier,
+}
+
+impl Env for GatedProfile {
+    fn get(&self, name: &str) -> Option<String> {
+        match name {
+            "AWS_PROFILE" => Some("west".into()),
+            "AWS_BEDROCK_SKIP_AUTH" if self.skip.load(Ordering::SeqCst) => Some("1".into()),
+            "AWS_ACCESS_KEY_ID" => Some("ambient-id".into()),
+            "AWS_SECRET_ACCESS_KEY" => Some("ambient-secret".into()),
+            "AWS_SESSION_TOKEN" => Some("ambient-session".into()),
+            _ => None,
+        }
+    }
+}
+
+impl AwsCredentialChain for GatedProfile {
+    fn profile_region<'a>(&'a self, profile: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            assert_eq!(profile, "west", "unexpected profile");
+            self.gate.wait().await;
+            self.gate.wait().await;
+            Some("eu-west-1".into())
+        })
+    }
+
+    fn credentials<'a>(
+        &'a self,
+        _: Option<&'a str>,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<aws_credential_types::Credentials, AwsCredentialError>> {
+        Box::pin(async { Err(AwsCredentialError) })
+    }
+}
+
+/// parity: AI-API-BEDROCK
+#[tokio::test]
+async fn bedrock_skip_auth_snapshot() -> Result<(), Box<dyn std::error::Error>> {
+    for skip in [true, false] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let (model, context) = model_and_context(server.uri());
+        let profile = Arc::new(GatedProfile {
+            skip: AtomicBool::new(skip),
+            gate: tokio::sync::Barrier::new(2),
+        });
+        let api = BedrockConverseStreamApi::new(
+            Arc::new(HttpClient::default()),
+            Arc::<GatedProfile>::clone(&profile),
+        )
+        .with_credential_chain(Arc::<GatedProfile>::clone(&profile));
+        let mut options = BedrockOptions::default();
+        options.bearer_token = skip.then(|| "explicit-marker".into());
+        let stream = api.stream_with(&model, normalize_context(&context), options);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            profile.gate.wait().await;
+            profile.skip.store(!skip, Ordering::SeqCst);
+            profile.gate.wait().await;
+        })
+        .await?;
+        let result = stream.result().await;
+        assert_eq!(result.stop_reason, StopReason::Error);
+        let requests = server.received_requests().await.ok_or("capture")?;
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        let auth = header(request, "authorization");
+        let expected = if skip {
+            "dummy-access-key"
+        } else {
+            "ambient-id"
+        };
+        assert!(
+            auth.contains(&format!("Credential={expected}/")),
+            "signing identity changed during region lookup"
+        );
+        assert!(auth.contains("/eu-west-1/bedrock/aws4_request"));
+        assert_eq!(request.headers.contains_key("x-amz-security-token"), !skip);
+        if skip {
+            assert!(
+                request
+                    .headers
+                    .values()
+                    .all(|value| !value.as_bytes().windows(8).any(|part| part == b"ambient-")),
+                "ambient material reached the gateway"
+            );
+        }
+    }
     Ok(())
 }
 

@@ -147,11 +147,13 @@ impl<'a> Profiles<'a> {
 
 pub(crate) enum AuthChoice {
     Bearer(SecretString),
+    SkipAuth,
     SigV4,
 }
 
 pub(crate) enum ResolvedEndpoint {
     Bearer { base: String, token: SecretString },
+    SkipAuth { base: String, region: String },
     SigV4 { base: String, region: String },
 }
 
@@ -172,7 +174,7 @@ impl Auth {
         let scoped = base.env.as_ref();
         let get = |name| env_value(name, scoped, ambient);
         if get("AWS_BEDROCK_SKIP_AUTH").as_deref() == Some("1") {
-            return AuthChoice::SigV4;
+            return AuthChoice::SkipAuth;
         }
         if let Some(token) = bearer
             .into_iter()
@@ -186,6 +188,19 @@ impl Auth {
         AuthChoice::SigV4
     }
 
+    pub(crate) fn skip_auth(region: String) -> Self {
+        Self::SigV4 {
+            credentials: Credentials::new(
+                "dummy-access-key",
+                "dummy-secret-key",
+                None,
+                None,
+                "skip-auth",
+            ),
+            region,
+        }
+    }
+
     pub(crate) async fn resolve_sigv4(
         base: &StreamOptions,
         profiles: &Profiles<'_>,
@@ -195,18 +210,6 @@ impl Auth {
     ) -> Result<Self, AuthError> {
         let scoped = base.env.as_ref();
         let get = |name| env_value(name, scoped, ambient);
-        if get("AWS_BEDROCK_SKIP_AUTH").as_deref() == Some("1") {
-            return Ok(Self::SigV4 {
-                credentials: Credentials::new(
-                    "dummy-access-key",
-                    "dummy-secret-key",
-                    None,
-                    None,
-                    "skip-auth",
-                ),
-                region,
-            });
-        }
         if profiles.explicit.is_none()
             && let (Some(id), Some(secret)) =
                 (get("AWS_ACCESS_KEY_ID"), get("AWS_SECRET_ACCESS_KEY"))
@@ -432,6 +435,7 @@ impl Endpoint {
         };
         Ok(match choice {
             AuthChoice::Bearer(token) => ResolvedEndpoint::Bearer { base, token },
+            AuthChoice::SkipAuth => ResolvedEndpoint::SkipAuth { base, region },
             AuthChoice::SigV4 => ResolvedEndpoint::SigV4 { base, region },
         })
     }
