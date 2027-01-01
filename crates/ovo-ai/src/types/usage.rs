@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 /// `reasoning` are appended by adapters when the provider reports them
 /// (anthropic-messages.ts:723, :874) and serialize last.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     /// Input (non-cached) tokens.
@@ -38,6 +39,7 @@ pub struct Usage {
 
 /// Cost breakdown in USD for a usage record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct UsageCost {
     /// Catalog-derived input cost.

@@ -191,3 +191,24 @@ impl<'de> Deserialize<'de> for AgentMessage {
         }
     }
 }
+
+#[cfg(feature = "specta")]
+impl specta::Type for AgentMessage {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        #[derive(Serialize, specta::Type)]
+        #[allow(dead_code, reason = "wire schema definition for specta export")]
+        struct CustomAgentMessage {
+            role: String,
+            #[serde(flatten)]
+            extra: Map<String, Value>,
+        }
+        #[derive(Serialize, specta::Type)]
+        #[serde(rename = "AgentMessage", untagged)]
+        #[allow(dead_code, reason = "wire schema definition for specta export")]
+        enum AgentMessageWire {
+            Llm(Message),
+            Custom(CustomAgentMessage),
+        }
+        AgentMessageWire::definition(types)
+    }
+}

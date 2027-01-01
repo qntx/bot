@@ -3129,6 +3129,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "specta",
  "thiserror 2.0.27",
  "tokio",
  "tokio-util",
@@ -3162,6 +3163,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "specta",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
@@ -3262,6 +3264,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "specta",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
@@ -3325,6 +3328,9 @@ dependencies = [
  "ovo-tools",
  "serde",
  "serde_json",
+ "specta",
+ "specta-serde",
+ "specta-typescript",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
@@ -4505,6 +4511,7 @@ checksum = "ed155e448f42fc4be7a5cbc12bd43f6c549981f7c32fcba429ff6bc57cc4f30c"
 dependencies = [
  "paste",
  "rustc_version",
+ "serde_json",
  "specta-macros",
 ]
 

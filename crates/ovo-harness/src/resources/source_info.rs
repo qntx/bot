@@ -7,7 +7,9 @@
 use std::path::Path;
 
 /// `SourceScope`: where the resource root lives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "lowercase")]
 pub enum SourceScope {
     /// Under the agent directory (`createSyntheticSourceInfo` default is
     /// `temporary`, so every loader passes its scope explicitly).
@@ -32,7 +34,9 @@ impl SourceScope {
 
 /// `SourceOrigin`: file-backed resources load top-level; the package
 /// origin belongs to the package manager ovo does not have yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "kebab-case")]
 pub enum SourceOrigin {
     /// Loaded from a direct path rather than a package.
     TopLevel,
@@ -53,7 +57,9 @@ impl SourceOrigin {
 ///
 /// `path` and `base_dir` are strings because the wire format is stringly
 /// typed; they hold the lossy form of the loader's paths.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SourceInfo {
     /// The resource file path as loaded.
@@ -66,8 +72,10 @@ pub struct SourceInfo {
     pub origin: SourceOrigin,
     /// The base directory the loader assigns (skill root, prompts root,
     /// or the file's parent for explicit paths).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base_dir: Option<String>,
     /// Package changelog path — never present without packages.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub changelog_path: Option<String>,
 }
 

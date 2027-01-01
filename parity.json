@@ -1890,6 +1890,21 @@
       }
     },
     {
+      "id": "SDK-PROTOCOL-TYPES",
+      "upstream": [
+        "packages/coding-agent/src/modes/rpc/rpc-types.ts",
+        "packages/coding-agent/src/modes/json-event.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-rpc/tests/protocol_types.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "SDK-JSONL",
       "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
       "vectors": [],
