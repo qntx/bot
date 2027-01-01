@@ -10,7 +10,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use ovo_ai::models::CreateModelsOptions;
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
-use ovo_harness::diagnostics::{Diagnostic, collect_settings_diagnostics, deduplicate_diagnostics};
+use ovo_harness::diagnostics::{Diagnostic, collect_settings_diagnostics};
 use ovo_harness::tools::parse_tools_option;
 use ovo_harness::{
     AgentSession, AgentSessionOptions, AgentSessionRuntime, CreatedSession, FactoryError,
@@ -100,8 +100,7 @@ async fn build_models(
     options: &HostOptions,
     diagnostics: &mut Vec<Diagnostic>,
     startup_settings: &ovo_config::SettingsManager,
-    report: &Report,
-    reported_catalog: &Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    early: &mut Vec<Diagnostic>,
 ) -> Result<
     (
         Arc<ovo_ai::models::Models>,
@@ -178,17 +177,9 @@ async fn build_models(
     let mut failed = restore.errors.into_iter().collect::<Vec<_>>();
     failed.sort_by(|left, right| left.0.cmp(&right.0));
     for (provider, error) in failed {
-        let diagnostic = Diagnostic::warning(format!(
+        early.push(Diagnostic::warning(format!(
             "Model catalog restore failed for {provider}: {error}"
-        ));
-        let key = format!("{}\0{}", diagnostic.kind.as_str(), diagnostic.message);
-        if reported_catalog
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key)
-        {
-            report(diagnostic);
-        }
+        )));
     }
 
     Ok((models, runtime_credentials))
@@ -200,7 +191,7 @@ async fn build_models(
 async fn resolve_model(
     selection: &crate::ModelSelection,
     models: &Arc<ovo_ai::models::Models>,
-    report: &Report,
+    early: &mut Vec<Diagnostic>,
 ) -> Result<ResolvedModel, HostError> {
     let mut explicit_model = None;
     let mut thinking = selection.thinking;
@@ -214,7 +205,7 @@ async fn resolve_model(
         )
         .await?;
         if let Some(warning) = &resolved.warning {
-            report(Diagnostic::warning(warning.clone()));
+            early.push(Diagnostic::warning(warning.clone()));
         }
         if thinking.is_none() {
             thinking = resolved.thinking_level;
@@ -295,10 +286,28 @@ fn sandbox_policy(cwd: &Path) -> std::io::Result<SandboxPolicy> {
 struct HostSessionFactory {
     options: HostOptions,
     executor: Arc<dyn Executor>,
-    report: Report,
-    reported_catalog: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    startup: std::sync::Mutex<Option<StartupDiagnostics>>,
     process_trusted: bool,
     policy: ovo_config::settings::DefaultProjectTrust,
+}
+
+// Only the first build can report warnings before a terminal startup error.
+// Replacements deliver diagnostics through the runtime's awaited rebind.
+struct StartupDiagnostics {
+    report: Report,
+    settings: Vec<Diagnostic>,
+}
+
+impl StartupDiagnostics {
+    fn finish(self, result: &Result<CreatedSession, HostError>, early: &mut Vec<Diagnostic>) {
+        if result.is_ok() {
+            early.extend(self.settings);
+        } else {
+            for warning in early.drain(..) {
+                (self.report)(warning);
+            }
+        }
+    }
 }
 
 impl SessionFactory for HostSessionFactory {
@@ -307,16 +316,29 @@ impl SessionFactory for HostSessionFactory {
         request: SessionRequest,
     ) -> BoxFuture<'_, Result<CreatedSession, FactoryError>> {
         Box::pin(async move {
-            Box::pin(self.build(request)).await.map_err(|error| {
-                let boxed: FactoryError = Box::new(error);
-                boxed
-            })
+            let startup = self
+                .startup
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            let mut early = Vec::new();
+            let result = Box::pin(self.build(request, &mut early)).await;
+            if let Some(initial) = startup {
+                initial.finish(&result, &mut early);
+            }
+            let mut created = result?;
+            created.diagnostics.splice(..0, early);
+            Ok(created)
         })
     }
 }
 
 impl HostSessionFactory {
-    async fn build(&self, request: SessionRequest) -> Result<CreatedSession, HostError> {
+    async fn build(
+        &self,
+        request: SessionRequest,
+        early: &mut Vec<Diagnostic>,
+    ) -> Result<CreatedSession, HostError> {
         let selection = &self.options.model;
         let agent = &self.options.agent_dir;
         let trust_store = ovo_config::TrustStore::new(agent);
@@ -361,16 +383,10 @@ impl HostSessionFactory {
 
         validate_selection(selection)?;
 
-        let (models, runtime_credentials) = build_models(
-            &self.options,
-            &mut diagnostics,
-            &settings,
-            &self.report,
-            &self.reported_catalog,
-        )
-        .await?;
+        let (models, runtime_credentials) =
+            build_models(&self.options, &mut diagnostics, &settings, early).await?;
 
-        let resolved = resolve_model(selection, &models, &self.report).await?;
+        let resolved = resolve_model(selection, &models, early).await?;
 
         let patterns = selection
             .scope_patterns
@@ -424,7 +440,7 @@ impl HostSessionFactory {
                 resource_loader,
                 agent,
             },
-            &self.report,
+            early,
         )
         .await?;
         Ok(CreatedSession::new(session, diagnostics))
@@ -469,7 +485,7 @@ async fn build_session(
     host_options: &HostOptions,
     session_cwd: PathBuf,
     parts: RuntimeParts<'_>,
-    report: &Report,
+    early: &mut Vec<Diagnostic>,
 ) -> Result<AgentSession, HostError> {
     let RuntimeParts {
         executor,
@@ -511,7 +527,7 @@ async fn build_session(
     }
 
     for warning in &resource_loader.resources().warnings {
-        report(Diagnostic::warning(warning.clone()));
+        early.push(Diagnostic::warning(warning.clone()));
     }
     options.resource_loader = resource_loader;
 
@@ -531,8 +547,9 @@ fn runtime_start_error(error: ovo_harness::RuntimeError) -> HostError {
     }
 }
 
-/// Start one session runtime from typed host options. Every diagnostic is
-/// passed to `report` at the point where the command line prints it.
+/// Start one session runtime from typed host options. Startup diagnostics go
+/// to `report` in CLI order. After a replacement the binding consumes
+/// [`AgentSessionRuntime::take_unreported_diagnostics`].
 ///
 /// # Errors
 /// Returns a typed [`HostError`] for trust, session selection, model, tool,
@@ -568,7 +585,6 @@ async fn start_inner(
     let trusted = startup.trusted;
     let policy = startup.policy;
     let mut startup_settings = startup.settings;
-    let mut startup_diagnostics = collect_settings_diagnostics(&mut startup_settings);
 
     let session_dir = custom_session_dir(
         options.session.directory.as_deref(),
@@ -599,16 +615,17 @@ async fn start_inner(
         policy,
         options,
         executor,
-        report: Arc::clone(&report),
-        reported_catalog: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        startup: std::sync::Mutex::new(Some(StartupDiagnostics {
+            report: Arc::clone(&report),
+            settings: collect_settings_diagnostics(&mut startup_settings),
+        })),
     });
     let request = SessionRequest::new(cwd, manager);
     let mut runtime = AgentSessionRuntime::start(store, factory, request)
         .await
         .map_err(runtime_start_error)?;
 
-    startup_diagnostics.extend(runtime.take_unreported_diagnostics());
-    for diagnostic in deduplicate_diagnostics(startup_diagnostics) {
+    for diagnostic in runtime.take_unreported_diagnostics() {
         report(diagnostic);
     }
 

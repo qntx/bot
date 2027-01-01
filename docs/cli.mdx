@@ -93,6 +93,34 @@ The server reserves one additional slot each for `abort`, `abort_bash` and
 
 History queries include other branches. Treat stdout as private session data.
 
+### Sessions
+
+You can replace the active session without reconnecting. Wait for the response
+before submitting work for the new session. Successful replacements return
+`data.cancelled: false`. Use `get_state` for the new identity and file.
+
+- `new_session` starts fresh in the current working directory. A nonempty
+  optional `parentSession` records a parent path without copying its history.
+- `switch_session` takes an absolute `sessionPath`. It loads the stored working
+  directory and its settings and resources. A missing file starts a new
+  persistent session at that path in the current working directory.
+- `fork` takes a user message `entryId` from `get_fork_messages`, branches
+  immediately before it and returns its text in `data.text`.
+- `clone` copies the branch through the selected leaf, including that entry.
+
+New sessions, forks and clones stay in memory if the current session is in
+memory. Otherwise forks and clones record the original file as their parent.
+Replacement cancels outgoing runs and shells. Their final events precede the
+reply. Pending inputs do not transfer, and history is not replayed. If validation
+fails, the current session stays active. If creation fails after teardown,
+read the error response and restart the process (exit status 1). Select a saved
+session explicitly on restart. Start a separate host for another account.
+
+`set_session_name` takes a nonblank `name`. It trims surrounding whitespace,
+appends the name and emits `session_info_changed` before replying without data.
+`export_html` returns `export_html is not supported by ovo yet` and does not
+write to the optional `outputPath`.
+
 ### Models and recovery
 
 - `get_available_models` returns `models` in registry order. Unlike pi 1.10's
