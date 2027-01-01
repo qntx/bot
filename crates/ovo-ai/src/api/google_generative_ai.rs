@@ -13,8 +13,8 @@
 use serde_json::{Map, Value};
 
 use super::google_shared::{
-    GoogleThinking, build_params, get_google_budget, resolve_google_thinking_level,
-    to_google_thinking_level, uses_google_thinking_level, wire,
+    GoogleThinking, base_request_headers, build_params, get_google_budget,
+    resolve_google_thinking_level, to_google_thinking_level, uses_google_thinking_level, wire,
 };
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::transcript::TranscriptContext;
@@ -161,49 +161,20 @@ pub fn build_request(
     } else {
         model.base_url.trim_end_matches('/').to_owned()
     };
-    let headers = request_headers(model, &options.base);
+    let headers = base_request_headers(
+        model,
+        &options.base,
+        options
+            .base
+            .api_key
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
+    );
     Ok(GoogleRequest {
         url_base,
         headers,
         params,
     })
-}
-
-/// pi's merged headers plus the SDK's: `content-type` and the
-/// `x-goog-api-key` auth header (which yields to a caller-set one, like
-/// `addKeyHeader`).
-fn request_headers(model: &Model, base: &StreamOptions) -> Map<String, Value> {
-    let target = crate::identity::ClientIdentityTarget {
-        provider: model.provider.as_str().to_owned(),
-        base_url: model.base_url.clone(),
-    };
-    let mut identity = Map::new();
-    for (name, value) in crate::identity::get_identity_headers(
-        &target,
-        base.identity.as_ref(),
-        crate::identity::OVO_PRODUCT,
-        crate::identity::OVO_VERSION,
-    ) {
-        identity.insert(name, Value::from(value));
-    }
-    let mut merged = crate::http::headers::provider_headers_to_record(&[
-        Some(&identity),
-        model.headers.as_ref(),
-        base.headers.as_ref(),
-    ])
-    .unwrap_or_default();
-    merged.insert("content-type".into(), Value::from("application/json"));
-    let api_key = base
-        .api_key
-        .as_ref()
-        .map_or_default(secrecy::ExposeSecret::expose_secret);
-    let key_present = merged
-        .keys()
-        .any(|name| name.eq_ignore_ascii_case("x-goog-api-key"));
-    if !api_key.is_empty() && !key_present {
-        merged.insert("x-goog-api-key".into(), Value::from(api_key));
-    }
-    merged
 }
 
 /// The full url and wire body for the post-`onPayload` params: the SDK
