@@ -24,11 +24,15 @@ futures     = { workspace = true }
 regex       = { workspace = true }
 serde       = { workspace = true }
 serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+specta      = { workspace = true, features = ["derive", "serde_json"], optional = true }
 tempfile    = { workspace = true }
 thiserror   = { workspace = true }
 secrecy     = { workspace = true }
 tokio       = { workspace = true, features = ["sync", "time"] }
 tokio-util  = { workspace = true, features = ["rt"] }
+
+[features]
+specta = ["dep:specta", "ovo-ai/specta", "ovo-agent/specta"]
 
 [[test]]
 name = "it"

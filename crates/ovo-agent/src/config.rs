@@ -421,6 +421,7 @@ impl fmt::Debug for AgentLoopConfig {
 
 /// Queue draining mode.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[non_exhaustive]
 pub enum QueueMode {
     /// Drain all queued messages at once.

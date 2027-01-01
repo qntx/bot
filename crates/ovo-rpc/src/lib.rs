@@ -11,6 +11,8 @@ pub mod jsonl;
 mod output;
 mod print;
 mod protocol;
+#[cfg(feature = "specta")]
+mod protocol_export;
 pub mod rpc;
 #[cfg(test)]
 mod testutil;
@@ -19,3 +21,5 @@ pub use event_json::{JsonEventError, JsonSessionEvent, to_json_event};
 pub use print::{
     ForceExit, PrintMode, PrintModeInput, PrintOutcome, PrintPrompt, PrintStreams, run_print_mode,
 };
+#[cfg(feature = "specta")]
+pub use protocol_export::{ProtocolExportError, render_protocol_types, render_types};
