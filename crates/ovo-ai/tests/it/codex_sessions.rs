@@ -728,48 +728,34 @@ async fn codex_idle_control_frames_preserve_reuse_and_evict_others() {
     let pong = |data: Vec<u8>| FrameScript::Pong { data: Some(data) };
     let vectors = vector("vectors/ai/codex-sessions.json");
 
-    let run_pair = |trailing: Vec<FrameScript>, wait_eof: bool| {
-        let vectors = vectors.clone();
-        async move {
-            let mut turn_0 = vec![completed("reply-0")];
-            turn_0.extend(trailing);
-            let server = Loopback::start(
-                vec![
-                    ConnectionScript {
-                        turns: vec![turn_0, vec![completed("reply-1")]],
-                        frame_delay_ms: Some(0),
-                        ..ConnectionScript::default()
-                    },
-                    script(1),
-                ],
-                vec![],
-            )
-            .await;
-            let model = model(&vectors, &server);
-            let api = new_api();
-            let mut first = options("account", SESSION);
-            first.transport = Some(Transport::Auto);
-            assert_eq!(events(start(&api, &model, first)).await, ["start", "done"]);
-            if wait_eof {
-                assert!(
-                    server.wait_for(|r| r.finished_upgrades == 1, LIMIT).await,
-                    "server did not close idle EOF socket"
-                );
-            } else {
-                // Ensure the trailing frame batch flushed into the client socket buffer.
-                tokio::task::yield_now().await;
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            let mut second = options("account", SESSION);
-            second.transport = Some(Transport::WebsocketCached);
-            assert_eq!(events(start(&api, &model, second)).await, ["start", "done"]);
-            let stats = api.websocket_debug_stats(SESSION).unwrap();
-            (server, stats)
-        }
+    let run_pair = async |trailing: Vec<FrameScript>| {
+        let mut turn_0 = vec![completed("reply-0")];
+        turn_0.extend(trailing);
+        let server = Loopback::start(
+            vec![
+                ConnectionScript {
+                    turns: vec![turn_0, vec![completed("reply-1")]],
+                    // Flush completion and the trailing frames together.
+                    frame_delay_ms: Some(0),
+                    ..ConnectionScript::default()
+                },
+                script(1),
+            ],
+            vec![],
+        )
+        .await;
+        let model = model(&vectors, &server);
+        let api = new_api();
+        let first = options("account", SESSION);
+        assert_eq!(events(start(&api, &model, first)).await, ["start", "done"]);
+        let mut second = options("account", SESSION);
+        second.transport = Some(Transport::WebsocketCached);
+        assert_eq!(events(start(&api, &model, second)).await, ["start", "done"]);
+        let stats = api.websocket_debug_stats(SESSION).unwrap();
+        (server, stats)
     };
 
-    let (ping_server, ping_stats) =
-        run_pair(vec![ping(vec![1, 2, 3]), pong(vec![4, 5])], false).await;
+    let (ping_server, ping_stats) = run_pair(vec![ping(vec![1, 2, 3]), pong(vec![4, 5])]).await;
     assert_eq!(
         ping_server.recording().upgrades.len(),
         1,
@@ -791,7 +777,7 @@ async fn codex_idle_control_frames_preserve_reuse_and_evict_others() {
         ping_server.recording().client_frames[0]
     );
 
-    let (cap_server, cap_stats) = run_pair((0..32).map(|i| ping(vec![i])).collect(), false).await;
+    let (cap_server, cap_stats) = run_pair((0..32).map(|i| ping(vec![i])).collect()).await;
     assert_eq!(
         cap_server.recording().upgrades.len(),
         1,
@@ -809,8 +795,7 @@ async fn codex_idle_control_frames_preserve_reuse_and_evict_others() {
         "all 32 idle pings must be drained and ponged"
     );
 
-    let (flood_server, flood_stats) =
-        run_pair((0..33).map(|i| ping(vec![i])).collect(), false).await;
+    let (flood_server, flood_stats) = run_pair((0..33).map(|i| ping(vec![i])).collect()).await;
     assert_eq!(
         flood_server.recording().upgrades.len(),
         2,
@@ -821,7 +806,7 @@ async fn codex_idle_control_frames_preserve_reuse_and_evict_others() {
     assert_eq!(flood_stats.delta_requests, 0);
     assert_eq!(flood_stats.full_context_requests, 2);
 
-    for (name, trailing, wait_eof) in [
+    for (name, trailing) in [
         (
             "ping-then-close",
             vec![
@@ -831,16 +816,13 @@ async fn codex_idle_control_frames_preserve_reuse_and_evict_others() {
                     reason: Some("bye".into()),
                 },
             ],
-            false,
         ),
         (
             "ping-then-unsolicited-text",
             vec![ping(vec![9]), text_frame(&json!({"type": "unsolicited"}))],
-            false,
         ),
-        ("eof", vec![FrameScript::Eof], true),
     ] {
-        let (evict_server, evict_stats) = run_pair(trailing, wait_eof).await;
+        let (evict_server, evict_stats) = run_pair(trailing).await;
         assert_eq!(evict_server.recording().upgrades.len(), 2, "{name} evicted");
         assert_eq!(evict_stats.connections_created, 2, "{name}");
         assert_eq!(evict_stats.connections_reused, 0, "{name}");

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use futures::{FutureExt, SinkExt, StreamExt};
 use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_util::sync::CancellationToken;
@@ -54,24 +55,21 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    /// The peer can send keepalive pings/pongs, close, or leave unsolicited
-    /// data queued between turns. Drain bounded control frames; reject
-    /// closure, errors, data, or a control-frame flood.
     pub(super) fn reusable(&mut self, url: &str) -> bool {
-        if self.url != url {
-            return false;
-        }
-        for drained in 0..=MAX_IDLE_CONTROL_FRAMES {
-            match self.socket.next().now_or_never() {
-                None => return true,
-                Some(Some(Ok(message)))
-                    if drained < MAX_IDLE_CONTROL_FRAMES
-                        && (message.is_ping() || message.is_pong()) => {}
-                Some(_) => return false,
-            }
-        }
-        false
+        self.url == url && stream_reusable(&mut self.socket)
     }
+}
+
+/// Probe once past the keepalive limit: only a pending read permits reuse.
+fn stream_reusable<T: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<T>) -> bool {
+    for _ in 0..=MAX_IDLE_CONTROL_FRAMES {
+        match socket.next().now_or_never() {
+            None => return true,
+            Some(Some(Ok(message))) if message.is_ping() || message.is_pong() => {}
+            Some(_) => return false,
+        }
+    }
+    false
 }
 
 impl Drop for Connection {
@@ -541,8 +539,18 @@ pub(crate) fn response_create_frame(body: &Value) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tokio_websockets::ClientBuilder;
 
-    use super::{Closed, WsError, close_message, response_create_frame};
+    use super::{Closed, WsError, close_message, response_create_frame, stream_reusable};
+
+    #[test]
+    fn idle_stream_rejects_eof() {
+        let (client, server) = tokio::io::duplex(1);
+        let mut socket = ClientBuilder::new().take_over(client);
+        assert!(stream_reusable(&mut socket));
+        drop(server);
+        assert!(!stream_reusable(&mut socket));
+    }
 
     fn frame_text(body: &serde_json::Value) -> String {
         let frame = response_create_frame(body).unwrap();
