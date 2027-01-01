@@ -114,16 +114,18 @@ pub fn is_context_overflow(message: &AssistantMessage, context_window: Option<u6
         return false;
     };
     // Silent overflow: accepted request whose usage exceeds the window.
+    // Stored usage can saturate at u64::MAX (upstream arithmetic is f64 and
+    // never overflows), so the sum is widened instead of wrapping or panicking.
     if message.stop_reason == StopReason::Stop {
-        let input_tokens = message.usage.input + message.usage.cache_read;
-        if input_tokens > context_window {
+        let input_tokens = u128::from(message.usage.input) + u128::from(message.usage.cache_read);
+        if input_tokens > u128::from(context_window) {
             return true;
         }
     }
     // Length-stop overflow: the server truncated input to fill the window,
     // leaving no room for output.
     if message.stop_reason == StopReason::Length && message.usage.output == 0 {
-        let input_tokens = message.usage.input + message.usage.cache_read;
+        let input_tokens = u128::from(message.usage.input) + u128::from(message.usage.cache_read);
         if (input_tokens as f64) >= (context_window as f64) * 0.99 {
             return true;
         }

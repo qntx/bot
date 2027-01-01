@@ -695,6 +695,85 @@ async fn split_summary_saturated_usage_survives_reopen() {
     reopened.close().await;
 }
 
+/// A stored assistant whose usage saturated at `u64::MAX` (+ 1 cache-read)
+/// must not overflow the exact-projection recovery arithmetic on the writer
+/// thread when the session is resumed: the pre-prompt overflow compaction
+/// and the following prompt complete and the writer stays usable.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn resumed_saturated_usage_keeps_writer_usable() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("summary"), text_message("answer")]);
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let mut session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    session
+        .append(ovo_session::NewEntry::Message(user_message(
+            "start",
+            1_700_000_000_000,
+        )))
+        .expect("user");
+    let mut assistant = faux_assistant_message_with(
+        vec![faux_text("done")],
+        &FauxMessageOptions {
+            timestamp: Some(1_700_000_000_001),
+            ..FauxMessageOptions::default()
+        },
+    );
+    assistant.usage.input = u64::MAX;
+    assistant.usage.cache_read = 1;
+    session
+        .append(ovo_session::NewEntry::Message(
+            ovo_agent::AgentMessage::Assistant(Box::new(assistant)),
+        ))
+        .expect("assistant");
+    let path = session.session_file().expect("session file").to_owned();
+    drop(session);
+    let reopened_manager = store.open(&path, OpenOptions::default()).expect("reopen");
+    let options = AgentSessionOptions::new(
+        temp.path().to_path_buf(),
+        models_with(&faux),
+        SettingsManager::in_memory(
+            serde_json::json!({"compaction": {"keepRecentTokens": 1}})
+                .as_object()
+                .expect("settings object")
+                .clone(),
+        ),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        temp.path().to_path_buf(),
+    );
+    let runtime = AgentSession::new(options, reopened_manager)
+        .await
+        .expect("reopened runtime");
+
+    let mut run = support::prompt_run(&runtime, "next".to_owned(), Vec::new()).await;
+    while run.next().await.is_some() {}
+    run.outcome().await.expect("resumed prompt outcome");
+    let compacted = runtime
+        .read_session(|manager| {
+            (
+                manager
+                    .session()
+                    .entries()
+                    .any(|entry| entry.entry_type() == Some("compaction")),
+                manager.session().entries().count(),
+            )
+        })
+        .await
+        .expect("writer still usable after resumed prompt");
+    assert!(compacted.0, "overflow compaction must fire on resume");
+    assert!(compacted.1 > 2, "prompt entries appended: {}", compacted.1);
+    let last = runtime.messages().last().expect("final assistant").clone();
+    let json = serde_json::to_value(last).expect("json");
+    assert_eq!(json["role"], "assistant");
+    assert_eq!(json["content"][0]["text"], "answer");
+    runtime.close().await;
+}
+
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn plain_and_normalized_delivery() {
     use ovo_ai::types::content::ImageContent;
