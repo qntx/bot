@@ -11,7 +11,8 @@ use serde_json::Map;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::websocket::{self, WsError};
+use super::sessions::Lease;
+use super::websocket::{self, Connection, Continuation, WsError};
 use super::{
     ABORTED, OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions, cancellable, node_timeout,
 };
@@ -21,6 +22,7 @@ use crate::api::stream_support::{
     header_pairs, initial_message, on_provider_stream_event, publish_effort, response_status_text,
     send,
 };
+use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{HttpClient, SendError, now_ms};
 use crate::http::error_body::with_cause_detail;
 use crate::http::headers::fetch_metadata;
@@ -35,6 +37,8 @@ use crate::transcript::TranscriptContext;
 use crate::types::content::StopReason;
 use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticErrorInfo};
 use crate::types::model::Model;
+
+const SESSION_CLOSED: &str = "WebSocket session closed";
 
 type StaticRegex = LazyLock<Option<regex::Regex>>;
 
@@ -98,9 +102,12 @@ impl ChatApi for OpenAiCodexResponsesApi {
 impl OpenAiCodexResponsesApi {
     /// Stream one turn over the negotiated transport.
     ///
-    /// The WebSocket transport runs first unless `Transport::Sse` is forced;
-    /// before the first mapped event, a connection-limit error retries once
-    /// on a fresh socket and transport failures fall back to compressed SSE.
+    /// Unless SSE is forced, try a session WebSocket first. Transport failures
+    /// select SSE for future turns in the session and fall back immediately
+    /// only before start. A pre-start connection limit and a missing previous
+    /// response each retry once on a fresh socket with full context. Missing
+    /// sessions and busy connections use disposable sockets. `CacheRetention::None`
+    /// bypasses both connection reuse and fallback memory.
     /// API and protocol errors otherwise end the turn. SSE retries default to
     /// zero and reuse the prepared body. A positive `timeout_ms` bounds SSE
     /// response headers and WebSocket message idleness, not callbacks.
@@ -156,19 +163,24 @@ impl OpenAiCodexResponsesApi {
             }
         };
         let mut effort = request.provider_thinking_level.take();
-        if let Some(ws) = request.websocket.take() {
-            let ws_headers = bind_headers(&ws.headers, sender);
-            publish_effort(sender, effort.take()).await?;
+        if let Some(ws) = request.websocket.take()
+            && let Some(mut lease) = self
+                .sessions
+                .acquire(&options.base, &ws.account, &request.url)
+        {
             let mut turn = WsTurn {
                 remaining: MAX_RESPONSE_BYTES,
                 model,
                 options,
                 request: &request,
-                ws_headers: &ws_headers,
-                frame: &ws.frame,
+                ws_headers: &ws.headers,
+                body: ws.body,
                 signal,
             };
-            if let Some(reason) = self.run_websocket(&mut turn, sender).await? {
+            if let Some(reason) = self
+                .run_websocket(&mut turn, sender, &mut lease, effort.take())
+                .await?
+            {
                 return Ok(reason);
             }
         }
@@ -198,7 +210,9 @@ impl OpenAiCodexResponsesApi {
         if matches!(response.status().as_u16(), 204 | 205) {
             return Err(String::from("No response body"));
         }
-        sender.start().await.map_err(|_| closed())?;
+        if !sender.started() {
+            sender.start().await.map_err(|_| closed())?;
+        }
         let mut state = ResponsesState::codex(
             model,
             &request.grammar_tool_input_properties,
@@ -213,31 +227,52 @@ impl OpenAiCodexResponsesApi {
 
     /// The WebSocket phase of the turn.
     ///
-    /// Retry the connection limit once, rethrow non-transport errors, and let
-    /// a pre-start transport failure fall through to SSE after recording the
-    /// diagnostic. `Ok(None)` means run the SSE path.
+    /// `started` belongs to one attempt; the sender owns the single public
+    /// start across attempts. `Ok(None)` selects SSE.
     async fn run_websocket(
         &self,
         turn: &mut WsTurn<'_>,
         sender: &mut AssistantStreamSender,
+        lease: &mut Lease<'_>,
+        mut effort: Option<String>,
     ) -> Result<Option<DoneReason>, String> {
         let mut retried_connection_limit = false;
+        let mut retried_missing = false;
+        let owner = std::sync::Arc::clone(&lease.owner);
+        let signal = turn.signal;
         loop {
+            // A fresh retry must not inherit a previous socket's credentials.
+            *sender.redactor_mut() = lease
+                .connection
+                .as_ref()
+                .map_or_else(CredentialRedactor::unconfigured, |connection| {
+                    connection.handshake.clone()
+                });
+            let headers = bind_headers(turn.ws_headers, sender);
+            publish_effort(sender, effort.take()).await?;
             let mut started = false;
-            let outcome = self.websocket_turn(turn, sender, &mut started).await;
+            let outcome = tokio::select! {
+                biased;
+                () = signal.cancelled() => return Err(String::from(ABORTED)),
+                () = owner.cancelled() => return Err(String::from(SESSION_CLOSED)),
+                outcome = self.websocket_turn(turn, sender, &mut started, lease, &headers) => outcome,
+            };
             let error = match outcome {
                 Ok(reason) => return Ok(Some(reason)),
                 Err(error) => error,
             };
-            match ws_recovery(
-                &error,
-                started,
-                retried_connection_limit,
-                turn.signal.is_cancelled(),
-            ) {
-                WsRecovery::Retry => retried_connection_limit = true,
+            if signal.is_cancelled() {
+                return Err(error.message());
+            }
+            if owner.is_cancelled() {
+                return Err(String::from(SESSION_CLOSED));
+            }
+            match ws_recovery(&error, started, retried_connection_limit, retried_missing) {
+                WsRecovery::RetryLimit => retried_connection_limit = true,
+                WsRecovery::RetryMissing => retried_missing = true,
                 WsRecovery::Rethrow => return Err(error.message()),
                 WsRecovery::Diagnostic => {
+                    lease.failed(error.message(), started, sender.redactor());
                     after_transport_diagnostic(sender, &error, started, turn).await?;
                     return Ok(None);
                 }
@@ -245,34 +280,69 @@ impl OpenAiCodexResponsesApi {
         }
     }
 
-    /// One WebSocket turn over a fresh connection.
-    ///
-    /// Connect, send the uncompressed `response.create` frame, fold events
-    /// and close. `started` reports pi's `websocketStarted`: the first mapped
-    /// event emitted the stream start exactly once.
+    /// Take the socket out of the lease before any I/O. Only a completed fold
+    /// can put it back; errors, cancellation and producer drop all discard it.
     async fn websocket_turn(
         &self,
         turn: &mut WsTurn<'_>,
         sender: &mut AssistantStreamSender,
         started: &mut bool,
+        lease: &mut Lease<'_>,
+        headers: &[(&str, Vec<u8>)],
     ) -> Result<DoneReason, WsError> {
-        let mut socket = websocket::connect(
-            &self.http,
-            &turn.request.url,
-            turn.ws_headers,
-            sender.redactor_mut(),
-            turn.signal,
-            turn.options.base.websocket_connect_timeout_ms,
-        )
-        .await?;
-        let signal = turn.signal;
-        let result = tokio::select! {
-            biased;
-            () = signal.cancelled() => Err(WsError::Aborted),
-            result = Self::websocket_fold(turn, &mut socket, sender, started) => result,
+        let reused = lease.connection.is_some();
+        let mut connection = if let Some(connection) = lease.connection.take() {
+            connection
+        } else {
+            let socket = websocket::connect(
+                &self.http,
+                &turn.request.url,
+                headers,
+                sender.redactor_mut(),
+                turn.signal,
+                turn.options.base.websocket_connect_timeout_ms,
+            )
+            .await?;
+            Connection {
+                socket,
+                opened: tokio::time::Instant::now(),
+                url: turn.request.url.clone(),
+                handshake: sender.redactor().clone(),
+                continuation: None,
+            }
         };
-        websocket::close(&mut socket, "done");
-        result
+        let cached = matches!(
+            turn.options.base.transport,
+            Some(Transport::Auto | Transport::WebsocketCached)
+        );
+        let delta = if cached && let Some(previous) = connection.continuation.take() {
+            previous.delta(&turn.body)?
+        } else {
+            None
+        };
+        let body = delta.as_ref().unwrap_or(&turn.body);
+        let frame = websocket::response_create_frame(body).map_err(WsError::Protocol)?;
+        lease.request(body, reused, cached, sender.redactor());
+        websocket::send_frame(&mut connection.socket, &frame).await?;
+        let reason = Self::websocket_fold(turn, &mut connection.socket, sender, started).await?;
+        if cached && lease.pooled() {
+            let mut reply = sender
+                .snapshot()
+                .await
+                .map_err(|_| WsError::ConsumerClosed)?;
+            reply.stop_reason = reason.into();
+            connection.continuation = Continuation::new(
+                turn.model,
+                &turn.request.grammar_tool_input_properties,
+                turn.body.take(),
+                reply,
+            )?;
+        }
+        if turn.signal.is_cancelled() {
+            return Err(WsError::Aborted);
+        }
+        lease.release(connection);
+        Ok(reason)
     }
 
     async fn websocket_fold(
@@ -281,7 +351,6 @@ impl OpenAiCodexResponsesApi {
         sender: &mut AssistantStreamSender,
         started: &mut bool,
     ) -> Result<DoneReason, WsError> {
-        websocket::send_frame(socket, turn.frame).await?;
         let model = turn.model;
         let options = turn.options;
         let signal = turn.signal;
@@ -366,8 +435,8 @@ struct WsTurn<'a> {
     model: &'a Model,
     options: &'a OpenAiCodexResponsesOptions,
     request: &'a super::CodexRequest,
-    ws_headers: &'a [(&'a str, Vec<u8>)],
-    frame: &'a [u8],
+    ws_headers: &'a Map<String, Value>,
+    body: Value,
     signal: &'a CancellationToken,
 }
 
@@ -377,8 +446,10 @@ struct WsTurn<'a> {
 /// errors rethrow, transport failures append the diagnostic and either
 /// rethrow post-start or fall back to SSE.
 enum WsRecovery {
-    /// Retry once on a fresh connection.
-    Retry,
+    /// Retry a pre-start connection limit on a fresh socket.
+    RetryLimit,
+    /// Retry a missing history with the full request, even after start.
+    RetryMissing,
     /// The error is final without a diagnostic.
     Rethrow,
     /// Append the diagnostic, then rethrow post-start or run SSE pre-start.
@@ -389,13 +460,15 @@ fn ws_recovery(
     error: &WsError,
     started: bool,
     retried_connection_limit: bool,
-    aborted: bool,
+    retried_missing: bool,
 ) -> WsRecovery {
-    if aborted {
-        return WsRecovery::Rethrow;
+    if !retried_missing
+        && matches!(error, WsError::Api { code: Some(code), .. } if code == "previous_response_not_found")
+    {
+        return WsRecovery::RetryMissing;
     }
     if !started && error.is_connection_limit() && !retried_connection_limit {
-        return WsRecovery::Retry;
+        return WsRecovery::RetryLimit;
     }
     // upstream's rethrow needs `isCodexNonTransportError(error) &&
     // !connectionLimitBeforeStart`: a pre-start connection limit escapes the
@@ -449,10 +522,10 @@ async fn ensure_started(
     sender: &mut AssistantStreamSender,
     started: &mut bool,
 ) -> Result<(), WsError> {
-    if !*started {
+    if !sender.started() {
         sender.start().await.map_err(|_| WsError::ConsumerClosed)?;
-        *started = true;
     }
+    *started = true;
     Ok(())
 }
 

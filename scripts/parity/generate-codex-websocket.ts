@@ -32,6 +32,7 @@ type CodexModule = {
   streamSimple: StreamFn;
   closeOpenAICodexWebSocketSessions: (sessionId?: string) => void;
   resetOpenAICodexWebSocketDebugStats: (sessionId?: string) => void;
+  getOpenAICodexWebSocketDebugStats: (sessionId: string) => Json | undefined;
 };
 
 function isCodexModule(value: unknown): value is CodexModule {
@@ -43,7 +44,11 @@ function isCodexModule(value: unknown): value is CodexModule {
     "streamSimple" in value &&
     typeof value.streamSimple === "function" &&
     "closeOpenAICodexWebSocketSessions" in value &&
-    typeof value.closeOpenAICodexWebSocketSessions === "function"
+    typeof value.closeOpenAICodexWebSocketSessions === "function" &&
+    "getOpenAICodexWebSocketDebugStats" in value &&
+    typeof value.getOpenAICodexWebSocketDebugStats === "function" &&
+    "resetOpenAICodexWebSocketDebugStats" in value &&
+    typeof value.resetOpenAICodexWebSocketDebugStats === "function"
   );
 }
 
@@ -93,6 +98,7 @@ type ConnectionScript = {
   failMessage?: string;
   /** Wire events after `open` and the request frame, delivered one macrotask apart. */
   frames?: FrameScript[];
+  turns?: FrameScript[][];
 };
 type FrameScript =
   | { type: "text"; data: string }
@@ -462,7 +468,7 @@ class ScriptedWebSocket {
     ] ?? { failMessage: "unscripted connection" };
     ScriptedWebSocket.instances.push(this);
     queueMicrotask(() => {
-      void this.run();
+      void this.performHandshake();
     });
   }
 
@@ -484,7 +490,9 @@ class ScriptedWebSocket {
 
   send(data: unknown): void {
     if (typeof data === "string") {
+      const frames = this.script.turns?.[this.framesSent.length] ?? this.script.frames;
       this.framesSent.push(data);
+      void this.performScript(frames ?? []);
     }
   }
 
@@ -495,12 +503,9 @@ class ScriptedWebSocket {
       return;
     }
     this.readyState = 3;
-    // pi's cached-mode cleanup close stands in for the per-turn close:
-    // vectors normalize it to the turn-ending `done` close ovo sends.
-    const normalized = reason === "debug_close" ? "done" : reason;
     this.closesSent.push({
       ...(code === undefined ? {} : { code }),
-      ...(normalized === undefined ? {} : { reason: normalized }),
+      ...(reason === undefined ? {} : { reason }),
     });
   }
 
@@ -513,46 +518,36 @@ class ScriptedWebSocket {
     }
   }
 
-  private async run(): Promise<void> {
-    if (await this.performHandshake()) {
-      await this.performScript();
-    }
-  }
-
-  private async performHandshake(): Promise<boolean> {
+  private async performHandshake(): Promise<void> {
     const { script } = this;
     if (script.neverOpen === true) {
-      return false;
+      return;
     }
     if (script.failMessage !== undefined) {
       this.fire("error", { message: script.failMessage });
       this.readyState = 3;
       this.fire("close", { code: 1006, reason: "", wasClean: false });
-      return false;
+      return;
     }
     if (script.refuseStatus !== undefined) {
       this.fire("error", { message: `Unexpected server response: ${script.refuseStatus}` });
       this.readyState = 3;
       this.fire("close", { code: 1006, reason: "", wasClean: false });
-      return false;
+      return;
     }
     const delay = script.openDelayMs ?? 0;
     if (delay > 0) {
       await sleep(delay);
     }
     if (this.readyState >= 2) {
-      return false;
+      return;
     }
     this.readyState = 1;
     this.fire("open");
-    return true;
   }
 
-  private async performScript(): Promise<void> {
-    if (this.readyState !== 1) {
-      return;
-    }
-    for (const frame of this.script.frames ?? []) {
+  private async performScript(frames: FrameScript[]): Promise<void> {
+    for (const frame of frames) {
       // One macrotask per frame flushes pi's asynchronous message decoding.
       // oxlint-disable-next-line no-await-in-loop -- frames are sent strictly in order
       await sleep(this.script.frameDelayMs ?? 0);
@@ -814,3 +809,201 @@ writeFileSync(
   `${JSON.stringify(canonicalizeUuids(document), null, "\t")}\n`,
 );
 console.log(`wrote ${results.length} cases`);
+
+const missing = message({ type: "error", code: "previous_response_not_found" });
+const limit = message({ type: "error", code: "websocket_connection_limit_reached" });
+const created = message({ type: "response.created", response: { id: "resp_pending" } });
+const tool = { type: "function_call", id: "fc_1", call_id: "call_1", name: "read" };
+const toolReply = [
+  message({ type: "response.output_item.added", item: { ...tool, arguments: "" } }),
+  message({ type: "response.function_call_arguments.delta", delta: '{"n":1}' }),
+  message({ type: "response.output_item.done", item: { ...tool, arguments: '{"n":1}' } }),
+  message(completed()),
+];
+const custom = { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "edit" };
+const grammar = {
+  role: "system",
+  content: "",
+  timestamp: 0,
+  toolsAdded: [
+    {
+      name: "edit",
+      description: "Edit",
+      parameters: {
+        type: "object",
+        properties: { patch: { type: "string" } },
+        required: ["patch"],
+      },
+      constrainedSampling: { type: "grammar", variants: { openai_regex: "a+" } },
+    },
+  ],
+};
+const sessionModel = model({ compat: { supportsOpenAIGrammarTools: true } });
+const auto = { transport: "auto" };
+const cached = { transport: "websocket-cached" };
+const sessionId = "trace-session";
+type Trace = { name: string; connections: ConnectionScript[]; options: Json[]; grammar?: boolean };
+const ordered = {
+  store: false,
+  metadata: { a: 1, b: 2 },
+  input: [{ role: "user", content: "hi" }],
+};
+const traces: Trace[] = [
+  {
+    name: "payload-order-and-ignored-keys",
+    connections: [{ frames: [message(completed())] }],
+    options: [
+      ordered,
+      { ...ordered, previous_response_id: "overridden", max_output_tokens: 128 },
+      { ...ordered, input: [{ content: "hi", role: "user" }] },
+      ordered,
+      { ...ordered, metadata: { b: 2, a: 1 } },
+      { store: false },
+      { store: false, input: [] },
+    ].map((payload) => ({ transport: "auto", payload, restart: true })),
+  },
+  {
+    name: "delta-empty-changed-limit-and-mismatch",
+    connections: [{ frames: HELLO }],
+    options: [
+      auto,
+      { ...cached, maxTokens: 500 },
+      { ...auto, empty: true },
+      { ...auto, temperature: 0.3 },
+      { ...auto, restart: true, temperature: 0.3 },
+    ],
+  },
+  {
+    name: "full-context-transports-and-retention",
+    connections: [{ frames: HELLO }],
+    options: [
+      auto,
+      {},
+      { transport: "websocket" },
+      { ...auto, cacheRetention: "none" },
+      { transport: "sse" },
+    ],
+  },
+  {
+    name: "tool-output-is-new-input",
+    connections: [{ turns: [toolReply, HELLO] }],
+    options: [cached, cached],
+  },
+  {
+    name: "grammar-reply-and-output",
+    grammar: true,
+    connections: [
+      {
+        turns: [
+          [
+            message({ type: "response.output_item.added", item: { ...custom, input: "" } }),
+            message({ type: "response.custom_tool_call_input.delta", delta: "aaa" }),
+            message({ type: "response.output_item.done", item: { ...custom, input: "aaa" } }),
+            message(completed()),
+          ],
+          HELLO,
+        ],
+      },
+    ],
+    options: [auto, cached],
+  },
+  {
+    name: "no-response-id",
+    connections: [{ turns: [[message(completed({ id: undefined }))], HELLO] }],
+    options: [auto, auto],
+  },
+  {
+    name: "missing-after-start-then-limit",
+    connections: [{ turns: [HELLO, [created, missing]] }, { frames: [limit] }, { frames: HELLO }],
+    options: [auto, cached, auto],
+  },
+  { name: "missing-twice", connections: [{ frames: [missing] }], options: [auto, auto] },
+  {
+    name: "sticky-before-start",
+    connections: [{ frames: [closeFrame(1011, "lost")] }],
+    options: [cached, auto],
+  },
+  {
+    name: "sticky-after-start",
+    connections: [{ frames: [created, closeFrame(1011, "lost")] }],
+    options: [auto, cached],
+  },
+];
+
+async function traceSession(pi: CodexModule, trace: Trace): Promise<Json> {
+  ScriptedWebSocket.reset(trace.connections);
+  const turns: Json[] = [];
+  let messages: Json[] = trace.grammar === true ? [grammar] : [];
+  let posts = 0;
+  const fetch = async (_url: unknown, init: RequestInit): Promise<Response> => {
+    await new Response(init.body).arrayBuffer();
+    posts += 1;
+    return respond({ sse: sseCompleted });
+  };
+  for (const { empty, restart, ...options } of trace.options) {
+    if (restart === true) {
+      messages = [];
+    }
+    if (empty !== true) {
+      messages.push({ ...user, content: `turn ${turns.length}` });
+    }
+    const context = { messages: [...messages] };
+    const { payload, ...base } = options;
+    const stream = pi.stream(sessionModel, context, {
+      ...base,
+      apiKey,
+      sessionId,
+      fetch,
+      onPayload: () => payload,
+    });
+    const events = [];
+    // oxlint-disable-next-line no-await-in-loop -- each turn replays the previous output
+    for await (const item of stream) {
+      events.push(item["type"]);
+    }
+    // oxlint-disable-next-line no-await-in-loop -- read the authoritative response for replay
+    const reply = await stream.result();
+    turns.push({
+      options,
+      context,
+      events,
+      posts,
+      stats: pi.getOpenAICodexWebSocketDebugStats(sessionId),
+    });
+    if (reply["stopReason"] !== "error") {
+      const { durationMs: _durationMs, ...rest } = reply;
+      normalizeDiagnostics(rest);
+      messages.push({ ...rest, timestamp: 0 });
+      if (reply["stopReason"] === "toolUse") {
+        messages.push({
+          role: "toolResult",
+          toolCallId: trace.grammar === true ? "call_1|ctc_1" : "call_1|fc_1",
+          toolName: trace.grammar === true ? "edit" : "read",
+          content: [{ type: "text", text: "ok" }],
+          isError: false,
+          timestamp: 0,
+        });
+      }
+    }
+  }
+  pi.closeOpenAICodexWebSocketSessions();
+  pi.resetOpenAICodexWebSocketDebugStats();
+  return {
+    name: trace.name,
+    connections: trace.connections,
+    turns,
+    frames: ScriptedWebSocket.instances.map((socket) => socket.framesSent),
+  };
+}
+
+Object.assign(globalThis, { WebSocket: ScriptedWebSocket });
+const sessions = [];
+for (const trace of traces) {
+  // oxlint-disable-next-line no-await-in-loop -- pi owns a process-wide cache
+  sessions.push(await traceSession(codexModule, trace));
+}
+globalThis.WebSocket = realWebSocket;
+writeFileSync(
+  join(import.meta.dirname, "../../vectors/ai/codex-sessions.json"),
+  `${JSON.stringify({ generator: document.generator, model: sessionModel, sessionId, account, sse: sseCompleted, cases: sessions }, null, "\t")}\n`,
+);

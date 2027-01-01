@@ -61,7 +61,7 @@ pub(crate) enum ReplayFragment {
 
 /// Only the credential spellings of the current outgoing request survive.
 #[cfg(feature = "http")]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct CredentialRedactor {
     // None is offline. The source index distinguishes a bearer containing
     // its own token from two independent credentials that overlap.
