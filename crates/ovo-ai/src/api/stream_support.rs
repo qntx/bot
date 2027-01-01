@@ -855,6 +855,8 @@ mod tests {
 
     enum TestEvent {
         Text(u64, String),
+        ReplacingText(u64, String),
+        ReplaceBlock(u64),
         Tool(u64),
         Arg(u64, String),
         End(u64),
@@ -869,6 +871,12 @@ mod tests {
                     text,
                     replaces_block: false,
                 },
+                Self::ReplacingText(index, text) => Fragment::Piece {
+                    field: Field::Text(*index),
+                    text,
+                    replaces_block: true,
+                },
+                Self::ReplaceBlock(index) => Fragment::ReplaceBlock(*index),
                 Self::Tool(index) => Fragment::Tool {
                     index: *index,
                     id: "c",
@@ -1013,6 +1021,22 @@ mod tests {
             tool_queue.push(TestEvent::Tool(0), MAX_RESPONSE_BYTES, &sender),
             "oversized replacing Tool",
         )?;
+        expect_lookahead_limit(
+            tool_queue.push(TestEvent::End(0), MAX_RESPONSE_BYTES, &sender),
+            "oversized End on held Tool",
+        )?;
+        expect_lookahead_limit(
+            tool_queue.push(TestEvent::ReplaceBlock(0), MAX_RESPONSE_BYTES, &sender),
+            "oversized ReplaceBlock on held Tool",
+        )?;
+        expect_lookahead_limit(
+            tool_queue.push(
+                TestEvent::ReplacingText(0, "safe".into()),
+                MAX_RESPONSE_BYTES,
+                &sender,
+            ),
+            "oversized ReplacingText on held Tool",
+        )?;
         if tool_queue
             .finish(Settlement::Truncated, &sender)?
             .next()
@@ -1020,7 +1044,7 @@ mod tests {
         {
             Ok(())
         } else {
-            Err("rejected replacing Tool must not release held tool on truncation".into())
+            Err("rejected events must not release held tool on truncation".into())
         }
     }
 }
