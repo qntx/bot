@@ -86,7 +86,7 @@ impl ContextMessage {
     /// # Errors
     /// Returns the `serde_json` error when the object is not a valid message.
     pub fn to_agent_message(&self) -> Result<AgentMessage, JsonError> {
-        let mut message = json::from_str(&json::to_string(&self.raw)?)?;
+        let mut message = json::from_str(&json::to_string_exact(&self.raw)?)?;
         if let AgentMessage::Assistant(assistant) = &mut message {
             assistant.error_classification = self.error_classification;
         }

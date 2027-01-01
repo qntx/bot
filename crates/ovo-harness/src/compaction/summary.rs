@@ -87,6 +87,31 @@ fn extract_assistant_file_ops(message: &Map<String, Value>, file_ops: &mut FileO
     }
 }
 
+pub(super) fn extract_file_ops_from_entry_details(
+    entry: &ovo_session::Entry,
+    expected_type: &str,
+    file_ops: &mut FileOperations,
+) {
+    if entry.entry_type() != Some(expected_type)
+        || entry.as_map().get("fromHook").and_then(Value::as_bool) == Some(true)
+    {
+        return;
+    }
+    let Some(details) = entry.as_map().get("details").and_then(Value::as_object) else {
+        return;
+    };
+    if let Some(read_files) = details.get("readFiles").and_then(Value::as_array) {
+        for path in read_files.iter().filter_map(Value::as_str) {
+            add_unique(&mut file_ops.read, path);
+        }
+    }
+    if let Some(modified_files) = details.get("modifiedFiles").and_then(Value::as_array) {
+        for path in modified_files.iter().filter_map(Value::as_str) {
+            add_unique(&mut file_ops.edited, path);
+        }
+    }
+}
+
 /// `extractFileOpsFromMessage`: collect read/write/edit paths from assistant
 /// tool calls and the nested calls recorded on a tool result, duck-typed on
 /// the raw message object.
@@ -331,11 +356,11 @@ pub(super) fn response_failure(
 #[must_use]
 pub fn combine_usage(first: &Usage, second: &Usage) -> Usage {
     Usage {
-        input: first.input + second.input,
-        output: first.output + second.output,
-        cache_read: first.cache_read + second.cache_read,
-        cache_write: first.cache_write + second.cache_write,
-        total_tokens: first.total_tokens + second.total_tokens,
+        input: first.input.saturating_add(second.input),
+        output: first.output.saturating_add(second.output),
+        cache_read: first.cache_read.saturating_add(second.cache_read),
+        cache_write: first.cache_write.saturating_add(second.cache_write),
+        total_tokens: first.total_tokens.saturating_add(second.total_tokens),
         cost: ovo_ai::types::usage::UsageCost {
             input: first.cost.input + second.cost.input,
             output: first.cost.output + second.cost.output,
@@ -348,17 +373,32 @@ pub fn combine_usage(first: &Usage, second: &Usage) -> Usage {
             ),
         },
         cache_write1h: if first.cache_write1h.is_some() || second.cache_write1h.is_some() {
-            Some(first.cache_write1h.unwrap_or(0) + second.cache_write1h.unwrap_or(0))
+            Some(
+                first
+                    .cache_write1h
+                    .unwrap_or(0)
+                    .saturating_add(second.cache_write1h.unwrap_or(0)),
+            )
         } else {
             None
         },
         reasoning: if first.reasoning.is_some() || second.reasoning.is_some() {
-            Some(first.reasoning.unwrap_or(0) + second.reasoning.unwrap_or(0))
+            Some(
+                first
+                    .reasoning
+                    .unwrap_or(0)
+                    .saturating_add(second.reasoning.unwrap_or(0)),
+            )
         } else {
             None
         },
         image_output: if first.image_output.is_some() || second.image_output.is_some() {
-            Some(first.image_output.unwrap_or(0) + second.image_output.unwrap_or(0))
+            Some(
+                first
+                    .image_output
+                    .unwrap_or(0)
+                    .saturating_add(second.image_output.unwrap_or(0)),
+            )
         } else {
             None
         },

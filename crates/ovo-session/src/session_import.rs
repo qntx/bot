@@ -31,7 +31,7 @@ pub fn retarget_parent_session(bytes: &[u8], from_dir: &Path, to_dir: &Path) -> 
     let relative = Path::new(&parent).strip_prefix(from_dir).ok()?;
     let retargeted = to_dir.join(relative).to_string_lossy().into_owned();
     object.insert("parentSession".to_owned(), Value::from(retargeted));
-    let mut out = ovo_ai::json::to_string(&Value::Object(object))
+    let mut out = ovo_ai::json::to_string_exact(&Value::Object(object))
         .ok()?
         .into_bytes();
     if crlf {

@@ -373,7 +373,7 @@ fn parse_value<T: serde::de::DeserializeOwned>(
     entry_type: &str,
     field: &'static str,
 ) -> Result<T, EntryError> {
-    let text = json::to_string(value).map_err(|error| EntryError::MalformedField {
+    let text = json::to_string_exact(value).map_err(|error| EntryError::MalformedField {
         entry_type: entry_type.to_owned(),
         field,
         source: Some(error),

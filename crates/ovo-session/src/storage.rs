@@ -327,7 +327,7 @@ impl FileState {
         let entry = session
             .leaf_entry()
             .ok_or(std::io::ErrorKind::InvalidData)?;
-        let mut line = ovo_ai::json::to_string(entry.as_map()).map_err(invalid_data)?;
+        let mut line = ovo_ai::json::to_string_exact(entry.as_map()).map_err(invalid_data)?;
         line.push('\n');
         append_bytes(&self.file, line.as_bytes()).map_err(|(written, error)| {
             if written == 0 {
@@ -717,7 +717,7 @@ impl SessionStore {
 
         let mut buffer = Vec::new();
         let header_line =
-            ovo_ai::json::to_string(&new_header).map_err(|error| ForkError::Write {
+            ovo_ai::json::to_string_exact(&new_header).map_err(|error| ForkError::Write {
                 path: file.clone(),
                 source: invalid_data(error),
             })?;
@@ -728,10 +728,11 @@ impl SessionStore {
                 continue;
             }
             if let Value::Object(_) = record {
-                let line = ovo_ai::json::to_string(record).map_err(|error| ForkError::Write {
-                    path: file.clone(),
-                    source: invalid_data(error),
-                })?;
+                let line =
+                    ovo_ai::json::to_string_exact(record).map_err(|error| ForkError::Write {
+                        path: file.clone(),
+                        source: invalid_data(error),
+                    })?;
                 buffer.extend_from_slice(line.as_bytes());
                 buffer.push(b'\n');
             }

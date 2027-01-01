@@ -11,8 +11,9 @@ use super::generate::{
     summarization_context,
 };
 use super::summary::{
-    FileOperations, compute_file_lists, extract_file_ops_from_message, format_file_operations,
-    serialize_conversation, summarization_failure,
+    FileOperations, compute_file_lists, extract_file_ops_from_entry_details,
+    extract_file_ops_from_message, format_file_operations, serialize_conversation,
+    summarization_failure,
 };
 
 /// Entries selected for branch summarization.
@@ -99,31 +100,6 @@ fn message_from_entry(entry: &Entry, edit: Option<&Entry>) -> Option<ContextMess
     }
 }
 
-fn extract_branch_summary_details(entry: &Entry, file_ops: &mut FileOperations) {
-    if entry.entry_type() != Some("branch_summary")
-        || entry.as_map().get("fromHook").and_then(Value::as_bool) == Some(true)
-    {
-        return;
-    }
-    let Some(details) = entry.as_map().get("details").and_then(Value::as_object) else {
-        return;
-    };
-    if let Some(read_files) = details.get("readFiles").and_then(Value::as_array) {
-        for path in read_files.iter().filter_map(Value::as_str) {
-            if !file_ops.read.iter().any(|existing| existing == path) {
-                file_ops.read.push(path.to_owned());
-            }
-        }
-    }
-    if let Some(modified_files) = details.get("modifiedFiles").and_then(Value::as_array) {
-        for path in modified_files.iter().filter_map(Value::as_str) {
-            if !file_ops.edited.iter().any(|existing| existing == path) {
-                file_ops.edited.push(path.to_owned());
-            }
-        }
-    }
-}
-
 /// `prepareBranchEntries`: honor latest context edits and walk newest to
 /// oldest until the token budget. File operations are collected from every
 /// entry, even those the budget excludes.
@@ -131,7 +107,7 @@ fn extract_branch_summary_details(entry: &Entry, file_ops: &mut FileOperations) 
 pub fn prepare_branch_entries(entries: &[&Entry], token_budget: u64) -> BranchPreparation {
     let mut file_ops = FileOperations::default();
     for entry in entries {
-        extract_branch_summary_details(entry, &mut file_ops);
+        extract_file_ops_from_entry_details(entry, "branch_summary", &mut file_ops);
     }
 
     let mut edits: std::collections::HashMap<&str, &Entry> = std::collections::HashMap::new();
@@ -156,14 +132,15 @@ pub fn prepare_branch_entries(entries: &[&Entry], token_budget: u64) -> BranchPr
             if matches!(entry.entry_type(), Some("compaction" | "branch_summary"))
                 && (total_tokens as f64) < token_budget as f64 * 0.9
             {
-                messages.insert(0, message);
+                messages.push(message);
                 total_tokens = total_tokens.saturating_add(tokens);
             }
             break;
         }
-        messages.insert(0, message);
+        messages.push(message);
         total_tokens = total_tokens.saturating_add(tokens);
     }
+    messages.reverse();
 
     BranchPreparation {
         messages,
@@ -323,9 +300,6 @@ pub async fn generate_branch_summary(
     let mut summary = format!("{BRANCH_SUMMARY_PREAMBLE}{}", response_text(&response));
     let (read_files, modified_files) = compute_file_lists(&preparation.file_ops);
     summary.push_str(&format_file_operations(&read_files, &modified_files));
-    if summary.is_empty() {
-        "No summary generated".clone_into(&mut summary);
-    }
     BranchSummaryResult {
         summary: Some(summary),
         usage: Some(response.usage),

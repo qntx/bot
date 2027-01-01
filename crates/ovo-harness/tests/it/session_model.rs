@@ -234,6 +234,146 @@ async fn drain_summary(session: &AgentSession, mut run: Events) {
     assert_eq!(expected.len(), 257, "missing queue update");
 }
 
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn summary_retry_under_pressure() {
+    for navigate in [false, true] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let faux = provider();
+        let entered = Arc::new(Notify::new());
+        let release = CancellationToken::new();
+        let ready = Arc::clone(&entered);
+        let resume = release.clone();
+        faux.set_responses(vec![
+            FauxResponseStep::Factory(Box::new(move |_context, _options, _state, _model| {
+                let ready = Arc::clone(&ready);
+                let resume = resume.clone();
+                Box::pin(async move {
+                    ready.notify_one();
+                    resume.cancelled().await;
+                    Ok(faux_assistant_message_with(
+                        Vec::new(),
+                        &FauxMessageOptions {
+                            stop_reason: Some(ovo_ai::types::content::StopReason::Error),
+                            error_message: Some("529 overloaded_error: Overloaded".to_owned()),
+                            ..FauxMessageOptions::default()
+                        },
+                    ))
+                })
+            })),
+            text_message("unexpected retry"),
+        ]);
+        let workers = Arc::new(Workers::default());
+        let session = scripted(
+            temp.path(),
+            super::models_with(&faux),
+            Arc::new(Shell),
+            workers.clone(),
+            super::sources(),
+        )
+        .await;
+        let mut run: Events = if navigate {
+            let target = target(&session).await;
+            let mut options = NavigateTreeOptions::default();
+            options.summarize = true;
+            Box::new(session.navigate_tree(&target, options).await)
+        } else {
+            Box::new(session.compact(None).await)
+        };
+        bounded(&session, entered.notified()).await;
+        let mut shell = fill_shell(&session).await;
+        assert!(
+            tokio::task::unconstrained(shell.as_mut())
+                .now_or_never()
+                .is_none(),
+            "navigate={navigate}: shell finished before route capacity waited"
+        );
+        let mut observer = session.subscribe();
+        release.cancel();
+        let scheduled = bounded(&session, observer.next()).await;
+        assert!(
+            matches!(
+                scheduled,
+                Some(SessionEvent::SummarizationRetryScheduled { attempt: 1, .. })
+            ),
+            "navigate={navigate}: expected retry scheduled, got {scheduled:?}"
+        );
+        assert!(
+            tokio::task::unconstrained(shell.as_mut())
+                .now_or_never()
+                .is_none(),
+            "navigate={navigate}: route must remain full at Scheduled"
+        );
+        bounded(&session, session.abort()).await;
+        let result = bounded(&session, shell)
+            .await
+            .expect("shell released by route retirement");
+        assert!(
+            !result.cancelled,
+            "navigate={navigate}: summary cancellation must not abort shell"
+        );
+        let mut chunks = 0;
+        let mut non_bash = Vec::new();
+        while let Some(event) = bounded(&session, run.next()).await {
+            if matches!(event, SessionEvent::BashExecutionUpdate { .. }) {
+                chunks += 1;
+            } else {
+                non_bash.push(event);
+            }
+        }
+        assert_eq!(
+            chunks, 256,
+            "navigate={navigate}: shell chunks before retirement"
+        );
+        assert!(
+            !non_bash
+                .iter()
+                .any(|event| matches!(event, SessionEvent::SummarizationRetryAttemptStart { .. })),
+            "navigate={navigate}: retry attempt must not start after cancel: {non_bash:?}"
+        );
+        if navigate {
+            assert!(
+                matches!(
+                    non_bash.as_slice(),
+                    [
+                        SessionEvent::SummarizationRetryScheduled { attempt: 1, .. },
+                        SessionEvent::SummarizationRetryFinished,
+                    ]
+                ),
+                "navigate=true: unexpected events: {non_bash:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    non_bash.as_slice(),
+                    [
+                        SessionEvent::CompactionStart {
+                            reason: ovo_harness::agent_session::events::CompactionReason::Manual,
+                        },
+                        SessionEvent::SummarizationRetryScheduled { attempt: 1, .. },
+                        SessionEvent::SummarizationRetryFinished,
+                        SessionEvent::CompactionEnd {
+                            reason: ovo_harness::agent_session::events::CompactionReason::Manual,
+                            result: None,
+                            aborted: true,
+                            will_retry: false,
+                            error_message: None,
+                        },
+                    ]
+                ),
+                "navigate=false: unexpected events: {non_bash:?}"
+            );
+        }
+        assert_eq!(
+            faux.state.lock().expect("state").call_count,
+            1,
+            "navigate={navigate}: zero retry calls after cancelling at Scheduled"
+        );
+        drop(observer);
+        bounded(&session, workers.join()).await;
+        session.close().await;
+    }
+}
+
 #[test]
 fn session_orders() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2899,6 +3039,62 @@ async fn navigation_before_worker_poll(summarize: bool, cancel: bool) {
         );
     }
     bounded(session, workers.join()).await;
+    session.close().await;
+}
+
+/// A model switch while the navigation worker is queued must move the
+/// branch-summary context budget to the new model's window: with the stale
+/// one-token budget of the replaced 16385-window model the seeded branch
+/// fits nowhere and navigation persists "No content to summarize" without
+/// a single provider call.
+#[tokio::test(start_paused = true)]
+async fn branch_summary_budget_follows_model_switch_while_held() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("branch")]);
+    let sources: Arc<dyn Sources> = Arc::new(TestSources::default());
+    let workers = Arc::new(Workers::default());
+    let store = ovo_session::SessionStore::new(temp.path().join("agent"), sources.clone());
+    let manager = seeded_manager(&store, temp.path());
+    let mut options = scripted_options(
+        temp.path(),
+        super::models_with(&faux),
+        Arc::new(Shell),
+        workers.clone(),
+        sources,
+    );
+    let mut limited = faux.get_model().clone();
+    limited.id = "limited".into();
+    limited.context_window = 16_385;
+    options.model = Some(limited);
+    let session = Arc::new(AgentSession::new(options, manager).await.expect("session"));
+
+    let entries = support::entries_from(&session, 0).await;
+    let target = entries[1]["id"].as_str().expect("assistant").to_owned();
+    let hold = workers.hold_after(0);
+    let mut options = NavigateTreeOptions::default();
+    options.summarize = true;
+    let run = bounded(&session, session.navigate_tree(&target, options)).await;
+    bounded(&session, session.set_model("faux", "faux-1"))
+        .await
+        .expect("switch");
+    hold.release();
+    let result = bounded(&session, run.outcome()).await.expect("navigation");
+    assert!(!result.cancelled, "navigation must not cancel");
+    assert_eq!(
+        faux.state.lock().expect("faux").call_count,
+        1,
+        "exactly the summary call"
+    );
+    let summary = result.summary_entry.expect("summary");
+    assert_eq!(summary["type"], "branch_summary", "summary type");
+    let text = summary["summary"].as_str().expect("summary text");
+    assert!(text.contains("branch"), "summary body: {text}");
+    assert!(
+        !text.contains("No content to summarize"),
+        "stale budget must not gate the branch: {text}"
+    );
+    bounded(&session, workers.join()).await;
     session.close().await;
 }
 

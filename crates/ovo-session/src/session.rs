@@ -400,9 +400,14 @@ fn push_jsonl_record<T: ?Sized + serde::Serialize>(
     out: &mut String,
     record: &T,
 ) -> Result<(), JsonError> {
-    out.push_str(&json::to_string(record)?);
+    out.push_str(&json::to_string_exact(record)?);
     out.push('\n');
     Ok(())
+}
+
+fn exact_value<T: serde::Serialize>(value: &T) -> Result<Value, AppendError> {
+    json::from_str::<Value>(&json::to_string_exact(value).map_err(AppendError::Serialize)?)
+        .map_err(AppendError::Serialize)
 }
 
 struct EntryWithParent<'a> {
@@ -847,9 +852,7 @@ impl Session {
     ) -> Result<String, AppendError> {
         let id = self.mint_id();
         let mut map = self.base_object("message", &id);
-        let value =
-            json::from_str::<Value>(&json::to_string(&message).map_err(AppendError::Serialize)?)
-                .map_err(AppendError::Serialize)?;
+        let value = exact_value(&message)?;
         map.insert("message".to_owned(), value);
         if preserve_model {
             // Keep this in the same durable record, outside the provider message.
@@ -899,10 +902,7 @@ impl Session {
                 map.insert("kind".to_owned(), Value::String(kind));
                 map.insert("provider".to_owned(), Value::String(provider));
                 map.insert("model".to_owned(), Value::String(model));
-                let usage_value = json::from_str::<Value>(
-                    &json::to_string(&usage).map_err(AppendError::Serialize)?,
-                )
-                .map_err(AppendError::Serialize)?;
+                let usage_value = exact_value(&usage)?;
                 map.insert("usage".to_owned(), usage_value);
                 if let Some(note) = note {
                     if !note.is_empty() {
@@ -980,10 +980,7 @@ impl Session {
                     Value::String("custom_message".to_owned()),
                 );
                 map.insert("customType".to_owned(), Value::String(custom_type));
-                let content_value = json::from_str::<Value>(
-                    &json::to_string(&content).map_err(AppendError::Serialize)?,
-                )
-                .map_err(AppendError::Serialize)?;
+                let content_value = exact_value(&content)?;
                 map.insert("content".to_owned(), content_value);
                 map.insert("display".to_owned(), Value::Bool(display));
                 if let Some(details) = details {
@@ -1041,11 +1038,7 @@ impl Session {
                     map.insert("details".to_owned(), details);
                 }
                 if let Some(usage) = usage {
-                    let usage_value = json::from_str::<Value>(
-                        &json::to_string(&usage).map_err(AppendError::Serialize)?,
-                    )
-                    .map_err(AppendError::Serialize)?;
-                    map.insert("usage".to_owned(), usage_value);
+                    map.insert("usage".to_owned(), exact_value(&usage)?);
                 }
                 if let Some(from_hook) = from_hook {
                     map.insert("fromHook".to_owned(), Value::Bool(from_hook));
@@ -1086,21 +1079,12 @@ impl Session {
         map.insert("summary".to_owned(), Value::String(summary));
         let first_kept = first_kept_entry_id.unwrap_or_else(|| id.clone());
         map.insert("firstKeptEntryId".to_owned(), Value::String(first_kept));
-        map.insert(
-            "tokensBefore".to_owned(),
-            json::from_str::<Value>(
-                &json::to_string(&tokens_before).map_err(AppendError::Serialize)?,
-            )
-            .map_err(AppendError::Serialize)?,
-        );
+        map.insert("tokensBefore".to_owned(), exact_value(&tokens_before)?);
         if let Some(details) = details {
             map.insert("details".to_owned(), details);
         }
         if let Some(usage) = usage {
-            let usage_value =
-                json::from_str::<Value>(&json::to_string(&usage).map_err(AppendError::Serialize)?)
-                    .map_err(AppendError::Serialize)?;
-            map.insert("usage".to_owned(), usage_value);
+            map.insert("usage".to_owned(), exact_value(&usage)?);
         }
         if let Some(from_hook) = from_hook {
             map.insert("fromHook".to_owned(), Value::Bool(from_hook));

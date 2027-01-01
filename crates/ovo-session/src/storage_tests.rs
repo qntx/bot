@@ -1261,3 +1261,115 @@ fn failed_label_write_preserves_order_and_leaf() {
         .unwrap();
     assert_eq!(mem_manager.session().label(&mem_target), Some("tag"));
 }
+
+#[test]
+fn exact_u64_usage_round_trips_across_reopen() {
+    use ovo_agent::AgentMessage;
+    use ovo_ai::types::usage::{Usage, UsageCost};
+    use ovo_testkit::faux::{FauxMessageOptions, faux_assistant_message_with, faux_text};
+
+    use crate::EntryKind;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (store, _) = store(temp.path());
+    let mut manager = store.create("/repo", CreateOptions::default()).unwrap();
+    let usage = Usage {
+        input: 10,
+        output: 2,
+        cache_read: 0,
+        cache_write: 0,
+        total_tokens: u64::MAX,
+        cost: UsageCost {
+            input: 1.0,
+            output: 0.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+            total: 1.0,
+            ..UsageCost::default()
+        },
+        ..Usage::default()
+    };
+    let mut assistant_message =
+        faux_assistant_message_with(vec![faux_text("ok")], &FauxMessageOptions::default());
+    assistant_message.usage = usage;
+    let assistant = AgentMessage::Assistant(Box::new(assistant_message));
+    let msg_id = manager.append(NewEntry::Message(assistant)).unwrap();
+    let usage_id = manager
+        .append(NewEntry::Usage {
+            kind: "cache_warm".to_owned(),
+            provider: "faux".to_owned(),
+            model: "faux-1".to_owned(),
+            usage,
+            note: None,
+        })
+        .unwrap();
+    let compaction_id = manager
+        .append(NewEntry::Compaction {
+            summary: "s".to_owned(),
+            first_kept_entry_id: None,
+            tokens_before: u64::MAX,
+            details: None,
+            from_hook: Some(false),
+            usage: Some(usage),
+        })
+        .unwrap();
+    let branch_id = manager
+        .append(NewEntry::BranchSummary {
+            branch_from_id: Some(msg_id.clone()),
+            summary: "b".to_owned(),
+            details: None,
+            from_hook: Some(false),
+            usage: Some(usage),
+        })
+        .unwrap();
+    let file = manager.session_file().unwrap().to_path_buf();
+    drop(manager);
+
+    let reopened = store.open(&file, OpenOptions::default()).unwrap();
+    let session = reopened.session();
+    assert!(matches!(
+        session.entry(&msg_id).unwrap().kind().unwrap(),
+        EntryKind::Message(AgentMessage::Assistant(message)) if message.usage.total_tokens == u64::MAX
+    ));
+    assert!(matches!(
+        session.entry(&usage_id).unwrap().kind().unwrap(),
+        EntryKind::Usage { usage: decoded, .. } if decoded.total_tokens == u64::MAX
+    ));
+    assert!(matches!(
+        session.entry(&compaction_id).unwrap().kind().unwrap(),
+        EntryKind::Compaction {
+            tokens_before,
+            usage: Some(decoded),
+            ..
+        } if tokens_before > 1e19
+            && decoded.total_tokens == u64::MAX
+            && decoded.input == 10
+            && decoded.output == 2
+    ));
+    assert_eq!(
+        session
+            .entry(&compaction_id)
+            .unwrap()
+            .as_map()
+            .get("tokensBefore")
+            .and_then(serde_json::Value::as_u64),
+        Some(u64::MAX)
+    );
+    assert!(matches!(
+        session.entry(&branch_id).unwrap().kind().unwrap(),
+        EntryKind::BranchSummary {
+            usage: Some(decoded),
+            ..
+        } if decoded.total_tokens == u64::MAX
+    ));
+    let projected = session.build_session_projection();
+    let projected_assistant = projected
+        .messages
+        .iter()
+        .find_map(|message| match message.to_agent_message().unwrap() {
+            AgentMessage::Assistant(message) => Some(message),
+            _ => None,
+        })
+        .expect("projected assistant");
+    assert_eq!(projected_assistant.usage.total_tokens, u64::MAX);
+}

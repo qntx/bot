@@ -115,16 +115,10 @@ pub async fn complete_summarization(
     callbacks: &mut RetryCallbacks,
 ) -> Result<AssistantMessage, ovo_agent::RunFailure> {
     let options = request_options(request);
-    let messages = context.messages().to_vec();
     let produce = || {
-        let normalized = normalize_context(&Context {
-            system_prompt: None,
-            messages: messages.clone(),
-            tools: None,
-        });
         let stream = request
             .stream_fn
-            .stream(&request.model, normalized, options.clone());
+            .stream(&request.model, context.clone(), options.clone());
         async move {
             match stream {
                 Ok(stream) => Ok(stream.result().await),

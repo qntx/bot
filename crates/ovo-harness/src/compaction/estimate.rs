@@ -112,7 +112,12 @@ pub fn estimate_tokens(message: &Map<String, Value>) -> u64 {
     ceil_tokens(counted_chars(message))
 }
 
-fn usage_from_raw(message: &Map<String, Value>) -> Option<Usage> {
+pub(crate) fn parse_usage_value(value: &Value) -> Option<Usage> {
+    let text = json::to_string_exact(value).ok()?;
+    json::from_str(&text).ok()
+}
+
+pub(crate) fn usage_from_raw(message: &Map<String, Value>) -> Option<Usage> {
     if message.get("role").and_then(Value::as_str) != Some("assistant") {
         return None;
     }
@@ -122,9 +127,7 @@ fn usage_from_raw(message: &Map<String, Value>) -> Option<Usage> {
     ) {
         return None;
     }
-    let value = message.get("usage")?;
-    let text = json::to_string(value).ok()?;
-    let usage: Usage = json::from_str(&text).ok()?;
+    let usage = parse_usage_value(message.get("usage")?)?;
     (calculate_context_tokens(&usage) > 0).then_some(usage)
 }
 
@@ -164,7 +167,7 @@ pub fn estimate_context_tokens(messages: &[ContextMessage]) -> ContextUsageEstim
         let tokens = messages
             .iter()
             .map(|message| estimate_tokens(message.as_map()))
-            .sum();
+            .fold(0u64, u64::saturating_add);
         return ContextUsageEstimate {
             tokens,
             usage_tokens: 0,
@@ -177,9 +180,9 @@ pub fn estimate_context_tokens(messages: &[ContextMessage]) -> ContextUsageEstim
         .iter()
         .skip(index.saturating_add(1))
         .map(|message| estimate_tokens(message.as_map()))
-        .sum();
+        .fold(0u64, u64::saturating_add);
     ContextUsageEstimate {
-        tokens: usage_tokens + trailing_tokens,
+        tokens: usage_tokens.saturating_add(trailing_tokens),
         usage_tokens,
         trailing_tokens,
         last_usage_index: Some(index),
@@ -213,13 +216,9 @@ pub fn estimate_projected_context_tokens(
         let latest_invalidating_entry_index = branch_entries
             .iter()
             .rposition(|entry| matches!(entry.entry_type(), Some("context_edit" | "compaction")));
-        if let (Some(usage_index), invalidating) =
-            (usage_entry_index, latest_invalidating_entry_index)
-            && invalidating.is_none_or(|invalidating| usage_index > invalidating)
+        if let Some(usage_index) = usage_entry_index
+            && latest_invalidating_entry_index.is_none_or(|invalidating| usage_index > invalidating)
         {
-            return estimate;
-        }
-        if usage_entry_index.is_some() && latest_invalidating_entry_index.is_none() {
             return estimate;
         }
     }
@@ -229,7 +228,7 @@ pub fn estimate_projected_context_tokens(
     let mut tokens = current_system.as_ref().map_or(0, estimate_tokens);
     for message in &projection.messages {
         if message.role() != Some("system") {
-            tokens += estimate_tokens(message.as_map());
+            tokens = tokens.saturating_add(estimate_tokens(message.as_map()));
         }
     }
     ContextUsageEstimate {
@@ -275,49 +274,6 @@ impl Default for CompactionSettings {
             reserve_tokens: 16_384,
             keep_recent_tokens: 20_000,
         }
-    }
-}
-
-/// Per-model compaction override (`settings-manager.ts` model overrides).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct CompactionModelOverride {
-    /// Override for reserved response tokens.
-    pub reserve_tokens: Option<u64>,
-    /// Override for retained recent tokens.
-    pub keep_recent_tokens: Option<u64>,
-}
-
-/// Runtime compaction configuration.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct CompactionOptions {
-    /// Ordinary compaction settings.
-    pub settings: CompactionSettings,
-    /// Overrides keyed as `provider/modelId`.
-    pub model_overrides: std::collections::BTreeMap<String, CompactionModelOverride>,
-}
-
-impl CompactionOptions {
-    /// Settings for one selected model: a `provider/modelId` override first,
-    /// then the ordinary values (`settings-manager.ts` L872–L919).
-    #[must_use]
-    pub fn settings_for(&self, model: Option<&ovo_ai::types::model::Model>) -> CompactionSettings {
-        let Some(model) = model else {
-            return self.settings;
-        };
-        let key = format!("{}/{}", model.provider, model.id);
-        let Some(override_settings) = self.model_overrides.get(&key) else {
-            return self.settings;
-        };
-        let mut settings = self.settings;
-        if let Some(reserve) = override_settings.reserve_tokens {
-            settings.reserve_tokens = reserve;
-        }
-        if let Some(keep) = override_settings.keep_recent_tokens {
-            settings.keep_recent_tokens = keep;
-        }
-        settings
     }
 }
 
@@ -434,6 +390,37 @@ mod tests {
     }
 
     #[test]
+    fn estimate_context_tokens_saturates_extreme_usage() {
+        use crate::compaction::testutil::{assistant_message, context_message, user_message};
+        let half = 1u64 << 63;
+        let summed = [
+            context_message(serde_json::json!({
+                "role":"assistant",
+                "content":[{"type":"text","text":"a"}],
+                "api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5",
+                "usage":{"input":half,"output":half,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
+                "stopReason":"stop","timestamp":1
+            })),
+            user_message("12345678"),
+        ];
+        let estimate = estimate_context_tokens(&summed);
+        assert_eq!(estimate.usage_tokens, u64::MAX);
+        assert_eq!(estimate.trailing_tokens, 2);
+        assert_eq!(estimate.tokens, u64::MAX);
+        assert_eq!(estimate.last_usage_index, Some(0));
+
+        let direct = [
+            assistant_message("a", u64::MAX, 0, 0, 0),
+            user_message("12345678"),
+        ];
+        let estimate = estimate_context_tokens(&direct);
+        assert_eq!(estimate.usage_tokens, u64::MAX);
+        assert_eq!(estimate.trailing_tokens, 2);
+        assert_eq!(estimate.tokens, u64::MAX);
+        assert_eq!(estimate.last_usage_index, Some(0));
+    }
+
+    #[test]
     fn estimate_context_tokens_ignores_bash_excluded_from_llm_context() {
         // Ports compaction.test.ts L273-L286.
         use crate::compaction::testutil::context_message;
@@ -460,48 +447,6 @@ mod tests {
             estimate_context_tokens(&included_messages).trailing_tokens,
             202
         );
-    }
-
-    #[test]
-    fn compaction_options_settings_for_merge_rules() {
-        // Ports settings-manager.ts L872-L919.
-        use ovo_testkit::faux::{FauxOptions, faux_provider};
-
-        let ordinary = CompactionSettings {
-            enabled: false,
-            reserve_tokens: 1_000,
-            keep_recent_tokens: 2_000,
-        };
-        let faux = faux_provider(FauxOptions::default()).expect("faux");
-        let model = faux.get_model().clone();
-        let matching_key = format!("{}/{}", model.provider, model.id);
-        let mut model_overrides = std::collections::BTreeMap::new();
-        model_overrides.insert(
-            "other/model".to_owned(),
-            CompactionModelOverride {
-                reserve_tokens: Some(9_000),
-                keep_recent_tokens: Some(8_000),
-            },
-        );
-        let mut options = CompactionOptions {
-            settings: ordinary,
-            model_overrides,
-        };
-
-        assert_eq!(options.settings_for(None), ordinary);
-        assert_eq!(options.settings_for(Some(&model)), ordinary);
-
-        options.model_overrides.insert(
-            matching_key,
-            CompactionModelOverride {
-                reserve_tokens: Some(3_000),
-                keep_recent_tokens: None,
-            },
-        );
-        let merged = options.settings_for(Some(&model));
-        assert_eq!(merged.reserve_tokens, 3_000);
-        assert_eq!(merged.keep_recent_tokens, 2_000);
-        assert!(!merged.enabled);
     }
 
     #[test]

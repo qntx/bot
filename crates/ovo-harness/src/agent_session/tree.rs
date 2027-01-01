@@ -9,10 +9,8 @@ use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::Shared as SharedFuture;
 use futures::stream::Stream;
-use ovo_ai::retry::RetryCallbacks;
 use ovo_session::{Entry, NewEntry, SessionManager};
 use serde_json::{Map, Value};
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{AgentSession, AppendSource, Route, SessionEvent, SessionEvents, Settled, Shared};
@@ -230,70 +228,6 @@ fn fork_message(entry: &Entry) -> Option<ForkMessage> {
     })
 }
 
-fn navigation_retry_callbacks(sender: mpsc::UnboundedSender<SessionEvent>) -> RetryCallbacks {
-    let scheduled_sender = sender.clone();
-    let attempt_sender = sender.clone();
-    let finished_sender = sender;
-    RetryCallbacks {
-        on_retry_scheduled: Some(Box::new(move |attempt, max_attempts, delay_ms, error| {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the navigation stream may already have been dropped by the caller"
-            )]
-            let _ = scheduled_sender.send(SessionEvent::SummarizationRetryScheduled {
-                attempt,
-                max_attempts,
-                delay_ms,
-                error_message: error.to_owned(),
-            });
-        })),
-        on_retry_attempt_start: Some(Box::new(move || {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the navigation stream may already have been dropped by the caller"
-            )]
-            let _ = attempt_sender.send(SessionEvent::SummarizationRetryAttemptStart {
-                source: "branchSummary".to_owned(),
-                reason: None,
-            });
-        })),
-        on_retry_finished: Some(Box::new(move |_success, _attempt, _error| {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the navigation stream may already have been dropped by the caller"
-            )]
-            let _ = finished_sender.send(SessionEvent::SummarizationRetryFinished);
-        })),
-    }
-}
-
-async fn generate_with_retry_events(
-    entries: &[Entry],
-    mut options: BranchSummaryOptions,
-    shared: &Arc<Shared>,
-) -> crate::compaction::BranchSummaryResult {
-    let (sender, mut receiver) = mpsc::unbounded_channel();
-    options.callbacks = Some(navigation_retry_callbacks(sender));
-    let refs = entries.iter().collect::<Vec<_>>();
-    let mut generation = Box::pin(crate::compaction::generate_branch_summary(&refs, options));
-    let result = loop {
-        tokio::select! {
-            biased;
-            result = &mut generation => break result,
-            event = receiver.recv() => {
-                if let Some(event) = event {
-                    shared.emit(&event);
-                }
-            }
-        }
-    };
-    drop(generation);
-    while let Ok(event) = receiver.try_recv() {
-        shared.emit(&event);
-    }
-    result
-}
-
 fn details_value(read_files: Option<Vec<String>>, modified_files: Option<Vec<String>>) -> Value {
     let mut details = Map::new();
     details.insert(
@@ -328,8 +262,11 @@ struct NavigationContext {
     target_id: String,
     new_leaf: Option<String>,
     editor_text: Option<String>,
+    label: Option<String>,
     entries: Vec<Entry>,
-    options: NavigateTreeOptions,
+    summarize: bool,
+    custom_instructions: Option<String>,
+    replace_instructions: bool,
     token: CancellationToken,
 }
 
@@ -348,23 +285,34 @@ enum NavigationSummary {
 async fn summarize_navigation(
     context: &NavigationContext,
 ) -> Result<NavigationSummary, NavigateTreeError> {
-    if !context.options.summarize || context.entries.is_empty() {
+    if !context.summarize || context.entries.is_empty() {
         return Ok(NavigationSummary::None);
     }
-    let Some(request) = super::compaction::summarization_request(
+    // The context budget depends on the live model, which `set_model` can
+    // replace while the worker is queued: resolve the selection here, not at
+    // `navigate_tree` time.
+    let (Some(model), thinking_level) = context.shared.model_selection(&context.agent) else {
+        return Err(NavigateTreeError::NoModel);
+    };
+    let request = super::compaction::summarization_request(
         &context.shared,
         &context.agent,
+        model,
+        thinking_level,
         context.token.clone(),
-    ) else {
-        return Err(NavigateTreeError::Persist(WriteError::Closed));
-    };
+    );
     let mut options = BranchSummaryOptions::new(request);
     options
         .custom_instructions
-        .clone_from(&context.options.custom_instructions);
-    options.replace_instructions = context.options.replace_instructions;
+        .clone_from(&context.custom_instructions);
+    options.replace_instructions = context.replace_instructions;
     options.reserve_tokens = Some(context.shared.branch_summary_reserve_tokens());
-    let result = generate_with_retry_events(&context.entries, options, &context.shared).await;
+    options.callbacks = Some(super::compaction::summarization_retry_callbacks(
+        &context.shared,
+        super::compaction::RetrySource::BranchSummary,
+    ));
+    let refs = context.entries.iter().collect::<Vec<_>>();
+    let result = crate::compaction::generate_branch_summary(&refs, options).await;
     if let Some(error) = context.shared.writer.persist_error() {
         return Err(NavigateTreeError::Persist(error));
     }
@@ -440,12 +388,7 @@ async fn label_navigation(
     context: &NavigationContext,
     summary_entry: Option<&Map<String, Value>>,
 ) -> Result<(), WriteError> {
-    if let Some(label) = context
-        .options
-        .label
-        .as_ref()
-        .filter(|label| !label.is_empty())
-    {
+    if let Some(label) = context.label.as_ref().filter(|label| !label.is_empty()) {
         let target_id = match summary_entry {
             Some(entry) => entry
                 .get("id")
@@ -559,7 +502,7 @@ impl AgentSession {
     pub async fn navigate_tree(
         &self,
         target_id: &str,
-        options: NavigateTreeOptions,
+        mut options: NavigateTreeOptions,
     ) -> NavigationRun {
         let activity = self.activity_lock.read().await;
         let (mut run, events, outcome) = NavigationRun::channel();
@@ -622,7 +565,9 @@ impl AgentSession {
         if options.summarize && self.model().is_none() {
             return NavigationRun::finished(Err(NavigateTreeError::NoModel));
         }
-
+        // The summary budget itself is resolved in the worker: `set_model` can
+        // replace the model while navigation is queued, and the budget must
+        // follow the selection in effect when the summary is prepared.
         let leaf_for_entries = new_leaf.clone();
         let old_for_entries = old_leaf.clone();
         let entries = self
@@ -640,7 +585,6 @@ impl AgentSession {
         let Some(entries) = entries.filter(|_| !self.shared.lock().closing()) else {
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
-
         let context = NavigationContext {
             shared: Arc::clone(&self.shared),
             agent: Arc::clone(&self.agent),
@@ -650,8 +594,11 @@ impl AgentSession {
             target_id: target_id.to_owned(),
             new_leaf,
             editor_text,
+            label: options.label.take(),
             entries,
-            options,
+            summarize: options.summarize,
+            custom_instructions: options.custom_instructions,
+            replace_instructions: options.replace_instructions,
             token,
         };
         run.guard = Some(super::RunGuard::new(self, settled));

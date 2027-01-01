@@ -727,3 +727,64 @@ async fn prompt_start_waits_for_reload_to_finish() {
     run.outcome().await.expect("prompt outcome");
     runtime.close().await;
 }
+
+/// Creation-time `maxRetryDelayMs` sticks to ordinary agent turns, while
+/// summary requests built from `base_stream_options` read the reloaded cap.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn summary_reads_reloaded_retry_cap() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let captured: Arc<Mutex<Vec<Option<f64>>>> = Arc::new(Mutex::new(Vec::new()));
+    let capture_step = |text: &'static str| {
+        let captured = Arc::clone(&captured);
+        FauxResponseStep::Factory(Box::new(move |_context, options, _state, _model| {
+            captured
+                .lock()
+                .expect("captured")
+                .push(options.base.max_retry_delay_ms);
+            let message = text_answer(text);
+            Box::pin(async move { Ok(message) })
+        }))
+    };
+    faux.set_responses(vec![
+        capture_step("ordinary answer"),
+        capture_step("history summary"),
+        capture_step("turn prefix summary"),
+    ]);
+    let runtime = file_backed_runtime(
+        temp.path(),
+        &faux,
+        Some(r#"{"compaction": {"keepRecentTokens": 1}, "retry": {"provider": {"maxRetryDelayMs": 12345}}}"#),
+        seed_history,
+    )
+    .await;
+
+    write_project_settings(
+        temp.path(),
+        r#"{"compaction": {"keepRecentTokens": 1}, "retry": {"provider": {"maxRetryDelayMs": 54321}}}"#,
+    );
+    runtime.reload().expect("reload");
+
+    let mut prompt = super::support::prompt_run(&runtime, "hi".to_owned(), Vec::new()).await;
+    drop(collect(&mut prompt).await);
+    prompt.outcome().await.expect("prompt outcome");
+    assert_eq!(
+        *captured.lock().expect("captured"),
+        vec![Some(12_345.0)],
+        "ordinary agent turn keeps creation-time maxRetryDelayMs"
+    );
+    captured.lock().expect("captured").clear();
+
+    let compaction = runtime.compact(None).await;
+    compaction.outcome().await.expect("compaction outcome");
+    let summary_caps = captured.lock().expect("captured").clone();
+    assert!(
+        !summary_caps.is_empty(),
+        "compaction issued at least one summary request"
+    );
+    assert!(
+        summary_caps.iter().all(|cap| *cap == Some(54_321.0)),
+        "every summary request reads reloaded maxRetryDelayMs: {summary_caps:?}"
+    );
+    runtime.close().await;
+}
