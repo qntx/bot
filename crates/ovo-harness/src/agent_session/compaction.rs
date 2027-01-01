@@ -208,13 +208,7 @@ async fn prepare_from_writer(
     shared
         .writer
         .read(move |session| {
-            let entries = session
-                .session()
-                .branch_path(None)
-                .iter()
-                .map(|entry| (*entry).clone())
-                .collect::<Vec<_>>();
-            let refs = entries.iter().collect::<Vec<_>>();
+            let refs = session.session().branch_path(None);
             prepare_compaction(&refs, settings)
         })
         .await
@@ -397,13 +391,7 @@ async fn threshold_exceeded(
     Ok(shared
         .writer
         .read(move |session| {
-            let entries = session
-                .session()
-                .branch_path(None)
-                .iter()
-                .map(|entry| (*entry).clone())
-                .collect::<Vec<_>>();
-            let refs = entries.iter().collect::<Vec<_>>();
+            let refs = session.session().branch_path(None);
             let projection = build_session_projection(&refs, LeafSelector::Last);
             should_compact(
                 estimate_projected_context_tokens(&projection, &refs).tokens,
@@ -434,6 +422,9 @@ fn request_messages_with_normalized(
     messages: &[AgentMessage],
     pairs: &[(AgentMessage, AgentMessage)],
 ) -> Option<Vec<AgentMessage>> {
+    if pairs.is_empty() {
+        return None;
+    }
     let mut replaced = false;
     let messages = messages
         .iter()
@@ -604,13 +595,7 @@ async fn manual_preparation(
     shared
         .writer
         .read(move |session| {
-            let entries = session
-                .session()
-                .branch_path(None)
-                .iter()
-                .map(|entry| (*entry).clone())
-                .collect::<Vec<_>>();
-            let refs = entries.iter().collect::<Vec<_>>();
+            let refs = session.session().branch_path(None);
             let preparation = prepare_compaction(&refs, settings);
             let already_compacted = refs
                 .last()

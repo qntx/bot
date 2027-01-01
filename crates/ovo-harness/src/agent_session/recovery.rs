@@ -238,24 +238,23 @@ pub(crate) fn decide(
     assistant: &AssistantMessage,
     skip_aborted: bool,
     current_model: Option<&Model>,
-    branch_entries: &[Entry],
+    entries: &[&Entry],
     agent_messages: &[AgentMessage],
     overflow_recovery_attempted: bool,
 ) -> CompactionDecision {
     if !settings.enabled || (skip_aborted && assistant.stop_reason == StopReason::Aborted) {
         return CompactionDecision::None;
     }
-    let entries = branch_entries.iter().collect::<Vec<_>>();
     let same_model = current_model
         .is_some_and(|model| model.provider == assistant.provider && model.id.eq(&assistant.model));
     let context_window = current_model.map_or(0, |model| model.context_window);
-    let compaction_time = latest_compaction_timestamp(&entries);
+    let compaction_time = latest_compaction_timestamp(entries);
     if compaction_time.is_some_and(|time| assistant.timestamp <= time) {
         return CompactionDecision::None;
     }
 
     let (_entry_id, projected, has_edits_after, retained) =
-        assistant_entry_facts(&entries, assistant);
+        assistant_entry_facts(entries, assistant);
     let facts = RecoveryFacts {
         same_model,
         overflow_window: (context_window != 0).then_some(context_window),
@@ -275,7 +274,7 @@ pub(crate) fn decide(
         settings,
         assistant,
         context_window,
-        &entries,
+        entries,
         agent_messages,
         compaction_time,
     ) {
@@ -380,7 +379,7 @@ pub(super) async fn post_run_loop(
 ) {
     let mut projection = BashProjection::Unchanged;
     let result = 'runs: loop {
-        let mut decision = post_run_step(&agent, &shared, &mut handle)
+        let mut decision = post_run_step(&shared, &mut handle)
             .await
             .map_err(PromptError::Settings);
         loop {
@@ -435,7 +434,6 @@ async fn after_compaction(
 }
 
 async fn post_run_step(
-    agent: &Arc<Agent>,
     shared: &Arc<Shared>,
     handle: &mut ovo_agent::RunHandle,
 ) -> Result<PostRun, SessionSettingsError> {
@@ -447,12 +445,12 @@ async fn post_run_step(
     let assistant = shared.lock().run_last_assistant.take();
     let retry = shared.retry_config();
     let context_window = shared.context_window();
-    let retryable = retry.enabled
-        && assistant.as_ref().is_some_and(|assistant| {
-            !is_context_overflow(assistant, Some(context_window))
-                && is_retryable_assistant_error(assistant)
-        });
-    if !retryable {
+    let retryable_assistant = assistant.as_ref().filter(|assistant| {
+        retry.enabled
+            && !is_context_overflow(assistant, Some(context_window))
+            && is_retryable_assistant_error(assistant)
+    });
+    let Some(failed_assistant) = retryable_assistant else {
         let (failed_attempt, final_error) = {
             let mut state = shared.lock();
             let failed_attempt = state.retry_attempt;
@@ -482,7 +480,7 @@ async fn post_run_step(
             });
         }
         return after_compaction(shared, assistant.as_ref()).await;
-    }
+    };
 
     let (retry_attempt, error_message) = {
         let mut state = shared.lock();
@@ -491,9 +489,9 @@ async fn post_run_step(
         }
         state.retry_attempt += 1;
         let retry_attempt = state.retry_attempt;
-        let error = assistant
-            .as_ref()
-            .and_then(|assistant| assistant.error_message.clone())
+        let error = failed_assistant
+            .error_message
+            .clone()
             .unwrap_or_else(|| "Unknown error".to_owned());
         let result = (retry_attempt, error);
         drop(state);
@@ -506,15 +504,13 @@ async fn post_run_step(
         // this._retryAttempt > 0`).
         shared.lock().retry_attempt = 0;
         let completed_attempt = retry_attempt - 1;
-        let final_error = assistant
-            .as_ref()
-            .and_then(|assistant| assistant.error_message.clone());
+        let final_error = failed_assistant.error_message.clone();
         shared.emit(&SessionEvent::AutoRetryEnd {
             success: false,
             attempt: completed_attempt,
             final_error,
         });
-        return after_compaction(shared, assistant.as_ref()).await;
+        return after_compaction(shared, Some(failed_assistant)).await;
     }
     let delay_ms = retry_delay(retry_attempt, retry);
     let cancel = Arc::new(tokio::sync::Notify::new());
@@ -532,12 +528,7 @@ async fn post_run_step(
             std::iter::empty(),
         );
     }
-    if let Some(assistant) = assistant.as_ref() {
-        omit_recovery_attempt(shared, assistant, Omission::Retry).await;
-    }
-    if let Some(projected) = shared.writer.projection_messages().await {
-        agent.replace_messages(projected);
-    }
+    omit_recovery_attempt(shared, failed_assistant, Omission::Retry).await;
     if retry_backoff(shared, delay_ms, cancel).await {
         return Ok(PostRun::Stop);
     }
@@ -634,13 +625,7 @@ async fn omit_recovery_attempt(
     let Some(targets) = shared
         .writer
         .read(move |session| {
-            let entries = session
-                .session()
-                .branch_path(None)
-                .iter()
-                .map(|entry| (*entry).clone())
-                .collect::<Vec<_>>();
-            let refs = entries.iter().collect::<Vec<_>>();
+            let refs = session.session().branch_path(None);
             recovery_targets(&refs, &assistant)
         })
         .await
@@ -703,29 +688,26 @@ pub(crate) async fn check_compaction(
     };
     let agent_messages = agent.state().messages;
     let overflow_attempted = shared.lock().overflow_recovery_attempted;
-    let branch_entries = shared
+    let decision_model = model.clone();
+    let decision_assistant = assistant.clone();
+    let Some(decision) = shared
         .writer
-        .read(|session| {
-            session
-                .session()
-                .branch_path(None)
-                .iter()
-                .map(|entry| (*entry).clone())
-                .collect::<Vec<_>>()
+        .read(move |session| {
+            let refs = session.session().branch_path(None);
+            decide(
+                &settings,
+                &decision_assistant,
+                skip_aborted,
+                Some(&decision_model),
+                &refs,
+                &agent_messages,
+                overflow_attempted,
+            )
         })
-        .await;
-    let Some(branch_entries) = branch_entries else {
+        .await
+    else {
         return Ok(false);
     };
-    let decision = decide(
-        &settings,
-        assistant,
-        skip_aborted,
-        Some(&model),
-        &branch_entries,
-        &agent_messages,
-        overflow_attempted,
-    );
     match decision {
         CompactionDecision::None => Ok(false),
         CompactionDecision::Threshold => {
@@ -766,7 +748,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::compaction::testutil::{entry, user};
+    use crate::compaction::testutil::{entry, refs, user};
 
     fn test_model(context_window: u64, max_tokens: u64) -> Model {
         let faux = faux_provider(FauxOptions::default()).expect("faux");
@@ -824,14 +806,22 @@ mod tests {
                 &overflow,
                 true,
                 Some(&model),
-                &entries,
+                &refs(&entries),
                 &[],
                 false
             ),
             CompactionDecision::Recover
         );
         assert_eq!(
-            decide(&settings(), &overflow, true, Some(&model), &entries, &[], true),
+            decide(
+                &settings(),
+                &overflow,
+                true,
+                Some(&model),
+                &refs(&entries),
+                &[],
+                true
+            ),
             CompactionDecision::RecoveryExhausted(
                 "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.".to_owned()
             )
@@ -852,7 +842,7 @@ mod tests {
                 &truncated,
                 true,
                 Some(&model),
-                &entries,
+                &refs(&entries),
                 &[],
                 false
             ),
@@ -864,7 +854,7 @@ mod tests {
                 &truncated,
                 true,
                 Some(&model),
-                &entries,
+                &refs(&entries),
                 &[],
                 true
             ),
@@ -883,7 +873,7 @@ mod tests {
                 &full_output,
                 true,
                 Some(&model),
-                &entries,
+                &refs(&entries),
                 &[],
                 false
             ),
@@ -898,7 +888,15 @@ mod tests {
         filled.usage.total_tokens = 100;
         let entries = vec![assistant_entry("a", None, &filled)];
         assert_eq!(
-            decide(&settings(), &filled, true, Some(&filled_window_model), &entries, &[], true),
+            decide(
+                &settings(),
+                &filled,
+                true,
+                Some(&filled_window_model),
+                &refs(&entries),
+                &[],
+                true
+            ),
             CompactionDecision::RecoveryExhausted(
                 "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.".to_owned()
             )
@@ -920,7 +918,7 @@ mod tests {
                 &success,
                 true,
                 Some(&model),
-                &entries,
+                &refs(&entries),
                 &[],
                 false
             ),
@@ -948,7 +946,7 @@ mod tests {
                 &stale,
                 false,
                 Some(&model),
-                &entries,
+                &refs(&entries),
                 &[],
                 false
             ),
@@ -975,7 +973,7 @@ mod tests {
                 &response,
                 true,
                 Some(&model),
-                &entries,
+                &refs(&entries),
                 &[],
                 false
             ),
@@ -991,7 +989,7 @@ mod tests {
                 &response,
                 true,
                 Some(&model),
-                &entries,
+                &refs(&entries),
                 &[],
                 false
             ),
@@ -1016,7 +1014,7 @@ mod tests {
                 &overflow,
                 true,
                 Some(&model),
-                &entries,
+                &refs(&entries),
                 &[],
                 false
             ),
