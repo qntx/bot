@@ -1,6 +1,7 @@
 // Ported from earendil-works/pi packages/coding-agent/test/rpc-jsonl.test.ts (MIT).
 import { describe, expect, test, vi } from "vite-plus/test";
 
+import jsonlVectors from "../../../vectors/sdk/jsonl.json" with { type: "json" };
 import { JsonlDecoder, JsonlError, JsonlLimitError, encodeJsonl } from "../src/index.ts";
 
 const encoder = new TextEncoder();
@@ -356,5 +357,111 @@ describe("JsonlDecoder", () => {
       captureThrow(() => defaultFail.push(bytes(" "))),
       defaultLimit,
     );
+  });
+});
+
+type ParitySample = {
+  id: string;
+  chunks: number[][];
+  ovoDecoded?: unknown[];
+  ovoErrorLine?: string;
+  ovoLimitError?: { limitBytes: number; actualBytes: number; message: string };
+  followUpChunk?: number[];
+};
+
+type ParityCase = {
+  name: string;
+  input: {
+    encodeValues?: unknown[];
+    maxRecordBytes?: number;
+    defaultMaxRecordBytes?: number;
+    samples: ParitySample[];
+  };
+  expected: {
+    serialized?: string[];
+    piLines: string[][];
+    decoded?: unknown[][];
+  };
+};
+
+function toBytes(chunks: ReadonlyArray<ReadonlyArray<number>>): Uint8Array[] {
+  return chunks.map((chunk) => Uint8Array.from(chunk));
+}
+
+function assertLatchedSample(sample: ParitySample, maxRecordBytes?: number): void {
+  const decoder = new JsonlDecoder(maxRecordBytes);
+  const inputChunks = toBytes(sample.chunks);
+  const thrown = captureThrow(() => {
+    for (const chunk of inputChunks) {
+      decoder.push(chunk);
+    }
+    decoder.end();
+  });
+  const limit = sample.ovoLimitError;
+  if (limit === undefined) {
+    expect(thrown).toBeInstanceOf(JsonlError);
+    expect((thrown as JsonlError).line).toBe(sample.ovoErrorLine);
+  } else {
+    expectLimitError(thrown, limit.limitBytes);
+    expect((thrown as JsonlLimitError).message).toBe(limit.message);
+  }
+  const followUp = Uint8Array.from(sample.followUpChunk ?? []);
+  expect(captureThrow(() => decoder.push(followUp))).toBe(thrown);
+  expect(captureThrow(() => decoder.end())).toBe(thrown);
+}
+
+function assertLfAndCrlfCase(vectorCase: ParityCase): void {
+  const encodeValues = vectorCase.input.encodeValues ?? [];
+  const expectedSerialized = vectorCase.expected.serialized ?? [];
+  expect(encodeValues.map((value) => encodeJsonl(value))).toStrictEqual(expectedSerialized);
+  const { samples } = vectorCase.input;
+  const expectedDecoded = vectorCase.expected.decoded ?? [];
+  expect(samples.map((sample) => decodeAll(toBytes(sample.chunks)))).toStrictEqual(expectedDecoded);
+  const perByteActual = samples.map((sample) => {
+    const chunks = toBytes(sample.chunks);
+    const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+    const combined = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return decodeAll([...combined].map((byte) => Uint8Array.of(byte)));
+  });
+  expect(perByteActual).toStrictEqual(expectedDecoded);
+}
+
+function assertFramingDiffCase(vectorCase: ParityCase): void {
+  const { samples, maxRecordBytes } = vectorCase.input;
+  expect(samples).toHaveLength(vectorCase.expected.piLines.length);
+  const decoded = samples.filter((sample) => sample.ovoDecoded !== undefined);
+  const latched = samples.filter((sample) => sample.ovoDecoded === undefined);
+  expect(decoded.map((sample) => decodeAll(toBytes(sample.chunks), maxRecordBytes))).toStrictEqual(
+    decoded.map((sample) => sample.ovoDecoded),
+  );
+  for (const sample of latched) {
+    assertLatchedSample(sample, maxRecordBytes);
+  }
+}
+
+function verifySdkJsonlVectors(): void {
+  const cases = jsonlVectors.cases as ParityCase[];
+  const lfCase = cases.find((entry) => entry.name === "lf-and-crlf-records");
+  const blankCase = cases.find((entry) => entry.name === "blank-lines-and-malformed-latch");
+  const limitCase = cases.find((entry) => entry.name === "record-byte-limit");
+  expect(lfCase).toBeDefined();
+  expect(blankCase).toBeDefined();
+  expect(limitCase).toBeDefined();
+  assertLfAndCrlfCase(lfCase!);
+  assertFramingDiffCase(blankCase!);
+  expect(limitCase!.input.defaultMaxRecordBytes).toBe(64 * 1024 * 1024);
+  assertFramingDiffCase(limitCase!);
+}
+
+/// parity: SDK-JSONL
+describe("SDK-JSONL", () => {
+  test("jsonl_codec_parity", () => {
+    expect(jsonlVectors.cases).toHaveLength(3);
+    verifySdkJsonlVectors();
   });
 });

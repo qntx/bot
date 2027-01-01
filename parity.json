@@ -1956,14 +1956,14 @@
     {
       "id": "SDK-JSONL",
       "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
-      "vectors": [],
-      "rust": [],
-      "classes": [],
-      "description": "packages/ovo/tests/jsonl.test.ts — enforces UTF-8 record limits while buffering",
+      "vectors": ["vectors/sdk/jsonl.json"],
+      "rust": ["crates/ovo-rpc/tests/jsonl.rs"],
+      "classes": ["sdk-jsonl-framing"],
+      "description": "packages/ovo/tests/jsonl.test.ts::jsonl_codec_parity and crates/ovo-rpc/tests/jsonl.rs — reconciles and pins deliberate JSONL framing differences against pi",
       "audit": {
         "round": 1,
-        "status": "divergent",
-        "issues": [347]
+        "status": "proven",
+        "issues": []
       }
     }
   ],
@@ -2002,7 +2002,8 @@
     "minimatch-extglob": "minimatch extglob patterns (`*(a)`, `+(a)`, `?(a)`, `@(a)`, `!(a)`) are unsupported in ovo's globset-based model scope matching.",
     "untrusted-context-files": "An untrusted project yields only the agent-dir context file; upstream reads project context files regardless of trust.",
     "config-dir-name": "ovo's project directory is `.ovo`, pi's `.pi`; paths are mapped, and faux usage counts of prompts that embed such a path or the untrusted reduction differ, so usage is zeroed on both sides for exactly those lines.",
-    "url-normalization": "URL-typed fields are parsed once into typed values; serialization normalizes default ports, host case and encoding where pi keeps the configured string."
+    "url-normalization": "URL-typed fields are parsed once into typed values; serialization normalizes default ports, host case and encoding where pi keeps the configured string.",
+    "sdk-jsonl-framing": "Unlike pi's raw unbounded attachJsonlLineReader (which emits empty/whitespace/malformed lines and continues), ovo's JsonlDecoder skips empty and whitespace-only lines after counting UTF-8 bytes, enforces a positive safe-integer maxRecordBytes (default 64 MiB) throwing JsonlLimitError before buffering excess bytes, and permanently latches JsonlError/JsonlLimitError on malformed JSON, trailing non-whitespace bytes, leading BOM or oversize records without resynchronizing."
   },
   "upstreamTests": {
     "packages/ai/test/abort.test.ts": {
@@ -2859,10 +2860,7 @@
     "packages/coding-agent/test/rpc-client-clear-queue.test.ts": ["SDK-RPC-CLIENT"],
     "packages/coding-agent/test/rpc-client-clone.test.ts": ["SDK-RPC-CLIENT"],
     "packages/coding-agent/test/rpc-client-process-exit.test.ts": ["SDK-RPC-CLIENT"],
-    "packages/coding-agent/test/rpc-jsonl.test.ts": {
-      "milestone": "M4",
-      "capability": "RPC-FRAMING"
-    },
+    "packages/coding-agent/test/rpc-jsonl.test.ts": ["RPC-FRAMING", "SDK-JSONL"],
     "packages/coding-agent/test/rpc-prompt-response-semantics.test.ts": {
       "milestone": "M4",
       "capability": "RPC-DISPOSITION"
