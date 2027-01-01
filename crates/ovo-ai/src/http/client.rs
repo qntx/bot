@@ -21,7 +21,9 @@ use crate::auth::redact::CredentialRedactor;
 use crate::http::error_body::{format_provider_error, normalize_provider_error, with_cause_detail};
 use crate::http::headers::{FetchResponseHeaders, HeaderRecord, response_status_text};
 use crate::http::proxy::resolve_http_proxy_url_for_target;
-use crate::http::retry::{RetryDecision, provider_retry_decision};
+use crate::http::retry::{
+    RetryDecision, fetch_server_delay_ms, provider_retry_decision, provider_retry_with_delay,
+};
 use crate::options::ResponseMetadata;
 use crate::stream::publication::CredentialPublication;
 
@@ -1047,14 +1049,13 @@ async fn settle_sdk_attempt(
         .retry_headers
         .as_ref()
         .map_or_default(FetchResponseHeaders::to_retry_record);
-    let decision = provider_retry_decision(
+    let decision = provider_retry_with_delay(
         error.status.map(u32::from),
         &headers,
         attempt,
         retries_remaining,
-        &[],
         request.policy.max_retry_delay_ms,
-        now_ms(),
+        || fetch_server_delay_ms(&headers, now_ms()),
         request.rand,
     );
     match decision {

@@ -1787,3 +1787,124 @@ async fn anthropic_stream_error_eof_classification_matches_pi() {
     );
     assert!(!diag.contains(&key), "parse diagnostic leaked key: {diag}");
 }
+
+#[tokio::test]
+async fn anthropic_repeated_and_nonfinite_retry_after_matches_pi() {
+    use ovo_ai::provider::ChatApi as _;
+    use ovo_ai::types::content::StopReason;
+
+    struct RetryAfterCase<'a> {
+        label: &'a str,
+        headers: &'a [(&'a str, &'a str)],
+        max_retry_delay_ms: Option<f64>,
+        expected_posts: usize,
+        expected_stop: StopReason,
+        expected_error: Option<&'a str>,
+    }
+
+    let ok_sse = "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
+    let cases = [
+        RetryAfterCase {
+            label: "duplicate retry-after 120",
+            headers: &[("retry-after", "120"), ("retry-after", "120")],
+            max_retry_delay_ms: None,
+            expected_posts: 1,
+            expected_stop: StopReason::Error,
+            expected_error: Some("Server requested 120s retry delay (max: 60s). 429 rate limited"),
+        },
+        RetryAfterCase {
+            label: "duplicate retry-after-ms 120000",
+            headers: &[("retry-after-ms", "120000"), ("retry-after-ms", "120000")],
+            max_retry_delay_ms: None,
+            expected_posts: 1,
+            expected_stop: StopReason::Error,
+            expected_error: Some("Server requested 120s retry delay (max: 60s). 429 rate limited"),
+        },
+        RetryAfterCase {
+            label: "duplicate retry-after 5 exceeds custom 4s cap",
+            headers: &[("retry-after", "5"), ("retry-after", "5")],
+            max_retry_delay_ms: Some(4_000.0),
+            expected_posts: 1,
+            expected_stop: StopReason::Error,
+            expected_error: Some("Server requested 5s retry delay (max: 4s). 429 rate limited"),
+        },
+        RetryAfterCase {
+            label: "duplicate retry-after-ms first value wins",
+            headers: &[("retry-after-ms", "1"), ("retry-after-ms", "120000")],
+            max_retry_delay_ms: None,
+            expected_posts: 2,
+            expected_stop: StopReason::Stop,
+            expected_error: None,
+        },
+        RetryAfterCase {
+            label: "single retry-after Infinity uses backoff",
+            headers: &[("retry-after", "Infinity")],
+            max_retry_delay_ms: None,
+            expected_posts: 2,
+            expected_stop: StopReason::Stop,
+            expected_error: None,
+        },
+        RetryAfterCase {
+            label: "single retry-after inf uses backoff",
+            headers: &[("retry-after", "inf")],
+            max_retry_delay_ms: None,
+            expected_posts: 2,
+            expected_stop: StopReason::Stop,
+            expected_error: None,
+        },
+        RetryAfterCase {
+            label: "nonfinite retry-after-ms falls through to retry-after",
+            headers: &[("retry-after-ms", "Infinity"), ("retry-after", "120")],
+            max_retry_delay_ms: None,
+            expected_posts: 1,
+            expected_stop: StopReason::Error,
+            expected_error: Some("Server requested 120s retry delay (max: 60s). 429 rate limited"),
+        },
+    ];
+
+    for case in cases {
+        let server = MockServer::start().await;
+        let mut first = ResponseTemplate::new(429)
+            .set_body_raw(r#"{"message":"rate limited"}"#, "application/json");
+        for (name, value) in case.headers {
+            first = first.append_header(*name, *value);
+        }
+        Mock::given(method("POST"))
+            .respond_with(first)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(ok_sse, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+        let mut opts = StreamOptions::default();
+        opts.api_key = Some("sk-ant-api03-test".into());
+        opts.max_retries = Some(1);
+        opts.max_retry_delay_ms = case.max_retry_delay_ms;
+
+        let msg = api
+            .stream(
+                &anthropic_model(&server.uri()),
+                normalize_context(&simple_context()),
+                opts,
+            )
+            .result()
+            .await;
+        let posts = server.received_requests().await.unwrap_or_default().len();
+        assert_eq!(posts, case.expected_posts, "{}: POST count", case.label);
+        assert_eq!(
+            msg.stop_reason, case.expected_stop,
+            "{}: stop reason",
+            case.label
+        );
+        assert_eq!(
+            msg.error_message.as_deref(),
+            case.expected_error,
+            "{}: error message",
+            case.label
+        );
+    }
+}

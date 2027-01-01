@@ -733,6 +733,118 @@ const CASES: Case[] = [
     maxRetries: 1,
     responses: [{ fetchError: "fetch failed" }, { fetchError: "fetch failed" }],
   },
+  {
+    name: "retry-429-repeated-retry-after-over-cap",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [
+          ["retry-after", "120"],
+          ["retry-after", "120"],
+        ],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-repeated-retry-after-ms-over-cap",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [
+          ["retry-after-ms", "120000"],
+          ["retry-after-ms", "120000"],
+        ],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-repeated-retry-after-within-cap-exceeds-custom-cap",
+    maxRetries: 1,
+    maxRetryDelayMs: 4000,
+    responses: [
+      {
+        status: 429,
+        headers: [
+          ["retry-after", "5"],
+          ["retry-after", "5"],
+        ],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-repeated-retry-after-ms-first-wins",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [
+          ["retry-after-ms", "1"],
+          ["retry-after-ms", "120000"],
+        ],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-nonfinite-retry-after-infinity",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after", "Infinity"]],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-nonfinite-retry-after-inf",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after", "inf"]],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-overflow-retry-after-uses-backoff",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [["retry-after", "1e308"]],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
+  {
+    name: "retry-429-nonfinite-retry-after-ms-falls-through",
+    maxRetries: 1,
+    responses: [
+      {
+        status: 429,
+        headers: [
+          ["retry-after-ms", "Infinity"],
+          ["retry-after", "120"],
+        ],
+        body: JSON.stringify({ message: "rate limited" }),
+      },
+      { sse: [start(), ...text(0, ["ok"]), messageDelta("end_turn"), stop].join("") },
+    ],
+  },
 ];
 
 function respondEntry(entry: ScriptedResponse): Response {
