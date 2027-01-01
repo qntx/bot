@@ -104,27 +104,22 @@ export class JsonlDecoder {
   }
 
   #append(chunk: Uint8Array, start: number, end: number): void {
-    for (const byte of chunk.subarray(start, end)) {
-      const nextLength = this.#length + 1;
-      if (
-        nextLength > this.#limitBytes + 1 ||
-        (nextLength === this.#limitBytes + 1 && byte !== CR)
-      ) {
-        this.#fail(new JsonlLimitError(this.#limitBytes));
-      }
-      if (this.#length === this.#buffer.length) {
-        this.#grow();
-      }
-      this.#buffer[this.#length] = byte;
-      this.#length = nextLength;
+    const length = this.#length + (end - start);
+    // Only a possible CRLF terminator may occupy the extra byte, even across pushes.
+    if (
+      length > this.#limitBytes + 1 ||
+      (length > this.#limitBytes && end > start && chunk[end - 1] !== CR)
+    ) {
+      this.#fail(new JsonlLimitError(this.#limitBytes));
     }
-  }
-
-  #grow(): void {
-    const capacity = Math.min(this.#buffer.length * 2, this.#limitBytes + 1);
-    const next = new Uint8Array(capacity);
-    next.set(this.#buffer.subarray(0, this.#length));
-    this.#buffer = next;
+    if (length > this.#buffer.length) {
+      const capacity = Math.min(Math.max(length, this.#buffer.length * 2), this.#limitBytes + 1);
+      const next = new Uint8Array(capacity);
+      next.set(this.#buffer.subarray(0, this.#length));
+      this.#buffer = next;
+    }
+    this.#buffer.set(chunk.subarray(start, end), this.#length);
+    this.#length = length;
   }
 
   #complete(records: unknown[]): void {

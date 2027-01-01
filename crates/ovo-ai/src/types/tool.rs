@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 /// A tool the model may call; `parameters` is the JSON Schema of its
 /// arguments.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct Tool {
     /// The tool name the model calls.
@@ -22,6 +23,7 @@ pub struct Tool {
 
 /// `false | ConstrainedSamplingConfig` — explicit disable or a config.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum ConstrainedSampling {
@@ -33,6 +35,7 @@ pub enum ConstrainedSampling {
 
 /// Provider-side constrained sampling config.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type")]
 #[non_exhaustive]
 pub enum ConstrainedSamplingConfig {
@@ -52,6 +55,7 @@ pub enum ConstrainedSamplingConfig {
 
 /// JSON-schema strictness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[non_exhaustive]
 pub enum StrictMode {
     /// Prefer schema adherence.
@@ -64,6 +68,7 @@ pub enum StrictMode {
 
 /// Grammar string per `OpenAI` grammar format.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct GrammarVariants {
     /// Lark-format grammar.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,6 +80,7 @@ pub struct GrammarVariants {
 
 /// Reference to a tool by name (used by `toolsRemoved`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ToolReference {
     /// The tool name.
     pub name: String,

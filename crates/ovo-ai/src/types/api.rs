@@ -60,6 +60,13 @@ macro_rules! open_string {
                 String::deserialize(deserializer).map(Self::from)
             }
         }
+
+        #[cfg(feature = "specta")]
+        impl specta::Type for $name {
+            fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+                String::definition(types)
+            }
+        }
     };
 }
 

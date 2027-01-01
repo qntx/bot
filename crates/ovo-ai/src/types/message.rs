@@ -17,6 +17,7 @@ use super::usage::Usage;
 
 /// System instructions and tool declarations at one point in the transcript.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SystemMessage {
     /// Instruction text; the base prompt on the leading message.
@@ -36,6 +37,7 @@ pub struct SystemMessage {
 
 /// A user message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct UserMessage {
     /// Text or text-and-image content.
@@ -54,6 +56,7 @@ pub struct UserMessage {
 /// `endTurn`), then `durationMs` (event-stream.ts:127 at stream end) and
 /// `thinkingLevel` (agent-loop.ts:419 after the stream).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantMessage {
     /// The response content blocks.
@@ -152,6 +155,7 @@ impl AssistantMessage {
 
 /// A tool call another tool made while it ran (e.g. codemode).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct NestedToolCallRecord {
     /// The nested call's identifier.
@@ -176,6 +180,7 @@ pub struct NestedToolCallRecord {
 
 /// Completion status of a nested tool call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[non_exhaustive]
 pub enum NestedToolCallStatus {
     /// The call completed successfully.
@@ -191,6 +196,7 @@ pub enum NestedToolCallStatus {
 
 /// Bounded record of the nested calls a tool made.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct NestedToolCalls {
     /// The recorded calls; results are not recorded.
     pub calls: Vec<NestedToolCallRecord>,
@@ -200,6 +206,7 @@ pub struct NestedToolCalls {
 
 /// A tool result message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolResultMessage {
     /// The tool call this result answers.
@@ -228,6 +235,7 @@ pub struct ToolResultMessage {
 
 /// Any transcript message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "role")]
 #[non_exhaustive]
 pub enum Message {
