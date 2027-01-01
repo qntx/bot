@@ -31,10 +31,24 @@ fn pinned_node_version(root: &Path) -> String {
     format!("v{}", raw.trim().trim_start_matches('v'))
 }
 
-fn require_node(root: &Path) -> bool {
+// Pi merges process.env into its child settings. Isolate the driver itself so
+// neither client can discover the parent's providers or configuration.
+fn isolated_command(program: &str, work_root: &Path) -> StdCommand {
+    let mut command = StdCommand::new(program);
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").expect("PATH"))
+        .env("HOME", work_root)
+        .env("TMPDIR", work_root)
+        .env("OVO_OFFLINE", "1")
+        .current_dir(work_root);
+    command
+}
+
+fn require_node(root: &Path, work_root: &Path) -> bool {
     let required = std::env::var_os("OVO_REQUIRE_NODE").is_some();
     let expected = pinned_node_version(root);
-    let version = StdCommand::new("node")
+    let version = isolated_command("node", work_root)
         .arg("--version")
         .output()
         .ok()
@@ -59,12 +73,11 @@ fn require_node(root: &Path) -> bool {
 }
 
 async fn run_driver_async(root: &Path, mode: &str, work_root: &Path) -> Value {
-    let child = Command::new("node")
-        .arg("scripts/parity/rpc-interop-driver.ts")
+    let child = Command::from(isolated_command("node", work_root))
+        .arg(root.join("scripts/parity/rpc-interop-driver.ts"))
         .arg(mode)
         .arg(env!("CARGO_BIN_EXE_ovo"))
         .arg(work_root)
-        .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -116,11 +129,11 @@ fn run_driver(root: &Path, mode: &str, work_root: &Path) -> Value {
 #[test]
 fn both_clients_drive_ovo() {
     let root = repo_root();
-    if !require_node(&root) {
-        return;
-    }
     let temp = tempfile::tempdir().expect("tempdir");
     let work_root = temp.path().canonicalize().expect("canonicalize");
+    if !require_node(&root, &work_root) {
+        return;
+    }
     let summary = run_driver(&root, "rpc-all", &work_root);
     assert_eq!(summary["ok"], true, "{summary}");
     assert_eq!(summary["commandCount"], 33, "{summary}");
@@ -157,7 +170,7 @@ fn assert_session_failure_cases(
         matches!(v1_err, ovo_session::OpenError::UnsupportedVersion { .. }),
         "unexpected error: {v1_err}"
     );
-    let rpc_v1 = StdCommand::new(env!("CARGO_BIN_EXE_ovo"))
+    let rpc_v1 = isolated_command(env!("CARGO_BIN_EXE_ovo"), work_root)
         .args(["--mode", "rpc", "--session"])
         .arg(&v1_path)
         .stdin(Stdio::null())
@@ -207,11 +220,11 @@ fn assert_session_failure_cases(
 #[test]
 fn rpc_sessions_round_trip() {
     let root = repo_root();
-    if !require_node(&root) {
-        return;
-    }
     let temp = tempfile::tempdir().expect("tempdir");
     let work_root = temp.path().canonicalize().expect("canonicalize");
+    if !require_node(&root, &work_root) {
+        return;
+    }
     let summary = run_driver(&root, "session-round-trip", &work_root);
     assert_eq!(summary["ok"], true, "{summary}");
     assert_eq!(summary["survivingPids"], 0, "{summary}");
