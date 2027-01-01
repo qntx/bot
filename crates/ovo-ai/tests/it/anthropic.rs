@@ -107,6 +107,7 @@ fn anthropic_options(options: &Value) -> ovo_ai::api::anthropic_messages::Anthro
     {
         let mut value = ovo_ai::api::anthropic_messages::AnthropicOptions::default();
         value.base = stream_options(options);
+        value.base.disable_continuation = options["disableContinuation"].as_bool();
         value.thinking_enabled = options["thinkingEnabled"].as_bool();
         value.thinking_budget_tokens = options["thinkingBudgetTokens"].as_u64();
         value.effort = options["effort"].as_str().map(str::to_owned);

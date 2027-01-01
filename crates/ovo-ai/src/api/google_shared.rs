@@ -2060,6 +2060,9 @@ pub(crate) mod stream {
             ProviderPostOutcome::Cancelled => {
                 Err(TerminalDiagnostic::fixed("Request aborted").into())
             }
+            ProviderPostOutcome::SetupError(message) => {
+                Err(TerminalDiagnostic::fixed_owned(message).into())
+            }
             ProviderPostOutcome::LocalBodyLimit { status, notice } => {
                 let message = crate::json::to_string(&serde_json::json!({"error": {
                     "message": notice, "code": status, "status": "",
@@ -2122,8 +2125,10 @@ pub(crate) mod stream {
             ScopedPost {
                 url,
                 body: &body_bytes,
-                post,
-                publication: sender.publication(),
+                attempt: crate::http::client::ProviderAttemptPost::Fixed {
+                    post: Box::new(post),
+                    publication: sender.publication(),
+                },
                 protocol: ProviderProtocol::Google,
             },
             base,

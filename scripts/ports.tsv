@@ -13,6 +13,7 @@ crates/ovo-ai/src/api/anthropic_messages/convert.rs	packages/ai/src/api/anthropi
 crates/ovo-ai/src/api/anthropic_messages/mod.rs	packages/ai/src/api/anthropic-messages.ts
 crates/ovo-ai/src/api/anthropic_messages/mod.rs	packages/ai/src/providers/compat-schema.ts
 crates/ovo-ai/src/api/anthropic_messages/stream.rs	packages/ai/src/api/anthropic-messages.ts
+crates/ovo-ai/src/api/anthropic_messages/thread.rs	packages/ai/src/api/anthropic-messages.ts
 crates/ovo-ai/src/api/azure_openai_responses/mod.rs	packages/ai/src/api/azure-openai-config.ts
 crates/ovo-ai/src/api/azure_openai_responses/mod.rs	packages/ai/src/api/azure-openai-responses.ts
 crates/ovo-ai/src/api/azure_openai_responses/stream.rs	packages/ai/src/api/azure-openai-responses.ts

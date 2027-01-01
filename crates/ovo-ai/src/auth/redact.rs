@@ -46,7 +46,14 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    CredentialRedactor::new(secrets.into_iter().enumerate())
+    let mut redactor = CredentialRedactor::unconfigured();
+    redactor.extend(
+        secrets
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| (Source::Credential(i), s)),
+    );
+    redactor
         .checked_text(text.as_ref(), |_| ())
         .unwrap_or_else(|| "<redacted>".into())
 }
@@ -59,13 +66,22 @@ pub(crate) enum ReplayFragment {
     Withhold,
 }
 
+/// Only forms from the same source may nest inside one another.
+#[cfg(feature = "http")]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Source {
+    #[cfg(feature = "bedrock")]
+    SigV4,
+    Credential(usize),
+    Proxy,
+}
+
 /// Only the credential spellings of the current outgoing request survive.
 #[cfg(feature = "http")]
 #[derive(Clone, Debug)]
 pub(crate) struct CredentialRedactor {
-    // None is offline. The source index distinguishes a bearer containing
-    // its own token from two independent credentials that overlap.
-    forms: Option<Vec<(SecretString, usize)>>,
+    // None is offline.
+    forms: Option<Vec<(SecretString, Source)>>,
 }
 
 #[cfg(feature = "http")]
@@ -89,7 +105,7 @@ impl CredentialRedactor {
         self.forms.is_some()
     }
 
-    fn forms(&self) -> &[(SecretString, usize)] {
+    fn forms(&self) -> &[(SecretString, Source)] {
         self.forms.as_deref().unwrap_or_default()
     }
 
@@ -118,13 +134,47 @@ impl CredentialRedactor {
         &mut self,
         headers: impl IntoIterator<Item = (&'a str, S)>,
     ) {
+        let base_id = self
+            .forms()
+            .iter()
+            .filter_map(|(_, source)| {
+                if let Source::Credential(id) = source {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
+            .max()
+            .map_or(0, |max_id| max_id.saturating_add(1));
+        self.extend_header_forms(
+            headers
+                .into_iter()
+                .enumerate()
+                .map(|(offset, (name, value))| {
+                    let id = base_id.saturating_add(offset);
+                    (Source::Credential(id), name, value)
+                }),
+        );
+    }
+
+    /// The signed authorization embeds the access ID and signature. Keep
+    /// these forms together across attempts, separate from all other headers.
+    #[cfg(feature = "bedrock")]
+    pub(super) fn extend_sigv4(&mut self, value: &str) {
+        self.extend_header_forms([(Source::SigV4, "authorization", value)]);
+    }
+
+    fn extend_header_forms<'a, S: AsRef<str>>(
+        &mut self,
+        headers: impl IntoIterator<Item = (Source, &'a str, S)>,
+    ) {
         fn cookie_token(pair: &str) -> Option<&str> {
             let (_, token) = pair.split_once('=')?;
             Some(token.trim().trim_matches('"'))
         }
 
         let mut values = Vec::new();
-        for (id, (name, value)) in headers.into_iter().enumerate() {
+        for (id, name, value) in headers {
             let raw = value.as_ref();
             if name.eq_ignore_ascii_case("cookie") {
                 values.extend(
@@ -135,6 +185,11 @@ impl CredentialRedactor {
             }
             let trimmed = crate::http::headers::trim_http_whitespace(raw);
             values.extend([(id, raw.to_owned()), (id, trimmed.to_owned())]);
+            if let Some((scheme, token)) = raw.split_once(' ')
+                && (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic"))
+            {
+                values.push((id, token.to_owned()));
+            }
             if let Some((scheme, token)) = trimmed.split_once(' ')
                 && (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic"))
             {
@@ -161,19 +216,13 @@ impl CredentialRedactor {
         let password = percent_decode_str(raw).decode_utf8_lossy();
         let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
         self.extend([
-            (usize::MAX, raw),
-            (usize::MAX, password.as_ref()),
-            (usize::MAX, &token),
+            (Source::Proxy, raw),
+            (Source::Proxy, password.as_ref()),
+            (Source::Proxy, &token),
         ]);
     }
 
-    fn new<S: AsRef<str>>(values: impl IntoIterator<Item = (usize, S)>) -> Self {
-        let mut snapshot = Self::unconfigured();
-        snapshot.extend(values);
-        snapshot
-    }
-
-    fn extend<S: AsRef<str>>(&mut self, values: impl IntoIterator<Item = (usize, S)>) {
+    fn extend<S: AsRef<str>>(&mut self, values: impl IntoIterator<Item = (Source, S)>) {
         let forms = self.forms.get_or_insert_default();
         let mut add = |id, text: &str| {
             if text.is_empty() {

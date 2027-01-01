@@ -1880,3 +1880,1295 @@ async fn anthropic_repeated_and_nonfinite_retry_after_matches_pi() {
         );
     }
 }
+
+fn thread_model(base_url: &str, compat: Option<Value>) -> Model {
+    let mut model = anthropic_model(base_url);
+    model.compat = compat.and_then(|value| serde_json::from_value(value).ok());
+    model
+}
+
+fn thread_opts(
+    session_id: Option<&str>,
+    api_key: &str,
+) -> ovo_ai::api::anthropic_messages::AnthropicOptions {
+    let mut opts = ovo_ai::api::anthropic_messages::AnthropicOptions::default();
+    opts.base.api_key = Some(api_key.into());
+    opts.base.session_id = session_id.map(str::to_owned);
+    opts.base.max_retries = Some(0);
+    opts
+}
+
+fn user_msg(text: &str) -> Message {
+    Message::User(ovo_ai::types::message::UserMessage {
+        content: ovo_ai::types::content::TextOrBlocksWithImages::Text(text.to_owned()),
+        timestamp: 0,
+    })
+}
+
+fn assistant_msg(message: ovo_ai::types::message::AssistantMessage) -> Message {
+    Message::Assistant(Box::new(message))
+}
+
+fn tool_def(name: &str, strict: bool) -> ovo_ai::types::tool::Tool {
+    let mut tool: ovo_ai::types::tool::Tool = serde_json::from_value(serde_json::json!({
+        "name": name,
+        "description": format!("{name} tool"),
+        "parameters": {
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"],
+            "additionalProperties": false
+        }
+    }))
+    .unwrap_or_else(|e| panic!("tool fixture: {e}"));
+    if strict {
+        tool.constrained_sampling = Some(ovo_ai::types::tool::ConstrainedSampling::Config(
+            ovo_ai::types::tool::ConstrainedSamplingConfig::JsonSchema {
+                strict: ovo_ai::types::tool::StrictMode::Prefer,
+            },
+        ));
+    }
+    tool
+}
+
+fn thread_context(
+    system: Option<&str>,
+    tools: Vec<ovo_ai::types::tool::Tool>,
+    messages: Vec<Message>,
+) -> Context {
+    Context {
+        system_prompt: system.map(str::to_owned),
+        messages,
+        tools: Some(tools),
+    }
+}
+
+fn sse_text_reply(id: &str, model_id: &str, text: &str) -> String {
+    format!(
+        concat!(
+            "event: message_start\n",
+            "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"{id}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"{model_id}\",\"content\":[],\"usage\":{{\"input_tokens\":1,\"output_tokens\":0}}}}}}\n\n",
+            "event: content_block_start\n",
+            "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n",
+            "event: content_block_stop\n",
+            "data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
+            "event: message_delta\n",
+            "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":1}}}}\n\n",
+            "event: message_stop\n",
+            "data: {{\"type\":\"message_stop\"}}\n\n"
+        ),
+        id = id,
+        model_id = model_id,
+        text = text,
+    )
+}
+
+fn sse_tool_reply(id: &str, model_id: &str, call_id: &str, tool_name: &str) -> String {
+    format!(
+        concat!(
+            "event: message_start\n",
+            "data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"{id}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"{model_id}\",\"content\":[],\"usage\":{{\"input_tokens\":1,\"output_tokens\":0}}}}}}\n\n",
+            "event: content_block_start\n",
+            "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"thinking_delta\",\"thinking\":\"plan\"}}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"signature_delta\",\"signature\":\"sig_1\"}}}}\n\n",
+            "event: content_block_stop\n",
+            "data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
+            "event: content_block_start\n",
+            "data: {{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"{call_id}\",\"name\":\"{tool_name}\",\"input\":{{}}}}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{{\"type\":\"input_json_delta\",\"partial_json\":\"{{\\\"path\\\":\\\"a.txt\\\"}}\"}}}}\n\n",
+            "event: content_block_stop\n",
+            "data: {{\"type\":\"content_block_stop\",\"index\":1}}\n\n",
+            "event: message_delta\n",
+            "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"tool_use\"}},\"usage\":{{\"output_tokens\":2}}}}\n\n",
+            "event: message_stop\n",
+            "data: {{\"type\":\"message_stop\"}}\n\n"
+        ),
+        id = id,
+        model_id = model_id,
+        call_id = call_id,
+        tool_name = tool_name,
+    )
+}
+
+fn parsed_body(req: &wiremock::Request) -> Value {
+    serde_json::from_slice(&req.body).unwrap_or_else(|e| panic!("request JSON: {e}"))
+}
+
+fn beta_header(req: &wiremock::Request) -> &str {
+    req.headers
+        .get("anthropic-beta")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+}
+
+fn thread_diagnostics(msg: &ovo_ai::types::message::AssistantMessage) -> Vec<(String, String)> {
+    msg.diagnostics
+        .iter()
+        .flatten()
+        .filter(|d| d.kind == "anthropic_thread_fallback")
+        .map(|d| {
+            let reason = d
+                .details
+                .as_ref()
+                .and_then(|details| details.get("reason"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let message = d.error.as_ref().map_or_default(|err| err.message.clone());
+            (reason, message)
+        })
+        .collect()
+}
+
+fn sse_no_id_reply(model_id: &str, text: &str) -> String {
+    format!(
+        concat!(
+            "event: message_start\n",
+            "data: {{\"type\":\"message_start\",\"message\":{{\"type\":\"message\",\"role\":\"assistant\",\"model\":\"{model_id}\",\"content\":[],\"usage\":{{\"input_tokens\":1,\"output_tokens\":0}}}}}}\n\n",
+            "event: content_block_start\n",
+            "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n",
+            "event: content_block_stop\n",
+            "data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
+            "event: message_delta\n",
+            "data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":1}}}}\n\n",
+            "event: message_stop\n",
+            "data: {{\"type\":\"message_stop\"}}\n\n"
+        ),
+        model_id = model_id,
+        text = text,
+    )
+}
+
+async fn run_thread_turn(
+    api: &AnthropicMessagesApi,
+    model: &Model,
+    context: Context,
+    opts: ovo_ai::api::anthropic_messages::AnthropicOptions,
+) -> ovo_ai::types::message::AssistantMessage {
+    api.stream_with(model, normalize_context(&context), opts)
+        .result()
+        .await
+}
+
+async fn mount_sse(server: &MockServer, body: String, once: bool) {
+    let mock = Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"));
+    if once {
+        mock.up_to_n_times(1).mount(server).await;
+    } else {
+        mock.mount(server).await;
+    }
+}
+
+fn assert_continue_key_order(body: &Value) {
+    let keys: Vec<&str> = body
+        .as_object()
+        .map_or_default(|obj| obj.keys().map(String::as_str).collect());
+    let pos = |name: &str| {
+        keys.iter()
+            .position(|k| *k == name)
+            .unwrap_or_else(|| panic!("missing key {name} in {keys:?}"))
+    };
+    assert!(
+        pos("model") < pos("messages")
+            && pos("messages") < pos("max_tokens")
+            && pos("max_tokens") < pos("thread"),
+        "continue request key order drifted: {keys:?}"
+    );
+}
+
+fn assert_turn_requests(reqs: &[wiremock::Request]) {
+    assert_eq!(reqs.len(), 3, "expected 3 thread requests");
+    for (idx, req) in reqs.iter().enumerate() {
+        assert!(
+            beta_header(req).contains("message-threads-2026-08-12"),
+            "turn {idx} missing message-threads beta: {}",
+            beta_header(req)
+        );
+    }
+    let b1 = parsed_body(&reqs[0]);
+    assert_eq!(
+        b1["thread"],
+        serde_json::json!({ "type": "create" }),
+        "turn 1 must create thread"
+    );
+    assert_eq!(
+        b1["messages"].as_array().map(Vec::len),
+        Some(1),
+        "turn 1 message count"
+    );
+    assert!(
+        b1.get("system").is_some() && b1.get("tools").is_some(),
+        "turn 1 must send system and tools"
+    );
+
+    let b2 = parsed_body(&reqs[1]);
+    assert_eq!(
+        b2["thread"],
+        serde_json::json!({ "type": "continue", "previous_message_id": "msg_1" }),
+        "turn 2 must continue msg_1"
+    );
+    assert_eq!(
+        b2["messages"].as_array().map(Vec::len),
+        Some(1),
+        "turn 2 must send only suffix"
+    );
+    assert_eq!(
+        b2["messages"][0]["role"], "user",
+        "turn 2 suffix must be user message"
+    );
+    assert!(
+        b2.get("system").is_none() && b2.get("tools").is_none(),
+        "turn 2 continue must omit system and tools"
+    );
+    assert_continue_key_order(&b2);
+
+    let b3 = parsed_body(&reqs[2]);
+    assert_eq!(
+        b3["thread"],
+        serde_json::json!({ "type": "continue", "previous_message_id": "msg_2" }),
+        "turn 3 must continue msg_2"
+    );
+    assert_eq!(
+        b3["messages"].as_array().map(Vec::len),
+        Some(1),
+        "turn 3 must send only tool_result suffix"
+    );
+    assert_eq!(
+        b3["messages"][0]["content"][0]["type"], "tool_result",
+        "turn 3 suffix must be tool_result"
+    );
+    assert!(
+        b3.get("system").is_none() && b3.get("tools").is_none(),
+        "turn 3 continue must omit system and tools"
+    );
+}
+
+fn read_tool_result() -> Message {
+    Message::ToolResult(ovo_ai::types::message::ToolResultMessage {
+        tool_call_id: "call_1".into(),
+        tool_name: "Read".into(),
+        content: vec![ovo_ai::types::content::UserContentBlock::Text(
+            ovo_ai::types::content::TextContent {
+                text: "contents".into(),
+                text_signature: None,
+            },
+        )],
+        details: None,
+        is_error: false,
+        timestamp: 0,
+        duration_ms: None,
+        nested_calls: None,
+        usage: None,
+    })
+}
+
+async fn verify_thread_happy_path() {
+    use ovo_ai::types::content::StopReason;
+    let server = MockServer::start().await;
+    let model = thread_model(
+        &server.uri(),
+        Some(serde_json::json!({ "supportsMessageThreads": true })),
+    );
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    let tools = vec![tool_def("Read", false)];
+    let key = "sk-ant-api03-test";
+
+    mount_sse(&server, sse_text_reply("msg_1", &model.id, "hello"), true).await;
+    mount_sse(
+        &server,
+        sse_tool_reply("msg_2", &model.id, "call_1", "Read"),
+        true,
+    )
+    .await;
+    mount_sse(&server, sse_text_reply("msg_3", &model.id, "done"), false).await;
+
+    let ctx1 = thread_context(Some("be brief"), tools.clone(), vec![user_msg("hi")]);
+    let r1 = run_thread_turn(&api, &model, ctx1, thread_opts(Some("sess-secret-1"), key)).await;
+    assert_eq!(r1.stop_reason, StopReason::Stop, "turn 1 stop reason");
+
+    let ctx2 = thread_context(
+        Some("be brief"),
+        tools.clone(),
+        vec![
+            user_msg("hi"),
+            assistant_msg(r1.clone()),
+            user_msg("read it"),
+        ],
+    );
+    let r2 = run_thread_turn(&api, &model, ctx2, thread_opts(Some("sess-secret-1"), key)).await;
+    assert_eq!(r2.stop_reason, StopReason::ToolUse, "turn 2 stop reason");
+
+    let tool_result = read_tool_result();
+    let ctx3 = thread_context(
+        Some("be brief"),
+        tools,
+        vec![
+            user_msg("hi"),
+            assistant_msg(r1),
+            user_msg("read it"),
+            assistant_msg(r2),
+            tool_result,
+        ],
+    );
+    let r3 = run_thread_turn(&api, &model, ctx3, thread_opts(Some("sess-secret-1"), key)).await;
+    assert_eq!(r3.stop_reason, StopReason::Stop, "turn 3 stop reason");
+
+    let debug = format!("{api:?}");
+    assert!(!debug.contains("sess-secret-1"), "Debug leaked session_id");
+    assert!(!debug.contains("msg_3"), "Debug leaked reply_id");
+
+    let reqs = server.received_requests().await.unwrap_or_default();
+    assert_turn_requests(&reqs);
+}
+
+async fn verify_thread_mutations_reset() {
+    let key = "sk-ant-api03-test";
+    let base_tools = vec![tool_def("Read", false)];
+    let cases = [
+        "user",
+        "system",
+        "tools",
+        "thinking",
+        "effort",
+        "tool_choice",
+        "beta",
+        "fallbacks",
+        "model",
+        "shorter",
+    ];
+    for kind in cases {
+        let server = MockServer::start().await;
+        let model = thread_model(
+            &server.uri(),
+            Some(serde_json::json!({
+                "supportsMessageThreads": true,
+                "forceAdaptiveThinking": true
+            })),
+        );
+        let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+        mount_sse(&server, sse_text_reply("msg_a", &model.id, "ok"), false).await;
+
+        let mut opts1 = thread_opts(Some("sess-mut"), key);
+        opts1.thinking_enabled = Some(true);
+        opts1.effort = Some("low".into());
+        let r1 = run_thread_turn(
+            &api,
+            &model,
+            thread_context(Some("sys"), base_tools.clone(), vec![user_msg("one")]),
+            opts1,
+        )
+        .await;
+
+        let mut model2 = model.clone();
+        let mut opts2 = thread_opts(Some("sess-mut"), key);
+        opts2.thinking_enabled = Some(true);
+        opts2.effort = Some("low".into());
+        let mut sys2 = Some("sys");
+        let mut tools2 = base_tools.clone();
+        let mut msgs2 = vec![user_msg("one"), assistant_msg(r1), user_msg("two")];
+        apply_thread_mutation(
+            kind,
+            &mut model2,
+            &mut opts2,
+            &mut sys2,
+            &mut tools2,
+            &mut msgs2,
+        );
+        run_thread_turn(&api, &model2, thread_context(sys2, tools2, msgs2), opts2).await;
+
+        let reqs = server.received_requests().await.unwrap_or_default();
+        assert_eq!(reqs.len(), 2, "{kind}: POST count");
+        let b2 = parsed_body(&reqs[1]);
+        assert_eq!(
+            b2["thread"],
+            serde_json::json!({ "type": "create" }),
+            "{kind}: mutation must start fresh create thread"
+        );
+    }
+}
+
+fn apply_thread_mutation(
+    kind: &str,
+    model: &mut Model,
+    opts: &mut ovo_ai::api::anthropic_messages::AnthropicOptions,
+    sys: &mut Option<&str>,
+    tools: &mut Vec<ovo_ai::types::tool::Tool>,
+    msgs: &mut Vec<Message>,
+) {
+    match kind {
+        "user" => msgs[0] = user_msg("changed"),
+        "system" => *sys = Some("changed"),
+        "tools" => tools.push(tool_def("Write", false)),
+        "thinking" => opts.thinking_enabled = Some(false),
+        "effort" => opts.effort = Some("high".into()),
+        "tool_choice" => opts.tool_choice = Some(serde_json::json!({ "type": "auto" })),
+        "beta" => {
+            let mut headers = serde_json::Map::new();
+            headers.insert(
+                "anthropic-beta".into(),
+                Value::from("custom-beta,message-threads-2026-08-12"),
+            );
+            opts.base.headers = Some(headers);
+        }
+        "fallbacks" => {
+            let mut compat = model.compat.clone().unwrap_or_default();
+            compat.insert(
+                "allowedFallbackModels".into(),
+                serde_json::json!([{ "provider": "anthropic", "model": "claude-fallback" }]),
+            );
+            model.compat = Some(compat);
+        }
+        "model" => model.id = "claude-other".into(),
+        "shorter" => *msgs = vec![user_msg("one")],
+        _ => {}
+    }
+}
+
+async fn verify_thread_new_thread_errors() {
+    use ovo_ai::types::content::StopReason;
+    let secret = marker();
+    for code in [
+        "thread_not_found",
+        "thread_already_continued",
+        "thread_continue_in_flight",
+        "thread_fingerprint_mismatch",
+    ] {
+        let server = MockServer::start().await;
+        let model = thread_model(
+            &server.uri(),
+            Some(serde_json::json!({ "supportsMessageThreads": true })),
+        );
+        let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+        let err_body = serde_json::json!({
+            "error": {
+                "type": "invalid_request_error",
+                "message": format!("bad thread {secret}"),
+                "details": { "error_code": code }
+            }
+        });
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(err_body))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        mount_sse(&server, sse_text_reply("msg_new", &model.id, "ok"), false).await;
+
+        let msg = run_thread_turn(
+            &api,
+            &model,
+            thread_context(None, Vec::new(), vec![user_msg("hi")]),
+            thread_opts(Some("sess-err"), &secret),
+        )
+        .await;
+        assert_eq!(msg.stop_reason, StopReason::Stop, "{code}");
+        let diags = thread_diagnostics(&msg);
+        assert_eq!(diags.len(), 1, "{code}: fallback diagnostic");
+        assert_eq!(diags[0].0, code, "{code}: reason");
+        assert!(
+            !diags[0].1.contains(&secret),
+            "{code}: diagnostic leaked key"
+        );
+        let reqs = server.received_requests().await.unwrap_or_default();
+        assert_eq!(reqs.len(), 2, "{code}: resend count");
+        assert_eq!(
+            parsed_body(&reqs[1])["thread"],
+            serde_json::json!({ "type": "create" }),
+            "{code}: resend must start new create thread"
+        );
+    }
+}
+
+async fn verify_thread_unsupported_disables_session() {
+    use ovo_ai::types::content::StopReason;
+    let secret = marker();
+    for (label, body, expected_reason) in [
+        (
+            "unsupported_code",
+            serde_json::json!({
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "unsupported",
+                    "details": { "error_code": "thread_unsupported_request" }
+                }
+            }),
+            "thread_unsupported_request",
+        ),
+        (
+            "extra_input_no_code",
+            serde_json::json!({
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "thread: Extra inputs are not permitted"
+                }
+            }),
+            "400",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let model = thread_model(
+            &server.uri(),
+            Some(serde_json::json!({ "supportsMessageThreads": true })),
+        );
+        let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(body))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        mount_sse(&server, sse_text_reply("msg_off", &model.id, "ok"), false).await;
+
+        let r1 = run_thread_turn(
+            &api,
+            &model,
+            thread_context(None, Vec::new(), vec![user_msg("hi")]),
+            thread_opts(Some("sess-off"), &secret),
+        )
+        .await;
+        assert_eq!(r1.stop_reason, StopReason::Stop, "{label}");
+        let diags = thread_diagnostics(&r1);
+        assert_eq!(diags.len(), 1, "{label}");
+        assert_eq!(diags[0].0, expected_reason, "{label}");
+
+        let r2 = run_thread_turn(
+            &api,
+            &model,
+            thread_context(
+                None,
+                Vec::new(),
+                vec![user_msg("hi"), assistant_msg(r1), user_msg("next")],
+            ),
+            thread_opts(Some("sess-off"), &secret),
+        )
+        .await;
+        assert_eq!(r2.stop_reason, StopReason::Stop, "{label}: turn 2");
+        let reqs = server.received_requests().await.unwrap_or_default();
+        assert_eq!(reqs.len(), 3, "{label}: turn 1 retry + turn 2 single send");
+        assert!(
+            parsed_body(&reqs[1]).get("thread").is_none(),
+            "{label}: resend omits thread"
+        );
+        assert!(
+            parsed_body(&reqs[2]).get("thread").is_none(),
+            "{label}: session marked off"
+        );
+        assert!(
+            beta_header(&reqs[2]).contains("message-threads-2026-08-12"),
+            "{label}: keeps beta"
+        );
+    }
+}
+
+async fn verify_thread_non_thread_error_and_failed_resend() {
+    use ovo_ai::types::content::StopReason;
+    let secret = marker();
+    let plain_server = MockServer::start().await;
+    let plain_model = thread_model(
+        &plain_server.uri(),
+        Some(serde_json::json!({ "supportsMessageThreads": true })),
+    );
+    let plain_api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "error": { "type": "invalid_request_error", "message": "prompt too long" }
+        })))
+        .mount(&plain_server)
+        .await;
+    let non_thread = run_thread_turn(
+        &plain_api,
+        &plain_model,
+        thread_context(None, Vec::new(), vec![user_msg("hi")]),
+        thread_opts(Some("sess-plain-400"), &secret),
+    )
+    .await;
+    assert_eq!(non_thread.stop_reason, StopReason::Error, "non-thread 400");
+    assert_eq!(
+        thread_diagnostics(&non_thread),
+        [],
+        "non-thread 400 must emit no fallback diagnostic"
+    );
+    assert_eq!(
+        plain_server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .len(),
+        1,
+        "non-thread 400 must not resend"
+    );
+
+    let resend_server = MockServer::start().await;
+    let resend_model = thread_model(
+        &resend_server.uri(),
+        Some(serde_json::json!({ "supportsMessageThreads": true })),
+    );
+    let resend_api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "error": {
+                "type": "invalid_request_error",
+                "message": "expired",
+                "details": { "error_code": "thread_not_found" }
+            }
+        })))
+        .up_to_n_times(1)
+        .mount(&resend_server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+            "error": { "type": "api_error", "message": "boom" }
+        })))
+        .mount(&resend_server)
+        .await;
+    let failed_resend = run_thread_turn(
+        &resend_api,
+        &resend_model,
+        thread_context(None, Vec::new(), vec![user_msg("hi")]),
+        thread_opts(Some("sess-fail-resend"), &secret),
+    )
+    .await;
+    assert_eq!(
+        failed_resend.stop_reason,
+        StopReason::Error,
+        "failed resend must error"
+    );
+    assert_eq!(
+        thread_diagnostics(&failed_resend).len(),
+        1,
+        "failed resend must retain fallback diagnostic"
+    );
+}
+
+async fn verify_thread_strict_fallback_interaction() {
+    use ovo_ai::types::content::StopReason;
+    let server = MockServer::start().await;
+    let model = thread_model(
+        &server.uri(),
+        Some(serde_json::json!({
+            "supportsMessageThreads": true,
+            "supportsStrictTools": true
+        })),
+    );
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "error": {
+                "type": "invalid_request_error",
+                "message": "unsupported",
+                "details": { "error_code": "thread_unsupported_request" }
+            }
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "error": {
+                "type": "invalid_request_error",
+                "message": "Too many strict tools (21)"
+            }
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount_sse(
+        &server,
+        sse_text_reply("msg_strict", &model.id, "ok"),
+        false,
+    )
+    .await;
+    let msg = run_thread_turn(
+        &api,
+        &model,
+        thread_context(None, vec![tool_def("Read", true)], vec![user_msg("hi")]),
+        thread_opts(Some("sess-strict"), "sk-ant-api03-test"),
+    )
+    .await;
+    assert_eq!(msg.stop_reason, StopReason::Stop, "combined fallback stop");
+    let kinds: Vec<&str> = msg
+        .diagnostics
+        .iter()
+        .flatten()
+        .map(|d| d.kind.as_str())
+        .collect();
+    assert!(kinds.contains(&"anthropic_thread_fallback"), "{kinds:?}");
+    assert!(
+        kinds.contains(&"anthropic_strict_tools_fallback"),
+        "{kinds:?}"
+    );
+}
+
+async fn verify_thread_suppression_cases() {
+    let secret = marker();
+    let server = MockServer::start().await;
+    let gateway_model = thread_model(&server.uri(), None);
+    let disabled_model = thread_model(
+        &server.uri(),
+        Some(serde_json::json!({ "supportsMessageThreads": false })),
+    );
+    let enabled_model = thread_model(
+        &server.uri(),
+        Some(serde_json::json!({ "supportsMessageThreads": true })),
+    );
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    mount_sse(
+        &server,
+        sse_text_reply("msg_1", &enabled_model.id, "ok"),
+        false,
+    )
+    .await;
+
+    run_thread_turn(
+        &api,
+        &gateway_model,
+        thread_context(None, Vec::new(), vec![user_msg("a")]),
+        thread_opts(Some("s1"), &secret),
+    )
+    .await;
+    run_thread_turn(
+        &api,
+        &disabled_model,
+        thread_context(None, Vec::new(), vec![user_msg("a")]),
+        thread_opts(Some("s2"), &secret),
+    )
+    .await;
+    run_thread_turn(
+        &api,
+        &enabled_model,
+        thread_context(None, Vec::new(), vec![user_msg("a")]),
+        thread_opts(None, &secret),
+    )
+    .await;
+    let mut no_cache = thread_opts(Some("s3"), &secret);
+    no_cache.base.cache_retention = Some(ovo_ai::options::CacheRetention::None);
+    run_thread_turn(
+        &api,
+        &enabled_model,
+        thread_context(None, Vec::new(), vec![user_msg("a")]),
+        no_cache,
+    )
+    .await;
+    let mut disabled = thread_opts(Some("s4"), &secret);
+    disabled.base.disable_continuation = Some(true);
+    run_thread_turn(
+        &api,
+        &enabled_model,
+        thread_context(None, Vec::new(), vec![user_msg("a")]),
+        disabled,
+    )
+    .await;
+
+    let reqs = server.received_requests().await.unwrap_or_default();
+    assert_eq!(reqs.len(), 5, "suppression request count");
+    for (i, req) in reqs.iter().enumerate() {
+        assert!(
+            parsed_body(req).get("thread").is_none(),
+            "case {i} must omit thread"
+        );
+        let want_beta = i == 4;
+        assert_eq!(
+            beta_header(req).contains("message-threads-2026-08-12"),
+            want_beta,
+            "case {i} beta mismatch: {}",
+            beta_header(req)
+        );
+    }
+}
+
+async fn verify_thread_no_record_cases() {
+    use ovo_ai::types::content::StopReason;
+    let secret = marker();
+    for label in ["fallback_model", "echoed_id", "missing_id", "sse_error"] {
+        let srv = MockServer::start().await;
+        let model = thread_model(
+            &srv.uri(),
+            Some(serde_json::json!({ "supportsMessageThreads": true })),
+        );
+        let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+        let first_sse = match label {
+            "fallback_model" => sse_text_reply("msg_fb", "claude-fallback", "ok"),
+            "echoed_id" => sse_text_reply(&secret, &model.id, "ok"),
+            "missing_id" => sse_no_id_reply(&model.id, "ok"),
+            _ => String::from("event: error\ndata: overloaded\n\n"),
+        };
+        mount_sse(&srv, first_sse, true).await;
+        mount_sse(&srv, sse_text_reply("msg_ok", &model.id, "ok"), false).await;
+
+        let r1 = run_thread_turn(
+            &api,
+            &model,
+            thread_context(None, Vec::new(), vec![user_msg("hi")]),
+            thread_opts(Some("s-norec"), &secret),
+        )
+        .await;
+        let expected_stop = if label == "sse_error" {
+            StopReason::Error
+        } else {
+            StopReason::Stop
+        };
+        assert_eq!(r1.stop_reason, expected_stop, "{label}");
+        if label == "echoed_id" {
+            assert!(
+                !r1.response_id
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(&secret),
+                "echoed response_id must be redacted"
+            );
+        }
+        let next_msgs = if label == "sse_error" {
+            vec![user_msg("hi"), user_msg("next")]
+        } else {
+            vec![user_msg("hi"), assistant_msg(r1), user_msg("next")]
+        };
+        run_thread_turn(
+            &api,
+            &model,
+            thread_context(None, Vec::new(), next_msgs),
+            thread_opts(Some("s-norec"), &secret),
+        )
+        .await;
+        let captured = srv.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            parsed_body(&captured[1])["thread"],
+            serde_json::json!({ "type": "create" }),
+            "{label}: next turn must create fresh thread"
+        );
+    }
+}
+
+async fn verify_thread_concurrent_single_use() {
+    use ovo_ai::types::content::StopReason;
+    let secret = marker();
+    let srv = MockServer::start().await;
+    let model = thread_model(
+        &srv.uri(),
+        Some(serde_json::json!({ "supportsMessageThreads": true })),
+    );
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    mount_sse(&srv, sse_text_reply("msg_seed", &model.id, "ok"), true).await;
+    let seed = run_thread_turn(
+        &api,
+        &model,
+        thread_context(None, Vec::new(), vec![user_msg("hi")]),
+        thread_opts(Some("s-race"), &secret),
+    )
+    .await;
+    mount_sse(&srv, sse_text_reply("msg_race", &model.id, "ok"), false).await;
+    let ctx_next = thread_context(
+        None,
+        Vec::new(),
+        vec![user_msg("hi"), assistant_msg(seed), user_msg("two")],
+    );
+    let (ra, rb) = tokio::join!(
+        run_thread_turn(
+            &api,
+            &model,
+            ctx_next.clone(),
+            thread_opts(Some("s-race"), &secret),
+        ),
+        run_thread_turn(&api, &model, ctx_next, thread_opts(Some("s-race"), &secret)),
+    );
+    assert_eq!(ra.stop_reason, StopReason::Stop, "race branch A");
+    assert_eq!(rb.stop_reason, StopReason::Stop, "race branch B");
+    let captured = srv.received_requests().await.unwrap_or_default();
+    let types: Vec<&str> = captured[1..]
+        .iter()
+        .filter_map(|req| {
+            parsed_body(req)["thread"]["type"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .map(|s| {
+            if s == "continue" {
+                "continue"
+            } else {
+                "create"
+            }
+        })
+        .collect();
+    assert_eq!(
+        types.iter().filter(|t| **t == "continue").count(),
+        1,
+        "types={types:?}"
+    );
+    assert_eq!(
+        types.iter().filter(|t| **t == "create").count(),
+        1,
+        "types={types:?}"
+    );
+}
+
+async fn verify_thread_on_payload_ordering() {
+    use ovo_ai::types::content::StopReason;
+    let secret = marker();
+    let srv = MockServer::start().await;
+    let model = thread_model(
+        &srv.uri(),
+        Some(serde_json::json!({ "supportsMessageThreads": true })),
+    );
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    let hook_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&hook_calls);
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "error": {
+                "type": "invalid_request_error",
+                "message": "expired",
+                "details": { "error_code": "thread_not_found" }
+            }
+        })))
+        .up_to_n_times(1)
+        .mount(&srv)
+        .await;
+    mount_sse(&srv, sse_text_reply("msg_hook", &model.id, "ok"), false).await;
+    let mut opts = thread_opts(Some("s-hook"), &secret);
+    opts.base.on_payload = Some(Arc::new(move |params, _| {
+        assert!(
+            params.get("thread").is_none(),
+            "onPayload must not see thread"
+        );
+        let n = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut next = params.clone();
+        if let Some(obj) = next.as_object_mut() {
+            obj.insert(
+                "system".into(),
+                serde_json::json!([{ "type": "text", "text": format!("hook-{n}") }]),
+            );
+        }
+        Box::pin(async move { Ok(Some(next)) })
+    }));
+    let r1 = run_thread_turn(
+        &api,
+        &model,
+        thread_context(None, Vec::new(), vec![user_msg("hi")]),
+        opts.clone(),
+    )
+    .await;
+    assert_eq!(r1.stop_reason, StopReason::Stop, "onPayload turn 1");
+    assert_eq!(
+        hook_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "onPayload runs once per turn across thread resend"
+    );
+    let r2 = run_thread_turn(
+        &api,
+        &model,
+        thread_context(
+            None,
+            Vec::new(),
+            vec![user_msg("hi"), assistant_msg(r1), user_msg("two")],
+        ),
+        opts,
+    )
+    .await;
+    assert_eq!(r2.stop_reason, StopReason::Stop, "onPayload turn 2");
+    let captured = srv.received_requests().await.unwrap_or_default();
+    assert_eq!(
+        parsed_body(&captured[2])["thread"],
+        serde_json::json!({ "type": "create" }),
+        "onPayload fixed-field mutation must force fresh create thread"
+    );
+}
+
+/// parity: AI-API-ANTHROPIC
+#[tokio::test]
+async fn anthropic_thread_tool_edits() {
+    use ovo_ai::types::content::AssistantContentBlock;
+    use serde_json::json;
+    for (key, edit) in [
+        ("cache_control", json!("new")),
+        ("content", json!([{"type":"text","text":"a.txt"}])),
+    ] {
+        let server = MockServer::start().await;
+        let model = thread_model(&server.uri(), Some(json!({"supportsMessageThreads":true})));
+        let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+        let opts = thread_opts(Some("tool-edit"), &marker());
+        let mut tool = tool_def("Read", false);
+        tool.parameters
+            .insert("properties".into(), json!({(key):{}}));
+        tool.parameters.insert("required".into(), json!([key]));
+        mount_sse(&server, sse_text_reply("seed", &model.id, "ok"), true).await;
+        mount_sse(
+            &server,
+            sse_tool_reply("msg_tool", &model.id, "call_1", "Read").replace("path", key),
+            true,
+        )
+        .await;
+        mount_sse(&server, sse_text_reply("done", &model.id, "ok"), false).await;
+        let mut ctx = thread_context(None, vec![tool], vec![user_msg("hi")]);
+        let seed = run_thread_turn(&api, &model, ctx.clone(), opts.clone()).await;
+        ctx.messages.extend([assistant_msg(seed), user_msg("read")]);
+        let mut reply = run_thread_turn(&api, &model, ctx.clone(), opts.clone()).await;
+        let Some(AssistantContentBlock::ToolCall(call)) = reply.content.last_mut() else {
+            panic!("missing tool reply")
+        };
+        assert_eq!(call.arguments[key], "a.txt");
+        call.arguments.insert(key.into(), edit.clone());
+        ctx.messages
+            .extend([assistant_msg(reply), read_tool_result()]);
+        run_thread_turn(&api, &model, ctx, opts).await;
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            parsed_body(&requests[1])["thread"]["previous_message_id"],
+            "seed",
+            "cache marker moved"
+        );
+        let body = parsed_body(&requests[2]);
+        assert_eq!(
+            body["thread"]["type"], "create",
+            "edited tool argument {key}"
+        );
+        assert_eq!(body["messages"][3]["content"][1]["input"][key], edit);
+    }
+}
+
+/// parity: AI-API-ANTHROPIC
+#[tokio::test]
+async fn anthropic_thread_result_shape() {
+    use ovo_ai::types::content::StopReason;
+    use ovo_ai::types::message::AssistantMessage;
+    use serde_json::json;
+    for text in ["contents", "edited"] {
+        let server = MockServer::start().await;
+        let model = thread_model(&server.uri(), Some(json!({"supportsMessageThreads":true})));
+        let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+        mount_sse(&server, sse_text_reply("reply_A", &model.id, "ok"), false).await;
+        let mut call = AssistantMessage::empty(&model, 0);
+        call.stop_reason = StopReason::ToolUse;
+        call.content.push(
+            serde_json::from_value(json!({
+                "type":"toolCall", "id":"call_1", "name":"Read", "arguments":{"path":"a.txt"}
+            }))
+            .unwrap_or_else(|_| panic!("tool fixture")),
+        );
+        let mut ctx = thread_context(
+            None,
+            vec![tool_def("Read", false)],
+            vec![user_msg("hi"), assistant_msg(call), read_tool_result()],
+        );
+        let mut opts = thread_opts(Some("result-shape"), &marker());
+        opts.base.on_payload = Some(Arc::new(move |params, _| {
+            let mut next = params.clone();
+            if let Some(last) = next["messages"]
+                .as_array_mut()
+                .and_then(|messages| messages.last_mut())
+                && last["content"][0]["type"] == "tool_result"
+            {
+                last["content"][0]["content"] = json!([{"type":"text", "text":text}]);
+            }
+            Box::pin(async move { Ok(Some(next)) })
+        }));
+        let reply = run_thread_turn(&api, &model, ctx.clone(), opts.clone()).await;
+        ctx.messages.extend([assistant_msg(reply), user_msg("two")]);
+        run_thread_turn(&api, &model, ctx, opts).await;
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(requests.len(), 2);
+        let body = parsed_body(&requests[1]);
+        if text == "contents" {
+            assert_eq!(
+                body["thread"]["previous_message_id"], "reply_A",
+                "equivalent result shape"
+            );
+            assert_eq!(body["messages"].as_array().map(Vec::len), Some(1));
+            assert_eq!(body["messages"][0]["content"][0]["text"], "two");
+        } else {
+            assert_eq!(body["thread"]["type"], "create", "result text changed");
+            assert_eq!(body["messages"][2]["content"][0]["content"], "contents");
+        }
+    }
+}
+
+/// parity: AI-API-ANTHROPIC
+#[tokio::test]
+async fn anthropic_thread_hook_betas() {
+    let expected = vector("vectors/ai/anthropic-request.json");
+    let cases = expected["threadHook"]
+        .as_array()
+        .unwrap_or_else(|| panic!("thread hook cases"));
+    assert_eq!(cases.len(), 5);
+    for case in cases {
+        check_thread_hook_betas(case).await;
+    }
+}
+
+async fn check_thread_hook_betas(case: &Value) {
+    use serde_json::json;
+    let server = MockServer::start().await;
+    let mut model = thread_model(&server.uri(), Some(json!({"supportsMessageThreads":true})));
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    mount_sse(&server, sse_text_reply("msg_1", &model.id, "ok"), false).await;
+    let mut ctx = simple_context();
+    let mut opts = thread_opts(case["sessionId"].as_str(), &marker());
+    if let Some(configured) = case.get("configured") {
+        model.headers = Some(serde_json::Map::from_iter([(
+            "Anthropic-Beta".into(),
+            json!("model-beta"),
+        )]));
+        opts.base.headers = Some(serde_json::Map::from_iter([(
+            "anthropic-beta".into(),
+            configured.clone(),
+        )]));
+    }
+    let replacement = case.get("betas").cloned();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = Arc::clone(&seen);
+    opts.base.on_payload = Some(Arc::new(move |params, _| {
+        captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(params["betas"].clone());
+        let mut next = params.clone();
+        if let Some(value) = &replacement {
+            next["betas"] = value.clone();
+        } else if let Some(map) = next.as_object_mut() {
+            map.shift_remove("betas");
+        }
+        Box::pin(async move { Ok(Some(next)) })
+    }));
+    for _ in 0..2 {
+        let reply = run_thread_turn(&api, &model, ctx.clone(), opts.clone()).await;
+        ctx.messages.extend([assistant_msg(reply), user_msg("two")]);
+    }
+    opts.base.on_payload = None;
+    run_thread_turn(&api, &model, ctx, opts).await;
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(
+        requests.len(),
+        3,
+        "two hooked turns and one unhooked control"
+    );
+    let betas = seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for i in 0..2 {
+        let turn = &case["turns"][i];
+        assert_eq!(
+            requests[i]
+                .headers
+                .get("anthropic-beta")
+                .and_then(|value| value.to_str().ok()),
+            turn["beta"].as_str(),
+            "effective beta header for {}",
+            case["sessionId"]
+        );
+        assert_eq!(
+            turn["body"].as_str().map(str::as_bytes),
+            Some(requests[i].body.as_slice()),
+            "wire body"
+        );
+        assert_eq!(betas[i], turn["hookBetas"], "built beta list");
+    }
+    assert_eq!(
+        parsed_body(&requests[2])["thread"]["type"],
+        if case.get("configured").is_some() && case["betas"].is_null() {
+            "continue"
+        } else {
+            "create"
+        },
+        "only changed effective betas reset the thread"
+    );
+}
+
+/// parity: AI-API-ANTHROPIC
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn anthropic_thread_cancel_payload() {
+    use std::time::Duration;
+
+    use tokio::sync::Notify;
+    use tokio_util::sync::CancellationToken;
+    let server = MockServer::start().await;
+    let model = thread_model(
+        &server.uri(),
+        Some(serde_json::json!({"supportsMessageThreads":true})),
+    );
+    let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+    mount_sse(&server, sse_text_reply("seed", &model.id, "ok"), false).await;
+    let opts = thread_opts(Some("cancel-hook"), &marker());
+    let mut ctx = simple_context();
+    let seed = run_thread_turn(&api, &model, ctx.clone(), opts.clone()).await;
+    ctx.messages.extend([assistant_msg(seed), user_msg("two")]);
+    let mut rejected = opts.clone();
+    rejected.base.on_payload = Some(Arc::new(|_, _| {
+        Box::pin(std::future::ready(Err(ovo_ai::options::TransformError)))
+    }));
+    let failure = api
+        .stream_with(&model, normalize_context(&ctx), rejected)
+        .result()
+        .await;
+    assert_eq!(
+        failure.stop_reason,
+        ovo_ai::types::content::StopReason::Error
+    );
+    assert_eq!(
+        failure.error_message.as_deref(),
+        Some("extension transform failed")
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        1
+    );
+    for pending in [true, false] {
+        let signal = CancellationToken::new();
+        let mut cancelled = opts.clone();
+        cancelled.base.signal = Some(signal.clone());
+        let entered = Arc::new(Notify::new());
+        let started = Arc::clone(&entered);
+        let cancel = signal.clone();
+        cancelled.base.on_payload = Some(Arc::new(move |_, _| {
+            started.notify_one();
+            if pending {
+                return Box::pin(std::future::pending());
+            }
+            let cancel = cancel.clone();
+            Box::pin(async move {
+                cancel.cancel();
+                Ok(None)
+            })
+        }));
+        let stream = api.stream_with(&model, normalize_context(&ctx), cancelled);
+        tokio::time::timeout(Duration::from_secs(3), entered.notified())
+            .await
+            .unwrap_or_else(|_| panic!("hook not entered"));
+        signal.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(1), stream.result())
+            .await
+            .unwrap_or_else(|_| panic!("hook blocked cancellation"));
+        assert_eq!(
+            result.stop_reason,
+            ovo_ai::types::content::StopReason::Aborted
+        );
+    }
+    run_thread_turn(&api, &model, ctx, opts).await;
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 2, "no cancelled inference");
+    assert_eq!(
+        parsed_body(&requests[1])["thread"]["previous_message_id"],
+        "seed",
+        "unsubmitted turns cannot consume a reply"
+    );
+}
+
+/// parity: AI-API-ANTHROPIC
+#[tokio::test]
+async fn anthropic_message_threads_continue() {
+    verify_thread_happy_path().await;
+    verify_thread_mutations_reset().await;
+    verify_thread_new_thread_errors().await;
+    verify_thread_unsupported_disables_session().await;
+    verify_thread_non_thread_error_and_failed_resend().await;
+    verify_thread_strict_fallback_interaction().await;
+    verify_thread_suppression_cases().await;
+    verify_thread_no_record_cases().await;
+    verify_thread_concurrent_single_use().await;
+    verify_thread_on_payload_ordering().await;
+}
