@@ -363,34 +363,10 @@ fn request_headers(
     api_key: Option<&str>,
     adc: Option<&crate::auth::gcp::AdcAuth>,
 ) -> Map<String, Value> {
-    let target = crate::identity::ClientIdentityTarget {
-        provider: model.provider.as_str().to_owned(),
-        base_url: model.base_url.clone(),
-    };
-    let mut identity = Map::new();
-    for (name, value) in crate::identity::get_identity_headers(
-        &target,
-        base.identity.as_ref(),
-        crate::identity::OVO_PRODUCT,
-        crate::identity::OVO_VERSION,
-    ) {
-        identity.insert(name, Value::from(value));
-    }
-    let mut merged = crate::http::headers::provider_headers_to_record(&[
-        Some(&identity),
-        model.headers.as_ref(),
-        base.headers.as_ref(),
-    ])
-    .unwrap_or_default();
-    merged.insert("content-type".into(), Value::from("application/json"));
-    if let Some(key) = api_key {
-        let key_present = merged
-            .keys()
-            .any(|name| name.eq_ignore_ascii_case("x-goog-api-key"));
-        if !key.is_empty() && !key_present {
-            merged.insert("x-goog-api-key".into(), Value::from(key));
-        }
-    } else if let Some(auth) = adc {
+    let mut merged = super::google_shared::base_request_headers(model, base, api_key);
+    if api_key.is_none()
+        && let Some(auth) = adc
+    {
         let auth_present = merged
             .keys()
             .any(|name| name.eq_ignore_ascii_case("authorization"));
