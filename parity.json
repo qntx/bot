@@ -698,12 +698,14 @@
       ],
       "vectors": [
         "vectors/ai/codex-request.json",
+        "vectors/ai/codex-sessions.json",
         "vectors/ai/codex-stream.json",
         "vectors/ai/codex-websocket.json"
       ],
       "rust": [
         "crates/ovo-ai/tests/codex_logging.rs",
         "crates/ovo-ai/tests/it/codex.rs",
+        "crates/ovo-ai/tests/it/codex_sessions.rs",
         "crates/ovo-ai/tests/it/codex_stream.rs",
         "crates/ovo-ai/tests/it/codex_websocket.rs",
         "crates/ovo-ai/tests/it/codex_websocket/boundaries.rs",
@@ -719,13 +721,14 @@
         "error-body-over-cap",
         "error-body-withheld",
         "sse-body-budget",
+        "codex-session-ownership",
         "codex-websocket-budget",
         "codex-replay-signatures"
       ],
       "audit": {
         "round": 1,
-        "status": "partial",
-        "issues": [252, 253]
+        "status": "proven",
+        "issues": []
       }
     },
     {
@@ -2003,6 +2006,7 @@
     "error-stacks": "JavaScript Error.stack strings embed engine and installation paths; frozen vectors omit them and ovo does not synthesize them.",
     "credential-redaction": "Provider-controlled error text and diagnostic data are redacted for echoed request credentials before storage or truncation; upstream reproduces the server's text unchanged.",
     "sse-body-budget": "Unlike pi, ovo counts every body byte through the first terminal, including SSE framing and heartbeats. A terminal within 16 MiB wins; overflow is a source error, not EOF for a cut record.",
+    "codex-session-ownership": "Unlike pi's global cache, adapter clones share reservations before dialing, check the endpoint and cancel busy owners on close. Concurrent turns cannot replace another turn's socket or history, including on stale completion or expiry. Retries discard the abandoned socket's response ID even when the new attempt supplies none, and previous_response_not_found never retries once an assistant output block has started.",
     "codex-websocket-budget": "Unlike pi, ovo bounds individual WebSocket frames, reassembled messages and cumulative data payloads across a turn's WebSocket attempts to 16 MiB. Overflow rejects the whole offending message before hooks and preserves accepted partials without replay.",
     "codex-replay-signatures": "Codex keeps accepted partials on overflow and omits whole replay signatures, tool item IDs and namespaces that echo final request secrets, including encrypted backfills. Unsafe required call IDs or tool names fail before publication. The raw event hook and visible model content stay unchanged.",
     "error-body-over-cap": "OVO-019: an HTTP chat error body with bytes beyond the 65536-byte transport cap is never reproduced, even in part; the body text is the fixed string `response body exceeded 65536 bytes`.",
@@ -2290,10 +2294,7 @@
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
     },
-    "packages/ai/test/openai-codex-stream.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-CODEX"
-    },
+    "packages/ai/test/openai-codex-stream.test.ts": ["AI-API-CODEX"],
     "packages/ai/test/openai-completions-cache-control-format.test.ts": [
       "AI-API-OPENAI-COMPLETIONS"
     ],
