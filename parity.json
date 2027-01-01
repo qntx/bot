@@ -1113,12 +1113,15 @@
       "id": "SESSION-INTEROP",
       "upstream": ["packages/coding-agent/src/core/session-manager.ts"],
       "vectors": ["vectors/session/interop.json"],
-      "rust": ["crates/ovo-session/tests/it/interop.rs"],
+      "rust": [
+        "crates/ovo-session/tests/it/interop.rs",
+        "crates/ovo-cli/tests/rpc_interop_live.rs"
+      ],
       "classes": [],
       "audit": {
         "round": 1,
-        "status": "partial",
-        "issues": [217]
+        "status": "proven",
+        "issues": []
       }
     },
     {

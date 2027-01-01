@@ -11,7 +11,7 @@ import { Readable, Writable } from "node:stream";
 import type { Readable as ReadableStreamNode, Writable as WritableStreamNode } from "node:stream";
 
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { RpcClient } from "@earendil-works/pi-coding-agent";
+import { RpcClient, SessionManager } from "@earendil-works/pi-coding-agent";
 
 import { OvoRpcClient } from "../../packages/ovo/src/index.ts";
 
@@ -674,8 +674,187 @@ if (
   throw new Error("usage: rpc-interop-driver.ts <mode> <ovo-bin> <work-root>");
 }
 
+async function runSessionRoundTrip(
+  ovoBin: string,
+  workRoot: string,
+): Promise<Record<string, unknown>> {
+  const spawnedPids: number[] = [];
+  const dir = join(workRoot, "session-rt");
+  const { work, agent, env } = prepareEnv(dir);
+  const sessionDir = join(agent, "sessions");
+  mkdirSync(sessionDir, { recursive: true });
+
+  const startOvo = (args: ReadonlyArray<string>, clockMs = T0) => {
+    const child = spawn(ovoBin, ["--mode", "rpc", ...args], {
+      cwd: work,
+      env: { ...env, OVO_TEST_CLOCK_MS: String(clockMs) },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    if (typeof child.pid === "number") {
+      spawnedPids.push(child.pid);
+    }
+    return { child, client: toOvoClient(child) };
+  };
+
+  // 1. ovo RPC writes a v3 session.
+  let sessionFile: string;
+  let initialEntries: unknown[];
+  let initialLeafId: string | null;
+  let initialMessages: unknown[];
+  {
+    const { child, client } = startOvo([]);
+    try {
+      await client.promptAndWait("Round-trip turn 1");
+      await client.promptAndWait("Round-trip turn 2");
+      await client.setSessionName("ovo-rpc-session");
+      const bashResult = await client.bash("printf session-ok");
+      assert.equal(bashResult.output, "session-ok");
+      const state = await client.getState();
+      assert.ok(typeof state.sessionFile === "string" && state.sessionFile.length > 0);
+      ({ sessionFile } = state);
+      const entries = await client.getEntries();
+      initialEntries = entries.entries;
+      initialLeafId = entries.leafId;
+      initialMessages = await client.getMessages();
+    } finally {
+      await client.close();
+      if (child.exitCode === null) {
+        await once(child, "exit");
+      }
+    }
+  }
+
+  // 2. Pinned pi opens, verifies, labels, branches, appends, and renames the file.
+  const piSm = SessionManager.open(sessionFile, sessionDir);
+  assert.equal(piSm.getLeafId(), initialLeafId);
+  assert.equal(piSm.getSessionName(), "ovo-rpc-session");
+  assert.equal(piSm.getEntries().length, initialEntries.length);
+  assert.equal(piSm.buildSessionContext().messages.length, initialMessages.length);
+  const piEntries = piSm.getEntries();
+  const firstUser = piEntries.find(
+    (entry) => entry.type === "message" && entry.message.role === "user",
+  );
+  const firstAssistant = piEntries.find(
+    (entry) => entry.type === "message" && entry.message.role === "assistant",
+  );
+  assert.ok(firstUser && firstAssistant);
+  piSm.appendLabelChange(firstUser.id, "pi-root");
+  piSm.branch(firstAssistant.id);
+  const altUserId = piSm.appendMessage({
+    role: "user",
+    content: "pi branched user",
+    timestamp: T0 + 1000,
+  });
+  piSm.appendMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "pi branched assistant" }],
+    api: "faux",
+    provider: "faux",
+    model: "faux-1",
+    usage: {
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop",
+    timestamp: T0 + 2000,
+  });
+  piSm.appendLabelChange(altUserId, "pi-alt-branch");
+  piSm.appendSessionInfo("pi-branched-session");
+  const piModifiedEntries = piSm.getEntries();
+  const piModifiedLeafId = piSm.getLeafId();
+  const piModifiedContext = piSm.buildSessionContext();
+
+  // 3. ovo RPC opens pi's branched/labelled file, inspects, appends, and forks.
+  let resumedLeafId: string | null;
+  let resumedEntryCount: number;
+  let forkedFile: string;
+  let forkedLeafId: string | null;
+  let forkedEntryCount: number;
+  let missingForkErr: string;
+  {
+    const { child, client } = startOvo(["--session", sessionFile], T0 + 60_000);
+    try {
+      const state = await client.getState();
+      assert.equal(state.sessionName, "pi-branched-session");
+      const entries = await client.getEntries();
+      assert.equal(entries.entries.length, piModifiedEntries.length);
+      assert.equal(entries.leafId, piModifiedLeafId);
+      const tree = await client.getTree();
+      assert.equal(tree.leafId, piModifiedLeafId);
+      const messages = await client.getMessages();
+      assert.equal(messages.length, piModifiedContext.messages.length);
+      const forkMessages = await client.getForkMessages();
+      assert.ok(forkMessages.some((item) => item.entryId === firstUser.id));
+
+      await client.promptAndWait("resume on pi branch");
+      const resumed = await client.getEntries();
+      resumedLeafId = resumed.leafId;
+      resumedEntryCount = resumed.entries.length;
+      assert.ok(resumedEntryCount > piModifiedEntries.length);
+
+      missingForkErr = await captureError(async () => client.fork("no-such-id"));
+      assert.ok(missingForkErr.length > 0);
+
+      // Fork from altUserId so the forked file holds prior entries and parentSession immediately.
+      const forkOutcome = await client.fork(altUserId);
+      assert.equal(forkOutcome.cancelled, false);
+      const forkState = await client.getState();
+      assert.ok(typeof forkState.sessionFile === "string" && forkState.sessionFile.length > 0);
+      forkedFile = forkState.sessionFile;
+      assert.notEqual(forkedFile, sessionFile);
+      const forkedEntries = await client.getEntries();
+      forkedLeafId = forkedEntries.leafId;
+      forkedEntryCount = forkedEntries.entries.length;
+      assert.ok(forkedEntryCount > 0);
+    } finally {
+      await client.close();
+      if (child.exitCode === null) {
+        await once(child, "exit");
+      }
+    }
+  }
+
+  // 4. Pinned pi reopens both the resumed file and the forked file.
+  const piResumed = SessionManager.open(sessionFile, sessionDir);
+  assert.equal(piResumed.getLeafId(), resumedLeafId);
+  assert.equal(piResumed.getEntries().length, resumedEntryCount);
+  assert.equal(piResumed.getLabel(firstUser.id), "pi-root");
+  assert.equal(piResumed.getLabel(altUserId), "pi-alt-branch");
+
+  const piForked = SessionManager.open(forkedFile, sessionDir);
+  assert.equal(piForked.getHeader()?.parentSession, sessionFile);
+  assert.equal(piForked.getLeafId(), forkedLeafId);
+  assert.equal(piForked.getEntries().length, forkedEntryCount);
+
+  const survivingPids = await waitForPidsDead(spawnedPids);
+  return {
+    ok: true,
+    survivingPids,
+    resumedFile: sessionFile,
+    resumedLeafId,
+    resumedEntryCount,
+    resumedBranch: piResumed.getBranch().map((entry) => entry.id),
+    resumedLabels: {
+      [firstUser.id]: piResumed.getLabel(firstUser.id),
+      [altUserId]: piResumed.getLabel(altUserId),
+    },
+    resumedContextRoles: piResumed.buildSessionContext().messages.map((message) => message.role),
+    forkedFile,
+    forkedLeafId,
+    forkedEntryCount,
+    forkedParentSession: piForked.getHeader()?.parentSession,
+    missingForkErr,
+  };
+}
+
 if (mode === "rpc-all") {
   console.log(JSON.stringify(await runRpcAll(ovoBin, workRoot)));
+} else if (mode === "session-round-trip") {
+  console.log(JSON.stringify(await runSessionRoundTrip(ovoBin, workRoot)));
 } else {
   throw new Error(`unknown driver mode: ${mode}`);
 }

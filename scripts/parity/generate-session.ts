@@ -3390,6 +3390,39 @@ const piToRust: PiToRust[] = [
       op("appendLabelChange", { targetId: "f1", label: "future" }, "r"),
     ],
   },
+  {
+    name: "branched-labelled",
+    piSteps: [
+      {
+        op: "create",
+        as: "s",
+        cwd: "$ROOT/project",
+        sessionDir: "$ROOT/sessions",
+        options: { id: "pi-branched-labelled" },
+      },
+      msg(user("root question"), "u1"),
+      msg(assistant("first answer"), "a1"),
+      msg(user("mainline follow-up"), "u2"),
+      msg(assistant("mainline answer"), "a2"),
+      op("appendLabelChange", { targetId: ref("u1"), label: "root-label" }),
+      op("appendLabelChange", { targetId: ref("a2"), label: "main-leaf" }),
+      op("branch", { id: ref("a1") }),
+      msg(user("alt branch question"), "u3"),
+      msg(assistant("alt branch answer"), "a3"),
+      op("appendLabelChange", { targetId: ref("u3"), label: "alt-branch" }),
+      op("appendSessionInfo", { name: "pi branched" }),
+      snap(),
+    ],
+    rustSteps: [
+      msg(user("ovo follow-up", 400), "u4", "r"),
+      op("appendLabelChange", { targetId: ref("u4"), label: "ovo-follow" }, "r"),
+      op("branch", { id: "00000001" }, "r"),
+      msg(user("third branch question", 401), undefined, "r"),
+      msg(assistant("third branch answer", {}, 402), "a5", "r"),
+      op("appendLabelChange", { targetId: ref("a5"), label: "third-leaf" }, "r"),
+      op("appendSessionInfo", { name: "ovo resumed" }, "r"),
+    ],
+  },
 ];
 for (const spec of piToRust) {
   const input = scenario(spec.piSteps);
