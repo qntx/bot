@@ -37,6 +37,8 @@
     {
       "name": "text",
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hel\"}],\"role\":\"model\"}}]}\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"lo\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":2,\"totalTokenCount\":7}}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -145,6 +147,8 @@
     {
       "name": "thinking-interleaved-signatures",
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Let me \",\"thought\":true}],\"role\":\"model\"}}]}\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"think.\",\"thought\":true,\"thoughtSignature\":\"c2ln\"}],\"role\":\"model\"}}]}\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Answer \"}],\"role\":\"model\"}}]}\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"here.\",\"thoughtSignature\":\"dGV4dA\"}],\"role\":\"model\"}}]}\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"again\",\"thought\":true}],\"role\":\"model\"}}]}\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -414,6 +418,8 @@
         ]
       },
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"fc-1\",\"name\":\"read\",\"args\":{\"path\":\"a.txt\"}},\"thoughtSignature\":\"dG9vbA\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -569,6 +575,8 @@
         ]
       },
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{\"path\":\"a.txt\"}}}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -719,6 +727,8 @@
         ]
       },
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"fc-1\",\"name\":\"read\",\"args\":{\"path\":\"a\"}}},{\"functionCall\":{\"id\":\"fc-2\",\"name\":\"read\",\"args\":{\"path\":\"b\"}}}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -921,6 +931,8 @@
     {
       "name": "continuation-maps-length",
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"cut\"}],\"role\":\"model\"},\"finishReason\":\"CONTINUATION\"}]}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -998,6 +1010,8 @@
     {
       "name": "max-tokens",
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"cut\"}],\"role\":\"model\"},\"finishReason\":\"MAX_TOKENS\"}]}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1075,6 +1089,8 @@
     {
       "name": "safety-stop",
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}],\"role\":\"model\"},\"finishReason\":\"SAFETY\"}]}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1153,6 +1169,8 @@
     {
       "name": "usage-cached-and-thoughts",
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hmm\",\"thought\":true,\"thoughtSignature\":\"c2ln\"}],\"role\":\"model\"}}]}\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"answer\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":10,\"thoughtsTokenCount\":20,\"cachedContentTokenCount\":60,\"totalTokenCount\":130}}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1279,6 +1297,8 @@
     {
       "name": "response-id-first-wins",
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}],\"role\":\"model\"}}],\"responseId\":\"resp-1\"}\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"b\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"responseId\":\"resp-2\"}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1383,6 +1403,8 @@
     {
       "name": "no-finish-reason",
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"half\"}],\"role\":\"model\"}}]}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1459,6 +1481,8 @@
     {
       "name": "no-chunks-at-all",
       "sse": "",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1496,6 +1520,8 @@
     {
       "name": "prompt-blocked",
       "sse": "data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\",\"blockReasonMessage\":\"blocked for safety\"}}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1545,6 +1571,8 @@
     {
       "name": "prompt-blocked-other",
       "sse": "data: {\"promptFeedback\":{\"blockReason\":\"OTHER\"}}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1593,6 +1621,8 @@
     {
       "name": "malformed-json-chunk",
       "sse": "data: {invalid json\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1630,6 +1660,8 @@
     {
       "name": "signed-truncated-mid-segment",
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"half\",\"thoughtSignature\":\"c2ln\"}],\"role\":\"model\"}}]}\r\n\r\ndata: {\"candidates\":[",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1703,6 +1735,8 @@
     {
       "name": "truncated-mid-segment",
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"half\"}],\"role\":\"model\"}}]}\r\n\r\ndata: {\"candidates\":[",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1775,6 +1809,13 @@
       "name": "http-400",
       "status": 400,
       "body": "{\"error\":{\"code\":400,\"message\":\"Invalid JSON payload\",\"status\":\"INVALID_ARGUMENT\"}}",
+      "requestCount": 1,
+      "responseCallbacks": [
+        {
+          "status": 400,
+          "headers": {}
+        }
+      ],
       "events": [
         {
           "type": "error",
@@ -1810,6 +1851,8 @@
       "name": "http-500-no-json",
       "status": 500,
       "body": "Internal error",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "error",
@@ -1844,6 +1887,8 @@
     {
       "name": "abort-before",
       "abort": "before",
+      "requestCount": 0,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "error",
@@ -1878,6 +1923,8 @@
     {
       "name": "empty-candidates",
       "sse": "data: {\"candidates\":[]}\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -1989,6 +2036,8 @@
         ]
       },
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{}},\"thoughtSignature\":\"c2lnZWQ\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n",
+      "requestCount": 1,
+      "responseCallbacks": [],
       "events": [
         {
           "type": "start"
@@ -2104,6 +2153,1451 @@
         },
         "stopReason": "toolUse",
         "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "retry-429-over-cap-61",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "headers": [
+            [
+              "retry-after",
+              "61"
+            ]
+          ],
+          "body": "{\"error\":{\"code\":429,\"message\":\"first limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "status": 429,
+          "headers": [
+            [
+              "retry-after",
+              "61"
+            ]
+          ],
+          "body": "{\"error\":{\"code\":429,\"message\":\"second limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        }
+      ],
+      "requestCount": 2,
+      "responseCallbacks": [
+        {
+          "status": 429,
+          "headers": {}
+        },
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"code\":429,\"message\":\"second limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+      }
+    },
+    {
+      "name": "retry-429-over-cap-120",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "headers": [
+            [
+              "retry-after",
+              "120"
+            ]
+          ],
+          "body": "{\"error\":{\"code\":429,\"message\":\"first limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "status": 429,
+          "headers": [
+            [
+              "retry-after",
+              "120"
+            ]
+          ],
+          "body": "{\"error\":{\"code\":429,\"message\":\"second limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        }
+      ],
+      "requestCount": 2,
+      "responseCallbacks": [
+        {
+          "status": 429,
+          "headers": {}
+        },
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"code\":429,\"message\":\"second limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+      }
+    },
+    {
+      "name": "retry-429-no-retries",
+      "maxRetries": 0,
+      "responses": [
+        {
+          "status": 429,
+          "headers": [
+            [
+              "retry-after",
+              "120"
+            ]
+          ],
+          "body": "{\"error\":{\"code\":429,\"message\":\"limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        }
+      ],
+      "requestCount": 1,
+      "responseCallbacks": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"code\":429,\"message\":\"limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+      }
+    },
+    {
+      "name": "retry-429-then-success",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "headers": [
+            [
+              "retry-after",
+              "120"
+            ]
+          ],
+          "body": "{\"error\":{\"code\":429,\"message\":\"limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"recovered\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 2,
+      "responseCallbacks": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "recovered"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "retry-429-cancel-on-response",
+      "maxRetries": 1,
+      "abort": "on-response",
+      "responses": [
+        {
+          "status": 429,
+          "body": "{\"error\":{\"code\":429,\"message\":\"limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 1,
+      "responseCallbacks": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "aborted"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "errorMessage": "Request aborted"
+      }
+    },
+    {
+      "name": "retry-status-408-then-success",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 408,
+          "body": "{\"error\":{\"code\":408,\"message\":\"timeout\",\"status\":\"DEADLINE_EXCEEDED\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 2,
+      "responseCallbacks": [
+        {
+          "status": 408,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ok"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "ok"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "ok"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "ok"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "retry-status-409-then-success",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 409,
+          "body": "{\"error\":{\"code\":409,\"message\":\"conflict\",\"status\":\"ABORTED\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 2,
+      "responseCallbacks": [
+        {
+          "status": 409,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ok"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "ok"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "ok"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "ok"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "retry-status-500-then-success",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 500,
+          "body": "{\"error\":{\"code\":500,\"message\":\"server error\",\"status\":\"INTERNAL\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 2,
+      "responseCallbacks": [
+        {
+          "status": 500,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ok"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "ok"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "ok"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "ok"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "no-retry-status-400",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 400,
+          "body": "{\"error\":{\"code\":400,\"message\":\"bad request\",\"status\":\"INVALID_ARGUMENT\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 1,
+      "responseCallbacks": [
+        {
+          "status": 400,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"code\":400,\"message\":\"bad request\",\"status\":\"INVALID_ARGUMENT\"}}"
+      }
+    },
+    {
+      "name": "retry-429-ignores-x-should-retry-false",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "headers": [
+            [
+              "x-should-retry",
+              "false"
+            ]
+          ],
+          "body": "{\"error\":{\"code\":429,\"message\":\"limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 2,
+      "responseCallbacks": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ok"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "ok"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "ok"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "ok"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "retry-429-malformed-json",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "retry-after",
+              "1"
+            ]
+          ],
+          "body": "not json"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 1,
+      "responseCallbacks": [],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Unexpected token 'o', \"not json\" is not valid JSON"
+      }
+    },
+    {
+      "name": "retry-429-malformed-json-repeated-content-type",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "headers": [
+            [
+              "content-type",
+              "text/plain"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "retry-after",
+              "1"
+            ]
+          ],
+          "body": "not json"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 1,
+      "responseCallbacks": [],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Unexpected token 'o', \"not json\" is not valid JSON"
+      }
+    },
+    {
+      "name": "retry-429-bom-0",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "body": "{\"error\":{\"code\":429,\"message\":\"limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 2,
+      "responseCallbacks": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ok"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "ok"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "ok"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "ok"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "retry-429-bom-1",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "body": "﻿{\"error\":{\"code\":429,\"message\":\"limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 2,
+      "responseCallbacks": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ok"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "ok"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "ok"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "ok"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "retry-429-bom-2",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "body": "﻿﻿{\"error\":{\"code\":429,\"message\":\"limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 2,
+      "responseCallbacks": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ok"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "ok"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "ok"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "ok"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "retry-429-bom-3",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "body": "﻿﻿﻿{\"error\":{\"code\":429,\"message\":\"limit\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 1,
+      "responseCallbacks": [],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Unexpected token '﻿', \"﻿{\"error\":\"... is not valid JSON"
+      }
+    },
+    {
+      "name": "retry-429-text-no-retries",
+      "maxRetries": 0,
+      "responses": [
+        {
+          "status": 429,
+          "statusText": "Too Many Requests",
+          "headers": [
+            [
+              "content-type",
+              "text/plain"
+            ]
+          ],
+          "body": "rate limited"
+        }
+      ],
+      "requestCount": 1,
+      "responseCallbacks": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "{\"error\":{\"message\":\"rate limited\",\"code\":429,\"status\":\"Too Many Requests\"}}"
+      }
+    },
+    {
+      "name": "retry-429-text-one-retry",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "status": 429,
+          "statusText": "Too Many Requests",
+          "headers": [
+            [
+              "content-type",
+              "text/plain"
+            ]
+          ],
+          "body": "rate limited"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 2,
+      "responseCallbacks": [
+        {
+          "status": 429,
+          "headers": {}
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ok"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "ok"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "ok"
+                  }
+                ],
+                "role": "model"
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "ok"
+          }
+        ],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "STOP"
+      }
+    },
+    {
+      "name": "sse-error-chunk-no-http-retry",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "sse": "data: {\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"overloaded\"}}\r\n\r\n"
+        }
+      ],
+      "requestCount": 1,
+      "responseCallbacks": [],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "got status: UNAVAILABLE. {\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"overloaded\"}}"
+      }
+    },
+    {
+      "name": "connection-failure-no-retry-even-with-budget",
+      "maxRetries": 1,
+      "responses": [
+        {
+          "fetchError": "fetch failed"
+        },
+        {
+          "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+        }
+      ],
+      "requestCount": 1,
+      "responseCallbacks": [],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-generative-ai",
+        "provider": "google",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "fetch failed"
       }
     }
   ]

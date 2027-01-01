@@ -3,6 +3,9 @@
 //! providers wrap (`@anthropic-ai/sdk`, `openai`). Pure decisions —
 //! `sleep` and the request loop live with the transport.
 
+#[cfg(feature = "http")]
+mod deadline;
+
 use crate::http::headers::HeaderRecord;
 use crate::text::parse_date_digits;
 
@@ -68,6 +71,72 @@ fn server_delay_ms(headers: &HeaderRecord, now_ms: f64) -> Option<f64> {
         }
     }
     None
+}
+
+/// Longest leading ECMAScript `StrDecimalLiteral` prefix after JS
+/// whitespace trimming, matching `Number.parseFloat`.
+#[cfg(feature = "http")]
+fn parse_float_prefix(value: &str) -> Option<&str> {
+    let trimmed = crate::text::js_trim_start(value);
+    let bytes = trimmed.as_bytes();
+    let mut pos = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    if bytes.get(pos..)?.starts_with(b"Infinity") {
+        return trimmed.get(..pos + "Infinity".len());
+    }
+    let digits_start = pos;
+    while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+        pos += 1;
+    }
+    let has_int_digits = pos > digits_start;
+    let has_frac_digits = if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+        let frac_start = pos;
+        while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+            pos += 1;
+        }
+        pos > frac_start
+    } else {
+        false
+    };
+    if !has_int_digits && !has_frac_digits {
+        return None;
+    }
+    let before_exp = pos;
+    if matches!(bytes.get(pos), Some(b'e' | b'E')) {
+        pos += 1;
+        if matches!(bytes.get(pos), Some(b'+' | b'-')) {
+            pos += 1;
+        }
+        let exp_start = pos;
+        while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+            pos += 1;
+        }
+        if pos == exp_start {
+            pos = before_exp;
+        }
+    }
+    trimmed.get(..pos)
+}
+
+/// Parse Fetch-joined `retry-after-ms` and `retry-after` headers with
+/// ECMAScript `Number.parseFloat` and V8's legacy `Date.parse` fallback.
+/// Only `NaN` falls through to `Date.parse`; infinity and overflow yield `None`.
+#[cfg(feature = "http")]
+pub(crate) fn fetch_server_delay_ms(headers: &HeaderRecord, now_ms: f64) -> Option<f64> {
+    let parse_float = |value: &str| parse_float_prefix(value).map(crate::text::js_number_from_str);
+    if let Some(ms) = headers
+        .get("retry-after-ms")
+        .and_then(parse_float)
+        .filter(|ms| ms.is_finite())
+    {
+        return Some(ms);
+    }
+    let value = headers.get("retry-after")?;
+    let delay = match parse_float(value) {
+        Some(seconds) => seconds * 1000.0,
+        None => deadline::parse(value)? as f64 - now_ms,
+    };
+    delay.is_finite().then_some(delay)
 }
 
 /// Codex's `getRetryAfterDelayMs`: unlike pi's shared provider retry,
@@ -286,4 +355,169 @@ pub fn jitter() -> f64 {
     )]
     let fraction = (bits >> 11) as f64 / (1u64 << 53) as f64;
     fraction
+}
+
+#[cfg(test)]
+#[cfg(feature = "http")]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn headers_of(pairs: &[(&str, &str)]) -> HeaderRecord {
+        HeaderRecord::from_pairs(pairs.iter().copied())
+    }
+
+    #[test]
+    fn fetch_server_delay_ms_matches_parse_float_and_date_fallback() {
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after", "120, 120")]), 0.0),
+            Some(120_000.0)
+        );
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after", "5, 5")]), 0.0),
+            Some(5_000.0)
+        );
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after", "5, 120")]), 0.0),
+            Some(5_000.0)
+        );
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after", "120, 5")]), 0.0),
+            Some(120_000.0)
+        );
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after-ms", "120000, 120000")]), 0.0),
+            Some(120_000.0)
+        );
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after-ms", "1, 120000")]), 0.0),
+            Some(1.0)
+        );
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after-ms", "Infinity, 120000")]), 0.0),
+            None
+        );
+        assert_eq!(
+            fetch_server_delay_ms(
+                &headers_of(&[("retry-after-ms", "Infinity"), ("retry-after", "120")]),
+                0.0
+            ),
+            Some(120_000.0)
+        );
+        for non_finite in [
+            "Infinity",
+            "+Infinity",
+            "-Infinity",
+            "inf",
+            "INF",
+            "1e308",
+            "1e400",
+        ] {
+            assert_eq!(
+                fetch_server_delay_ms(&headers_of(&[("retry-after", non_finite)]), 0.0),
+                None,
+                "non-finite retry-after: {non_finite}"
+            );
+        }
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after", "12e")]), 0.0),
+            Some(12_000.0)
+        );
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after", "12e+foo")]), 0.0),
+            Some(12_000.0)
+        );
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after", "0x10")]), 0.0),
+            Some(0.0)
+        );
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after", ".5")]), 0.0),
+            Some(500.0)
+        );
+        assert_eq!(
+            fetch_server_delay_ms(&headers_of(&[("retry-after", "1.")]), 0.0),
+            Some(1_000.0)
+        );
+        assert_eq!(
+            fetch_server_delay_ms(
+                &headers_of(&[("retry-after", "wed, 21 oct 2099 07:28:00 gmt")]),
+                0.0
+            ),
+            Some(4_096_250_880_000.0)
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn fetch_joined_retry_headers_use_first_finite_prefix(
+            first in -1e100_f64..1e100_f64,
+            tail in "[0-9a-zA-Z ,+._-]{0,32}"
+        ) {
+            let formatted = crate::text::js_number_to_string(first);
+            let joined = format!("{formatted}, {tail}");
+            let expected_s = crate::text::js_number_from_str(&formatted);
+            prop_assert_eq!(
+                fetch_server_delay_ms(&headers_of(&[("retry-after-ms", &joined)]), 0.0),
+                Some(expected_s)
+            );
+            prop_assert_eq!(
+                fetch_server_delay_ms(&headers_of(&[("retry-after", &joined)]), 0.0),
+                Some(expected_s * 1000.0)
+            );
+        }
+
+        #[test]
+        fn non_finite_parse_float_retry_after_never_caps_or_returns_non_finite(
+            token in prop::sample::select(vec![
+                "Infinity", "+Infinity", "-Infinity", "1e308", "1e400",
+            ]),
+            tail in "[0-9a-zA-Z ,+._-]{0,16}"
+        ) {
+            let joined = if tail.is_empty() {
+                token.to_owned()
+            } else {
+                format!("{token}, {tail}")
+            };
+            let headers = headers_of(&[("retry-after", &joined)]);
+            prop_assert_eq!(fetch_server_delay_ms(&headers, 0.0), None);
+            let decision = provider_retry_with_delay(
+                Some(429),
+                &headers,
+                0,
+                1,
+                Some(DEFAULT_MAX_RETRY_DELAY_MS),
+                || fetch_server_delay_ms(&headers, 0.0),
+                &|| 0.5,
+            );
+            let is_finite_retry = matches!(decision, RetryDecision::Retry { delay_ms } if delay_ms.is_finite());
+            prop_assert!(is_finite_retry, "expected finite retry, got {:?}", decision);
+        }
+
+        #[test]
+        fn non_date_non_numeric_retry_after_never_caps(
+            token in prop::sample::select(vec!["inf", "INF", "NaN"]),
+            tail in "[a-zA-Z ,+._-]{0,16}"
+        ) {
+            let joined = if tail.is_empty() {
+                token.to_owned()
+            } else {
+                format!("{token}, {tail}")
+            };
+            let headers = headers_of(&[("retry-after", &joined)]);
+            prop_assert_eq!(fetch_server_delay_ms(&headers, 0.0), None);
+            let decision = provider_retry_with_delay(
+                Some(429),
+                &headers,
+                0,
+                1,
+                Some(DEFAULT_MAX_RETRY_DELAY_MS),
+                || fetch_server_delay_ms(&headers, 0.0),
+                &|| 0.5,
+            );
+            let is_finite_retry = matches!(decision, RetryDecision::Retry { delay_ms } if delay_ms.is_finite());
+            prop_assert!(is_finite_retry, "expected finite retry, got {:?}", decision);
+        }
+    }
 }

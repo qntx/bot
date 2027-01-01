@@ -19,30 +19,96 @@ pub(crate) fn response_status_text(response: &reqwest::Response) -> String {
         .unwrap_or_default()
 }
 
+/// Fetch response headers retaining every raw wire value per lowercase name,
+/// in lexicographical order. Debug output never reveals header values.
+#[cfg(feature = "http")]
+pub(crate) struct FetchResponseHeaders {
+    entries: std::collections::BTreeMap<String, Vec<secrecy::SecretString>>,
+}
+
+#[cfg(feature = "http")]
+impl std::fmt::Debug for FetchResponseHeaders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FetchResponseHeaders")
+            .field("count", &self.entries.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "http")]
+impl FetchResponseHeaders {
+    pub(crate) fn from_header_map(headers: &reqwest::header::HeaderMap) -> Self {
+        use secrecy::SecretString;
+        let mut entries = std::collections::BTreeMap::<String, Vec<SecretString>>::new();
+        for (name, value) in headers {
+            let projected: String = value.as_bytes().iter().copied().map(char::from).collect();
+            let trimmed = trim_http_whitespace(&projected).to_owned();
+            entries
+                .entry(name.as_str().to_ascii_lowercase())
+                .or_default()
+                .push(SecretString::from(trimmed));
+        }
+        Self { entries }
+    }
+
+    /// Fetch `Headers.get(name)`: joins all values for `name` with `", "`.
+    pub(crate) fn get(&self, name: &str) -> Option<String> {
+        let values = self.entries.get(&name.to_ascii_lowercase())?;
+        (!values.is_empty()).then(|| join_header_values(values))
+    }
+
+    /// Unredacted Fetch-joined record for retry hint classification only.
+    pub(crate) fn to_retry_record(&self) -> HeaderRecord {
+        let entries = self
+            .entries
+            .iter()
+            .filter(|(_, values)| !values.is_empty())
+            .map(|(name, values)| (name.clone(), join_header_values(values)))
+            .collect();
+        HeaderRecord { entries }
+    }
+
+    /// Fetch `Headers.entries()` projected to a record: lowercase
+    /// lexicographical names, ordinary repetitions joined with `", "`, and
+    /// `set-cookie` keeping only its last value.
+    pub(crate) fn to_callback_headers(&self) -> Map<String, Value> {
+        use secrecy::ExposeSecret as _;
+        let mut out = Map::new();
+        for (name, values) in &self.entries {
+            let Some(last) = values.last() else {
+                continue;
+            };
+            let value = if name == "set-cookie" {
+                last.expose_secret().to_owned()
+            } else {
+                join_header_values(values)
+            };
+            out.insert(name.clone(), Value::String(value));
+        }
+        out
+    }
+}
+
+#[cfg(feature = "http")]
+fn join_header_values(values: &[secrecy::SecretString]) -> String {
+    use secrecy::ExposeSecret as _;
+    let mut joined = String::new();
+    for (index, part) in values.iter().enumerate() {
+        if index != 0 {
+            joined.push_str(", ");
+        }
+        joined.push_str(part.expose_secret());
+    }
+    joined
+}
+
 /// Fetch's byte-string response projection, before adapter-specific masking.
 #[cfg(feature = "http")]
 pub(crate) fn fetch_metadata(response: &reqwest::Response) -> crate::options::ResponseMetadata {
-    let headers = response.headers();
-    let mut metadata = crate::options::ResponseMetadata {
+    crate::options::ResponseMetadata {
         status: response.status().as_u16(),
-        ..crate::options::ResponseMetadata::default()
-    };
-    for name in headers.keys() {
-        let mut value = String::new();
-        for (index, part) in headers.get_all(name).iter().enumerate() {
-            // Headers.entries exposes Set-Cookie separately; the last record wins.
-            if name == reqwest::header::SET_COOKIE {
-                value.clear();
-            } else if index != 0 {
-                value.push_str(", ");
-            }
-            value.extend(part.as_bytes().iter().copied().map(char::from));
-        }
-        metadata
-            .headers
-            .insert(name.as_str().into(), Value::String(value));
+        headers: FetchResponseHeaders::from_header_map(response.headers()).to_callback_headers(),
     }
-    metadata
 }
 
 /// `Record<string, string>` as upstream sees it (`Headers` already
