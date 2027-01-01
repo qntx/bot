@@ -700,7 +700,7 @@ mod tests {
     struct HandleInput;
 
     impl ovo_ext::Extension for HandleInput {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "handled"
         }
 
@@ -709,80 +709,78 @@ mod tests {
             registrar: &'a mut ovo_ext::Registrar,
         ) -> futures::future::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
             registrar.on(ovo_ext::Handler::Input(Box::new(|_| {
-                Box::pin(async { Ok(ovo_ext::InputAction::Handled) })
+                Box::pin(std::future::ready(Ok(ovo_ext::InputAction::Handled)))
             })));
-            Box::pin(async { Ok(()) })
+            Box::pin(std::future::ready(Ok(())))
         }
     }
 
     /// parity: EXT-COMPOSE
     #[tokio::test]
     async fn extension_print_handled() {
-        for prior in [
-            assistant("stop", None),
-            assistant("error", Some("old failure")),
-        ] {
-            let temp = tempfile::tempdir().expect("tempdir");
-            let cwd = temp.path();
-            let mut options = ovo_host::HostOptions::new(
-                cwd.to_owned(),
-                ovo_config::AgentDir::new(cwd.join("agent")),
-                Arc::new(ovo_session::SystemSources),
-            );
-            let store = ovo_session::SessionStore::new(
-                options.agent_dir.path(),
-                Arc::clone(&options.sources),
-            );
-            let mut manager = store
-                .create(
-                    &cwd.to_string_lossy(),
-                    ovo_session::CreateOptions::default(),
-                )
-                .expect("session");
-            manager
-                .append(ovo_session::NewEntry::Message(prior.clone()))
-                .expect("history");
-            options.session.mode = ovo_host::SessionMode::Open(
-                manager
-                    .session_file()
-                    .expect("file")
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-            options.extensions.push(Arc::new(HandleInput));
-            let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
-                .expect("faux");
-            let provider = Arc::clone(&faux.provider);
-            options.providers.push(Arc::new(move |models| {
-                models.set_provider(Arc::clone(&provider));
-                Ok(())
-            }));
-            let executor = Arc::new(ovo_tools::LocalExecutor::new());
-            let runtime = ovo_host::start(
-                options,
-                Arc::<ovo_tools::LocalExecutor>::clone(&executor),
-                |_| {},
+        assert_handled_after(assistant("stop", None)).await;
+        assert_handled_after(assistant("error", Some("old failure"))).await;
+    }
+
+    async fn assert_handled_after(prior: ovo_agent::AgentMessage) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cwd = temp.path();
+        let mut options = ovo_host::HostOptions::new(
+            cwd.to_owned(),
+            ovo_config::AgentDir::new(cwd.join("agent")),
+            Arc::new(ovo_session::SystemSources),
+        );
+        let store =
+            ovo_session::SessionStore::new(options.agent_dir.path(), Arc::clone(&options.sources));
+        let mut manager = store
+            .create(
+                &cwd.to_string_lossy(),
+                ovo_session::CreateOptions::default(),
             )
-            .await
-            .expect("resume");
-            assert_eq!(runtime.session().last_message(), Some(prior));
-            let (stdout, out) = crate::testutil::Capture::new();
-            let (stderr, err) = crate::testutil::Capture::new();
-            let outcome = run_print_mode(PrintModeInput::new(
-                runtime,
-                executor,
-                tokio::runtime::Handle::current(),
-                PrintMode::Text,
-                vec![PrintPrompt::new("handled".into(), Vec::new())],
-                PrintStreams::new(Box::new(stdout), Box::new(stderr)),
-                Arc::new(|code| unreachable!("forced exit {code}")),
-            ))
-            .await;
-            assert_eq!(faux.state.lock().expect("state").call_count, 0);
-            assert_eq!(out.text(), "");
-            assert_eq!(err.text(), "");
-            assert_eq!(outcome.exit_code, 0);
-        }
+            .expect("session");
+        manager
+            .append(ovo_session::NewEntry::Message(prior.clone()))
+            .expect("history");
+        options.session.mode = ovo_host::SessionMode::Open(
+            manager
+                .session_file()
+                .expect("file")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        options.extensions.push(Arc::new(HandleInput));
+        let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
+            .expect("faux");
+        let provider = Arc::clone(&faux.provider);
+        options.providers.push(Arc::new(move |models| {
+            models.set_provider(Arc::clone(&provider));
+            Ok(())
+        }));
+        let executor = Arc::new(ovo_tools::LocalExecutor::new());
+        let runtime = ovo_host::start(
+            options,
+            Arc::<ovo_tools::LocalExecutor>::clone(&executor),
+            |_| {},
+        )
+        .await
+        .expect("resume");
+        assert_eq!(runtime.session().last_message(), Some(prior));
+        let (stdout, out) = crate::testutil::Capture::new();
+        let (stderr, err) = crate::testutil::Capture::new();
+        let outcome = run_print_mode(PrintModeInput::new(
+            runtime,
+            executor,
+            tokio::runtime::Handle::current(),
+            PrintMode::Text,
+            vec![PrintPrompt::new("handled".into(), Vec::new())],
+            PrintStreams::new(Box::new(stdout), Box::new(stderr)),
+            Arc::new(|code| unreachable!("forced exit {code}")),
+        ))
+        .await;
+        assert_eq!(faux.state.lock().expect("state").call_count, 0);
+        assert_eq!(out.text(), "");
+        assert_eq!(err.text(), "");
+        assert_eq!(outcome.exit_code, 0);
     }
 
     #[test]
