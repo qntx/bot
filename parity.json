@@ -1500,7 +1500,7 @@
         "packages/coding-agent/src/main.ts",
         "packages/ai/src/models.ts"
       ],
-      "vectors": ["vectors/harness/rpc.json"],
+      "vectors": ["vectors/harness/rpc.json", "vectors/ai/catalog.json"],
       "rust": [
         "crates/ovo-cli/tests/rpc_vectors.rs",
         "crates/ovo-cli/tests/common/rpc_commands.rs",

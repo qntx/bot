@@ -1642,12 +1642,12 @@ impl CredentialStore for CountingStore {
         self.inner.list()
     }
 
-    fn modify<'a>(
+    fn mutate<'a>(
         &'a self,
         id: &'a str,
-        f: ovo_ai::auth::store::ModifyFn<'a>,
+        mutation: ovo_ai::auth::store::CredentialMutation,
     ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
-        self.inner.modify(id, f)
+        self.inner.mutate(id, mutation)
     }
 
     fn delete<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), AuthError>> {
@@ -1661,11 +1661,15 @@ async fn check_auth_and_get_available_read_credential_store_once_per_provider() 
     let mut options = CreateModelsOptions::default();
     options.credentials = Some(Arc::<CountingStore>::clone(&store));
     let models = create_models(options);
+    let http = codex_http();
     let ids = ["ambient", "missing", "oauth", "stored"];
     for id in ids {
         let mut provider = TestProvider::new(id);
         provider.auth.api_key = Some(env_key_auth((id == "ambient").then_some("test")));
-        provider.auth.oauth = Some(ovo_ai::auth::resolve::openai_codex_oauth());
+        provider.auth.oauth = Some(ovo_ai::auth::resolve::openai_codex_oauth(
+            &http,
+            &ovo_ai::auth::system_clock(),
+        ));
         provider.set(&models);
     }
     store_api_key_account(&store.inner, "stored", "first", "test").await;

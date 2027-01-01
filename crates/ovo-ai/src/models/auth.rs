@@ -488,7 +488,7 @@ impl Models {
             _ => None,
         };
         let signal = CancellationToken::new();
-        let input = crate::auth::resolve::ApiKeyResolveInput {
+        let input = ApiKeyResolveInput {
             credential: api_credential,
             env: self.registry.env.as_ref(),
             file_exists: self.registry.file_exists.as_ref(),

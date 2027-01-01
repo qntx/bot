@@ -1,3 +1,4 @@
+// Ported from earendil-works/pi packages/ai/src/auth/oauth/openai-codex.ts (MIT).
 //! `auth/oauth/openai-codex.ts` refresh half: the `ChatGPT` token
 //! exchange. Interactive login (browser/device flows) is not ported.
 //!
