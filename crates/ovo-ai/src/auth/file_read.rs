@@ -5,15 +5,25 @@
 //! `FileExists`) or injects an in-memory fixture.
 
 use std::collections::HashMap;
+use std::io::{self, Read};
 
-/// File-content access for credentials. Synchronous because the read is
-/// one small local file and callers isolate it with `spawn_blocking`.
+/// Synchronous credential access. Consumers run reads on the blocking pool.
 pub trait FileRead: Send + Sync + std::fmt::Debug {
-    /// Read the file at `path`.
+    /// Open a credential stream so each format can enforce its own limits.
     ///
     /// # Errors
-    /// The host filesystem error when the file is missing or unreadable.
-    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>>;
+    /// The host error if the file cannot be opened.
+    fn open_file(&self, path: &str) -> io::Result<Box<dyn Read + '_>>;
+
+    /// Read a complete credential document.
+    ///
+    /// # Errors
+    /// The host error if the file cannot be opened or read.
+    fn read_file(&self, path: &str) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.open_file(path)?.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
 }
 
 /// `NoFileRead`: the conservative default when the host injected no file
@@ -22,9 +32,9 @@ pub trait FileRead: Send + Sync + std::fmt::Debug {
 pub struct NoFileRead;
 
 impl FileRead for NoFileRead {
-    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
+    fn open_file(&self, path: &str) -> io::Result<Box<dyn Read + '_>> {
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
             format!("no file-read capability for {path}"),
         ))
     }
@@ -55,12 +65,10 @@ impl MapFileRead {
 }
 
 impl FileRead for MapFileRead {
-    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-        self.values.get(path).cloned().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("no such file: {path}"),
-            )
-        })
+    fn open_file(&self, path: &str) -> io::Result<Box<dyn Read + '_>> {
+        let bytes = self.values.get(path).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("no such file: {path}"))
+        })?;
+        Ok(Box::new(bytes.as_slice()))
     }
 }

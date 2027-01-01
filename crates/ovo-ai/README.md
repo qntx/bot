@@ -84,7 +84,9 @@ the same documentation lives at the source of each public surface:
 - Providers and models: [`src/providers.rs`](src/providers.rs) registers the
   built-in providers; [`src/catalog.rs`](src/catalog.rs) owns the embedded
   model catalogs. Provider-specific request preparation and options live in
-  the adapter modules listed by [`src/api.rs`](src/api.rs).
+  the adapter modules listed by [`src/api.rs`](src/api.rs). Anthropic
+  workload identity federation is enabled via
+  `AnthropicMessagesApi::with_federation` using `FileRead::open_file`.
 - Amazon Bedrock: enable `bedrock` for `providers::amazon_bedrock` and
   [ConverseStream](src/api/bedrock_converse_stream/mod.rs). Bearer tokens and
   SigV4 keys use the injected environment. For AWS profiles, SSO or roles,

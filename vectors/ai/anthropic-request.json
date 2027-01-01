@@ -42,7 +42,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -51,13 +50,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
 			}
 		},
 		{
@@ -98,7 +96,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -107,13 +104,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"you are helpful\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"you are helpful\",\"cache_control\":{\"type\":\"ephemeral\"}}]}"
 			}
 		},
 		{
@@ -159,7 +155,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -168,13 +163,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
 			}
 		},
 		{
@@ -224,7 +218,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -233,13 +226,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see this\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see this\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
 			}
 		},
 		{
@@ -317,7 +309,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -326,13 +317,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\",\"signature\":\"sig-1\"},{\"type\":\"text\",\"text\":\"answer\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"followup\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\",\"signature\":\"sig-1\"},{\"type\":\"text\",\"text\":\"answer\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"followup\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
 			}
 		},
 		{
@@ -407,7 +397,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -416,13 +405,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"redacted_thinking\",\"data\":\"redacted-blob\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"next\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"redacted_thinking\",\"data\":\"redacted-blob\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"next\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
 			}
 		},
 		{
@@ -507,7 +495,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -516,13 +503,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"Read\",\"input\":{\"path\":\"/tmp/a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"file contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"Read\",\"input\":{\"path\":\"/tmp/a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"file contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
 			}
 		},
 		{
@@ -610,7 +596,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -619,13 +604,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"Screenshot\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"failed\\n(image attached after the tool results)\",\"is_error\":true},{\"type\":\"text\",\"text\":\"Images from the error result of tool call call_1 (Screenshot):\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"Screenshot\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"failed\\n(image attached after the tool results)\",\"is_error\":true},{\"type\":\"text\",\"text\":\"Images from the error result of tool call call_1 (Screenshot):\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
 			}
 		},
 		{
@@ -727,7 +711,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -736,13 +719,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"Read\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"c2\",\"name\":\"Read\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":\"r1\",\"is_error\":false},{\"type\":\"tool_result\",\"tool_use_id\":\"c2\",\"content\":\"r2\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"Read\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"c2\",\"name\":\"Read\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":\"r1\",\"is_error\":false},{\"type\":\"tool_result\",\"tool_use_id\":\"c2\",\"content\":\"r2\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
 			}
 		},
 		{
@@ -783,7 +765,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -792,7 +773,7 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20,message-threads-2026-08-12",
+					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"authorization": "Bearer sk-ant-oat-oauth-token",
@@ -800,7 +781,7 @@
 					"user-agent": "claude-cli/2.1.322",
 					"x-app": "cli"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}]}"
 			}
 		},
 		{
@@ -906,7 +887,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -915,7 +895,7 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20,message-threads-2026-08-12",
+					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"authorization": "Bearer sk-ant-oat-oauth-token",
@@ -923,7 +903,7 @@
 					"user-agent": "claude-cli/2.1.322",
 					"x-app": "cli"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"Read\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"Read\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}]}"
 			}
 		},
 		{
@@ -1029,7 +1009,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -1038,7 +1017,7 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20,message-threads-2026-08-12",
+					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"authorization": "Bearer sk-ant-oat-oauth-token",
@@ -1046,7 +1025,7 @@
 					"user-agent": "claude-cli/2.1.322",
 					"x-app": "cli"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"KillShell\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"KillShell\",\"description\":\"KillShell tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"KillShell\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"KillShell\",\"description\":\"KillShell tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}]}"
 			}
 		},
 		{
@@ -1152,7 +1131,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"claudeCodeToolNames": false
@@ -1162,7 +1140,7 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20,message-threads-2026-08-12",
+					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"authorization": "Bearer sk-ant-oat-oauth-token",
@@ -1170,7 +1148,7 @@
 					"user-agent": "claude-cli/2.1.322",
 					"x-app": "cli"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"read\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"read\",\"description\":\"read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"read\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"read\",\"description\":\"read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}]}"
 			}
 		},
 		{
@@ -1276,7 +1254,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"claudeCodeToolNames": true
@@ -1286,13 +1263,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"read\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"read\",\"description\":\"read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"read\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"read\",\"description\":\"read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}]}"
 			}
 		},
 		{
@@ -1333,7 +1309,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"cacheRetention": "long"
@@ -1343,13 +1318,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}"
 			}
 		},
 		{
@@ -1390,7 +1364,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"cacheRetention": "none"
@@ -1462,7 +1435,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"temperature": 0.5
@@ -1472,13 +1444,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"temperature\":0.5,\"tools\":[{\"name\":\"Read\",\"description\":\"read a file\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"temperature\":0.5,\"tools\":[{\"name\":\"Read\",\"description\":\"read a file\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}]}"
 			}
 		},
 		{
@@ -1518,7 +1489,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"thinkingEnabled": true,
@@ -1530,13 +1500,13 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "interleaved-thinking-2025-05-14,message-threads-2026-08-12",
+					"anthropic-beta": "interleaved-thinking-2025-05-14",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2048,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2048,\"display\":\"summarized\"}}"
 			}
 		},
 		{
@@ -1576,7 +1546,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"thinkingEnabled": true,
@@ -1587,13 +1556,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"}}"
 			}
 		},
 		{
@@ -1636,7 +1604,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"thinkingEnabled": true,
@@ -1648,13 +1615,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"omitted\"},\"output_config\":{\"effort\":\"medium\"},\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"omitted\"},\"output_config\":{\"effort\":\"medium\"}}"
 			}
 		},
 		{
@@ -1694,7 +1660,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"thinkingEnabled": false
@@ -1704,13 +1669,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"no thinking\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"disabled\"},\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"no thinking\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"disabled\"}}"
 			}
 		},
 		{
@@ -1787,7 +1751,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"effort": "xhigh",
@@ -1798,13 +1761,13 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "mid-conversation-output-config-2026-07-01,thinking-binding-controls-2026-08-01,message-threads-2026-08-12",
+					"anthropic-beta": "mid-conversation-output-config-2026-07-01,thinking-binding-controls-2026-08-01",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"medium\"}},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"earlier\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"xhigh\"}}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}},\"output_config\":{\"effort\":\"low\"},\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"medium\"}},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"earlier\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"xhigh\"}}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}},\"output_config\":{\"effort\":\"low\"}}"
 			}
 		},
 		{
@@ -1910,7 +1873,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -1919,13 +1881,13 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "inline-tools-2026-09-15,message-threads-2026-08-12",
+					"anthropic-beta": "inline-tools-2026-09-15",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"user\",\"content\":\"two\"},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"You are helpful.\"},{\"type\":\"tool_removal\",\"tool\":{\"type\":\"tool_reference\",\"name\":\"Read\"}},{\"type\":\"tool_addition\",\"tool\":{\"type\":\"tool_definition\",\"definition\":{\"name\":\"Grep\",\"description\":\"Grep tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}}},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}},{\"name\":\"__pi_deferred_placeholder__\",\"description\":\"Reserved placeholder. Never available. Never call this.\",\"input_schema\":{\"type\":\"object\",\"properties\":{},\"required\":[]},\"defer_loading\":true}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"user\",\"content\":\"two\"},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"You are helpful.\"},{\"type\":\"tool_removal\",\"tool\":{\"type\":\"tool_reference\",\"name\":\"Read\"}},{\"type\":\"tool_addition\",\"tool\":{\"type\":\"tool_definition\",\"definition\":{\"name\":\"Grep\",\"description\":\"Grep tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}}},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}},{\"name\":\"__pi_deferred_placeholder__\",\"description\":\"Reserved placeholder. Never available. Never call this.\",\"input_schema\":{\"type\":\"object\",\"properties\":{},\"required\":[]},\"defer_loading\":true}]}"
 			}
 		},
 		{
@@ -2014,7 +1976,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -2023,13 +1984,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"strict\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}},{\"name\":\"Write\",\"description\":\"write\",\"eager_input_streaming\":true,\"strict\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}},\"required\":[\"path\"],\"additionalProperties\":false},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"strict\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}},{\"name\":\"Write\",\"description\":\"write\",\"eager_input_streaming\":true,\"strict\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}},\"required\":[\"path\"],\"additionalProperties\":false},\"cache_control\":{\"type\":\"ephemeral\"}}]}"
 			}
 		},
 		{
@@ -2099,7 +2059,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -2178,7 +2137,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"metadata": {
@@ -2195,13 +2153,13 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "server-side-fallback-2026-07-01,message-threads-2026-08-12",
+					"anthropic-beta": "server-side-fallback-2026-07-01",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"pick\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"metadata\":{\"user_id\":\"u-1\"},\"tool_choice\":{\"type\":\"tool\",\"name\":\"Read\"},\"fallbacks\":[{\"model\":\"claude-fallback\"}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"pick\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"metadata\":{\"user_id\":\"u-1\"},\"tool_choice\":{\"type\":\"tool\",\"name\":\"Read\"},\"fallbacks\":[{\"model\":\"claude-fallback\"}]}"
 			}
 		},
 		{
@@ -2244,7 +2202,6 @@
 					"x-extra": "1"
 				},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"thinkingEnabled": true
@@ -2261,7 +2218,7 @@
 					"x-api-key": "sk-ant-api03-test",
 					"x-extra": "1"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"beta\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"beta\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"}}"
 			}
 		},
 		{
@@ -2303,7 +2260,6 @@
 					"anthropic-beta": null
 				},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"thinkingEnabled": true
@@ -2318,7 +2274,7 @@
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"beta\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"beta\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"}}"
 			}
 		},
 		{
@@ -2359,7 +2315,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"toolChoice": "auto"
@@ -2369,13 +2324,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"disabled\"},\"tool_choice\":{\"type\":\"auto\"},\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"disabled\"},\"tool_choice\":{\"type\":\"auto\"}}"
 			}
 		},
 		{
@@ -2416,7 +2370,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"reasoning": "high",
@@ -2427,13 +2380,13 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "interleaved-thinking-2025-05-14,message-threads-2026-08-12",
+					"anthropic-beta": "interleaved-thinking-2025-05-14",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":7168,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":7168,\"display\":\"summarized\"}}"
 			}
 		},
 		{
@@ -2481,7 +2434,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0,
 				"reasoning": "xhigh"
@@ -2491,13 +2443,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},\"output_config\":{\"effort\":\"xhigh\"},\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},\"output_config\":{\"effort\":\"xhigh\"}}"
 			}
 		},
 		{
@@ -2537,9 +2488,9 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": "sess-1",
 				"signal": null,
-				"maxRetries": 0
+				"maxRetries": 0,
+				"sessionId": "sess-1"
 			},
 			"request": {
 				"url": "https://openrouter.ai/api/v1/v1/messages?beta=true",
@@ -2595,9 +2546,9 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": "sess-1",
 				"signal": null,
-				"maxRetries": 0
+				"maxRetries": 0,
+				"sessionId": "sess-1"
 			},
 			"request": {
 				"url": "https://api.anthropic.com/v1/messages?beta=true",
@@ -2654,9 +2605,9 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": "sess-1",
 				"signal": null,
-				"maxRetries": 0
+				"maxRetries": 0,
+				"sessionId": "sess-1"
 			},
 			"request": {
 				"url": "https://api.anthropic.com/v1/messages?beta=true",
@@ -2712,9 +2663,9 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": "sess-1",
 				"signal": null,
 				"maxRetries": 0,
+				"sessionId": "sess-1",
 				"cacheRetention": "none"
 			},
 			"request": {
@@ -2767,7 +2718,6 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
@@ -2784,13 +2734,12 @@
 				"method": "POST",
 				"headers": {
 					"accept": "application/json",
-					"anthropic-beta": "message-threads-2026-08-12",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-version": "2023-06-01",
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"x-ovo-probe\":\"anthropic\",\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"x-ovo-probe\":\"anthropic\"}"
 			}
 		},
 		{
@@ -2830,11 +2779,64 @@
 				"env": {},
 				"headers": {},
 				"identity": null,
-				"sessionId": null,
 				"signal": null,
 				"maxRetries": 0
 			},
 			"payloadUndefined": true,
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
+			}
+		},
+		{
+			"name": "message-threads-create",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"signal": null,
+				"maxRetries": 0,
+				"sessionId": "mt-create"
+			},
 			"request": {
 				"url": "https://api.anthropic.com/v1/messages?beta=true",
 				"method": "POST",
@@ -2848,6 +2850,459 @@
 				},
 				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
 			}
+		},
+		{
+			"name": "message-threads-disable-continuation",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"signal": null,
+				"maxRetries": 0,
+				"sessionId": "mt-disabled",
+				"disableContinuation": true
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
+			}
+		},
+		{
+			"name": "message-threads-compat-disabled",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192,
+				"compat": {
+					"supportsMessageThreads": false
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"signal": null,
+				"maxRetries": 0,
+				"sessionId": "mt-compat-off"
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
+			}
+		},
+		{
+			"name": "message-threads-non-anthropic-base-url",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://gateway.example.invalid",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"signal": null,
+				"maxRetries": 0,
+				"sessionId": "mt-gateway-default"
+			},
+			"request": {
+				"url": "https://gateway.example.invalid/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
+			}
+		},
+		{
+			"name": "message-threads-gateway-compat-enabled",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://gateway.example.invalid",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192,
+				"compat": {
+					"supportsMessageThreads": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"signal": null,
+				"maxRetries": 0,
+				"sessionId": "mt-gateway-on"
+			},
+			"request": {
+				"url": "https://gateway.example.invalid/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "message-threads-cache-retention-none",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"signal": null,
+				"maxRetries": 0,
+				"sessionId": "mt-no-cache",
+				"cacheRetention": "none"
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"max_tokens\":8192,\"stream\":true}"
+			}
+		},
+		{
+			"name": "message-threads-onPayload-patch",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"signal": null,
+				"maxRetries": 0,
+				"sessionId": "mt-payload"
+			},
+			"payloadPatch": {
+				"set": {
+					"x-ovo-probe": "anthropic"
+				},
+				"delete": [
+					"metadata"
+				]
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"x-ovo-probe\":\"anthropic\",\"thread\":{\"type\":\"create\"}}"
+			}
+		}
+	],
+	"threadHook": [
+		{
+			"sessionId": "mt-hook-betas",
+			"betas": [
+				"message-threads-2026-08-12",
+				"probe-beta"
+			],
+			"turns": [
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				},
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}}"
+				}
+			]
+		},
+		{
+			"sessionId": "mt-hook-omitted",
+			"configured": "message-threads-2026-08-12,probe-beta",
+			"turns": [
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				},
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}}"
+				}
+			]
+		},
+		{
+			"sessionId": "mt-hook-null",
+			"configured": "message-threads-2026-08-12,probe-beta",
+			"betas": null,
+			"turns": [
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				},
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}}"
+				}
+			]
+		},
+		{
+			"sessionId": "mt-hook-empty",
+			"configured": "message-threads-2026-08-12,probe-beta",
+			"betas": [],
+			"turns": [
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				},
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}}"
+				}
+			]
+		},
+		{
+			"sessionId": "mt-hook-no-default",
+			"turns": [
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12"
+					],
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				},
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12"
+					],
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}}"
+				}
+			]
 		}
 	]
 }

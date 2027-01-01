@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{
-    ErrorResponseObserver, HttpClient, PostHeaders, PreparedPost, ProviderPostOutcome,
+    ErrorResponseObserver, HttpClient, PostHeaders, ProviderAttemptPost, ProviderPostOutcome,
     ProviderPostRequest, ProviderProtocol, RequestPolicy, ResponseCallback, SendError,
 };
 use crate::http::retry::jitter;
@@ -19,7 +19,7 @@ use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::json::streaming::{JsonChange, PathSegment, ToolCallArgumentsStream};
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
-use crate::stream::publication::{CredentialPublication, ProviderFailure};
+use crate::stream::publication::ProviderFailure;
 use crate::stream::{AssistantStreamSender, DoneReason, ErrorReason, Metadata};
 use crate::types::message::AssistantMessage;
 use crate::types::model::Model;
@@ -651,8 +651,7 @@ fn provider_response_callback(
 pub(super) struct ScopedPost<'a> {
     pub url: &'a str,
     pub body: &'a bytes::Bytes,
-    pub post: PreparedPost,
-    pub publication: &'a CredentialPublication,
+    pub attempt: ProviderAttemptPost<'a>,
     pub protocol: ProviderProtocol,
 }
 
@@ -669,8 +668,7 @@ pub(super) async fn post_provider_json(
     http.post_provider_json(ProviderPostRequest {
         url: scoped.url,
         body: scoped.body,
-        post: scoped.post,
-        publication: scoped.publication,
+        attempt: scoped.attempt,
         protocol: scoped.protocol,
         policy: request_policy(options),
         token: signal,
@@ -773,8 +771,6 @@ pub(super) fn closed() -> String {
 
 /// How `onPayload`'s replacement is folded into the request body.
 pub(super) enum PayloadMerge {
-    /// `{ ...nextParams, stream: true }` — the Anthropic merge.
-    Stream,
     /// `params = nextParams` — replace entirely.
     Replace,
     /// Replace entirely, except that `null` fails before transport because
@@ -784,8 +780,7 @@ pub(super) enum PayloadMerge {
 
 /// `onPayload` at upstream's call site: `await onPayload(params,
 /// model)`; `undefined` keeps the built body. `appended` adds a field
-/// upstream spreads onto the send body after the hook's replacement
-/// (Anthropic's `thread`).
+/// upstream spreads onto the send body after the hook's replacement.
 pub(super) async fn on_payload_body(
     base: &StreamOptions,
     params: &Value,
@@ -801,12 +796,6 @@ pub(super) async fn on_payload_body(
         return Ok(body);
     };
     let mut value = match (merge, next) {
-        // A non-object spreads to nothing — `{ stream: true }`.
-        (PayloadMerge::Stream, Value::Object(mut map)) => {
-            map.insert("stream".into(), Value::Bool(true));
-            Value::Object(map)
-        }
-        (PayloadMerge::Stream, _) => serde_json::json!({"stream": true}),
         (PayloadMerge::ReplaceReadingStream, Value::Null) => {
             return Err(String::from(
                 "Cannot read properties of null (reading 'stream')",

@@ -82,8 +82,16 @@ impl FileExists for ProcessFileExists {
 
 #[cfg(feature = "host")]
 impl crate::auth::file_read::FileRead for ProcessFileExists {
-    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-        std::fs::read(resolve_tilde(path).as_ref())
+    fn open_file(&self, path: &str) -> std::io::Result<Box<dyn std::io::Read + '_>> {
+        let resolved = resolve_tilde(path);
+        let metadata = std::fs::metadata(resolved.as_ref())?;
+        if !metadata.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "not a regular file",
+            ));
+        }
+        Ok(Box::new(std::fs::File::open(resolved.as_ref())?))
     }
 }
 

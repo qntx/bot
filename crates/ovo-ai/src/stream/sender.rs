@@ -230,6 +230,15 @@ impl AssistantStreamSender {
     }
 
     #[cfg(feature = "http")]
+    pub(crate) async fn thread_fallback(
+        &mut self,
+        diagnostic: TerminalDiagnostic,
+        reason: String,
+    ) -> Result<(), StreamClosed> {
+        self.enqueue(diagnostic.into_thread_fallback(reason)).await
+    }
+
+    #[cfg(feature = "http")]
     pub(crate) async fn input_transformations(
         &mut self,
         entries: Vec<serde_json::Value>,

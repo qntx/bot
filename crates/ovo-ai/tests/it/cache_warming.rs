@@ -187,7 +187,8 @@ fn replay_options_suppress_anthropic_thread() {
         &json!({"messages":[{"role":"user","content":"hello","timestamp":1}]}),
     );
     let transcript = ovo_ai::transcript::normalize_context(&context);
-    let options = SimpleStreamOptions::default();
+    let mut options = SimpleStreamOptions::default();
+    options.base.session_id = Some("cache-warm-session".into());
     let normal = ovo_ai::api::anthropic_messages::AnthropicOptions::from_simple(
         &model,
         &transcript,

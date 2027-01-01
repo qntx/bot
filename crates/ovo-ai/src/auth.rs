@@ -12,6 +12,8 @@ pub(crate) mod bedrock;
 pub use bedrock::{AwsCredentialChain, AwsCredentialError, SdkAwsCredentialChain};
 pub mod config_value;
 pub mod env;
+#[cfg(feature = "http")]
+pub(crate) mod federation;
 pub mod file_exists;
 pub mod file_read;
 pub mod gcp;
