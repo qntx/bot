@@ -273,7 +273,9 @@
       "id": "AI-AUTH-APIKEY",
       "upstream": [
         "packages/ai/src/env-api-keys.ts",
-        "packages/coding-agent/src/core/resolve-config-value.ts"
+        "packages/coding-agent/src/core/resolve-config-value.ts",
+        "packages/ai/src/providers/anthropic.ts",
+        "packages/ai/src/api/anthropic-messages.ts"
       ],
       "vectors": [
         "vectors/ai/auth-apikey.json",
@@ -284,8 +286,8 @@
       "classes": [],
       "audit": {
         "round": 1,
-        "status": "missing",
-        "issues": [269]
+        "status": "proven",
+        "issues": []
       }
     },
     {

@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{
-    ErrorResponseObserver, HttpClient, PostHeaders, PreparedPost, ProviderPostOutcome,
+    ErrorResponseObserver, HttpClient, PostHeaders, ProviderAttemptPost, ProviderPostOutcome,
     ProviderPostRequest, ProviderProtocol, RequestPolicy, ResponseCallback, SendError,
 };
 use crate::http::retry::jitter;
@@ -19,7 +19,7 @@ use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::json::streaming::{JsonChange, PathSegment, ToolCallArgumentsStream};
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
-use crate::stream::publication::{CredentialPublication, ProviderFailure};
+use crate::stream::publication::ProviderFailure;
 use crate::stream::{AssistantStreamSender, DoneReason, ErrorReason, Metadata};
 use crate::types::message::AssistantMessage;
 use crate::types::model::Model;
@@ -651,8 +651,7 @@ fn provider_response_callback(
 pub(super) struct ScopedPost<'a> {
     pub url: &'a str,
     pub body: &'a bytes::Bytes,
-    pub post: PreparedPost,
-    pub publication: &'a CredentialPublication,
+    pub attempt: ProviderAttemptPost<'a>,
     pub protocol: ProviderProtocol,
 }
 
@@ -669,8 +668,7 @@ pub(super) async fn post_provider_json(
     http.post_provider_json(ProviderPostRequest {
         url: scoped.url,
         body: scoped.body,
-        post: scoped.post,
-        publication: scoped.publication,
+        attempt: scoped.attempt,
         protocol: scoped.protocol,
         policy: request_policy(options),
         token: signal,

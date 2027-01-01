@@ -123,8 +123,15 @@ impl CredentialRedactor {
             Some(token.trim().trim_matches('"'))
         }
 
+        let base_id = self
+            .forms()
+            .iter()
+            .filter_map(|(_, id)| (*id != usize::MAX).then_some(*id))
+            .max()
+            .map_or(0, |max_id| max_id.saturating_add(1));
         let mut values = Vec::new();
-        for (id, (name, value)) in headers.into_iter().enumerate() {
+        for (offset, (name, value)) in headers.into_iter().enumerate() {
+            let id = base_id.saturating_add(offset);
             let raw = value.as_ref();
             if name.eq_ignore_ascii_case("cookie") {
                 values.extend(
@@ -135,6 +142,11 @@ impl CredentialRedactor {
             }
             let trimmed = crate::http::headers::trim_http_whitespace(raw);
             values.extend([(id, raw.to_owned()), (id, trimmed.to_owned())]);
+            if let Some((scheme, token)) = raw.split_once(' ')
+                && (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic"))
+            {
+                values.push((id, token.to_owned()));
+            }
             if let Some((scheme, token)) = trimmed.split_once(' ')
                 && (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic"))
             {

@@ -291,26 +291,66 @@ enum ProviderAttemptOutcome {
     Cancelled,
 }
 
+/// Failure while refreshing or preparing a renewable provider attempt.
+pub(crate) enum RenewablePostError {
+    Cancelled,
+    Setup(String),
+}
+
+/// Credential lifecycle hook for adapters whose bearer token may renew across
+/// retries (e.g. Anthropic workload identity federation).
+pub(crate) trait RenewableProviderPost: Send + Sync {
+    /// Prepare the request headers/route immediately before dispatch (after any backoff).
+    fn prepare<'a>(
+        &'a mut self,
+        token: &'a CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<PreparedPost, RenewablePostError>>;
+
+    /// Current accumulated credential publication for error settlement and `onResponse`.
+    fn publication(&self) -> &CredentialPublication;
+
+    /// Retire the rejected credential immediately on HTTP 401 before settlement or retry.
+    fn unauthorized(&mut self);
+}
+
+/// Either a fixed prepared POST or a renewable per-attempt credential source.
+pub(crate) enum ProviderAttemptPost<'a> {
+    Fixed {
+        post: Box<PreparedPost>,
+        publication: &'a CredentialPublication,
+    },
+    Renewable(&'a mut dyn RenewableProviderPost),
+}
+
 /// Terminal outcome returned from `HttpClient::post_provider_json`.
 pub(crate) enum ProviderPostOutcome {
     Success(reqwest::Response),
     SdkError(Box<ProviderSdkError>),
     StatuslessFailure(ProviderStatuslessFailure),
     LocalBodyLimit { status: u16, notice: &'static str },
+    SetupError(String),
     Cancelled,
 }
 
 /// Inputs for one scoped provider POST with typed retry outcomes.
-pub(crate) struct ProviderPostRequest<'a> {
+pub(crate) struct ProviderPostRequest<'a, 'b> {
     pub url: &'a str,
     pub body: &'a Bytes,
-    pub post: PreparedPost,
-    pub publication: &'a CredentialPublication,
+    pub attempt: ProviderAttemptPost<'b>,
     pub protocol: ProviderProtocol,
     pub policy: RequestPolicy,
     pub token: &'a CancellationToken,
     pub rand: &'a (dyn Fn() -> f64 + Send + Sync),
     pub on_response: Option<&'a ResponseCallback>,
+}
+
+impl ProviderPostRequest<'_, '_> {
+    fn publication(&self) -> &CredentialPublication {
+        match &self.attempt {
+            ProviderAttemptPost::Fixed { publication, .. } => publication,
+            ProviderAttemptPost::Renewable(renewable) => renewable.publication(),
+        }
+    }
 }
 
 /// A server-requested retry delay rejected by `maxRetryDelayMs`.
@@ -699,23 +739,28 @@ impl HttpClient {
     /// converts to its SDK-equivalent error before any callback or retry check.
     pub(crate) async fn post_provider_json(
         &self,
-        request: ProviderPostRequest<'_>,
+        mut request: ProviderPostRequest<'_, '_>,
     ) -> ProviderPostOutcome {
         let mut retries_remaining = request.policy.max_retries;
         let mut attempt = 0u32;
         loop {
-            let error = match self.attempt_provider_once(&request).await {
-                ProviderAttemptOutcome::Success(response) => {
+            let error = match self.attempt_provider_once(&mut request).await {
+                Err(RenewablePostError::Cancelled) | Ok(ProviderAttemptOutcome::Cancelled) => {
+                    return ProviderPostOutcome::Cancelled;
+                }
+                Err(RenewablePostError::Setup(message)) => {
+                    return ProviderPostOutcome::SetupError(message);
+                }
+                Ok(ProviderAttemptOutcome::Success(response)) => {
                     return ProviderPostOutcome::Success(response);
                 }
-                ProviderAttemptOutcome::Cancelled => return ProviderPostOutcome::Cancelled,
-                ProviderAttemptOutcome::LocalBodyLimit { status, notice } => {
+                Ok(ProviderAttemptOutcome::LocalBodyLimit { status, notice }) => {
                     return finish_local_body_limit(&request, status, notice).await;
                 }
-                ProviderAttemptOutcome::StatuslessFailure(failure) => {
+                Ok(ProviderAttemptOutcome::StatuslessFailure(failure)) => {
                     return finish_statusless_failure(&request, failure).await;
                 }
-                ProviderAttemptOutcome::SdkError(error) => error,
+                Ok(ProviderAttemptOutcome::SdkError(error)) => error,
             };
             let delay_ms =
                 match settle_sdk_attempt(error, &request, attempt, retries_remaining).await {
@@ -732,18 +777,33 @@ impl HttpClient {
 
     async fn attempt_provider_once(
         &self,
-        request: &ProviderPostRequest<'_>,
-    ) -> ProviderAttemptOutcome {
+        request: &mut ProviderPostRequest<'_, '_>,
+    ) -> Result<ProviderAttemptOutcome, RenewablePostError> {
+        let (client, headers) = match &mut request.attempt {
+            ProviderAttemptPost::Fixed { post, .. } => {
+                (post.route.client.clone(), post.headers.clone())
+            }
+            ProviderAttemptPost::Renewable(renewable) => {
+                let post = renewable.prepare(request.token).await?;
+                (post.route.client, post.headers)
+            }
+        };
         let sent = send_once(
-            &request.post.route.client,
+            &client,
             request.url,
             request.body,
-            request.post.headers.clone(),
+            headers,
             Some(request.policy.timeout),
             request.token,
         )
         .await;
-        match sent {
+        if let Ok(response) = &sent
+            && response.status().as_u16() == 401
+            && let ProviderAttemptPost::Renewable(renewable) = &mut request.attempt
+        {
+            renewable.unauthorized();
+        }
+        Ok(match sent {
             Ok(response) if response.status().is_success() => {
                 ProviderAttemptOutcome::Success(response)
             }
@@ -799,7 +859,7 @@ impl HttpClient {
                 transport_status: None,
                 kind: StatuslessKind::Transport(with_cause_detail(&other)),
             }),
-        }
+        })
     }
 
     pub(crate) fn prepare_post(
@@ -827,7 +887,6 @@ impl HttpClient {
         })
     }
 
-    #[cfg(feature = "bedrock")]
     pub(crate) fn prepare_signed_post(
         &self,
         url: &str,
@@ -1084,7 +1143,7 @@ enum SdkAttemptStep {
 }
 
 async fn finish_local_body_limit(
-    request: &ProviderPostRequest<'_>,
+    request: &ProviderPostRequest<'_, '_>,
     status: u16,
     notice: &'static str,
 ) -> ProviderPostOutcome {
@@ -1095,7 +1154,7 @@ async fn finish_local_body_limit(
 }
 
 async fn finish_statusless_failure(
-    request: &ProviderPostRequest<'_>,
+    request: &ProviderPostRequest<'_, '_>,
     failure: ProviderStatuslessFailure,
 ) -> ProviderPostOutcome {
     if let Some(status) = failure.transport_status
@@ -1108,7 +1167,7 @@ async fn finish_statusless_failure(
 
 async fn settle_sdk_attempt(
     mut error: Box<ProviderSdkError>,
-    request: &ProviderPostRequest<'_>,
+    request: &ProviderPostRequest<'_, '_>,
     attempt: u32,
     retries_remaining: u32,
 ) -> SdkAttemptStep {
@@ -1164,7 +1223,7 @@ async fn notify_empty_headers(
 
 async fn settle_provider_error_response(
     mut response: reqwest::Response,
-    request: &ProviderPostRequest<'_>,
+    request: &ProviderPostRequest<'_, '_>,
 ) -> ProviderAttemptOutcome {
     let status = response.status().as_u16();
     let completion = match ErrorBody::read(&mut response, request.token, Cap::Probe).await {
@@ -1201,7 +1260,7 @@ fn settle_disconnected_provider_error(
     response: &reqwest::Response,
     status: u16,
     error: reqwest::Error,
-    request: &ProviderPostRequest<'_>,
+    request: &ProviderPostRequest<'_, '_>,
 ) -> ProviderAttemptOutcome {
     let message = with_cause_detail(&SendError::Request(error.without_url()));
     match request.protocol {
@@ -1209,7 +1268,7 @@ fn settle_disconnected_provider_error(
             ProviderAttemptOutcome::SdkError(Box::new(ProviderSdkError {
                 status: Some(status),
                 retry_headers: Some(FetchResponseHeaders::from_header_map(response.headers())),
-                callback_response: Some(request.publication.response(response)),
+                callback_response: Some(request.publication().response(response)),
                 body: ProviderSdkBody::AnthropicText(SecretString::from(message)),
                 retry_delay_cap: None,
             }))
@@ -1227,7 +1286,7 @@ fn settle_complete_provider_error(
     response: &reqwest::Response,
     status: u16,
     bytes: &[u8],
-    request: &ProviderPostRequest<'_>,
+    request: &ProviderPostRequest<'_, '_>,
 ) -> ProviderAttemptOutcome {
     let text = decode_fetch_utf8_text(bytes);
     match request.protocol {
@@ -1235,7 +1294,7 @@ fn settle_complete_provider_error(
             ProviderAttemptOutcome::SdkError(Box::new(ProviderSdkError {
                 status: Some(status),
                 retry_headers: Some(FetchResponseHeaders::from_header_map(response.headers())),
-                callback_response: Some(request.publication.response(response)),
+                callback_response: Some(request.publication().response(response)),
                 body: ProviderSdkBody::AnthropicText(SecretString::from(text)),
                 retry_delay_cap: None,
             }))

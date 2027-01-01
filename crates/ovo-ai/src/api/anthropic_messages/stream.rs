@@ -30,10 +30,17 @@ use crate::api::stream_support::{
     finish_provider, header_pairs, initial_message, post_provider_json, publish_effort,
     publish_provider_event, publish_response, send,
 };
+use crate::auth::env::Env;
+use crate::auth::federation::{
+    AccessToken, FederationConfig, FederationError, FederationTokens, OAUTH_API_BETA_HEADER,
+    config_from_env,
+};
+use crate::auth::file_read::FileRead;
+use crate::auth::redact::CredentialRedactor;
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{
-    HttpClient, ProviderPostOutcome, ProviderProtocol, ProviderSdkBody, ProviderSdkError,
-    StatuslessKind,
+    HttpClient, PreparedPost, ProviderAttemptPost, ProviderPostOutcome, ProviderProtocol,
+    ProviderSdkBody, ProviderSdkError, RenewablePostError, RenewableProviderPost, StatuslessKind,
 };
 use crate::http::sse::{EndOfStream, RecordEnd, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
@@ -61,12 +68,21 @@ const ANTHROPIC_MESSAGE_EVENTS: [&str; 6] = [
     "content_block_stop",
 ];
 
+/// Host capabilities and the token cache of one federation-aware adapter.
+/// Clones of the adapter share the cache; replacing the injection replaces it.
+#[derive(Clone, Debug)]
+struct FederationRuntime {
+    env: Arc<dyn Env>,
+    tokens: FederationTokens,
+}
+
 /// The `anthropic-messages` chat API.
 #[derive(Clone, Debug)]
 pub struct AnthropicMessagesApi {
     http: Arc<HttpClient>,
     settings: AnthropicMessagesSettings,
     threads: Arc<Mutex<ThreadStore>>,
+    federation: Option<FederationRuntime>,
 }
 
 impl AnthropicMessagesApi {
@@ -79,6 +95,7 @@ impl AnthropicMessagesApi {
                 claude_code_tool_names: None,
             },
             threads: Arc::new(Mutex::new(ThreadStore::new())),
+            federation: None,
         }
     }
 
@@ -90,7 +107,19 @@ impl AnthropicMessagesApi {
             http,
             settings,
             threads: Arc::new(Mutex::new(ThreadStore::new())),
+            federation: None,
         }
+    }
+
+    /// Enable Anthropic workload-identity federation through the host's
+    /// environment and file-read capabilities.
+    #[must_use]
+    pub fn with_federation(mut self, env: Arc<dyn Env>, files: Arc<dyn FileRead>) -> Self {
+        self.federation = Some(FederationRuntime {
+            env,
+            tokens: FederationTokens::new(Arc::clone(&self.http), files),
+        });
+        self
     }
 }
 
@@ -111,13 +140,17 @@ impl AnthropicMessagesApi {
         let model = model.clone();
         let http = Arc::clone(&self.http);
         let threads = Arc::clone(&self.threads);
+        let federation = self.federation.clone();
         let fallback = base.clone();
         AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
             let signal = options.base.signal.clone().unwrap_or_default();
             let outcome = run(
-                &http,
-                &threads,
-                &model,
+                RunTarget {
+                    http: &http,
+                    threads: &threads,
+                    federation: federation.as_ref(),
+                    model: &model,
+                },
                 &context,
                 &options,
                 &signal,
@@ -178,6 +211,9 @@ fn handle_anthropic_outcome(
     match outcome {
         ProviderPostOutcome::Success(response) => Ok(Ok(response)),
         ProviderPostOutcome::Cancelled => Err(TerminalDiagnostic::fixed("Request aborted").into()),
+        ProviderPostOutcome::SetupError(message) => {
+            Err(TerminalDiagnostic::fixed_owned(message).into())
+        }
         ProviderPostOutcome::LocalBodyLimit { status, notice } => {
             Err(TerminalDiagnostic::fixed_owned(with_status(Some(status), notice)).into())
         }
@@ -235,6 +271,93 @@ async fn apply_on_payload(
     })
 }
 
+struct FederatedAuth<'a> {
+    tokens: &'a FederationTokens,
+    config: FederationConfig,
+    base_url: &'a str,
+    access: AccessToken,
+    prior_credentials: CredentialRedactor,
+}
+
+impl FederatedAuth<'_> {
+    fn prepare_headers(&self, headers: &mut Map<String, Value>) {
+        headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+        headers.insert(
+            String::from("authorization"),
+            Value::from(format!("Bearer {}", self.access.token)),
+        );
+    }
+
+    fn seed_sender(
+        &mut self,
+        http: &HttpClient,
+        url: &str,
+        headers: &mut Map<String, Value>,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<(), String> {
+        self.prepare_headers(headers);
+        let post = http
+            .prepare_signed_post(url, &header_pairs(headers), &self.prior_credentials)
+            .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
+        sender.bind_provider(&post);
+        self.prior_credentials = post.credentials();
+        Ok(())
+    }
+}
+
+struct FederatedPost<'a, 'b> {
+    http: &'a HttpClient,
+    auth: &'a mut FederatedAuth<'b>,
+    sender: &'a mut AssistantStreamSender,
+    url: &'a str,
+    headers: Map<String, Value>,
+}
+
+impl RenewableProviderPost for FederatedPost<'_, '_> {
+    fn prepare<'a>(
+        &'a mut self,
+        signal: &'a CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<PreparedPost, RenewablePostError>> {
+        Box::pin(async move {
+            if !self.auth.access.is_current() {
+                self.auth.access = self
+                    .auth
+                    .tokens
+                    .token(self.auth.base_url, &self.auth.config, signal)
+                    .await
+                    .map_err(|error| match error {
+                        FederationError::Aborted => RenewablePostError::Cancelled,
+                        other => RenewablePostError::Setup(other.to_string()),
+                    })?;
+            }
+            self.auth.prepare_headers(&mut self.headers);
+            let post = self
+                .http
+                .prepare_signed_post(
+                    self.url,
+                    &header_pairs(&self.headers),
+                    &self.auth.prior_credentials,
+                )
+                .map_err(|error| {
+                    RenewablePostError::Setup(crate::http::error_body::with_cause_detail(&error))
+                })?;
+            self.sender.bind_provider(&post);
+            self.auth.prior_credentials = post.credentials();
+            Ok(post)
+        })
+    }
+
+    fn publication(&self) -> &CredentialPublication {
+        self.sender.publication()
+    }
+
+    fn unauthorized(&mut self) {
+        self.auth
+            .tokens
+            .invalidate(self.auth.base_url, &self.auth.config, &self.auth.access);
+    }
+}
+
 struct SendContext<'a> {
     http: &'a HttpClient,
     threads: &'a Mutex<ThreadStore>,
@@ -250,29 +373,55 @@ struct SendContext<'a> {
 
 async fn post_once(
     ctx: &SendContext<'_>,
+    auth: Option<&mut FederatedAuth<'_>>,
     body: Bytes,
     sender: &mut AssistantStreamSender,
     allow_thread_fallback: bool,
 ) -> Result<Result<reqwest::Response, AttemptRejection>, ProviderFailure> {
-    let post = ctx
-        .http
-        .prepare_post(ctx.url, &header_pairs(ctx.headers))
-        .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
-    sender.bind_provider(&post);
-    let sent = post_provider_json(
-        ctx.http,
-        ScopedPost {
+    let sent = if let Some(auth) = auth {
+        let mut federated = FederatedPost {
+            http: ctx.http,
+            auth,
+            sender,
             url: ctx.url,
-            body: &body,
-            post,
-            publication: sender.publication(),
-            protocol: ProviderProtocol::Anthropic,
-        },
-        ctx.base,
-        ctx.signal,
-        ctx.model,
-    )
-    .await;
+            headers: ctx.headers.clone(),
+        };
+        post_provider_json(
+            ctx.http,
+            ScopedPost {
+                url: ctx.url,
+                body: &body,
+                attempt: ProviderAttemptPost::Renewable(&mut federated),
+                protocol: ProviderProtocol::Anthropic,
+            },
+            ctx.base,
+            ctx.signal,
+            ctx.model,
+        )
+        .await
+    } else {
+        let post = ctx
+            .http
+            .prepare_post(ctx.url, &header_pairs(ctx.headers))
+            .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
+        sender.bind_provider(&post);
+        post_provider_json(
+            ctx.http,
+            ScopedPost {
+                url: ctx.url,
+                body: &body,
+                attempt: ProviderAttemptPost::Fixed {
+                    post: Box::new(post),
+                    publication: sender.publication(),
+                },
+                protocol: ProviderProtocol::Anthropic,
+            },
+            ctx.base,
+            ctx.signal,
+            ctx.model,
+        )
+        .await
+    };
     handle_anthropic_outcome(
         sent,
         ctx.has_preferred_strict_tools,
@@ -285,6 +434,7 @@ async fn post_once(
 
 async fn send_thread_request(
     ctx: &SendContext<'_>,
+    mut auth: Option<&mut FederatedAuth<'_>>,
     thread: Option<ThreadRequest>,
     sender: &mut AssistantStreamSender,
 ) -> Result<Result<(reqwest::Response, Option<ThreadRequest>), TerminalDiagnostic>, ProviderFailure>
@@ -292,21 +442,28 @@ async fn send_thread_request(
     let Some(initial) = thread else {
         let body = crate::json::to_vec(&Value::Object(ctx.params.clone()))
             .map_err(|error| error.to_string())?;
-        return match post_once(ctx, Bytes::from(body), sender, false).await? {
+        return match post_once(ctx, auth, Bytes::from(body), sender, false).await? {
             Ok(response) => Ok(Ok((response, None))),
             Err(AttemptRejection::StrictLimit(diagnostic)) => Ok(Err(diagnostic)),
             Err(AttemptRejection::Thread { diagnostic, .. }) => Err(diagnostic.into()),
         };
     };
-    let (diagnostic, fallback) =
-        match post_once(ctx, Bytes::from(initial.body.clone()), sender, true).await? {
-            Ok(response) => return Ok(Ok((response, Some(initial)))),
-            Err(AttemptRejection::StrictLimit(diagnostic)) => return Ok(Err(diagnostic)),
-            Err(AttemptRejection::Thread {
-                diagnostic,
-                fallback,
-            }) => (diagnostic, fallback),
-        };
+    let (diagnostic, fallback) = match post_once(
+        ctx,
+        auth.as_deref_mut(),
+        Bytes::from(initial.body.clone()),
+        sender,
+        true,
+    )
+    .await?
+    {
+        Ok(response) => return Ok(Ok((response, Some(initial)))),
+        Err(AttemptRejection::StrictLimit(diagnostic)) => return Ok(Err(diagnostic)),
+        Err(AttemptRejection::Thread {
+            diagnostic,
+            fallback,
+        }) => (diagnostic, fallback),
+    };
     let reason = match &fallback {
         ThreadFallback::StartNewThread(code) => (*code).to_owned(),
         ThreadFallback::DisableThreads(reason) => reason.clone(),
@@ -327,7 +484,7 @@ async fn send_thread_request(
             (plain, None)
         }
     };
-    match post_once(ctx, Bytes::from(retry_body), sender, false).await? {
+    match post_once(ctx, auth, Bytes::from(retry_body), sender, false).await? {
         Ok(response) => {
             if next_thread.is_none() {
                 ctx.threads
@@ -345,21 +502,91 @@ async fn send_thread_request(
     }
 }
 
+async fn resolve_federation<'a>(
+    runtime: Option<&'a FederationRuntime>,
+    model: &'a Model,
+    base: &StreamOptions,
+    signal: &CancellationToken,
+) -> Result<Option<FederatedAuth<'a>>, String> {
+    match merged_request_auth(model, base) {
+        MergedAuth::Owned => Ok(None),
+        MergedAuth::SuppressedAuthorization => {
+            Err(format!("No API key for provider: {}", model.provider))
+        }
+        MergedAuth::None => {
+            if model.provider.as_str() == "anthropic"
+                && let Some(runtime) = runtime
+                && let Some(config) = config_from_env(base.env.as_ref(), runtime.env.as_ref())
+            {
+                let access = runtime
+                    .tokens
+                    .token(&model.base_url, &config, signal)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                return Ok(Some(FederatedAuth {
+                    tokens: &runtime.tokens,
+                    config,
+                    base_url: &model.base_url,
+                    access,
+                    prior_credentials: CredentialRedactor::unconfigured(),
+                }));
+            }
+            Err(format!("No API key for provider: {}", model.provider))
+        }
+    }
+}
+
+/// `prepareRequest`: token auth carries the OAuth beta after every header
+/// source has merged, preserving feature beta values already present.
+fn append_federation_beta(headers: &mut Map<String, Value>) {
+    let Some((_, value)) = headers
+        .iter_mut()
+        .find(|(name, _)| name.eq_ignore_ascii_case("anthropic-beta"))
+    else {
+        headers.insert("anthropic-beta".into(), Value::from(OAUTH_API_BETA_HEADER));
+        return;
+    };
+    let Some(existing) = value.as_str() else {
+        return;
+    };
+    let present = existing
+        .split(',')
+        .any(|feature| crate::text::js_trim(feature) == OAUTH_API_BETA_HEADER);
+    if present {
+        return;
+    }
+    let updated = if crate::text::js_trim(existing).is_empty() {
+        OAUTH_API_BETA_HEADER.to_owned()
+    } else {
+        format!("{existing},{OAUTH_API_BETA_HEADER}")
+    };
+    *value = Value::from(updated);
+}
+
+struct RunTarget<'a> {
+    http: &'a HttpClient,
+    threads: &'a Mutex<ThreadStore>,
+    federation: Option<&'a FederationRuntime>,
+    model: &'a Model,
+}
+
 /// Send the request and fold the response events; the error string is the
 /// message upstream's `catch` records.
 async fn run(
-    http: &HttpClient,
-    threads: &Mutex<ThreadStore>,
-    model: &Model,
+    target: RunTarget<'_>,
     context: &TranscriptContext,
     options: &AnthropicOptions,
     signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
 ) -> Result<DoneReason, ProviderFailure> {
+    let RunTarget {
+        http,
+        threads,
+        federation,
+        model,
+    } = target;
     let base = &options.base;
-    if !has_request_auth(base) {
-        return Err(format!("No API key for provider: {}", model.provider).into());
-    }
+    let mut auth = resolve_federation(federation, model, base, signal).await?;
     let oauth = is_claude_oauth_token(
         model,
         base.api_key
@@ -374,15 +601,23 @@ async fn run(
             return Err(TerminalDiagnostic::fixed("This operation was aborted").into());
         }
         let PreparedRequest {
-            request,
-            betas,
+            mut request,
+            mut betas,
             thread_session_id,
             allow_empty_signature,
         } = build_prepared_request(model, context, options, disable_preferred_strict_tools)?;
-        let post = http
-            .prepare_post(&request.url, &header_pairs(&request.headers))
-            .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
-        sender.bind_provider(&post);
+        if let Some(auth) = &mut auth {
+            append_federation_beta(&mut request.headers);
+            if !betas.iter().any(|b| b == OAUTH_API_BETA_HEADER) {
+                betas.push(OAUTH_API_BETA_HEADER.to_owned());
+            }
+            auth.seed_sender(http, &request.url, &mut request.headers, sender)?;
+        } else {
+            let post = http
+                .prepare_post(&request.url, &header_pairs(&request.headers))
+                .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
+            sender.bind_provider(&post);
+        }
         publish_effort(sender, request.provider_thinking_level).await?;
         // `onPayload` runs per attempt; a replacement is spread and
         // `stream` forced on like `{ ...nextParams, stream: true }`.
@@ -409,7 +644,7 @@ async fn run(
             has_preferred_strict_tools: request.has_preferred_strict_tools,
             disable_preferred_strict_tools,
         };
-        match send_thread_request(&send_ctx, thread, sender).await? {
+        match send_thread_request(&send_ctx, auth.as_mut(), thread, sender).await? {
             Ok((response, active_thread)) => {
                 break (
                     response,
@@ -632,23 +867,51 @@ fn with_status(status: Option<u16>, message: &str) -> String {
     }
 }
 
-/// `hasRequestAuth`: an API key or an auth header pi accepts.
-fn has_request_auth(options: &StreamOptions) -> bool {
+enum MergedAuth {
+    Owned,
+    SuppressedAuthorization,
+    None,
+}
+
+/// Evaluate request auth across merged `model.headers` and caller headers
+/// (last write wins, case-insensitively). An explicit `null` `authorization`
+/// header suppresses federation without sending a token exchange.
+fn merged_request_auth(model: &Model, options: &StreamOptions) -> MergedAuth {
     if options
         .api_key
         .as_ref()
         .is_some_and(|key| !key.expose_secret().is_empty())
     {
-        return true;
+        return MergedAuth::Owned;
     }
-    options.headers.iter().flatten().any(|(name, value)| {
-        ["authorization", "x-api-key", "cf-aig-authorization"]
-            .iter()
-            .any(|auth| name.eq_ignore_ascii_case(auth))
-            && value
-                .as_str()
-                .is_some_and(|value| !crate::text::js_trim(value).is_empty())
-    })
+    let mut authorization: Option<&Value> = None;
+    let mut x_api_key: Option<&Value> = None;
+    let mut cf_aig_authorization: Option<&Value> = None;
+    for (name, value) in [model.headers.as_ref(), options.headers.as_ref()]
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if name.eq_ignore_ascii_case("authorization") {
+            authorization = Some(value);
+        } else if name.eq_ignore_ascii_case("x-api-key") {
+            x_api_key = Some(value);
+        } else if name.eq_ignore_ascii_case("cf-aig-authorization") {
+            cf_aig_authorization = Some(value);
+        }
+    }
+    let has_value = |entry: Option<&Value>| {
+        entry
+            .and_then(Value::as_str)
+            .is_some_and(|value| !crate::text::js_trim(value).is_empty())
+    };
+    if has_value(authorization) || has_value(x_api_key) || has_value(cf_aig_authorization) {
+        MergedAuth::Owned
+    } else if matches!(authorization, Some(Value::Null)) {
+        MergedAuth::SuppressedAuthorization
+    } else {
+        MergedAuth::None
+    }
 }
 
 /// `iterateAnthropicEvents`: SSE records to Anthropic events.
@@ -1146,7 +1409,7 @@ impl<'a> EventState<'a> {
 
 fn finalize_open_block(
     open: OpenBlock,
-    redactor: &crate::auth::redact::CredentialRedactor,
+    redactor: &CredentialRedactor,
 ) -> (usize, usize, AssistantContentBlock) {
     match open {
         OpenBlock::Text {
