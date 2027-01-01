@@ -2,6 +2,39 @@
 
 TypeScript SDK for [ovo](https://github.com/qntx/bot): protocol types, JSONL framing, RPC client.
 
+## Protocol types
+
+Generated TypeScript wire types for `RpcCommand`, `RpcResponse`, `RpcSessionState`,
+`RpcSlashCommand`, `RpcTreeNode`, and `JsonSessionEvent` (plus the nested message, model, tool, and
+compaction types they reference) are re-exported as types from `@qntx/ovo`.
+
+## RPC client
+
+`OvoRpcClient` is a platform-neutral Web Streams client implementing all 33 camelCase RPC commands
+over `ReadableStream<Uint8Array>` and `WritableStream<Uint8Array>`:
+
+```ts
+import { OvoRpcClient } from "@qntx/ovo";
+import type { JsonSessionEvent } from "@qntx/ovo";
+
+const client = new OvoRpcClient(readable, writable);
+const unsubscribe = client.onEvent((event: JsonSessionEvent) => {
+  if (event.type === "agent_settled") {
+    console.log("settled", event.aborted);
+  }
+});
+
+const state = await client.getState();
+const events = await client.promptAndWait(`Summarize session ${state.sessionId}`);
+unsubscribe();
+await client.close();
+```
+
+Commands use sequential `req_1`… ids with a 30 s default timeout; `waitForIdle`, `collectEvents`,
+and `promptAndWait` wait up to 60 s by default and settle only on `agent_settled`. Malformed
+envelopes terminate the client with `Invalid RPC record`, clear timers, reject in-flight waiters,
+and release both stream locks.
+
 ## JSONL framing
 
 `JsonlDecoder` incrementally frames strict LF-delimited JSONL from `Uint8Array` UTF-8 bytes; a

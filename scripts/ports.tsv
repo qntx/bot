@@ -375,6 +375,7 @@ crates/ovo-tools/tests/it/exec.rs	packages/coding-agent/test/suite/regressions/5
 crates/ovo-tools/tests/it/exec.rs	packages/coding-agent/test/tools.test.ts
 crates/ovo-tools/tests/it/queue.rs	packages/coding-agent/test/file-mutation-queue.test.ts
 packages/ovo/src/jsonl.ts	packages/coding-agent/src/modes/rpc/jsonl.ts
+packages/ovo/src/rpc-client.ts	packages/coding-agent/src/modes/rpc/rpc-client.ts
 packages/ovo/tests/jsonl.test.ts	packages/coding-agent/test/rpc-jsonl.test.ts
 scripts/parity/generate-agent.ts	packages/agent/test/agent-loop.test.ts
 scripts/parity/generate-agent.ts	packages/agent/test/agent.test.ts

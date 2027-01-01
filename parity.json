@@ -1905,6 +1905,19 @@
       }
     },
     {
+      "id": "SDK-RPC-CLIENT",
+      "upstream": ["packages/coding-agent/src/modes/rpc/rpc-client.ts"],
+      "vectors": [],
+      "rust": [],
+      "classes": [],
+      "description": "packages/ovo/tests/rpc-client.test.ts — platform-neutral Web Streams OvoRpcClient",
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "SDK-JSONL",
       "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
       "vectors": [],
@@ -2807,18 +2820,9 @@
     "packages/coding-agent/test/suite/regressions/8935-parallel-preflight-abort.test.ts": [
       "AGENT-LOOP"
     ],
-    "packages/coding-agent/test/rpc-client-clear-queue.test.ts": {
-      "milestone": "M4",
-      "capability": "SDK-RPC-CLIENT"
-    },
-    "packages/coding-agent/test/rpc-client-clone.test.ts": {
-      "milestone": "M4",
-      "capability": "SDK-RPC-CLIENT"
-    },
-    "packages/coding-agent/test/rpc-client-process-exit.test.ts": {
-      "milestone": "M4",
-      "capability": "SDK-RPC-CLIENT"
-    },
+    "packages/coding-agent/test/rpc-client-clear-queue.test.ts": ["SDK-RPC-CLIENT"],
+    "packages/coding-agent/test/rpc-client-clone.test.ts": ["SDK-RPC-CLIENT"],
+    "packages/coding-agent/test/rpc-client-process-exit.test.ts": ["SDK-RPC-CLIENT"],
     "packages/coding-agent/test/rpc-jsonl.test.ts": {
       "milestone": "M4",
       "capability": "RPC-FRAMING"
