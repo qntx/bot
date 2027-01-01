@@ -96,7 +96,6 @@ const BASE_OPTIONS = {
   env: {},
   headers: {},
   identity: null,
-  sessionId: null,
   signal: null,
   maxRetries: 0,
 };
@@ -641,6 +640,52 @@ const CASES: RequestCase[] = [
     context: ctx([user("hello")]),
     options: BASE_OPTIONS,
     payloadUndefined: true,
+  },
+  {
+    name: "message-threads-create",
+    model: BASE_MODEL,
+    context: ctx([user("hello")]),
+    options: { ...BASE_OPTIONS, sessionId: "mt-create" },
+  },
+  {
+    name: "message-threads-disable-continuation",
+    model: BASE_MODEL,
+    context: ctx([user("hello")]),
+    options: { ...BASE_OPTIONS, sessionId: "mt-disabled", disableContinuation: true },
+  },
+  {
+    name: "message-threads-compat-disabled",
+    model: withCompat({ supportsMessageThreads: false }),
+    context: ctx([user("hello")]),
+    options: { ...BASE_OPTIONS, sessionId: "mt-compat-off" },
+  },
+  {
+    name: "message-threads-non-anthropic-base-url",
+    model: { ...BASE_MODEL, baseUrl: "https://gateway.example.invalid" },
+    context: ctx([user("hello")]),
+    options: { ...BASE_OPTIONS, sessionId: "mt-gateway-default" },
+  },
+  {
+    name: "message-threads-gateway-compat-enabled",
+    model: {
+      ...withCompat({ supportsMessageThreads: true }),
+      baseUrl: "https://gateway.example.invalid",
+    },
+    context: ctx([user("hello")]),
+    options: { ...BASE_OPTIONS, sessionId: "mt-gateway-on" },
+  },
+  {
+    name: "message-threads-cache-retention-none",
+    model: BASE_MODEL,
+    context: ctx([user("hello")]),
+    options: { ...BASE_OPTIONS, sessionId: "mt-no-cache", cacheRetention: "none" },
+  },
+  {
+    name: "message-threads-onPayload-patch",
+    model: BASE_MODEL,
+    context: ctx([user("hello")]),
+    options: { ...BASE_OPTIONS, sessionId: "mt-payload" },
+    payloadPatch: { set: { "x-ovo-probe": "anthropic" }, delete: ["metadata"] },
   },
 ];
 

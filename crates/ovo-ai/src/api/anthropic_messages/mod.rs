@@ -24,6 +24,8 @@ use crate::types::tool::{Tool, ToolChoice};
 mod convert;
 #[cfg(feature = "http")]
 mod stream;
+#[cfg(feature = "http")]
+mod thread;
 
 #[cfg(feature = "http")]
 pub use stream::AnthropicMessagesApi;
@@ -135,8 +137,7 @@ impl AnthropicMessagesCompat {
                 .or_else(|| is_openrouter.then(|| String::from("openrouter"))),
             supports_message_threads: flag(
                 "supportsMessageThreads",
-                model.provider.as_str() == "anthropic"
-                    && model.base_url.contains("api.anthropic.com"),
+                model.base_url.contains("api.anthropic.com"),
             ),
             allowed_fallback_models,
         }
@@ -327,6 +328,7 @@ pub(crate) fn get_beta_features(
     let compat = AnthropicMessagesCompat::of(model);
     // `threadSessionId !== undefined`: the session may use message threads.
     let message_threads = compat.supports_message_threads
+        && options.base.session_id.is_some()
         && resolve_cache_retention(options.base.cache_retention, options.base.env.as_ref())
             != CacheRetention::None;
     let mut features: Vec<String> = Vec::new();
@@ -390,8 +392,8 @@ pub struct AnthropicRequest {
     /// `prepareThreadRequest`'s create body addition: `{"type":"create"}` on
     /// sessions that may use message threads. Not part of `params` — it is
     /// appended to the sent body after any `onPayload` replacement.
-    /// Upstream's continuation state machine (a thread can be continued once
-    /// from the last reply) is not ported, so the field is always `create`.
+    /// [`AnthropicMessagesApi`] upgrades matching subsequent turns to
+    /// `{"type":"continue","previous_message_id":"..."}`.
     pub thread: Option<Value>,
     /// Whether a strict tool is only strict because it prefers it, so a
     /// strict-limit rejection can be retried without strict mode.
@@ -426,6 +428,26 @@ pub fn build_request(
     options: &AnthropicOptions,
     disable_preferred_strict_tools: bool,
 ) -> Result<AnthropicRequest, String> {
+    build_prepared_request(model, context, options, disable_preferred_strict_tools)
+        .map(|prepared| prepared.request)
+}
+
+pub(super) struct PreparedRequest {
+    pub(super) request: AnthropicRequest,
+    #[cfg(feature = "http")]
+    pub(super) betas: Vec<String>,
+    #[cfg(feature = "http")]
+    pub(super) thread_session_id: Option<String>,
+    #[cfg(feature = "http")]
+    pub(super) allow_empty_signature: bool,
+}
+
+pub(super) fn build_prepared_request(
+    model: &Model,
+    context: &TranscriptContext,
+    options: &AnthropicOptions,
+    disable_preferred_strict_tools: bool,
+) -> Result<PreparedRequest, String> {
     let base = &options.base;
     let (compat, oauth) = request_prelude(model, base);
     let claude_code_tool_names = oauth && options.claude_code_tool_names != Some(false);
@@ -463,15 +485,7 @@ pub fn build_request(
     let native_tool_changes = compat.supports_mid_convo_system_messages
         && compat.supports_mid_convo_tool_changes
         && !initial_tools.is_empty();
-    let thinking_disabled = model.reasoning
-        && options.thinking_enabled == Some(false)
-        && !matches!(
-            model
-                .thinking_level_map
-                .as_ref()
-                .and_then(|map| map.value_for("off")),
-            Some(ThinkingLevelMapValue::Unsupported)
-        );
+    let thinking_disabled = is_thinking_disabled(model, options);
     // Effort cannot change between messages while thinking is disabled.
     let effort_messages = compat.supports_mid_convo_effort && !thinking_disabled;
     let native_definitions = |tools: &[Tool]| tool_definitions(tools, None);
@@ -489,32 +503,20 @@ pub fn build_request(
         .clone()
         .unwrap_or_else(|| String::from("high"));
     let betas = get_beta_features(model, messages, oauth, native_tool_changes, options);
-
-    let mut params = Map::new();
-    params.insert("model".into(), Value::from(model.id.clone()));
     let messages_param = if effort_messages {
         insert_thinking_level_messages(converted, &active_effort)
     } else {
         converted.messages
     };
-    params.insert("messages".into(), Value::from(messages_param));
-    params.insert(
-        "max_tokens".into(),
-        Value::from(base.max_tokens.unwrap_or(model.max_tokens)),
+    let mut params = core_params(
+        model,
+        options,
+        &compat,
+        oauth,
+        &initial_system_text,
+        cache_control.as_ref(),
+        messages_param,
     );
-    params.insert("stream".into(), Value::from(true));
-    if let Some(system) = system_param(oauth, &initial_system_text, cache_control.as_ref()) {
-        params.insert("system".into(), system);
-    }
-    // Temperature is incompatible with extended thinking and unsupported on
-    // managed-effort models.
-    if let Some(temperature) = base.temperature
-        && options.thinking_enabled != Some(true)
-        && !compat.supports_mid_convo_effort
-        && compat.supports_temperature
-    {
-        params.insert("temperature".into(), Value::from(temperature));
-    }
 
     let tool_cache_control = cache_control
         .as_ref()
@@ -540,7 +542,7 @@ pub fn build_request(
     );
     insert_request_controls(&mut params, options, &compat);
 
-    assemble_request(
+    let request = assemble_request(
         model,
         base,
         messages,
@@ -551,7 +553,65 @@ pub fn build_request(
             has_preferred_strict_tools,
             provider_thinking_level: effort_messages.then_some(active_effort),
         },
-    )
+    )?;
+    Ok(PreparedRequest {
+        request,
+        #[cfg(feature = "http")]
+        betas,
+        #[cfg(feature = "http")]
+        thread_session_id: (compat.supports_message_threads
+            && resolve_cache_retention(base.cache_retention, base.env.as_ref())
+                != CacheRetention::None)
+            .then(|| base.session_id.clone())
+            .flatten(),
+        #[cfg(feature = "http")]
+        allow_empty_signature: compat.allow_empty_signature,
+    })
+}
+
+fn is_thinking_disabled(model: &Model, options: &AnthropicOptions) -> bool {
+    model.reasoning
+        && options.thinking_enabled == Some(false)
+        && !matches!(
+            model
+                .thinking_level_map
+                .as_ref()
+                .and_then(|map| map.value_for("off")),
+            Some(ThinkingLevelMapValue::Unsupported)
+        )
+}
+
+fn core_params(
+    model: &Model,
+    options: &AnthropicOptions,
+    compat: &AnthropicMessagesCompat,
+    oauth: bool,
+    initial_system_text: &str,
+    cache_control: Option<&Value>,
+    messages_param: Vec<Value>,
+) -> Map<String, Value> {
+    let base = &options.base;
+    let mut params = Map::new();
+    params.insert("model".into(), Value::from(model.id.clone()));
+    params.insert("messages".into(), Value::from(messages_param));
+    params.insert(
+        "max_tokens".into(),
+        Value::from(base.max_tokens.unwrap_or(model.max_tokens)),
+    );
+    params.insert("stream".into(), Value::from(true));
+    if let Some(system) = system_param(oauth, initial_system_text, cache_control) {
+        params.insert("system".into(), system);
+    }
+    // Temperature is incompatible with extended thinking and unsupported on
+    // managed-effort models.
+    if let Some(temperature) = base.temperature
+        && options.thinking_enabled != Some(true)
+        && !compat.supports_mid_convo_effort
+        && compat.supports_temperature
+    {
+        params.insert("temperature".into(), Value::from(temperature));
+    }
+    params
 }
 
 /// The completed `buildParams` result `assemble_request` finishes onto the wire.
@@ -579,12 +639,15 @@ fn assemble_request(
     // `createThreadRequest`: `{ ...params, thread: { type: "create" } }` —
     // the field is appended to the body, after any `onPayload` result too.
     // Threads engage like `threadSessionId`: `supportsMessageThreads` with a
-    // `cacheRetention` other than `none`.
+    // `sessionId` and a `cacheRetention` other than `none`.
+    let cache_session_id = match resolve_cache_retention(base.cache_retention, base.env.as_ref()) {
+        CacheRetention::None => None,
+        _ => base.session_id.as_deref(),
+    };
     let thread = (compat.supports_message_threads
-        && base.disable_continuation != Some(true)
-        && resolve_cache_retention(base.cache_retention, base.env.as_ref())
-            != CacheRetention::None)
-        .then(|| json!({ "type": "create" }));
+        && cache_session_id.is_some()
+        && base.disable_continuation != Some(true))
+    .then(|| json!({ "type": "create" }));
     let body = thread
         .as_ref()
         .map_or_else(
@@ -602,10 +665,7 @@ fn assemble_request(
     );
     // `cacheRetention: none` suppresses the session-affinity headers like
     // upstream's `cacheSessionId` (`resolveCacheRetention` at stream start).
-    let session_id = match resolve_cache_retention(base.cache_retention, base.env.as_ref()) {
-        CacheRetention::None => None,
-        _ => base.session_id.as_deref(),
-    };
+    let session_id = cache_session_id;
     let headers = request_headers(model, base, messages, &betas, session_id, compat);
     Ok(AnthropicRequest {
         url,

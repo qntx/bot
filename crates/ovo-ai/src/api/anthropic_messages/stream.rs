@@ -8,7 +8,7 @@
 //!
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use secrecy::ExposeSecret;
@@ -16,11 +16,18 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::convert::from_claude_code_name;
-use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
+use super::thread::{
+    ThreadEntry, ThreadFallback, ThreadReplyContext, ThreadRequest, ThreadStore,
+    classify_thread_error, create_thread_request, record_thread_reply,
+};
+use super::{
+    AnthropicMessagesSettings, AnthropicOptions, PreparedRequest, build_prepared_request,
+    is_claude_oauth_token,
+};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    DeltaEvent, DeltaQueue, Field, Fragment, PayloadMerge, STREAM_CAPACITY, ScopedPost, Settlement,
-    closed, finish_provider, header_pairs, initial_message, post_provider_json, publish_effort,
+    DeltaEvent, DeltaQueue, Field, Fragment, STREAM_CAPACITY, ScopedPost, Settlement, closed,
+    finish_provider, header_pairs, initial_message, post_provider_json, publish_effort,
     publish_provider_event, publish_response, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
@@ -30,12 +37,16 @@ use crate::http::client::{
 };
 use crate::http::sse::{EndOfStream, RecordEnd, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
+use crate::json::streaming::ToolCallArgumentsStream;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::publication::{CredentialPublication, ProviderFailure, TerminalDiagnostic};
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::transcript::{TranscriptContext, get_current_tools};
-use crate::types::content::{StopReason, TextContent, ThinkingContent, ToolCall};
+use crate::types::content::{
+    AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
+};
+use crate::types::message::AssistantMessage;
 use crate::types::model::Model;
 use crate::types::tool::Tool;
 use crate::types::usage::Usage;
@@ -55,25 +66,31 @@ const ANTHROPIC_MESSAGE_EVENTS: [&str; 6] = [
 pub struct AnthropicMessagesApi {
     http: Arc<HttpClient>,
     settings: AnthropicMessagesSettings,
+    threads: Arc<Mutex<ThreadStore>>,
 }
 
 impl AnthropicMessagesApi {
     /// An adapter sending requests through the shared `http` pool.
     #[must_use]
-    pub const fn new(http: Arc<HttpClient>) -> Self {
+    pub fn new(http: Arc<HttpClient>) -> Self {
         Self {
             http,
             settings: AnthropicMessagesSettings {
                 claude_code_tool_names: None,
             },
+            threads: Arc::new(Mutex::new(ThreadStore::new())),
         }
     }
 
     /// An adapter with settings applied to every request; a request's own
     /// option wins.
     #[must_use]
-    pub const fn with_settings(http: Arc<HttpClient>, settings: AnthropicMessagesSettings) -> Self {
-        Self { http, settings }
+    pub fn with_settings(http: Arc<HttpClient>, settings: AnthropicMessagesSettings) -> Self {
+        Self {
+            http,
+            settings,
+            threads: Arc::new(Mutex::new(ThreadStore::new())),
+        }
     }
 }
 
@@ -93,10 +110,20 @@ impl AnthropicMessagesApi {
         let base = initial_message(model);
         let model = model.clone();
         let http = Arc::clone(&self.http);
+        let threads = Arc::clone(&self.threads);
         let fallback = base.clone();
         AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
             let signal = options.base.signal.clone().unwrap_or_default();
-            let outcome = run(&http, &model, &context, &options, &signal, &mut sender).await;
+            let outcome = run(
+                &http,
+                &threads,
+                &model,
+                &context,
+                &options,
+                &signal,
+                &mut sender,
+            )
+            .await;
             finish_provider(sender, outcome, signal.is_cancelled()).await;
         })
         .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
@@ -130,15 +157,24 @@ impl ChatApi for AnthropicMessagesApi {
     }
 }
 
-/// Convert an Anthropic `ProviderPostOutcome` into a response, a strict-tool
-/// downgrade diagnostic (`Ok(Err(_))`), or a terminal failure (`Err`).
+enum AttemptRejection {
+    StrictLimit(TerminalDiagnostic),
+    Thread {
+        diagnostic: TerminalDiagnostic,
+        fallback: ThreadFallback,
+    },
+}
+
+/// Convert an Anthropic `ProviderPostOutcome` into a response, a recoverable
+/// thread or strict-tool downgrade (`Ok(Err(_))`), or a terminal failure.
 fn handle_anthropic_outcome(
     outcome: ProviderPostOutcome,
     has_preferred_strict_tools: bool,
     disable_preferred_strict_tools: bool,
+    allow_thread_fallback: bool,
     signal: &CancellationToken,
     publication: &CredentialPublication,
-) -> Result<Result<reqwest::Response, TerminalDiagnostic>, ProviderFailure> {
+) -> Result<Result<reqwest::Response, AttemptRejection>, ProviderFailure> {
     match outcome {
         ProviderPostOutcome::Success(response) => Ok(Ok(response)),
         ProviderPostOutcome::Cancelled => Err(TerminalDiagnostic::fixed("Request aborted").into()),
@@ -163,12 +199,149 @@ fn handle_anthropic_outcome(
             if signal.is_cancelled() {
                 return Err(TerminalDiagnostic::fixed("Request aborted").into());
             }
-            let (diagnostic, strict_limit) = sdk_error_diagnostic(&error, publication)?;
-            if disable_preferred_strict_tools || !has_preferred_strict_tools || !strict_limit {
-                return Err(diagnostic.into());
+            let (diagnostic, strict_limit, thread_fallback) =
+                sdk_error_diagnostic(&error, publication)?;
+            if allow_thread_fallback && let Some(fallback) = thread_fallback {
+                return Ok(Err(AttemptRejection::Thread {
+                    diagnostic,
+                    fallback,
+                }));
             }
-            Ok(Err(diagnostic))
+            if !disable_preferred_strict_tools && has_preferred_strict_tools && strict_limit {
+                return Ok(Err(AttemptRejection::StrictLimit(diagnostic)));
+            }
+            Err(diagnostic.into())
         }
+    }
+}
+
+async fn apply_on_payload(
+    base: &StreamOptions,
+    params: Map<String, Value>,
+    model: &Model,
+) -> Result<Map<String, Value>, String> {
+    let Some(hook) = &base.on_payload else {
+        return Ok(params);
+    };
+    let Some(next) = hook(&Value::Object(params.clone()), model).await else {
+        return Ok(params);
+    };
+    Ok(match next {
+        Value::Object(mut map) => {
+            map.insert("stream".into(), Value::Bool(true));
+            map
+        }
+        _ => Map::from_iter([("stream".into(), Value::Bool(true))]),
+    })
+}
+
+struct SendContext<'a> {
+    http: &'a HttpClient,
+    threads: &'a Mutex<ThreadStore>,
+    model: &'a Model,
+    base: &'a StreamOptions,
+    signal: &'a CancellationToken,
+    url: &'a str,
+    headers: &'a Map<String, Value>,
+    params: &'a Map<String, Value>,
+    has_preferred_strict_tools: bool,
+    disable_preferred_strict_tools: bool,
+}
+
+async fn post_once(
+    ctx: &SendContext<'_>,
+    body: Bytes,
+    sender: &mut AssistantStreamSender,
+    allow_thread_fallback: bool,
+) -> Result<Result<reqwest::Response, AttemptRejection>, ProviderFailure> {
+    let post = ctx
+        .http
+        .prepare_post(ctx.url, &header_pairs(ctx.headers))
+        .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
+    sender.bind_provider(&post);
+    let sent = post_provider_json(
+        ctx.http,
+        ScopedPost {
+            url: ctx.url,
+            body: &body,
+            post,
+            publication: sender.publication(),
+            protocol: ProviderProtocol::Anthropic,
+        },
+        ctx.base,
+        ctx.signal,
+        ctx.model,
+    )
+    .await;
+    handle_anthropic_outcome(
+        sent,
+        ctx.has_preferred_strict_tools,
+        ctx.disable_preferred_strict_tools,
+        allow_thread_fallback,
+        ctx.signal,
+        sender.publication(),
+    )
+}
+
+async fn send_thread_request(
+    ctx: &SendContext<'_>,
+    thread: Option<ThreadRequest>,
+    sender: &mut AssistantStreamSender,
+) -> Result<Result<(reqwest::Response, Option<ThreadRequest>), TerminalDiagnostic>, ProviderFailure>
+{
+    let Some(initial) = thread else {
+        let body = crate::json::to_vec(&Value::Object(ctx.params.clone()))
+            .map_err(|error| error.to_string())?;
+        return match post_once(ctx, Bytes::from(body), sender, false).await? {
+            Ok(response) => Ok(Ok((response, None))),
+            Err(AttemptRejection::StrictLimit(diagnostic)) => Ok(Err(diagnostic)),
+            Err(AttemptRejection::Thread { diagnostic, .. }) => Err(diagnostic.into()),
+        };
+    };
+    let (diagnostic, fallback) =
+        match post_once(ctx, Bytes::from(initial.body.clone()), sender, true).await? {
+            Ok(response) => return Ok(Ok((response, Some(initial)))),
+            Err(AttemptRejection::StrictLimit(diagnostic)) => return Ok(Err(diagnostic)),
+            Err(AttemptRejection::Thread {
+                diagnostic,
+                fallback,
+            }) => (diagnostic, fallback),
+        };
+    let reason = match &fallback {
+        ThreadFallback::StartNewThread(code) => (*code).to_owned(),
+        ThreadFallback::DisableThreads(reason) => reason.clone(),
+    };
+    // Emit before the resend so a failed resend keeps the diagnostic.
+    sender
+        .thread_fallback(diagnostic, reason)
+        .await
+        .map_err(|_| closed())?;
+    let (retry_body, next_thread) = match fallback {
+        ThreadFallback::StartNewThread(_) => {
+            let created = create_thread_request(&initial.session_id, ctx.params)?;
+            (created.body.clone(), Some(created))
+        }
+        ThreadFallback::DisableThreads(_) => {
+            let plain = crate::json::to_vec(&Value::Object(ctx.params.clone()))
+                .map_err(|error| error.to_string())?;
+            (plain, None)
+        }
+    };
+    match post_once(ctx, Bytes::from(retry_body), sender, false).await? {
+        Ok(response) => {
+            if next_thread.is_none() {
+                ctx.threads
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .set(initial.session_id, ThreadEntry::Off);
+            }
+            Ok(Ok((response, next_thread)))
+        }
+        Err(AttemptRejection::StrictLimit(retry_diagnostic)) => Ok(Err(retry_diagnostic)),
+        Err(AttemptRejection::Thread {
+            diagnostic: retry_diagnostic,
+            ..
+        }) => Err(retry_diagnostic.into()),
     }
 }
 
@@ -176,6 +349,7 @@ fn handle_anthropic_outcome(
 /// message upstream's `catch` records.
 async fn run(
     http: &HttpClient,
+    threads: &Mutex<ThreadStore>,
     model: &Model,
     context: &TranscriptContext,
     options: &AnthropicOptions,
@@ -194,12 +368,17 @@ async fn run(
     );
     let session = base.session_id.as_deref();
     let mut disable_preferred_strict_tools = http.exceeded_strict_limit(session);
-    let response = loop {
+    let (response, thread, params, prepared_betas, allow_empty_signature) = loop {
         // `signal.throwIfAborted()` throws the signal's default reason.
         if signal.is_cancelled() {
             return Err(TerminalDiagnostic::fixed("This operation was aborted").into());
         }
-        let request = build_request(model, context, options, disable_preferred_strict_tools)?;
+        let PreparedRequest {
+            request,
+            betas,
+            thread_session_id,
+            allow_empty_signature,
+        } = build_prepared_request(model, context, options, disable_preferred_strict_tools)?;
         let post = http
             .prepare_post(&request.url, &header_pairs(&request.headers))
             .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
@@ -207,38 +386,39 @@ async fn run(
         publish_effort(sender, request.provider_thinking_level).await?;
         // `onPayload` runs per attempt; a replacement is spread and
         // `stream` forced on like `{ ...nextParams, stream: true }`.
-        let body = crate::api::stream_support::on_payload_body(
-            base,
-            &Value::Object(request.params),
-            request.body,
-            model,
-            PayloadMerge::Stream,
-            request.thread.as_ref().map(|thread| ("thread", thread)),
-        )
-        .await?;
-        let body_bytes = Bytes::from(body);
-        let sent = post_provider_json(
+        let params = apply_on_payload(base, request.params, model).await?;
+        let thread = if let Some(sid) = thread_session_id.as_deref()
+            && base.disable_continuation != Some(true)
+        {
+            threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .prepare(model, sid, &params, &betas)?
+        } else {
+            None
+        };
+        let send_ctx = SendContext {
             http,
-            ScopedPost {
-                url: &request.url,
-                body: &body_bytes,
-                post,
-                publication: sender.publication(),
-                protocol: ProviderProtocol::Anthropic,
-            },
+            threads,
+            model,
             base,
             signal,
-            model,
-        )
-        .await;
-        match handle_anthropic_outcome(
-            sent,
-            request.has_preferred_strict_tools,
+            url: &request.url,
+            headers: &request.headers,
+            params: &params,
+            has_preferred_strict_tools: request.has_preferred_strict_tools,
             disable_preferred_strict_tools,
-            signal,
-            sender.publication(),
-        )? {
-            Ok(response) => break response,
+        };
+        match send_thread_request(&send_ctx, thread, sender).await? {
+            Ok((response, active_thread)) => {
+                break (
+                    response,
+                    active_thread,
+                    params,
+                    betas,
+                    allow_empty_signature,
+                );
+            }
             Err(diagnostic) => {
                 // Only a rejected request is downgraded, never a started stream.
                 http.mark_strict_limit(session);
@@ -265,13 +445,32 @@ async fn run(
     } else {
         Vec::new()
     };
-    let state = EventState::new(model, claude_code_tool_names, &tools);
-    fold_response(response, state, sender, base, signal).await
+    let mut state = EventState::new(model, claude_code_tool_names, &tools);
+    let reason = fold_response(response, &mut state, sender, base, signal).await?;
+    if let Some(active_thread) = thread
+        && let Some((reply_id, reply)) = state.into_thread_reply(reason, sender)
+        && sender.redactor().safe_to_replay(&reply_id)
+    {
+        record_thread_reply(
+            threads,
+            &ThreadReplyContext {
+                model,
+                session_id: &active_thread.session_id,
+                params: &params,
+                betas: &prepared_betas,
+                claude_code_tool_names,
+                allow_empty_signature,
+            },
+            &reply_id,
+            reply,
+        )?;
+    }
+    Ok(reason)
 }
 
 async fn fold_response(
     response: reqwest::Response,
-    mut state: EventState<'_>,
+    state: &mut EventState<'_>,
     sender: &mut AssistantStreamSender,
     base: &StreamOptions,
     signal: &CancellationToken,
@@ -341,7 +540,7 @@ async fn fold_response(
 fn sdk_error_diagnostic(
     error: &ProviderSdkError,
     publication: &CredentialPublication,
-) -> Result<(TerminalDiagnostic, bool), String> {
+) -> Result<(TerminalDiagnostic, bool, Option<ThreadFallback>), String> {
     let body = match &error.body {
         ProviderSdkBody::AnthropicTransport(message) => {
             let cap = error.retry_delay_cap;
@@ -349,7 +548,7 @@ fn sdk_error_diagnostic(
                 let inner = field(message);
                 frame_cap(cap, inner)
             });
-            return Ok((diagnostic, false));
+            return Ok((diagnostic, false, None));
         }
         ProviderSdkBody::AnthropicText(secret) => secret.expose_secret(),
         ProviderSdkBody::GoogleJson(_) | ProviderSdkBody::GoogleText { .. } => {
@@ -360,9 +559,14 @@ fn sdk_error_diagnostic(
     };
     let cap = error.retry_delay_cap;
     let Ok(parsed) = crate::json::from_str::<Value>(body) else {
+        let original = with_status(error.status, body);
+        let thread_fallback = cap
+            .is_none()
+            .then(|| classify_thread_error(error.status, None, &original))
+            .flatten();
         let diagnostic = publication
             .text_diagnostic(|field| frame_cap(cap, with_status(error.status, &field(body))));
-        return Ok((diagnostic, false));
+        return Ok((diagnostic, false, thread_fallback));
     };
     let invalid_request = error.status == Some(400)
         && parsed.pointer("/error/type").and_then(Value::as_str) == Some("invalid_request_error");
@@ -372,16 +576,25 @@ fn sdk_error_diagnostic(
             let strict = cap.is_none()
                 && invalid_request
                 && is_strict_tool_limit_error_message(&original_sdk);
+            let thread_fallback = cap
+                .is_none()
+                .then(|| classify_thread_error(error.status, Some(&parsed), &original_sdk))
+                .flatten();
             let diagnostic = publication
                 .text_diagnostic(|field| frame_cap(cap, with_status(error.status, &field(text))));
-            return Ok((diagnostic, strict));
+            return Ok((diagnostic, strict, thread_fallback));
         }
         Some(other) if crate::json::is_truthy(other) => other.clone(),
-        _ if crate::json::is_truthy(&parsed) => parsed,
+        _ if crate::json::is_truthy(&parsed) => parsed.clone(),
         _ => {
+            let original = with_status(error.status, body);
+            let thread_fallback = cap
+                .is_none()
+                .then(|| classify_thread_error(error.status, Some(&parsed), &original))
+                .flatten();
             let diagnostic = publication
                 .text_diagnostic(|field| frame_cap(cap, with_status(error.status, &field(body))));
-            return Ok((diagnostic, false));
+            return Ok((diagnostic, false, thread_fallback));
         }
     };
     let render_sdk = |body_value: &Value| {
@@ -390,14 +603,16 @@ fn sdk_error_diagnostic(
             &crate::json::to_string(body_value)?,
         ))
     };
-    let strict = cap.is_none()
-        && invalid_request
-        && is_strict_tool_limit_error_message(
-            &render_sdk(&value).map_err(|e: crate::json::JsonError| e.to_string())?,
-        );
+    let original_sdk = render_sdk(&value).map_err(|e: crate::json::JsonError| e.to_string())?;
+    let strict =
+        cap.is_none() && invalid_request && is_strict_tool_limit_error_message(&original_sdk);
+    let thread_fallback = cap
+        .is_none()
+        .then(|| classify_thread_error(error.status, Some(&parsed), &original_sdk))
+        .flatten();
     let diagnostic =
         publication.json_diagnostic([value], |[field]| Ok(frame_cap(cap, render_sdk(field)?)))?;
-    Ok((diagnostic, strict))
+    Ok((diagnostic, strict, thread_fallback))
 }
 
 fn frame_cap(cap: Option<crate::http::client::RetryDelayCap>, sdk_message: String) -> String {
@@ -544,14 +759,19 @@ impl DeltaEvent for Value {
 enum OpenBlock {
     Text {
         index: usize,
+        content_index: usize,
         text: String,
     },
     Thinking {
         index: usize,
+        content_index: usize,
         block: ThinkingContent,
     },
     ToolCall {
         index: usize,
+        content_index: usize,
+        call: ToolCall,
+        args: Box<ToolCallArgumentsStream>,
     },
 }
 
@@ -564,7 +784,9 @@ struct EventState<'a> {
     usage: Usage,
     stop_reason: StopReason,
     error_message: Option<TerminalDiagnostic>,
-    content_len: usize,
+    response_id: Option<String>,
+    response_model: Option<String>,
+    content: Vec<AssistantContentBlock>,
     open: HashMap<u64, OpenBlock>,
     input_transformations: Option<Vec<Value>>,
 }
@@ -579,7 +801,9 @@ impl<'a> EventState<'a> {
             usage: Usage::default(),
             stop_reason: StopReason::Pending,
             error_message: None,
-            content_len: 0,
+            response_id: None,
+            response_model: None,
+            content: Vec::new(),
             open: HashMap::new(),
             input_transformations: None,
         }
@@ -617,10 +841,12 @@ impl<'a> EventState<'a> {
             self.input_transformations = Some(items.clone());
         }
         if let Some(id) = message.get("id").and_then(Value::as_str) {
+            self.response_id = Some(id.to_owned());
             send(sender, Metadata::ResponseId(id.to_owned())).await?;
         }
         let response_model = message.get("model").and_then(Value::as_str);
         if let Some(response_model) = response_model.filter(|m| *m != self.model.id) {
+            self.response_model = Some(response_model.to_owned());
             send(sender, Metadata::ResponseModel(response_model.to_owned())).await?;
             if let Some(cost) = fallback_cost(self.model, response_model) {
                 response_model.clone_into(&mut self.usage_model.id);
@@ -645,7 +871,7 @@ impl<'a> EventState<'a> {
         let key = event.get("index").and_then(Value::as_u64).unwrap_or(0);
         let open = match block.get("type").and_then(Value::as_str) {
             Some("fallback") => {
-                if self.content_len > 0 {
+                if !self.content.is_empty() {
                     return Err(TerminalDiagnostic::fixed(
                         "Anthropic performed an unsupported mid-output model fallback",
                     )
@@ -655,34 +881,51 @@ impl<'a> EventState<'a> {
             }
             Some("text") => {
                 let index = sender.text_start().await.map_err(|_| closed())?;
+                let text = string_field(block, "text");
+                let content_index = self.content.len();
+                self.content.push(AssistantContentBlock::Text(TextContent {
+                    text: text.clone(),
+                    text_signature: None,
+                }));
                 OpenBlock::Text {
                     index,
-                    text: string_field(block, "text"),
+                    content_index,
+                    text,
                 }
             }
             Some("thinking") => {
                 let index = sender.thinking_start().await.map_err(|_| closed())?;
+                let thinking = ThinkingContent {
+                    thinking: string_field(block, "thinking"),
+                    thinking_signature: Some(string_field(block, "signature")),
+                    redacted: None,
+                };
+                let content_index = self.content.len();
+                self.content
+                    .push(AssistantContentBlock::Thinking(thinking.clone()));
                 OpenBlock::Thinking {
                     index,
-                    block: ThinkingContent {
-                        thinking: string_field(block, "thinking"),
-                        thinking_signature: Some(string_field(block, "signature")),
-                        redacted: None,
-                    },
+                    content_index,
+                    block: thinking,
                 }
             }
             Some("redacted_thinking") => {
                 let index = sender.thinking_start().await.map_err(|_| closed())?;
+                let thinking = ThinkingContent {
+                    thinking: String::from("[Reasoning redacted]"),
+                    thinking_signature: block
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    redacted: Some(true),
+                };
+                let content_index = self.content.len();
+                self.content
+                    .push(AssistantContentBlock::Thinking(thinking.clone()));
                 OpenBlock::Thinking {
                     index,
-                    block: ThinkingContent {
-                        thinking: String::from("[Reasoning redacted]"),
-                        thinking_signature: block
-                            .get("data")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
-                        redacted: Some(true),
-                    },
+                    content_index,
+                    block: thinking,
                 }
             }
             Some("tool_use") => {
@@ -703,12 +946,22 @@ impl<'a> EventState<'a> {
                     namespace: None,
                     arguments_error: None,
                 };
-                let index = sender.toolcall_start(call).await.map_err(|_| closed())?;
-                OpenBlock::ToolCall { index }
+                let index = sender
+                    .toolcall_start(call.clone())
+                    .await
+                    .map_err(|_| closed())?;
+                let content_index = self.content.len();
+                self.content
+                    .push(AssistantContentBlock::ToolCall(call.clone()));
+                OpenBlock::ToolCall {
+                    index,
+                    content_index,
+                    call,
+                    args: Box::new(ToolCallArgumentsStream::new()),
+                }
             }
             _ => return Ok(()),
         };
-        self.content_len += 1;
         self.open.insert(key, open);
         Ok(())
     }
@@ -724,20 +977,20 @@ impl<'a> EventState<'a> {
             return Ok(());
         };
         let sent = match (delta.get("type").and_then(Value::as_str), open) {
-            (Some("text_delta"), OpenBlock::Text { index, text }) => {
+            (Some("text_delta"), OpenBlock::Text { index, text, .. }) => {
                 let piece = str_field(delta, "text");
                 text.push_str(piece);
                 sender.text_delta(*index, piece).await
             }
-            (Some("thinking_delta"), OpenBlock::Thinking { index, block }) => {
+            (Some("thinking_delta"), OpenBlock::Thinking { index, block, .. }) => {
                 let piece = str_field(delta, "thinking");
                 block.thinking.push_str(piece);
                 sender.thinking_delta(*index, piece).await
             }
-            (Some("input_json_delta"), OpenBlock::ToolCall { index }) => {
-                sender
-                    .toolcall_delta(*index, str_field(delta, "partial_json"))
-                    .await
+            (Some("input_json_delta"), OpenBlock::ToolCall { index, args, .. }) => {
+                let piece = str_field(delta, "partial_json");
+                let _changes = args.append(piece);
+                sender.toolcall_delta(*index, piece).await
             }
             (Some("signature_delta"), OpenBlock::Thinking { block, .. }) => {
                 block
@@ -757,22 +1010,17 @@ impl<'a> EventState<'a> {
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         let key = event.get("index").and_then(Value::as_u64).unwrap_or(0);
-        let sent = match self.open.remove(&key) {
-            Some(OpenBlock::Text { index, text }) => {
-                let block = TextContent {
-                    text,
-                    text_signature: None,
-                };
-                sender.text_end(index, block).await
-            }
-            Some(OpenBlock::Thinking { index, mut block }) => {
-                block.thinking_signature = block
-                    .thinking_signature
-                    .filter(|s| sender.redactor().safe_to_replay(s));
-                sender.thinking_end(index, block).await
-            }
-            Some(OpenBlock::ToolCall { index }) => sender.toolcall_end(index).await,
-            None => Ok(()),
+        let Some(open) = self.open.remove(&key) else {
+            return Ok(());
+        };
+        let (index, content_index, finalized) = finalize_open_block(open, sender.redactor());
+        if let Some(slot) = self.content.get_mut(content_index) {
+            *slot = finalized.clone();
+        }
+        let sent = match finalized {
+            AssistantContentBlock::Text(block) => sender.text_end(index, block).await,
+            AssistantContentBlock::Thinking(block) => sender.thinking_end(index, block).await,
+            AssistantContentBlock::ToolCall(_) => sender.toolcall_end(index).await,
         };
         sent.map_err(|_| closed())
     }
@@ -869,6 +1117,72 @@ impl<'a> EventState<'a> {
             StopReason::Length => Ok(DoneReason::Length),
             StopReason::ToolUse => Ok(DoneReason::ToolUse),
             StopReason::Deferred => Ok(DoneReason::Deferred),
+        }
+    }
+
+    fn into_thread_reply(
+        mut self,
+        reason: DoneReason,
+        sender: &AssistantStreamSender,
+    ) -> Option<(String, AssistantMessage)> {
+        if self.response_model.is_some() {
+            return None;
+        }
+        let reply_id = self.response_id.take().filter(|id| !id.is_empty())?;
+        for (_, open) in self.open.drain() {
+            let (_, content_index, finalized) = finalize_open_block(open, sender.redactor());
+            if let Some(slot) = self.content.get_mut(content_index) {
+                *slot = finalized;
+            }
+        }
+        let mut message = AssistantMessage::empty(self.model, 0);
+        message.content = self.content;
+        message.usage = self.usage;
+        message.stop_reason = StopReason::from(reason);
+        message.response_id = Some(reply_id.clone());
+        Some((reply_id, message))
+    }
+}
+
+fn finalize_open_block(
+    open: OpenBlock,
+    redactor: &crate::auth::redact::CredentialRedactor,
+) -> (usize, usize, AssistantContentBlock) {
+    match open {
+        OpenBlock::Text {
+            index,
+            content_index,
+            text,
+        } => (
+            index,
+            content_index,
+            AssistantContentBlock::Text(TextContent {
+                text,
+                text_signature: None,
+            }),
+        ),
+        OpenBlock::Thinking {
+            index,
+            content_index,
+            mut block,
+        } => {
+            block.thinking_signature = block
+                .thinking_signature
+                .filter(|s| redactor.safe_to_replay(s));
+            (index, content_index, AssistantContentBlock::Thinking(block))
+        }
+        OpenBlock::ToolCall {
+            index,
+            content_index,
+            mut call,
+            args,
+        } => {
+            if !args.text().is_empty() {
+                let finished = args.finish();
+                call.arguments = finished.arguments;
+                call.arguments_error = finished.arguments_error;
+            }
+            (index, content_index, AssistantContentBlock::ToolCall(call))
         }
     }
 }

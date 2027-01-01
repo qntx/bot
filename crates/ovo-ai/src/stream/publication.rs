@@ -156,6 +156,22 @@ impl TerminalDiagnostic {
             details: Some(details),
         }))
     }
+
+    pub(super) fn into_thread_fallback(self, reason: String) -> Item {
+        let mut details = serde_json::Map::new();
+        details.insert("reason".into(), Value::from(reason));
+        Item::Meta(Metadata::Diagnostic(AssistantMessageDiagnostic {
+            kind: "anthropic_thread_fallback".into(),
+            timestamp: super::accumulator::wall_ms(),
+            error: Some(DiagnosticErrorInfo {
+                message: self.display,
+                name: None,
+                stack: None,
+                code: None,
+            }),
+            details: Some(details),
+        }))
+    }
 }
 
 impl CredentialPublication {

@@ -773,8 +773,6 @@ pub(super) fn closed() -> String {
 
 /// How `onPayload`'s replacement is folded into the request body.
 pub(super) enum PayloadMerge {
-    /// `{ ...nextParams, stream: true }` — the Anthropic merge.
-    Stream,
     /// `params = nextParams` — replace entirely.
     Replace,
     /// Replace entirely, except that `null` fails before transport because
@@ -784,8 +782,7 @@ pub(super) enum PayloadMerge {
 
 /// `onPayload` at upstream's call site: `await onPayload(params,
 /// model)`; `undefined` keeps the built body. `appended` adds a field
-/// upstream spreads onto the send body after the hook's replacement
-/// (Anthropic's `thread`).
+/// upstream spreads onto the send body after the hook's replacement.
 pub(super) async fn on_payload_body(
     base: &StreamOptions,
     params: &Value,
@@ -801,12 +798,6 @@ pub(super) async fn on_payload_body(
         return Ok(body);
     };
     let mut value = match (merge, next) {
-        // A non-object spreads to nothing — `{ stream: true }`.
-        (PayloadMerge::Stream, Value::Object(mut map)) => {
-            map.insert("stream".into(), Value::Bool(true));
-            Value::Object(map)
-        }
-        (PayloadMerge::Stream, _) => serde_json::json!({"stream": true}),
         (PayloadMerge::ReplaceReadingStream, Value::Null) => {
             return Err(String::from(
                 "Cannot read properties of null (reading 'stream')",
