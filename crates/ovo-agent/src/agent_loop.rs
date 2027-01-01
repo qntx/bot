@@ -939,11 +939,21 @@ async fn finalize_and_emit_assistant(
 ) -> AssistantMessage {
     let thinking = effective_thinking(config);
     final_message.thinking_level = Some(thinking);
+    let usage = final_message.usage;
     let final_message =
         match finalize_assistant_message(final_message, config.hooks.as_ref(), signal).await {
             Ok(message) => message,
             Err(failure) => {
-                failed_assistant_message(failure.into(), &config.model, Some(thinking), signal)
+                // Reject the content, not the completed provider request's accounting.
+                AssistantMessage {
+                    usage,
+                    ..failed_assistant_message(
+                        failure.into(),
+                        &config.model,
+                        Some(thinking),
+                        signal,
+                    )
+                }
             }
         };
     context

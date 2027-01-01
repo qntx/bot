@@ -220,6 +220,61 @@ async fn prompt_text_shape_and_options_reach_stream_fn() {
     assert_eq!(seen[0]["hasProviderEvents"], json!(true));
 }
 
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_rejected_assistant_keeps_billed_usage() {
+    struct RejectAssistant;
+    impl AgentHooks for RejectAssistant {
+        fn finalize_message<'a>(
+            &'a self,
+            message: &'a AgentMessage,
+            _: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<Option<AgentMessage>, ovo_agent::RunFailure>> {
+            Box::pin(async move {
+                if matches!(message, AgentMessage::Assistant(_)) {
+                    return Err(ovo_agent::RunFailure("rejected".into()));
+                }
+                Ok(None)
+            })
+        }
+    }
+    let mut usage = zero_usage();
+    usage.output = 2;
+    usage.total_tokens = 2;
+    usage.cost.total = 0.125;
+    usage.cost.total_from_provider = Some(true);
+    let mut options = AgentOptions::new(Arc::new(
+        move |model: &Model, _: TranscriptContext, _: SimpleStreamOptions| {
+            let mut response = base_message(model);
+            response.usage = usage;
+            let (mut sender, stream) = AssistantStream::channel(response, 16);
+            tokio::spawn(async move {
+                sender.start().await.expect("start");
+                sender.done(DoneReason::Stop).await.expect("done");
+            });
+            Ok(stream)
+        },
+    ));
+    options.initial_state.model = Some(model());
+    options.hooks = Arc::new(RejectAssistant);
+    let agent = Agent::new(
+        options,
+        Arc::new(|task| {
+            tokio::spawn(task);
+        }),
+    );
+    agent.prompt_text("hello", vec![]).expect("prompt").await;
+    let state = agent.state();
+    let Some(AgentMessage::Assistant(assistant)) = state.messages.last() else {
+        panic!("terminal message")
+    };
+    assert_eq!(assistant.error_message.as_deref(), Some("rejected"));
+    assert_eq!(
+        assistant.usage, usage,
+        "provider-billed usage must survive rejection"
+    );
+}
+
 struct RejectFirst;
 
 impl AgentHooks for RejectFirst {

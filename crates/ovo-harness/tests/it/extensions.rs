@@ -820,11 +820,17 @@ fn capture_request(
 #[tokio::test(start_paused = true)]
 async fn extension_local_failure() {
     use ovo_harness::SessionEvent;
-    for role in ["assistant", "user"] {
+    for role in [None, Some("assistant"), Some("user")] {
+        let usage = Arc::new(Mutex::new(None));
+        let original = Arc::clone(&usage);
         let runner = Runner::load(vec![ext("local", move |r| {
+            let original = Arc::clone(&original);
             let first = std::sync::atomic::AtomicBool::new(true);
             r.on(Handler::MessageEnd(Box::new(move |message| {
-                let reject = message.role() == role
+                if let ovo_agent::AgentMessage::Assistant(a) = message {
+                    *original.lock().expect("usage") = Some(a.usage);
+                }
+                let reject = Some(message.role()) == role
                     && first.swap(false, std::sync::atomic::Ordering::SeqCst);
                 Box::pin(async move {
                     if reject {
@@ -847,8 +853,8 @@ async fn extension_local_failure() {
         let events = prompt_events(&rt).await;
         assert_eq!(
             faux.state.lock().expect("state").call_count,
-            usize::from(role == "assistant"),
-            "{role} failure sent another request"
+            usize::from(role != Some("user")),
+            "{role:?} sent another request"
         );
         assert!(
             !events.iter().any(|e| matches!(
@@ -862,16 +868,59 @@ async fn extension_local_failure() {
             )),
             "local error started recovery"
         );
-        assert!(
-            events.iter().any(|event| matches!(event,
-                SessionEvent::MessageEnd { message: ovo_agent::AgentMessage::Assistant(a) }
-                if a.error_classification.is_some()
-                    && !ovo_ai::retry::is_retryable_assistant_error(a)
-                    && !ovo_ai::overflow::is_context_overflow(a, None)
-            )),
-            "local failure lacked a terminal classification"
+        let assistant = events
+            .iter()
+            .find_map(|event| match event {
+                SessionEvent::MessageEnd {
+                    message: ovo_agent::AgentMessage::Assistant(a),
+                } => Some(a),
+                _ => None,
+            })
+            .expect("assistant end");
+        if role.is_some() {
+            assert!(
+                assistant.error_classification.is_some()
+                    && !ovo_ai::retry::is_retryable_assistant_error(assistant)
+                    && !ovo_ai::overflow::is_context_overflow(assistant, None),
+                "local failure lacked a terminal classification"
+            );
+        }
+        let expected_text = if role.is_none() { "first" } else { "" };
+        assert_eq!(
+            ovo_ai::text::content_text_blocks(&assistant.content, ""),
+            expected_text
         );
+        if role == Some("user") {
+            rt.dispose().await;
+            continue;
+        }
+        let expected = usage.lock().expect("usage").expect("provider response");
+        assert_eq!(expected.output, 2);
+        assert_eq!(assistant.usage, expected, "message_end usage");
+        let stats = rt.session().session_stats().await.expect("stats");
+        assert_eq!(stats.tokens.output, expected.output);
+        assert_eq!(stats.tokens.total, expected.total_tokens);
+        assert_eq!(stats.cost.to_bits(), expected.cost.total.to_bits());
+        let file = rt.session().session_file().expect("file");
         rt.dispose().await;
+        let reopened = SessionStore::new(temp.path().join("agent"), super::sources())
+            .open(&file, ovo_session::OpenOptions::default())
+            .expect("reopen");
+        let context = reopened.session().build_session_context();
+        let stored = context
+            .messages
+            .last()
+            .expect("stored assistant")
+            .to_agent_message()
+            .expect("message");
+        let ovo_agent::AgentMessage::Assistant(stored) = stored else {
+            panic!("missing stored assistant")
+        };
+        assert_eq!(stored.usage, expected, "persisted usage");
+        assert_eq!(
+            ovo_ai::text::content_text_blocks(&stored.content, ""),
+            expected_text
+        );
     }
 }
 
