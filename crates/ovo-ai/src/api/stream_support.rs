@@ -190,36 +190,75 @@ impl<E: DeltaEvent> DeltaQueue<E> {
         }
     }
 
-    fn ensure_memory(&self, additional: usize) -> Result<(), String> {
-        let used = self.held_bytes.saturating_add(self.tool_bytes);
+    fn ensure_memory_after(&self, additional: usize, freed: usize) -> Result<(), String> {
+        let used = self
+            .held_bytes
+            .saturating_add(self.tool_bytes)
+            .saturating_sub(freed);
         if additional > MAX_RESPONSE_BYTES.saturating_sub(used) {
             return Err("Provider delta lookahead limit exceeded".into());
         }
         Ok(())
     }
 
-    fn ensure_non_tool(&self, record_bytes: usize) -> Result<(), String> {
+    fn ensure_non_tool_after(&self, record_bytes: usize, freed: usize) -> Result<(), String> {
         // A hostile stream can leave one prefix unresolved and keep sending
         // unrelated (even empty) records. Bound non-tool lookahead count too.
         if self.non_tool_held >= MAX_PREFIX_RECORDS {
             return Err("Provider delta lookahead limit exceeded".into());
         }
-        self.ensure_memory(record_bytes)
+        self.ensure_memory_after(record_bytes, freed)
     }
 
-    fn ensure_publishable_or_buffered(
+    fn ensure_immediate(bytes: usize) -> Result<(), String> {
+        if bytes > MAX_RESPONSE_BYTES {
+            return Err("Provider delta lookahead limit exceeded".into());
+        }
+        Ok(())
+    }
+
+    fn ensure_non_tool_or_immediate(
         &self,
         bytes: usize,
         record_bytes: usize,
-        hold: &Hold,
+        freed: usize,
     ) -> Result<(), String> {
-        if matches!(hold, Hold::Ready) && self.held.is_empty() {
-            if bytes > MAX_RESPONSE_BYTES {
-                return Err("Provider delta lookahead limit exceeded".into());
-            }
-            return Ok(());
+        if self.held.is_empty() {
+            Self::ensure_immediate(bytes)
+        } else {
+            self.ensure_non_tool_after(record_bytes, freed)
         }
-        self.ensure_non_tool(record_bytes)
+    }
+
+    fn push_piece(
+        &mut self,
+        field: Field,
+        text: &mut String,
+        replaces_block: bool,
+        bytes: usize,
+        sender: &AssistantStreamSender,
+    ) -> Result<Hold, String> {
+        let record_bytes = record_charge::<E>(bytes);
+        if self.held.is_empty() {
+            let hold = self.project(field, text, sender);
+            if matches!(hold, Hold::Ready) {
+                Self::ensure_immediate(bytes)?;
+            } else {
+                self.ensure_non_tool_after(record_bytes, 0)?;
+            }
+            return Ok(hold);
+        }
+        let freed = replaces_block
+            .then(|| self.open_tools.get(&field.index()).map(|tool| tool.bytes))
+            .flatten()
+            .unwrap_or(0);
+        // Admit before releasing or projecting so a rejected frame
+        // cannot clear or rewrite previously held prefixes.
+        self.ensure_non_tool_after(record_bytes, freed)?;
+        if replaces_block && let Some(tool) = self.open_tools.remove(&field.index()) {
+            self.release_tool(tool, sender)?;
+        }
+        Ok(self.project(field, text, sender))
     }
 
     pub(super) fn push(
@@ -231,35 +270,30 @@ impl<E: DeltaEvent> DeltaQueue<E> {
         let record_bytes = record_charge::<E>(bytes);
         let (hold, is_tool) = match event.fragment() {
             Fragment::Other => {
-                let hold = Hold::Ready;
-                self.ensure_publishable_or_buffered(bytes, record_bytes, &hold)?;
-                (hold, false)
+                self.ensure_non_tool_or_immediate(bytes, record_bytes, 0)?;
+                (Hold::Ready, false)
             }
             Fragment::End(index) => {
+                let freed = self.open_tools.get(&index).map_or(0, |tool| tool.bytes);
+                self.ensure_non_tool_or_immediate(bytes, record_bytes, freed)?;
                 self.end_block(index, sender)?;
-                let hold = Hold::Ready;
-                self.ensure_publishable_or_buffered(bytes, record_bytes, &hold)?;
-                (hold, false)
+                (Hold::Ready, false)
             }
             Fragment::Piece {
                 field,
                 text,
                 replaces_block,
-            } => {
-                if replaces_block && let Some(tool) = self.open_tools.remove(&field.index()) {
-                    self.release_tool(tool, sender)?;
-                }
-                let hold = self.project(field, text, sender);
-                self.ensure_publishable_or_buffered(bytes, record_bytes, &hold)?;
-                (hold, false)
-            }
+            } => (
+                self.push_piece(field, text, replaces_block, bytes, sender)?,
+                false,
+            ),
             Fragment::ReplaceBlock(index) => {
+                let freed = self.open_tools.get(&index).map_or(0, |tool| tool.bytes);
+                self.ensure_non_tool_or_immediate(bytes, record_bytes, freed)?;
                 if let Some(tool) = self.open_tools.remove(&index) {
                     self.release_tool(tool, sender)?;
                 }
-                let hold = Hold::Ready;
-                self.ensure_publishable_or_buffered(bytes, record_bytes, &hold)?;
-                (hold, false)
+                (Hold::Ready, false)
             }
             Fragment::Tool {
                 index,
@@ -275,14 +309,16 @@ impl<E: DeltaEvent> DeltaQueue<E> {
                     return Err(UNSAFE_TOOL.into());
                 }
                 let overhead = tool_overhead();
-                let previous = self.open_tools.remove(&index);
-                if let Some(tool) = previous {
-                    self.release_tool(tool, sender)?;
-                }
-                if self.open_tools.len() >= MAX_PREFIX_RECORDS {
+                let freed = self.open_tools.get(&index).map_or(0, |tool| tool.bytes);
+                let remaining_tools =
+                    self.open_tools.len() - usize::from(self.open_tools.contains_key(&index));
+                if remaining_tools >= MAX_PREFIX_RECORDS {
                     return Err("Provider delta lookahead limit exceeded".into());
                 }
-                self.ensure_memory(record_bytes.saturating_add(overhead))?;
+                self.ensure_memory_after(record_bytes.saturating_add(overhead), freed)?;
+                if let Some(tool) = self.open_tools.remove(&index) {
+                    self.release_tool(tool, sender)?;
+                }
                 let tool_id = self.next_tool_id;
                 self.next_tool_id = self.next_tool_id.wrapping_add(1);
                 self.open_tools
@@ -297,7 +333,7 @@ impl<E: DeltaEvent> DeltaQueue<E> {
                     return Ok(());
                 }
                 let delta_bytes = piece.len().saturating_mul(2);
-                self.ensure_memory(record_bytes.saturating_add(delta_bytes))?;
+                self.ensure_memory_after(record_bytes.saturating_add(delta_bytes), 0)?;
                 let Some(open) = self.open_tools.get_mut(&index) else {
                     return Ok(());
                 };
@@ -821,6 +857,7 @@ mod tests {
         Text(u64, String),
         Tool(u64),
         Arg(u64, String),
+        End(u64),
         Other,
     }
 
@@ -839,6 +876,7 @@ mod tests {
                     input: None,
                 },
                 Self::Arg(index, piece) => Fragment::Argument(*index, piece),
+                Self::End(index) => Fragment::End(*index),
                 Self::Other => Fragment::Other,
             }
         }
@@ -940,5 +978,31 @@ mod tests {
             queue.push(TestEvent::Other, 1, &sender),
             "second push behind undrained full-limit event",
         )
+    }
+
+    #[test]
+    fn failed_admission_leaves_held_prefix_intact() -> Result<(), String> {
+        let (_stream, sender) = test_sender("probe-314159").map_err(|e| e.to_string())?;
+        let mut queue = DeltaQueue::new();
+
+        queue.push(TestEvent::Text(0, "safe probe-".into()), 11, &sender)?;
+        expect_lookahead_limit(
+            queue.push(
+                TestEvent::Text(0, "314159".into()),
+                MAX_RESPONSE_BYTES,
+                &sender,
+            ),
+            "oversized completing Text",
+        )?;
+        expect_lookahead_limit(
+            queue.push(TestEvent::End(0), MAX_RESPONSE_BYTES, &sender),
+            "oversized End",
+        )?;
+
+        let flushed: Vec<_> = queue.finish(Settlement::Truncated, &sender)?.collect();
+        match flushed.as_slice() {
+            [TestEvent::Text(0, text)] if text == "safe <redacted>" => Ok(()),
+            _ => Err("expected intact safe <redacted> prefix after failed admission".into()),
+        }
     }
 }

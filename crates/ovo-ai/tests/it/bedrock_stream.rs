@@ -602,6 +602,42 @@ async fn bedrock_full_payload_is_publishable() {
 
 /// parity: AI-API-BEDROCK
 #[tokio::test]
+async fn bedrock_failed_admission_preserves_safe_prefix() {
+    let limit = 16 * 1024 * 1024;
+    let second = r#"{"contentBlockIndex":0,"delta":{"text":"314159"}}"#;
+    let mut padded_second = String::with_capacity(limit);
+    padded_second.push_str(second);
+    padded_second.extend(std::iter::repeat_n(' ', limit - second.len()));
+    let mut body = message_start_frame();
+    body.extend(event_frame(
+        "contentBlockDelta",
+        r#"{"contentBlockIndex":0,"delta":{"text":"safe probe-"}}"#,
+    ));
+    body.extend(event_frame("contentBlockDelta", &padded_second));
+    let (message, output) = published(false, body, "probe-314159").await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("Provider delta lookahead limit exceeded")
+    );
+    assert!(
+        matches!(
+            message.content.as_slice(),
+            [AssistantContentBlock::Text(text)] if text.text == "safe <redacted>"
+        ),
+        "safe prefix was lost on failed admission: {:?}",
+        message.content
+    );
+    assert!(!output.contains("probe-"), "leaked credential prefix");
+    assert!(!output.contains("314159"), "leaked credential suffix");
+    assert!(
+        output.contains("safe <redacted>"),
+        "expected safe <redacted> in published output"
+    );
+}
+
+/// parity: AI-API-BEDROCK
+#[tokio::test]
 async fn bedrock_stream_replays_upstream_events() {
     let vectors = vector("vectors/ai/bedrock-stream.json");
     let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
