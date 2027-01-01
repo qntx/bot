@@ -1200,46 +1200,45 @@ fn check_local_datetime_listing_for_tz(tz: &str) {
     fs::create_dir_all(&session_dir).expect("mkdir sessions");
     let cwd_text = path_string(&cwd);
 
-    let write_session = |file: &str, id: &str, header_ts: &str, msg_ts: &str| {
+    let mut cases = vec![
+        ("winter-local", "2025-01-15T10:00:00", winter_expected),
+        ("summer-local", "2025-07-15T10:00:00", summer_expected),
+        ("date-only", "2025-01-15", date_only_expected),
+        (
+            "explicit-utc",
+            "2025-01-15T10:00:00Z",
+            explicit_utc_expected,
+        ),
+    ];
+    if tz == "America/New_York" {
+        // Node resolves 02:30 in the gap to 03:30, later than 03:00.
+        cases.extend([
+            ("gap", "9999-03-14T02:30:00", 253_377_012_600_000),
+            ("after-gap", "9999-03-14T03:00:00", 253_377_010_800_000),
+            ("year-local", "2025T00:00:00", 1_735_707_600_000),
+            ("month-local", "2025-07T12:00:00", 1_751_385_600_000),
+        ]);
+    }
+    for (id, timestamp, _) in &cases {
         let lines = format!(
             "{}\n{}\n",
             json!({
                 "type": "session",
                 "version": 3,
                 "id": id,
-                "timestamp": header_ts,
+                "timestamp": timestamp,
                 "cwd": cwd_text,
             }),
             json!({
                 "type": "message",
                 "id": "m1",
                 "parentId": null,
-                "timestamp": msg_ts,
+                "timestamp": timestamp,
                 "message": { "role": "user", "content": id },
             }),
         );
-        fs::write(session_dir.join(file), lines).expect("write session");
-    };
-
-    write_session(
-        "winter.jsonl",
-        "winter-local",
-        "2025-01-15T10:00:00",
-        "2025-01-15T10:00:00",
-    );
-    write_session(
-        "summer.jsonl",
-        "summer-local",
-        "2025-07-15T10:00:00",
-        "2025-07-15T10:00:00",
-    );
-    write_session("date-only.jsonl", "date-only", "2025-01-15", "2025-01-15");
-    write_session(
-        "explicit-utc.jsonl",
-        "explicit-utc",
-        "2025-01-15T10:00:00Z",
-        "2025-01-15T10:00:00Z",
-    );
+        fs::write(session_dir.join(format!("{id}.jsonl")), lines).expect("write session");
+    }
 
     let store = SessionStore::new(root.join("agent"), Arc::new(ReplaySources::new(Vec::new())));
     let listed = store
@@ -1247,12 +1246,7 @@ fn check_local_datetime_listing_for_tz(tz: &str) {
         .expect("list sessions");
     let by_id: HashMap<&str, _> = listed.iter().map(|info| (info.id.as_str(), info)).collect();
 
-    for (id, expected) in [
-        ("winter-local", winter_expected),
-        ("summer-local", summer_expected),
-        ("date-only", date_only_expected),
-        ("explicit-utc", explicit_utc_expected),
-    ] {
+    for (id, _, expected) in cases {
         let info = by_id.get(id).expect("listed session");
         assert_eq!(info.created, Some(expected), "TZ={tz} {id} created");
         assert_eq!(info.modified, expected, "TZ={tz} {id} modified");

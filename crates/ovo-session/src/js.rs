@@ -85,8 +85,8 @@ pub(crate) fn parse_date_in_tz(text: &str, tz: &TimeZone) -> Option<i64> {
     let minute = i8::try_from(day_ms % 3_600_000 / 60_000).ok()?;
     let second = i8::try_from(day_ms % 60_000 / 1000).ok()?;
     let millis = i32::try_from(day_ms % 1000).ok()?;
-    let offset_secs = if year < -9998 {
-        tz.to_offset(jiff::Timestamp::MIN).seconds()
+    let ms = if year < -9998 {
+        naive_ms - i64::from(tz.to_offset(jiff::Timestamp::MIN).seconds()) * 1000
     } else {
         // Beyond year 9998, V8 projects onto the equivalent 400-year Gregorian
         // cycle when querying the timezone rule table.
@@ -105,14 +105,12 @@ pub(crate) fn parse_date_in_tz(text: &str, tz: &TimeZone) -> Option<i64> {
             millis * 1_000_000,
         )
         .ok()?;
-        let zoned = tz.to_ambiguous_zoned_datetime(dt).compatible().ok()?;
-        if year <= 9998 {
-            let ms = zoned.timestamp().as_millisecond();
-            return (ms.abs() <= MAX_TIME_MS).then_some(ms);
-        }
-        zoned.offset().seconds()
+        let compatible_ms = tz.to_timestamp(dt).ok()?.as_millisecond();
+        // Carry the gap adjustment back to the original year. The post-gap
+        // offset alone would put a skipped wall time before the transition.
+        let projected_ms = TimeZone::UTC.to_timestamp(dt).ok()?.as_millisecond();
+        naive_ms + (compatible_ms - projected_ms)
     };
-    let ms = naive_ms - i64::from(offset_secs) * 1000;
     (ms.abs() <= MAX_TIME_MS).then_some(ms)
 }
 

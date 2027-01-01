@@ -445,26 +445,25 @@ pub fn parse_js_iso_date(text: &str) -> Option<ParsedJsIsoDate> {
 
     let mut month = 1i64;
     let mut day = 1i64;
-    let mut precision = 1;
+    let mut has_day = false;
     if bytes.get(pos) == Some(&b'-') {
         pos += 1;
         month = take_two_digits(bytes, &mut pos)?;
-        precision = 2;
         if bytes.get(pos) == Some(&b'-') {
             pos += 1;
             day = take_two_digits(bytes, &mut pos)?;
-            precision = 3;
+            has_day = true;
         }
     }
 
-    let (has_time, time) = if matches!(bytes.get(pos), Some(b'T' | b't' | b' ')) {
-        if precision < 3 {
-            return None;
-        }
+    // ISO permits T after a year or year-month. Only a full date admits a space.
+    let separator = bytes.get(pos);
+    let has_time = matches!(separator, Some(b'T' | b't')) || (has_day && separator == Some(&b' '));
+    let time = if has_time {
         pos += 1;
-        (true, iso_time_and_offset(bytes, &mut pos)?)
+        iso_time_and_offset(bytes, &mut pos)?
     } else {
-        (false, IsoTime::default())
+        IsoTime::default()
     };
 
     if pos != bytes.len() {
