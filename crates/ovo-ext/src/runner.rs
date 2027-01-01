@@ -697,13 +697,11 @@ impl BeforeAgentStartResult {
     }
 }
 
-/// A host notification, an input rewrite or a runner-local message.
+/// A notification for [`Runner::dispatch`]. Use [`Runner::input`] for prompt actions.
 #[derive(Debug)]
 pub enum ExtensionEvent {
     /// Registration is complete and background work may begin.
     SessionStart(SessionStartEvent),
-    /// Text to transform or veto.
-    Input(String),
     /// Channel name and JSON payload.
     Bus(String, Value),
 }
@@ -1490,38 +1488,13 @@ impl Runner {
         Ok(current)
     }
 
-    async fn rewrite(&self, text: String) -> Result<ExtensionEvent, ExtensionError> {
-        match self
-            .input(
-                InputEvent {
-                    text: text.clone(),
-                    images: Vec::new(),
-                    source: InputSource::Extension,
-                },
-                std::future::pending(),
-            )
-            .await?
-        {
-            InputAction::Transform {
-                text: rewritten, ..
-            } => Ok(ExtensionEvent::Input(rewritten)),
-            InputAction::Continue => Ok(ExtensionEvent::Input(text)),
-            InputAction::Handled => Ok(ExtensionEvent::Input(String::new())),
-        }
-    }
-
-    /// Dispatch a snapshot in load and registration order with 30 seconds
-    /// per handler. Notification errors go to [`Self::notification_errors`].
-    ///
-    /// # Errors
-    /// Input vetoes, failures and timeouts reject the operation immediately.
-    pub async fn dispatch(&self, event: ExtensionEvent) -> Result<ExtensionEvent, ExtensionError> {
+    /// Notify a snapshot in load and registration order with 30 seconds per
+    /// handler. Failures go to [`Self::notification_errors`] without stopping delivery.
+    pub async fn dispatch(&self, event: ExtensionEvent) {
         match event {
-            ExtensionEvent::Input(text) => return self.rewrite(text).await,
-            ExtensionEvent::SessionStart(ref start) => self.emit_session_start(start).await,
-            ExtensionEvent::Bus(ref channel, ref value) => self.emit(channel, value).await,
+            ExtensionEvent::SessionStart(start) => self.emit_session_start(&start).await,
+            ExtensionEvent::Bus(channel, value) => self.emit(&channel, &value).await,
         }
-        Ok(event)
     }
 
     /// Registration failures and conflict warnings.

@@ -8,7 +8,8 @@ use ovo_ai::provider::BoxFuture;
 use ovo_ai::types::tool::Tool;
 use ovo_ext::{
     Command, Extension, ExtensionError, ExtensionEvent, ExtensionKind, Flag, FlagKind, Handler,
-    InputAction, Registrar, Runner, SessionStartEvent, SessionStartReason, Subscription, View,
+    InputAction, InputEvent, InputSource, Registrar, Runner, SessionStartEvent, SessionStartReason,
+    Subscription, View,
 };
 use ovo_session::{NewSessionOptions, Session, SystemSources};
 use proptest::prelude::*;
@@ -118,10 +119,7 @@ async fn registrar_transactions() {
             && runner.entry_renderers().is_empty(),
         "failed factory leaked declarations"
     );
-    runner
-        .dispatch(ExtensionEvent::Input(String::new()))
-        .await
-        .expect("discarded handler");
+    assert_eq!(send_input(&runner, "").await, Ok(InputAction::Continue));
     assert!(runner.flags().is_empty(), "failed factory leaked a flag");
     assert!(
         matches!(runner.diagnostics(), [ExtensionError::At { owner, event: "register", source }] if owner == "broken" && **source == ExtensionError::Failed),
@@ -195,10 +193,7 @@ async fn registrar_transactions() {
         (loaded.entry_renderers()[0].value)(&Value::Null),
         View::Lines(vec![])
     );
-    loaded
-        .dispatch(ExtensionEvent::Input(String::new()))
-        .await
-        .expect("displaced handler");
+    assert_eq!(send_input(&loaded, "").await, Ok(InputAction::Continue));
     assert_eq!(loaded.diagnostics().len(), 2);
     assert!(
         loaded.diagnostics().iter().any(|error| matches!(error,
@@ -509,6 +504,80 @@ fn decide(text: String) -> BoxFuture<'static, Result<String, ExtensionError>> {
     })
 }
 
+async fn send_input(runner: &Runner, text: &str) -> Result<InputAction, ExtensionError> {
+    runner
+        .input(
+            InputEvent {
+                text: text.into(),
+                images: Vec::new(),
+                source: InputSource::Extension,
+            },
+            std::future::pending(),
+        )
+        .await
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_input_actions() {
+    let image = ovo_ai::types::content::ImageContent {
+        data: "AA==".into(),
+        mime_type: "image/png".into(),
+    };
+    let replacement = image.clone();
+    let (next, delivered) = std::sync::mpsc::channel();
+    let runner = Runner::load(vec![factory("actions", ExtensionKind::Linked, move |r| {
+        let replacement = replacement.clone();
+        r.on(Handler::Input(Box::new(move |event| {
+            let action = match event.text.as_str() {
+                "consume" => InputAction::Handled,
+                "rewrite" => InputAction::Transform {
+                    text: String::new(),
+                    images: vec![],
+                },
+                "attach" => InputAction::Transform {
+                    text: String::new(),
+                    images: vec![replacement.clone()],
+                },
+                _ => panic!("unexpected input"),
+            };
+            Box::pin(std::future::ready(Ok(action)))
+        })));
+        let next = next.clone();
+        r.on(Handler::Input(Box::new(move |event| {
+            next.send(event).expect("record downstream input");
+            Box::pin(std::future::ready(Ok(InputAction::Continue)))
+        })));
+        Ok(())
+    })])
+    .await;
+    assert_eq!(
+        send_input(&runner, "consume").await,
+        Ok(InputAction::Handled)
+    );
+    assert_eq!(
+        delivered.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    );
+    for (text, images) in [("rewrite", vec![]), ("attach", vec![image])] {
+        assert_eq!(
+            send_input(&runner, text).await,
+            Ok(InputAction::Transform {
+                text: String::new(),
+                images: images.clone(),
+            })
+        );
+        assert_eq!(
+            delivered.try_recv(),
+            Ok(InputEvent {
+                text: String::new(),
+                images,
+                source: InputSource::Extension,
+            })
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn registrar_composition() {
     let first = factory("first", ExtensionKind::Linked, |r| {
@@ -525,18 +594,19 @@ async fn registrar_composition() {
         Ok(())
     });
     let runner = Runner::load(vec![second, first]).await;
-    assert!(
-        matches!(runner.dispatch(ExtensionEvent::Input("ok".into())).await, Ok(ExtensionEvent::Input(text)) if text == "okabc"),
+    assert_eq!(
+        send_input(&runner, "ok").await,
+        Ok(InputAction::Transform {
+            text: "okabc".into(),
+            images: vec![]
+        }),
         "chain edits"
     );
     for (input, expected) in [
         ("veto", ExtensionError::Veto),
         ("fail", ExtensionError::Failed),
     ] {
-        let error = runner
-            .dispatch(ExtensionEvent::Input(input.into()))
-            .await
-            .expect_err("reject input");
+        let error = send_input(&runner, input).await.expect_err("reject input");
         assert!(
             !error.to_string().contains(&format!("{input}ab")),
             "input leaked"
@@ -571,7 +641,7 @@ async fn deadline() {
     let baseline = Arc::strong_count(&pending);
     for input in ["late", "exact"] {
         let start = Instant::now();
-        let mut dispatch = std::pin::pin!(runner.dispatch(ExtensionEvent::Input(input.into())));
+        let mut dispatch = std::pin::pin!(send_input(&runner, input));
         assert!(
             time::timeout(Duration::from_secs(29), &mut dispatch)
                 .await
@@ -645,8 +715,7 @@ async fn notifications() {
             reason: SessionStartReason::Startup,
             previous_session_file: None,
         }))
-        .await
-        .expect("notify");
+        .await;
     assert_eq!(
         calls.load(Ordering::Relaxed),
         2,
@@ -659,8 +728,7 @@ async fn notifications() {
     for current in [&runner, &Runner::load(vec![]).await] {
         current
             .dispatch(ExtensionEvent::Bus("ready".into(), Value::Null))
-            .await
-            .expect("bus");
+            .await;
     }
     assert_eq!(
         calls.load(Ordering::Relaxed),
@@ -696,8 +764,7 @@ async fn lifecycle_failure(session: &Session) {
             reason: SessionStartReason::Startup,
             previous_session_file: None,
         }))
-        .await
-        .expect("isolated failure");
+        .await;
     assert_eq!(
         started.get().map(String::as_str),
         Some(session.header().id()),
@@ -719,10 +786,10 @@ proptest! {
         })).collect();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("runtime");
         let result = runtime.block_on(async {
-            Runner::load(items).await.dispatch(ExtensionEvent::Input(String::new())).await
+            send_input(&Runner::load(items).await, "").await
         });
         let expected = order.concat().replace("discard", "");
-        prop_assert!(matches!(result, Ok(ExtensionEvent::Input(text)) if text == expected));
+        prop_assert_eq!(result, Ok(InputAction::Transform { text: expected, images: vec![] }));
     }
 }
 
@@ -730,10 +797,8 @@ proptest! {
 async fn runner_input_headers_and_context_invariants() {
     use ovo_ai::types::content::TextOrBlocks;
     use ovo_ai::types::message::SystemMessage;
-    use ovo_ext::{InputEvent, InputSource};
     use serde_json::Map;
 
-    // Finding 9: empty runner returns InputAction::Continue and dispatch preserves text.
     let empty = Runner::empty();
     let act = empty
         .input(
@@ -747,11 +812,7 @@ async fn runner_input_headers_and_context_invariants() {
         .await
         .expect("empty input");
     assert_eq!(act, InputAction::Continue);
-    let dispatched = empty
-        .dispatch(ExtensionEvent::Input("keep".into()))
-        .await
-        .expect("dispatch input");
-    assert!(matches!(dispatched, ExtensionEvent::Input(t) if t == "keep"));
+    assert_eq!(send_input(&empty, "keep").await, Ok(InputAction::Continue));
 
     // Finding 5: before_provider_headers keeps Value::Null tombstones and replaces case-insensitively.
     let hdr_runner = Runner::load(vec![factory("hdr", ExtensionKind::Linked, |r| {
