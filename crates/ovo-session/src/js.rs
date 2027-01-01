@@ -1,7 +1,10 @@
 //! ECMAScript `Date` serialization and value coercion. ISO parsing is
-//! shared through `ovo_ai::text`.
+//! shared through `ovo_ai::text`; offset-less ISO date-times resolve in the
+//! process local timezone via `jiff`.
 
-use ovo_ai::text::js_iso_date_parse as parse_date;
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
+use ovo_ai::text::{ParsedJsIsoDate, parse_js_iso_date};
 use serde_json::Value;
 
 /// Largest time value a JS `Date` can hold (`+275760-09-13T00:00:00.000Z`).
@@ -62,6 +65,61 @@ pub fn to_iso_string(ms: i64) -> String {
         format!("+{year:06}")
     };
     format!("{year_text}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+/// Parse an ECMAScript ISO date-time string in the given timezone.
+///
+/// Date-only forms (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`) and explicit-offset forms
+/// (`Z`, `±HH:MM`, `±HHMM`) stay UTC. Date-time forms without a trailing offset
+/// resolve in `tz` with compatible DST disambiguation (matching V8).
+#[must_use]
+pub(crate) fn parse_date_in_tz(text: &str, tz: &TimeZone) -> Option<i64> {
+    let naive_ms = match parse_js_iso_date(text)? {
+        ParsedJsIsoDate::UtcMs(ms) => return Some(ms),
+        ParsedJsIsoDate::LocalNaiveMs(ms) => ms,
+    };
+    let days = naive_ms.div_euclid(MS_PER_DAY);
+    let day_ms = naive_ms - days * MS_PER_DAY;
+    let (year, month, day) = civil_from_days(days);
+    let hour = i8::try_from(day_ms / 3_600_000).ok()?;
+    let minute = i8::try_from(day_ms % 3_600_000 / 60_000).ok()?;
+    let second = i8::try_from(day_ms % 60_000 / 1000).ok()?;
+    let millis = i32::try_from(day_ms % 1000).ok()?;
+    let offset_secs = if year < -9998 {
+        tz.to_offset(jiff::Timestamp::MIN).seconds()
+    } else {
+        // Beyond year 9998, V8 projects onto the equivalent 400-year Gregorian
+        // cycle when querying the timezone rule table.
+        let civil_year = if year <= 9998 {
+            i16::try_from(year).ok()?
+        } else {
+            i16::try_from(2400 + year.rem_euclid(400)).ok()?
+        };
+        let dt = DateTime::new(
+            civil_year,
+            i8::try_from(month).ok()?,
+            i8::try_from(day).ok()?,
+            hour,
+            minute,
+            second,
+            millis * 1_000_000,
+        )
+        .ok()?;
+        let zoned = tz.to_ambiguous_zoned_datetime(dt).compatible().ok()?;
+        if year <= 9998 {
+            let ms = zoned.timestamp().as_millisecond();
+            return (ms.abs() <= MAX_TIME_MS).then_some(ms);
+        }
+        zoned.offset().seconds()
+    };
+    let ms = naive_ms - i64::from(offset_secs) * 1000;
+    (ms.abs() <= MAX_TIME_MS).then_some(ms)
+}
+
+/// Parse an ECMAScript ISO date-time string in the process local timezone.
+#[must_use]
+pub(crate) fn parse_date(text: &str) -> Option<i64> {
+    parse_date_in_tz(text, &TimeZone::system())
 }
 
 /// `new Date(value).getTime()`; `None` is NaN.
@@ -200,10 +258,9 @@ mod vectors {
     #![expect(clippy::shadow_unrelated, reason = "loop bindings shadow per case")]
     #![expect(clippy::excessive_nesting, reason = "case tables nest by shape")]
 
-    use ovo_ai::text::js_iso_date_parse as parse_date;
     use serde_json::Value;
 
-    use super::{date_value, to_iso_string};
+    use super::{date_value, parse_date, parse_date_in_tz, to_iso_string};
 
     #[test]
     fn js_date_vectors() {
@@ -222,6 +279,7 @@ mod vectors {
             .flatten()
             .filter_map(Value::as_str)
             .collect();
+        let env_tz = std::env::var("TZ").ok();
         for case in &cases {
             let name = case.get("name").and_then(Value::as_str).expect("name");
             let input = case.get("input").expect("input");
@@ -238,7 +296,7 @@ mod vectors {
                         .expect("strings");
                     for (text, expected) in strings.iter().zip(expected) {
                         let text = text.as_str().expect("string");
-                        let actual = parse_date(text);
+                        let actual = parse_date_in_tz(text, &jiff::tz::TimeZone::UTC);
                         if legacy.contains(text) {
                             assert_eq!(actual, None, "legacy parse {text} must be None");
                             continue;
@@ -263,6 +321,31 @@ mod vectors {
                             None,
                             "legacy parse {text} must be None"
                         );
+                    }
+                }
+                other if other.starts_with("parse-tz/") => {
+                    let tz_name = input.get("tz").and_then(Value::as_str).expect("tz");
+                    let tz = jiff::tz::TimeZone::get(tz_name).expect("timezone");
+                    let strings = input
+                        .get("strings")
+                        .and_then(Value::as_array)
+                        .expect("strings");
+                    let check_system = env_tz.as_deref() == Some(tz_name);
+                    for (text, expected) in strings.iter().zip(expected) {
+                        let text = text.as_str().expect("string");
+                        let expected_ms = expected.as_i64();
+                        let actual = parse_date_in_tz(text, &tz);
+                        assert_eq!(
+                            actual, expected_ms,
+                            "parse-tz/{tz_name} {text}: actual {actual:?} expected {expected_ms:?}"
+                        );
+                        if check_system {
+                            let sys_actual = parse_date(text);
+                            assert_eq!(
+                                sys_actual, expected_ms,
+                                "system TZ={tz_name} {text}: actual {sys_actual:?} expected {expected_ms:?}"
+                            );
+                        }
                     }
                 }
                 "date-value" => {

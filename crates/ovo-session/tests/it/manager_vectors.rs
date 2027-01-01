@@ -6,6 +6,7 @@
 #![cfg(unix)]
 // parity: SESSION-MANAGER
 // parity: SESSION-CONTEXT-EDIT
+// parity: SESSION-JS-DATE
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -1177,5 +1178,116 @@ fn manager_vectors() {
             panic!("{message}");
         }
         replay(case);
+    }
+}
+
+fn check_local_datetime_listing_for_tz(tz: &str) {
+    let (winter_expected, summer_expected): (i64, i64) = match tz {
+        // 2025-01-15T10:00:00 and 2025-07-15T10:00:00
+        "UTC" => (1_736_935_200_000, 1_752_573_600_000),
+        "America/New_York" => (1_736_953_200_000, 1_752_588_000_000),
+        "Asia/Tokyo" => (1_736_902_800_000, 1_752_541_200_000),
+        other => panic!("unexpected TZ {other}"),
+    };
+    let date_only_expected = 1_736_899_200_000_i64; // 2025-01-15 UTC
+    let explicit_utc_expected = 1_736_935_200_000_i64; // 2025-01-15T10:00:00Z
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().canonicalize().expect("canonicalize");
+    let cwd = root.join("project");
+    let session_dir = root.join("sessions");
+    fs::create_dir_all(&cwd).expect("mkdir cwd");
+    fs::create_dir_all(&session_dir).expect("mkdir sessions");
+    let cwd_text = path_string(&cwd);
+
+    let write_session = |file: &str, id: &str, header_ts: &str, msg_ts: &str| {
+        let lines = format!(
+            "{}\n{}\n",
+            json!({
+                "type": "session",
+                "version": 3,
+                "id": id,
+                "timestamp": header_ts,
+                "cwd": cwd_text,
+            }),
+            json!({
+                "type": "message",
+                "id": "m1",
+                "parentId": null,
+                "timestamp": msg_ts,
+                "message": { "role": "user", "content": id },
+            }),
+        );
+        fs::write(session_dir.join(file), lines).expect("write session");
+    };
+
+    write_session(
+        "winter.jsonl",
+        "winter-local",
+        "2025-01-15T10:00:00",
+        "2025-01-15T10:00:00",
+    );
+    write_session(
+        "summer.jsonl",
+        "summer-local",
+        "2025-07-15T10:00:00",
+        "2025-07-15T10:00:00",
+    );
+    write_session("date-only.jsonl", "date-only", "2025-01-15", "2025-01-15");
+    write_session(
+        "explicit-utc.jsonl",
+        "explicit-utc",
+        "2025-01-15T10:00:00Z",
+        "2025-01-15T10:00:00Z",
+    );
+
+    let store = SessionStore::new(root.join("agent"), Arc::new(ReplaySources::new(Vec::new())));
+    let listed = store
+        .list(&cwd_text, Some(&session_dir), None)
+        .expect("list sessions");
+    let by_id: HashMap<&str, _> = listed.iter().map(|info| (info.id.as_str(), info)).collect();
+
+    for (id, expected) in [
+        ("winter-local", winter_expected),
+        ("summer-local", summer_expected),
+        ("date-only", date_only_expected),
+        ("explicit-utc", explicit_utc_expected),
+    ] {
+        let info = by_id.get(id).expect("listed session");
+        assert_eq!(info.created, Some(expected), "TZ={tz} {id} created");
+        assert_eq!(info.modified, expected, "TZ={tz} {id} modified");
+        let mut options = OpenOptions::default();
+        options.session_dir = Some(session_dir.clone());
+        let opened = store.open(&info.path, options).expect("open session");
+        let entry = opened.session().entries().next().expect("message entry");
+        assert_eq!(
+            entry.timestamp_ms(),
+            Some(expected),
+            "TZ={tz} {id} entry timestamp_ms"
+        );
+    }
+}
+
+/// parity: SESSION-JS-DATE
+#[test]
+fn local_datetime_session_listing() {
+    if let Ok(tz) = std::env::var("OVO_TEST_SUBPROCESS_TZ") {
+        check_local_datetime_listing_for_tz(&tz);
+        return;
+    }
+    let exe = std::env::current_exe().expect("current_exe");
+    for tz in ["UTC", "America/New_York", "Asia/Tokyo"] {
+        let output = std::process::Command::new(&exe)
+            .args(["--exact", "manager_vectors::local_datetime_session_listing"])
+            .env("TZ", tz)
+            .env("OVO_TEST_SUBPROCESS_TZ", tz)
+            .output()
+            .expect("re-exec test subprocess");
+        assert!(
+            output.status.success(),
+            "TZ={tz} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

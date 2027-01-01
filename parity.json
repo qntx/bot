@@ -1101,12 +1101,12 @@
       "id": "SESSION-JS-DATE",
       "upstream": ["packages/coding-agent/src/core/session-manager.ts"],
       "vectors": ["vectors/session/js-date.json"],
-      "rust": ["crates/ovo-session/src/js.rs"],
+      "rust": ["crates/ovo-session/src/js.rs", "crates/ovo-session/tests/it/manager_vectors.rs"],
       "classes": ["js-date-legacy"],
       "audit": {
         "round": 1,
-        "status": "divergent",
-        "issues": [349]
+        "status": "proven",
+        "issues": []
       }
     },
     {
