@@ -335,16 +335,16 @@ pub(super) enum PayloadMerge {
 pub(super) async fn on_payload_body(
     base: &StreamOptions,
     params: &Value,
-    body: &[u8],
+    body: Vec<u8>,
     model: &Model,
     merge: PayloadMerge,
     appended: Option<(&str, &Value)>,
 ) -> Result<Vec<u8>, String> {
     let Some(hook) = &base.on_payload else {
-        return Ok(body.to_vec());
+        return Ok(body);
     };
     let Some(next) = hook(params, model).await else {
-        return Ok(body.to_vec());
+        return Ok(body);
     };
     let mut value = match (merge, next) {
         // A non-object spreads to nothing — `{ stream: true }`.

@@ -23,7 +23,7 @@ use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::json::is_truthy;
 use crate::json::streaming::ToolCallArgumentsStream;
 use crate::options::StreamOptions;
-use crate::stream::{AssistantStreamSender, Metadata};
+use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
 use crate::types::content::{
     AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
 };
@@ -112,7 +112,6 @@ enum Slot {
     },
     Text {
         index: usize,
-        text: String,
     },
     ToolCall {
         index: usize,
@@ -138,6 +137,14 @@ enum Provider {
 }
 
 impl Provider {
+    const fn stream_label(self) -> &'static str {
+        match self {
+            Self::OpenAi(_) => "OpenAI Responses",
+            Self::Azure => "Azure OpenAI Responses",
+            Self::Codex(_) => "Codex",
+        }
+    }
+
     fn replay_metadata(self, value: String, sender: &AssistantStreamSender) -> Option<String> {
         (!matches!(self, Self::Codex(_)) || sender.redactor().safe_to_replay(&value))
             .then_some(value)
@@ -189,8 +196,8 @@ pub(crate) struct ResponsesState<'a> {
     unfinished: Vec<(String, String)>,
     reasoning_by_id: HashMap<String, Reasoning>,
     has_tool_calls: bool,
-    pub(crate) stop_reason: StopReason,
-    pub(crate) error_message: Option<String>,
+    stop_reason: StopReason,
+    error_message: Option<String>,
     saw_terminal: bool,
 }
 
@@ -265,11 +272,9 @@ impl<'a> ResponsesState<'a> {
                 self.thinking_delta(key, "\n\n", sender).await?;
             }
             Some("response.output_text.delta" | "response.refusal.delta") => {
-                if let Some(Slot::Text { index, text: block }) = self.slots.get_mut(&key) {
-                    let delta = text("delta");
-                    block.push_str(delta);
+                if let Some(Slot::Text { index }) = self.slots.get(&key) {
                     sender
-                        .text_delta(*index, delta)
+                        .text_delta(*index, text("delta"))
                         .await
                         .map_err(|_| closed())?;
                 }
@@ -366,7 +371,6 @@ impl<'a> ResponsesState<'a> {
             },
             Some("message") => Slot::Text {
                 index: sender.text_start().await.map_err(|_| closed())?,
-                text: String::new(),
             },
             Some("function_call") => {
                 let mut call = self.provider.tool_call(item, sender)?;
@@ -473,7 +477,7 @@ impl<'a> ResponsesState<'a> {
             Slot::Thinking { index, thinking } => {
                 self.reasoning_done(index, thinking, item, sender).await
             }
-            Slot::Text { index, .. } => {
+            Slot::Text { index } => {
                 let block = TextContent {
                     text: message_text(item),
                     text_signature: self.provider.replay_metadata(text_signature(item)?, sender),
@@ -618,6 +622,22 @@ impl<'a> ResponsesState<'a> {
         };
         self.error_message = error_message;
         Ok(())
+    }
+
+    /// Map the final stop reason and error message to a turn outcome.
+    pub(crate) fn finish_turn(self) -> Result<DoneReason, String> {
+        match self.stop_reason {
+            StopReason::Pending => Err(format!(
+                "{} stream ended without a stop reason",
+                self.provider.stream_label()
+            )),
+            StopReason::Aborted | StopReason::Error => Err(self
+                .error_message
+                .unwrap_or_else(|| String::from("An unknown error occurred"))),
+            StopReason::Length => Ok(DoneReason::Length),
+            StopReason::ToolUse => Ok(DoneReason::ToolUse),
+            StopReason::Stop | StopReason::Deferred => Ok(DoneReason::Stop),
+        }
     }
 
     /// Terminal-event and unfinished-tool-call validation.
