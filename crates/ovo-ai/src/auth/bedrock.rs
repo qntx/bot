@@ -244,11 +244,13 @@ impl Auth {
                 .extend_headers([("authorization", format!("Bearer {}", token.expose_secret()))]),
             Self::SigV4 {
                 credentials: keys, ..
-            } => redactor.extend_confidential_headers([
-                ("access", keys.access_key_id()),
-                ("secret", keys.secret_access_key()),
-                ("session", keys.session_token().unwrap_or_default()),
-            ]),
+            } => {
+                redactor.extend_sigv4(keys.access_key_id());
+                redactor.extend_confidential_headers([
+                    ("secret", keys.secret_access_key()),
+                    ("session", keys.session_token().unwrap_or_default()),
+                ]);
+            }
         }
     }
 
@@ -325,12 +327,10 @@ impl Auth {
             .map_err(|_| AuthError::Signing)?
             .into_parts();
         // Signatures can be echoed separately, even on a later attempt.
-        redactor.extend_confidential_headers([("signature", &signature)]);
+        redactor.extend_sigv4(&signature);
         for (name, value) in instructions.headers() {
-            // Keep the whole authorization alongside its nested access ID
-            // and signature, including across attempts and header reordering.
             if name.eq_ignore_ascii_case("authorization") {
-                redactor.extend_headers([(name, value)]);
+                redactor.extend_sigv4(value);
             }
             headers.insert(name.to_owned(), Value::from(value));
         }
@@ -448,7 +448,6 @@ mod tests {
         reason = "assertions compare results while ? propagates fixture and I/O errors"
     )]
 
-    #[cfg(feature = "host")]
     use std::time::{Duration, UNIX_EPOCH};
 
     #[cfg(feature = "host")]
@@ -585,6 +584,56 @@ mod tests {
             .await,
             Err(AuthError::Endpoint)
         ));
+        Ok(())
+    }
+
+    /// parity: AI-API-BEDROCK
+    #[test]
+    fn bedrock_signed_echoes_across_attempts() -> Result<(), Box<dyn std::error::Error>> {
+        let auth = Auth::SigV4 {
+            credentials: Credentials::new("probe-id", "probe-secret", None, None, "test"),
+            region: "eu-west-2".into(),
+        };
+        let mut redactor = CredentialRedactor::unconfigured();
+        auth.bind(&mut redactor);
+        let mut echoes = Vec::new();
+        for seconds in [1_700_000_000, 1_700_000_001] {
+            let mut headers = Map::new();
+            auth.authorize(
+                "https://example.test/model/probe/converse-stream",
+                b"{}",
+                &mut headers,
+                UNIX_EPOCH + Duration::from_secs(seconds),
+                &mut redactor,
+            )?;
+            let header = headers
+                .get("authorization")
+                .and_then(Value::as_str)
+                .ok_or("authorization")?;
+            let (_, signature) = header.rsplit_once("Signature=").ok_or("signature")?;
+            echoes.push(format!("denied {header} {signature} probe-id"));
+        }
+        assert!(
+            echoes.first() != echoes.last(),
+            "attempts must be signed separately"
+        );
+        for echo in &echoes {
+            let mut display = echo.clone();
+            redactor.redact_field(&mut display);
+            assert!(
+                display == "denied <redacted> <redacted> <redacted>",
+                "only the signed forms should be withheld"
+            );
+        }
+        // A separate credential inside the signed scope still fails closed.
+        redactor.extend_headers([("x-api-key", "eu-west-2")]);
+        for mut echo in echoes {
+            redactor.redact_field(&mut echo);
+            assert!(
+                echo == "<redacted>",
+                "independent overlap must withhold the field"
+            );
+        }
         Ok(())
     }
 
