@@ -1954,6 +1954,21 @@
       }
     },
     {
+      "id": "RPC-INTEROP",
+      "upstream": [
+        "packages/coding-agent/src/modes/rpc/rpc-mode.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-client.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-cli/tests/rpc_interop_live.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "SDK-JSONL",
       "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
       "vectors": ["vectors/sdk/jsonl.json"],
@@ -2877,10 +2892,7 @@
       "milestone": "M4",
       "capability": "RPC-COMMANDS"
     },
-    "packages/coding-agent/test/rpc.test.ts": {
-      "milestone": "M4",
-      "capability": "RPC-INTEROP"
-    },
+    "packages/coding-agent/test/rpc.test.ts": ["RPC-INTEROP"],
     "packages/coding-agent/test/suite/regressions/5868-rpc-unknown-command-id.test.ts": [
       "RPC-RESPONSE"
     ],
