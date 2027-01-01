@@ -221,7 +221,7 @@ fn wall_clock_ms() -> i64 {
 
 async fn run_agent_loop(
     prompts: Vec<AgentMessage>,
-    context: AgentContext,
+    mut context: AgentContext,
     config: AgentLoopConfig,
     emitter: Emitter,
     signal: CancellationToken,
@@ -229,7 +229,6 @@ async fn run_agent_loop(
 ) {
     let initial_messages = declare_tool_changes(&context, prompts);
     let mut new_messages = Vec::with_capacity(initial_messages.len());
-    let mut current_context = context.clone();
 
     emitter.emit(AgentEvent::AgentStart).await;
     let first_turn_span = tracing::info_span!("agent.turn");
@@ -244,12 +243,7 @@ async fn run_agent_loop(
     };
     let count = initial_messages.len();
     if let Err(failure) = delivery
-        .send(
-            initial_messages,
-            count,
-            &mut current_context,
-            &mut new_messages,
-        )
+        .send(initial_messages, count, &mut context, &mut new_messages)
         .instrument(first_turn_span.clone())
         .await
     {
@@ -257,8 +251,8 @@ async fn run_agent_loop(
         return;
     }
     run_loop(
-        &current_context,
-        &mut new_messages,
+        context,
+        new_messages,
         config,
         &signal,
         &emitter,
@@ -275,8 +269,6 @@ async fn run_agent_loop_continue(
     signal: CancellationToken,
     stream_fn: Arc<dyn StreamFn>,
 ) {
-    let current_context = context;
-    let mut new_messages = Vec::new();
     emitter.emit(AgentEvent::AgentStart).await;
     let first_turn_span = tracing::info_span!("agent.turn");
     emitter
@@ -284,8 +276,8 @@ async fn run_agent_loop_continue(
         .instrument(first_turn_span.clone())
         .await;
     run_loop(
-        &current_context,
-        &mut new_messages,
+        context,
+        Vec::new(),
         config,
         &signal,
         &emitter,
@@ -298,8 +290,6 @@ async fn run_agent_loop_continue(
 struct TurnRecord {
     message: AssistantMessage,
     tool_results: Vec<ToolResultMessage>,
-    context: AgentContext,
-    new_messages: Vec<AgentMessage>,
 }
 
 const fn set_thinking(config: &mut AgentLoopConfig, level: ModelThinkingLevel) {
@@ -440,20 +430,20 @@ async fn run_turn(
     current_context: &mut AgentContext,
     new_messages: &mut Vec<AgentMessage>,
     config: &mut AgentLoopConfig,
-    last_completed_turn: Option<&TurnRecord>,
+    last_completed_turn: Option<TurnRecord>,
     mut pending_messages: Vec<AgentMessage>,
     environment: &TurnEnvironment<'_>,
 ) -> Result<TurnOutcome, LoopFailure> {
     let mut prepared_messages = Vec::new();
-    if let Some(record) = &last_completed_turn {
+    if let Some(record) = last_completed_turn {
         if let Some(update) = config
             .hooks
             .prepare_next_turn(
                 AgentTurnContext {
                     message: &record.message,
                     tool_results: &record.tool_results,
-                    context: &record.context,
-                    new_messages: &record.new_messages,
+                    context: current_context,
+                    new_messages,
                 },
                 environment.signal,
             )
@@ -551,7 +541,7 @@ async fn run_turn(
         environment
             .emitter
             .emit(AgentEvent::AgentEnd {
-                messages: new_messages.clone(),
+                messages: std::mem::take(new_messages),
             })
             .await;
         return Ok(TurnOutcome::end_run());
@@ -561,7 +551,7 @@ async fn run_turn(
         .content
         .iter()
         .filter_map(|block| match block {
-            AssistantContentBlock::ToolCall(call) => Some(call.clone()),
+            AssistantContentBlock::ToolCall(call) => Some(call),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -577,14 +567,7 @@ async fn run_turn(
             )
             .await?
         } else {
-            execute_tool_calls(
-                current_context,
-                &message,
-                config,
-                environment.signal,
-                environment.emitter,
-            )
-            .await?
+            execute_tool_calls(current_context, &message, &tool_calls, config, environment).await?
         };
         tool_results = batch.messages;
         has_more_tool_calls = !batch.terminate;
@@ -596,40 +579,45 @@ async fn run_turn(
         }
     }
 
-    let record = TurnRecord {
-        message: message.clone(),
-        tool_results: tool_results.clone(),
-        context: current_context.clone(),
-        new_messages: new_messages.clone(),
-    };
     let decision = config
         .hooks
         .finish_turn(
             AgentTurnContext {
-                message: &record.message,
-                tool_results: &record.tool_results,
-                context: &record.context,
-                new_messages: &record.new_messages,
+                message: &message,
+                tool_results: &tool_results,
+                context: current_context,
+                new_messages,
             },
             environment.signal,
         )
         .await;
-    environment
-        .emitter
-        .emit(AgentEvent::TurnEnd {
-            message: AgentMessage::Assistant(Box::new(message)),
-            tool_results: tool_results.clone(),
-        })
-        .await;
     if matches!(decision, Some(AgentTurnDecision::End)) {
         environment
             .emitter
+            .emit(AgentEvent::TurnEnd {
+                message: AgentMessage::Assistant(Box::new(message)),
+                tool_results,
+            })
+            .await;
+        environment
+            .emitter
             .emit(AgentEvent::AgentEnd {
-                messages: new_messages.clone(),
+                messages: std::mem::take(new_messages),
             })
             .await;
         return Ok(TurnOutcome::end_run());
     }
+    environment
+        .emitter
+        .emit(AgentEvent::TurnEnd {
+            message: AgentMessage::Assistant(Box::new(message.clone())),
+            tool_results: tool_results.clone(),
+        })
+        .await;
+    let record = TurnRecord {
+        message,
+        tool_results,
+    };
     let mut explicit_continuation = matches!(decision, Some(AgentTurnDecision::Continue));
     pending_messages = config.hooks.get_steering_messages().await;
     if has_more_tool_calls || !pending_messages.is_empty() {
@@ -645,20 +633,18 @@ async fn run_turn(
 }
 
 async fn run_loop(
-    initial_context: &AgentContext,
-    new_messages: &mut Vec<AgentMessage>,
-    initial_config: AgentLoopConfig,
+    mut current_context: AgentContext,
+    mut new_messages: Vec<AgentMessage>,
+    mut config: AgentLoopConfig,
     signal: &CancellationToken,
     emitter: &Emitter,
     stream_fn: Arc<dyn StreamFn>,
     first_turn_span: tracing::Span,
 ) {
-    let mut current_context = initial_context.clone();
     // Upstream's `handleRunFailure` identifies the session model in agent
     // state, which hook-returned request routing never writes back; the
     // run-start config model is that identity as the loop can know it.
-    let failure_model = initial_config.model.clone();
-    let mut config = initial_config;
+    let failure_model = config.model.clone();
     let mut last_completed_turn: Option<TurnRecord> = None;
     let mut explicit_continuation = false;
     let mut pending_messages = config.hooks.get_steering_messages().await;
@@ -677,9 +663,9 @@ async fn run_loop(
                 .unwrap_or_else(|| tracing::info_span!("agent.turn"));
             let outcome = run_turn(
                 &mut current_context,
-                new_messages,
+                &mut new_messages,
                 &mut config,
-                last_completed_turn.as_ref(),
+                last_completed_turn.take(),
                 std::mem::take(&mut pending_messages),
                 &environment,
             )
@@ -715,40 +701,32 @@ async fn run_loop(
     }
     emitter
         .emit(AgentEvent::AgentEnd {
-            messages: new_messages.clone(),
+            messages: new_messages,
         })
         .await;
 }
 
-fn llm_messages(messages: &[AgentMessage]) -> Vec<Message> {
-    messages.iter().filter_map(AgentMessage::to_llm).collect()
+pub(crate) fn system_llm_messages(messages: &[AgentMessage]) -> Vec<Message> {
+    messages
+        .iter()
+        .filter(|message| matches!(message, AgentMessage::System(_)))
+        .filter_map(AgentMessage::to_llm)
+        .collect()
 }
 
 fn declare_tool_changes(
     context: &AgentContext,
-    pending_messages: Vec<AgentMessage>,
+    mut pending_messages: Vec<AgentMessage>,
 ) -> Vec<AgentMessage> {
     let system_index = pending_messages
         .iter()
         .rposition(|message| matches!(message, AgentMessage::System(_)));
-    let pending = system_index.and_then(|index| match pending_messages.get(index) {
-        Some(AgentMessage::System(message)) => Some((index, message.clone())),
-        _ => None,
-    });
-    let baseline = if let Some((index, pending_system)) = &pending {
-        let mut baseline = pending_messages.clone();
-        let mut stripped = pending_system.clone();
-        stripped.tools_added = None;
-        stripped.tools_removed = None;
-        if let Some(slot) = baseline.get_mut(*index) {
-            *slot = AgentMessage::System(stripped);
-        }
-        baseline
-    } else {
-        pending_messages.clone()
-    };
-    let mut replay = llm_messages(&context.messages);
-    replay.extend(llm_messages(&baseline));
+    let mut replay = system_llm_messages(&context.messages);
+    if let Some(index) = system_index
+        && let Some(prefix) = pending_messages.get(..index)
+    {
+        replay.extend(system_llm_messages(prefix));
+    }
     let declared = get_current_tools(&replay);
     let executable = context
         .tools
@@ -758,32 +736,24 @@ fn declare_tool_changes(
     let changes = get_tool_state_changes(&declared, &executable);
     let unchanged = changes.tools_added.is_empty() && changes.tools_removed.is_empty();
 
-    if let Some((index, pending_system)) = pending {
-        let declares_none = pending_system
-            .tools_added
-            .as_ref()
-            .is_none_or(Vec::is_empty)
-            && pending_system
-                .tools_removed
+    if let Some(index) = system_index {
+        if let Some(AgentMessage::System(pending_system)) = pending_messages.get_mut(index) {
+            let declares_none = pending_system
+                .tools_added
                 .as_ref()
-                .is_none_or(Vec::is_empty);
-        if unchanged && declares_none {
-            return pending_messages;
+                .is_none_or(Vec::is_empty)
+                && pending_system
+                    .tools_removed
+                    .as_ref()
+                    .is_none_or(Vec::is_empty);
+            if !(unchanged && declares_none) {
+                pending_system.tools_added =
+                    (!changes.tools_added.is_empty()).then_some(changes.tools_added);
+                pending_system.tools_removed =
+                    (!changes.tools_removed.is_empty()).then_some(changes.tools_removed);
+            }
         }
-        let mut messages = baseline;
-        let Some(message) = messages.get(index).cloned() else {
-            return messages;
-        };
-        let AgentMessage::System(mut replacement) = message else {
-            return messages;
-        };
-        replacement.tools_added = (!changes.tools_added.is_empty()).then_some(changes.tools_added);
-        replacement.tools_removed =
-            (!changes.tools_removed.is_empty()).then_some(changes.tools_removed);
-        if let Some(slot) = messages.get_mut(index) {
-            *slot = AgentMessage::System(replacement);
-        }
-        return messages;
+        return pending_messages;
     }
     if unchanged {
         return pending_messages;
@@ -799,9 +769,8 @@ fn declare_tool_changes(
         .iter()
         .position(|message| !matches!(message, AgentMessage::System(_)))
         .unwrap_or(pending_messages.len());
-    let mut messages = pending_messages;
-    messages.insert(insertion, AgentMessage::System(update));
-    messages
+    pending_messages.insert(insertion, AgentMessage::System(update));
+    pending_messages
 }
 
 async fn finalize_non_system_message(
@@ -895,8 +864,8 @@ async fn stream_assistant_response_inner(
         .hooks
         .transform_context(&context.messages, signal)
         .await?;
-    let messages = transformed.unwrap_or_else(|| context.messages.clone());
-    let llm_messages = config.hooks.convert_to_llm(&messages).await;
+    let messages = transformed.as_deref().unwrap_or(&context.messages);
+    let llm_messages = config.hooks.convert_to_llm(messages).await;
     let llm_context = normalize_context(&LlmContext {
         system_prompt: None,
         messages: llm_messages,
@@ -927,26 +896,19 @@ async fn stream_assistant_response_inner(
         ) {
             break;
         }
-        let partial = stream.partial().clone();
         match event {
             AssistantMessageEvent::Start => {
                 partial_seen = true;
-                context
-                    .messages
-                    .push(AgentMessage::Assistant(Box::new(partial.clone())));
                 emitter
                     .emit(AgentEvent::MessageStart {
-                        message: AgentMessage::Assistant(Box::new(partial)),
+                        message: AgentMessage::Assistant(Box::new(stream.partial().clone())),
                     })
                     .await;
             }
             _ if partial_seen => {
-                if let Some(last) = context.messages.last_mut() {
-                    *last = AgentMessage::Assistant(Box::new(partial.clone()));
-                }
                 emitter
                     .emit(AgentEvent::MessageUpdate {
-                        message: AgentMessage::Assistant(Box::new(partial)),
+                        message: AgentMessage::Assistant(Box::new(stream.partial().clone())),
                         assistant_message_event: event,
                     })
                     .await;
@@ -984,14 +946,10 @@ async fn finalize_and_emit_assistant(
                 failed_assistant_message(failure.into(), &config.model, Some(thinking), signal)
             }
         };
-    if partial_seen {
-        if let Some(last) = context.messages.last_mut() {
-            *last = AgentMessage::Assistant(Box::new(final_message.clone()));
-        }
-    } else {
-        context
-            .messages
-            .push(AgentMessage::Assistant(Box::new(final_message.clone())));
+    context
+        .messages
+        .push(AgentMessage::Assistant(Box::new(final_message.clone())));
+    if !partial_seen {
         emitter
             .emit(AgentEvent::MessageStart {
                 message: AgentMessage::Assistant(Box::new(final_message.clone())),
@@ -1012,13 +970,13 @@ struct ExecutedToolBatch {
 }
 
 async fn fail_tool_calls_from_truncated_message(
-    tool_calls: &[ovo_ai::types::content::ToolCall],
+    tool_calls: &[&ovo_ai::types::content::ToolCall],
     hooks: &dyn crate::AgentHooks,
     signal: &CancellationToken,
     emitter: &Emitter,
 ) -> Result<ExecutedToolBatch, RunFailure> {
     let mut messages = Vec::new();
-    for tool_call in tool_calls {
+    for &tool_call in tool_calls {
         emitter
             .emit(AgentEvent::ToolExecutionStart {
                 tool_call_id: tool_call.id.clone(),
@@ -1048,18 +1006,10 @@ async fn fail_tool_calls_from_truncated_message(
 async fn execute_tool_calls(
     current_context: &AgentContext,
     assistant_message: &AssistantMessage,
+    tool_calls: &[&ovo_ai::types::content::ToolCall],
     config: &AgentLoopConfig,
-    signal: &CancellationToken,
-    emitter: &Emitter,
+    environment: &TurnEnvironment<'_>,
 ) -> Result<ExecutedToolBatch, RunFailure> {
-    let tool_calls = assistant_message
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            AssistantContentBlock::ToolCall(call) => Some(call.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
     let has_sequential_tool = tool_calls.iter().any(|call| {
         current_context
             .tools
@@ -1072,20 +1022,18 @@ async fn execute_tool_calls(
         execute_tool_calls_sequential(
             current_context,
             assistant_message,
-            &tool_calls,
+            tool_calls,
             config,
-            signal,
-            emitter,
+            environment,
         )
         .await
     } else {
         execute_tool_calls_parallel(
             current_context,
             assistant_message,
-            &tool_calls,
+            tool_calls,
             config,
-            signal,
-            emitter,
+            environment,
         )
         .await
     }
@@ -1094,15 +1042,15 @@ async fn execute_tool_calls(
 async fn execute_tool_calls_sequential(
     current_context: &AgentContext,
     assistant_message: &AssistantMessage,
-    tool_calls: &[ovo_ai::types::content::ToolCall],
+    tool_calls: &[&ovo_ai::types::content::ToolCall],
     config: &AgentLoopConfig,
-    signal: &CancellationToken,
-    emitter: &Emitter,
+    environment: &TurnEnvironment<'_>,
 ) -> Result<ExecutedToolBatch, RunFailure> {
     let mut finalized_calls = Vec::new();
     let mut messages = Vec::new();
-    for tool_call in tool_calls {
-        emitter
+    for &tool_call in tool_calls {
+        environment
+            .emitter
             .emit(AgentEvent::ToolExecutionStart {
                 tool_call_id: tool_call.id.clone(),
                 tool_name: tool_call.name.clone(),
@@ -1114,7 +1062,7 @@ async fn execute_tool_calls_sequential(
             assistant_message,
             tool_call,
             config.hooks.as_ref(),
-            signal,
+            environment.signal,
             &current_context.tools,
         )
         .await;
@@ -1123,23 +1071,32 @@ async fn execute_tool_calls_sequential(
                 finalize_immediate_tool_call(tool_call.clone(), result, is_error)
             }
             Preparation::Prepared(prepared) => {
-                let executed = execute_loop_prepared_tool_call(&prepared, signal, emitter).await;
+                let executed = execute_loop_prepared_tool_call(
+                    &prepared,
+                    environment.signal,
+                    environment.emitter,
+                )
+                .await;
                 finalize_executed_tool_call(
                     current_context,
                     assistant_message,
                     prepared,
                     executed,
                     config.hooks.as_ref(),
-                    signal,
+                    environment.signal,
                 )
                 .await
             }
         };
-        emit_tool_execution_end(&finalized, emitter).await;
+        emit_tool_execution_end(&finalized, environment.emitter).await;
         let result_message = create_tool_result_message(&finalized);
-        let result_message =
-            emit_tool_result_message(result_message, config.hooks.as_ref(), signal, emitter)
-                .await?;
+        let result_message = emit_tool_result_message(
+            result_message,
+            config.hooks.as_ref(),
+            environment.signal,
+            environment.emitter,
+        )
+        .await?;
         finalized_calls.push(finalized);
         messages.push(result_message);
     }
@@ -1156,14 +1113,14 @@ fn should_terminate(calls: &[crate::tool_exec::AgentToolCallOutcome]) -> bool {
 async fn execute_tool_calls_parallel(
     current_context: &AgentContext,
     assistant_message: &AssistantMessage,
-    tool_calls: &[ovo_ai::types::content::ToolCall],
+    tool_calls: &[&ovo_ai::types::content::ToolCall],
     config: &AgentLoopConfig,
-    signal: &CancellationToken,
-    emitter: &Emitter,
+    environment: &TurnEnvironment<'_>,
 ) -> Result<ExecutedToolBatch, RunFailure> {
     let mut entries = Vec::new();
-    for tool_call in tool_calls {
-        emitter
+    for &tool_call in tool_calls {
+        environment
+            .emitter
             .emit(AgentEvent::ToolExecutionStart {
                 tool_call_id: tool_call.id.clone(),
                 tool_name: tool_call.name.clone(),
@@ -1175,14 +1132,14 @@ async fn execute_tool_calls_parallel(
             assistant_message,
             tool_call,
             config.hooks.as_ref(),
-            signal,
+            environment.signal,
             &current_context.tools,
         )
         .await;
         match preparation {
             Preparation::Immediate { result, is_error } => {
                 let finalized = finalize_immediate_tool_call(tool_call.clone(), result, is_error);
-                emit_tool_execution_end(&finalized, emitter).await;
+                emit_tool_execution_end(&finalized, environment.emitter).await;
                 entries.push(ToolEntry::Done(Box::new(finalized)));
             }
             Preparation::Prepared(prepared) => {
@@ -1195,26 +1152,31 @@ async fn execute_tool_calls_parallel(
         match entry {
             ToolEntry::Done(finalized) => *finalized,
             ToolEntry::Prepared(prepared) => {
-                if signal.is_cancelled() {
+                if environment.signal.is_cancelled() {
                     let finalized = finalize_immediate_tool_call(
-                        prepared.tool_call.clone(),
+                        prepared.tool_call,
                         create_error_tool_result("Operation aborted"),
                         true,
                     );
-                    emit_tool_execution_end(&finalized, emitter).await;
+                    emit_tool_execution_end(&finalized, environment.emitter).await;
                     return finalized;
                 }
-                let executed = execute_loop_prepared_tool_call(&prepared, signal, emitter).await;
+                let executed = execute_loop_prepared_tool_call(
+                    &prepared,
+                    environment.signal,
+                    environment.emitter,
+                )
+                .await;
                 let finalized = finalize_executed_tool_call(
                     current_context,
                     assistant_message,
                     *prepared,
                     executed,
                     config.hooks.as_ref(),
-                    signal,
+                    environment.signal,
                 )
                 .await;
-                emit_tool_execution_end(&finalized, emitter).await;
+                emit_tool_execution_end(&finalized, environment.emitter).await;
                 finalized
             }
         }
@@ -1225,7 +1187,14 @@ async fn execute_tool_calls_parallel(
     let mut first_failure = None;
     for finalized in &ordered {
         let result = create_tool_result_message(finalized);
-        match emit_tool_result_message(result, config.hooks.as_ref(), signal, emitter).await {
+        match emit_tool_result_message(
+            result,
+            config.hooks.as_ref(),
+            environment.signal,
+            environment.emitter,
+        )
+        .await
+        {
             Ok(message) => messages.push(message),
             Err(error) => {
                 first_failure.get_or_insert(error);

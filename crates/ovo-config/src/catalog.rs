@@ -1,7 +1,6 @@
 // Ported from earendil-works/pi packages/coding-agent/src/core/models-store.ts (MIT).
 //! Blocking `models-store.json` provider-catalog storage.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use ovo_ai::auth::is_credential_header;
@@ -159,21 +158,13 @@ fn decode_entry(provider: &str, value: &Value) -> Result<ModelsStoreEntry, Catal
     })
 }
 
-struct Document {
-    raw: Map<String, Value>,
-    entries: HashMap<String, ModelsStoreEntry>,
-}
-
-fn parse_document(path: &Path, bytes: &[u8]) -> Result<Document, CatalogStoreError> {
+fn parse_document(path: &Path, bytes: &[u8]) -> Result<Map<String, Value>, CatalogStoreError> {
     let json = |source| CatalogStoreError::Json {
         path: path.to_path_buf(),
         source,
     };
     if bytes.is_empty() {
-        return Ok(Document {
-            raw: Map::new(),
-            entries: HashMap::new(),
-        });
+        return Ok(Map::new());
     }
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let text = std::str::from_utf8(bytes).map_err(|_| json(CatalogJsonError::InvalidUtf8))?;
@@ -182,14 +173,10 @@ fn parse_document(path: &Path, bytes: &[u8]) -> Result<Document, CatalogStoreErr
     let Value::Object(raw) = value else {
         return Err(json(CatalogJsonError::NotAnObject));
     };
-    let mut entries = HashMap::with_capacity(raw.len());
     for (provider, entry) in &raw {
-        entries.insert(
-            provider.clone(),
-            decode_entry(provider, entry).map_err(json)?,
-        );
+        decode_entry(provider, entry).map_err(json)?;
     }
-    Ok(Document { raw, entries })
+    Ok(raw)
 }
 
 impl CatalogStore {
@@ -234,7 +221,7 @@ impl CatalogStore {
     fn load_locked(
         &self,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(Document, FileLock), CatalogStoreError> {
+    ) -> Result<(Map<String, Value>, FileLock), CatalogStoreError> {
         if cancelled() {
             return Err(self.lock_error(LockError::Cancelled));
         }
@@ -245,8 +232,8 @@ impl CatalogStore {
         let bytes = read_bytes(&self.path)
             .map_err(|source| self.io(source))?
             .unwrap_or_default();
-        let document = parse_document(&self.path, &bytes)?;
-        Ok((document, lock))
+        let raw = parse_document(&self.path, &bytes)?;
+        Ok((raw, lock))
     }
 
     fn mutate(
@@ -254,9 +241,9 @@ impl CatalogStore {
         cancelled: &dyn Fn() -> bool,
         edit: impl FnOnce(&mut Map<String, Value>),
     ) -> Result<(), CatalogStoreError> {
-        let (mut document, lock) = self.load_locked(cancelled)?;
-        edit(&mut document.raw);
-        let text = to_string_pretty_exact(&document.raw).map_err(|error| {
+        let (mut raw, lock) = self.load_locked(cancelled)?;
+        edit(&mut raw);
+        let text = to_string_pretty_exact(&raw).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
         if cancelled() {
@@ -278,8 +265,10 @@ impl CatalogStore {
         id: &str,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<ModelsStoreEntry>, CatalogStoreError> {
-        let (mut document, _lock) = self.load_locked(&cancelled)?;
-        Ok(document.entries.remove(id))
+        let (raw, _lock) = self.load_locked(&cancelled)?;
+        raw.get(id)
+            .map(|entry| decode_entry(id, entry).map_err(|source| self.json(source)))
+            .transpose()
     }
 
     /// Writes one provider catalog, preserving every other provider entry in

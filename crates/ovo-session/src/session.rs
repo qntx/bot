@@ -371,6 +371,8 @@ impl From<NewSessionError> for LoadError {
     }
 }
 
+pub(crate) struct LabelsSnapshot(OrderedMap<(String, Option<String>)>);
+
 pub(crate) struct BranchSerialization {
     pub(crate) jsonl: String,
     pub(crate) timestamp: String,
@@ -394,10 +396,92 @@ fn session_header(
     header
 }
 
-fn push_jsonl_record(out: &mut String, record: &Map<String, Value>) -> Result<(), JsonError> {
+fn push_jsonl_record<T: ?Sized + serde::Serialize>(
+    out: &mut String,
+    record: &T,
+) -> Result<(), JsonError> {
     out.push_str(&json::to_string(record)?);
     out.push('\n');
     Ok(())
+}
+
+struct EntryWithParent<'a> {
+    map: &'a Map<String, Value>,
+    parent_id: Option<&'a str>,
+}
+
+impl serde::Serialize for EntryWithParent<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        let has_parent = self.map.contains_key("parentId");
+        let len = self.map.len() + usize::from(!has_parent);
+        let mut map = serializer.serialize_map(Some(len))?;
+        for (key, value) in self.map {
+            if key == "parentId" {
+                map.serialize_entry(key, &self.parent_id)?;
+            } else {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        if !has_parent {
+            map.serialize_entry("parentId", &self.parent_id)?;
+        }
+        map.end()
+    }
+}
+
+// `serde::de::IgnoredAny` uses `serde_json`'s iterative `ignore_value`,
+// which skips the recursion limit; `deserialize_any` enforces the same
+// depth limit as `Value` without allocating a tree.
+struct ReadableJson;
+
+impl<'de> serde::Deserialize<'de> for ReadableJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for ReadableJson {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("any valid JSON value")
+    }
+
+    fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
+        Ok(Self)
+    }
+
+    fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
+        Ok(Self)
+    }
+
+    fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
+        Ok(Self)
+    }
+
+    fn visit_f64<E>(self, _value: f64) -> Result<Self::Value, E> {
+        Ok(Self)
+    }
+
+    fn visit_str<E>(self, _value: &str) -> Result<Self::Value, E> {
+        Ok(Self)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(Self)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(Self)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        while map.next_entry::<Self, Self>()?.is_some() {}
+        Ok(Self)
+    }
 }
 
 /// The in-memory session: header, lines in original order (including the
@@ -1298,12 +1382,14 @@ impl Session {
         let mut parent_id: Option<&str> = None;
         let mut exported_ids = HashSet::new();
         for entry in self.branch_path(None) {
-            let mut copy = entry.as_map().clone();
-            copy.insert(
-                "parentId".to_owned(),
-                parent_id.map_or(Value::Null, |parent| Value::String(parent.to_owned())),
-            );
-            push_jsonl_record(&mut out, &copy).map_err(BranchExportError::Json)?;
+            push_jsonl_record(
+                &mut out,
+                &EntryWithParent {
+                    map: entry.as_map(),
+                    parent_id,
+                },
+            )
+            .map_err(BranchExportError::Json)?;
             parent_id = entry.id();
             exported_ids.extend(parent_id);
         }
@@ -1343,10 +1429,15 @@ impl Session {
             push_jsonl_record(&mut out, entry.as_map()).map_err(BranchExportError::Json)?;
         }
 
-        // The loader skips parse failures. Check its depth limit on complete
-        // encoded records, including the entry wrapping caller-supplied data.
+        // The loader skips parse failures. In compact JSON a reserved first
+        // key at any depth can trigger serde_json's feature-dependent Value
+        // decoding (RawValue or Number), not ordinary map traversal.
         for line in out.lines() {
-            json::from_str::<Value>(line).map_err(BranchExportError::Json)?;
+            if line.contains(r#"{"$serde_json::private::"#) {
+                json::from_str::<Value>(line).map_err(BranchExportError::Json)?;
+            } else {
+                json::from_str::<ReadableJson>(line).map_err(BranchExportError::Json)?;
+            }
         }
         Ok(BranchSerialization {
             jsonl: out,
@@ -1368,12 +1459,12 @@ impl Session {
 
     /// Roll back the append of `id` after a persistence failure: drop the
     /// line and index entry, restore the previous leaf, and restore the
-    /// label map snapshot (`sm.ts` `_appendEntry`, issue #10166).
+    /// label map snapshot when present (`sm.ts` `_appendEntry`, issue #10166).
     pub(crate) fn rollback_append(
         &mut self,
         id: &str,
         previous_leaf: Option<String>,
-        labels_snapshot: Vec<(String, String, Option<String>)>,
+        labels_snapshot: Option<LabelsSnapshot>,
     ) {
         if self.lines.last().and_then(Entry::id) == Some(id) {
             self.lines.pop();
@@ -1389,19 +1480,14 @@ impl Session {
             self.order.remove(position);
         }
         self.leaf = previous_leaf;
-        self.labels = OrderedMap::default();
-        for (target, label, timestamp) in labels_snapshot {
-            self.labels.set(&target, (label, timestamp));
+        if let Some(LabelsSnapshot(labels)) = labels_snapshot {
+            self.labels = labels;
         }
     }
 
     /// Snapshot of the ordered label map for rollback.
-    pub(crate) fn labels_snapshot(&self) -> Vec<(String, String, Option<String>)> {
-        self.labels
-            .entries
-            .iter()
-            .map(|(target, (label, timestamp))| (target.clone(), label.clone(), timestamp.clone()))
-            .collect()
+    pub(crate) fn labels_snapshot(&self) -> LabelsSnapshot {
+        LabelsSnapshot(self.labels.clone())
     }
 
     /// True when any line is a user or assistant message entry.

@@ -31,7 +31,7 @@ const SECRETS: [(&str, &str); 8] = [
     ("<secret:ACCESS>", "access-fixture"),
 ];
 
-fn unmask_text(text: &str, _root: &Path) -> String {
+fn unmask_text(text: &str) -> String {
     let mut out = text.to_owned();
     for (marker, plain) in SECRETS {
         out = out.replace(marker, plain);
@@ -39,18 +39,8 @@ fn unmask_text(text: &str, _root: &Path) -> String {
     out
 }
 
-fn unmask(value: &Value, root: &Path) -> Value {
-    match value {
-        Value::String(text) => Value::String(unmask_text(text, root)),
-        Value::Array(items) => Value::Array(items.iter().map(|item| unmask(item, root)).collect()),
-        Value::Object(object) => Value::Object(
-            object
-                .iter()
-                .map(|(key, item)| (unmask_text(key, root), unmask(item, root)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
+fn unmask(value: &Value) -> Value {
+    crate::mask_value_with(value, &unmask_text)
 }
 
 fn env_of(input: &Value) -> MapEnv {
@@ -201,45 +191,13 @@ fn file_snapshot(path: &Path) -> Value {
     Value::Object(object)
 }
 
-fn tree_walk(root: &Path, current: &Path, out: &mut Vec<String>) {
-    let mut entries = std::fs::read_dir(current)
-        .unwrap_or_else(|e| panic!("read_dir {}: {e}", current.display()))
-        .map(|entry| entry.unwrap_or_else(|e| panic!("entry: {e}")).path())
-        .collect::<Vec<_>>();
-    entries.sort();
-    for path in entries {
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let meta = std::fs::symlink_metadata(&path)
-            .unwrap_or_else(|e| panic!("meta {}: {e}", path.display()));
-        if meta.is_dir() {
-            out.push(format!("{rel}/"));
-            tree_walk(root, &path, out);
-        } else {
-            out.push(rel);
-        }
-    }
-}
-
-fn sorted_tree(dir: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    tree_walk(dir, dir, &mut out);
-    out
-}
-
 fn files_snapshot(auth_path: &Path) -> Value {
     let agent = auth_path.parent().unwrap_or_else(|| panic!("agent dir"));
     let agent_json = if agent.exists() {
         let mut object = Map::new();
         #[cfg(unix)]
         object.insert(String::from("mode"), Value::String(mode_string(agent)));
-        object.insert(
-            String::from("entries"),
-            Value::Array(sorted_tree(agent).into_iter().map(Value::String).collect()),
-        );
+        object.insert(String::from("entries"), crate::tree(agent));
         Value::Object(object)
     } else {
         Value::Null
@@ -285,14 +243,6 @@ fn validation_error_is_expected(error: &AuthStoreError, expected: &Value) -> boo
     ) && (expected["error"].as_str() == Some(text.as_str()) || expected.get("value").is_some())
 }
 
-fn make_entry(path: &Path, content: &str) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .unwrap_or_else(|e| panic!("mkdir {}: {e}", parent.display()));
-    }
-    std::fs::write(path, content).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-}
-
 #[cfg(unix)]
 fn chmod(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
@@ -331,7 +281,7 @@ fn config_auth_vectors() {
             .into_iter()
             .enumerate()
         {
-            let expected = unmask(&case["expected"]["steps"][index], root.path());
+            let expected = unmask(&case["expected"]["steps"][index]);
             let path = step["alias"]
                 .as_str()
                 .map_or_else(|| auth_path.clone(), |alias| agent.join(alias));
@@ -376,7 +326,9 @@ fn config_auth_vectors() {
                         error = Some(e);
                     }
                 }
-                "writeFile" => make_entry(&auth_path, step["content"].as_str().unwrap_or_default()),
+                "writeFile" => {
+                    crate::make_entry(&auth_path, step["content"].as_str().unwrap_or_default())
+                }
                 "chmod" => {
                     #[cfg(unix)]
                     chmod(&auth_path, step["mode"].as_u64().unwrap_or_default() as u32);
@@ -552,7 +504,7 @@ fn config_resolution_vectors() {
             .into_iter()
             .enumerate()
         {
-            let expected = unmask(&case["expected"]["results"][index], root.path());
+            let expected = unmask(&case["expected"]["results"][index]);
             let provider = query["provider"].as_str().unwrap_or_default();
             let env_names: Vec<String> = query["envVars"]
                 .as_array()

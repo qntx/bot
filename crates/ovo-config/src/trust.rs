@@ -11,7 +11,8 @@ use crate::dir::{AgentDir, project_config_dir};
 use crate::paths;
 use crate::settings::DefaultProjectTrust;
 use crate::storage::{
-    Create, DirMode, FileLock, LockError, ensure_dir, read_text, trust_lock_options, write_atomic,
+    Create, DirMode, FileLock, LockError, ensure_dir, read_text, settings_lock_options,
+    write_atomic,
 };
 
 const TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES: &[&str] = &[
@@ -320,13 +321,12 @@ impl TrustStore {
         f: impl FnOnce(&FileLock) -> Result<T, TrustError>,
     ) -> Result<T, TrustError> {
         ensure_dir(&self.agent, DirMode::Default).map_err(|source| self.io(source))?;
-        let lock =
-            FileLock::acquire(&self.path, &trust_lock_options(&self.path)).map_err(|source| {
-                TrustError::Lock {
-                    path: self.path.clone(),
-                    source,
-                }
-            })?;
+        let lock = FileLock::acquire(&self.path, &settings_lock_options()).map_err(|source| {
+            TrustError::Lock {
+                path: self.path.clone(),
+                source,
+            }
+        })?;
         let result = f(&lock);
         drop(lock);
         result
@@ -433,11 +433,15 @@ pub fn has_trust_requiring_project_resources(cwd: &Path, home: &Path) -> bool {
     }
 }
 
+fn parent_of_normalized(normalized: &Path) -> Option<PathBuf> {
+    let mut parent = normalized.to_path_buf();
+    parent.pop().then_some(parent)
+}
+
 /// The parent path offered by the trust prompt, except at the filesystem root.
 #[must_use]
 pub fn project_trust_parent(cwd: &Path) -> Option<PathBuf> {
-    let mut parent = normalize_cwd(cwd);
-    if parent.pop() { Some(parent) } else { None }
+    parent_of_normalized(&normalize_cwd(cwd))
 }
 
 /// The upstream trust prompt choices in display order.
@@ -454,7 +458,7 @@ pub fn project_trust_options(cwd: &Path, include_session_only: bool) -> Vec<Trus
         updates: vec![update(&trust_path, Some(true))],
         saved_path: Some(trust_path.clone()),
     }];
-    if let Some(parent) = project_trust_parent(cwd) {
+    if let Some(parent) = parent_of_normalized(&trust_path) {
         options.push(TrustOption {
             label: format!("Trust parent folder ({})", parent.display()),
             trusted: true,
@@ -586,11 +590,7 @@ mod tests {
         let (_temp, agent) = fixture();
         fs::create_dir_all(agent.path()).unwrap();
         let store = TrustStore::new(&agent);
-        let guard = FileLock::acquire(
-            &agent.trust_path(),
-            &trust_lock_options(&agent.trust_path()),
-        )
-        .unwrap();
+        let guard = FileLock::acquire(&agent.trust_path(), &settings_lock_options()).unwrap();
         let cwd = PathBuf::from("/tmp/project");
         let error = store.set(&cwd, Some(true)).unwrap_err();
         assert!(

@@ -1043,3 +1043,221 @@ mod session_directory {
         assert!(written.parent().unwrap().starts_with(&sessions_root));
     }
 }
+
+#[test]
+fn list_progress_matches_unobserved() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_dir = temp.path().join("agent");
+    let (store, _) = store(&agent_dir);
+    let dir = agent_dir.join("sessions").join("--repo--");
+    fs::create_dir_all(&dir).unwrap();
+
+    for i in 0..101usize {
+        let id = format!("s{i:03}");
+        let cwd = if i < 96 { "/repo" } else { "/other" };
+        let ts = 1_735_689_600_000_i64 + i64::try_from(i % 17).unwrap() * 1000;
+        let header = json!({
+            "type": "session",
+            "version": 3,
+            "id": id,
+            "timestamp": crate::js::to_iso_string(ts),
+            "cwd": cwd,
+        });
+        let msg = json!({
+            "type": "message",
+            "id": "m1",
+            "parentId": null,
+            "timestamp": crate::js::to_iso_string(ts),
+            "message": {
+                "role": "user",
+                "content": "hi",
+                "timestamp": ts,
+            },
+        });
+        let body = format!(
+            "{}\n{}\n",
+            ovo_ai::json::to_string(&header).unwrap(),
+            ovo_ai::json::to_string(&msg).unwrap()
+        );
+        let file = dir.join(format!("2026-01-01T00-00-00-000Z_{id}.jsonl"));
+        fs::write(file, body).unwrap();
+    }
+
+    let unobserved = store.list("/repo", Some(&dir), None).unwrap();
+    assert_eq!(unobserved.len(), 96);
+    assert!(unobserved.iter().all(|info| info.cwd == "/repo"));
+    assert!(unobserved.windows(2).all(|pair| {
+        pair[0].modified > pair[1].modified
+            || (pair[0].modified == pair[1].modified && pair[0].id > pair[1].id)
+    }));
+    check_list_progress(&unobserved, 10, Some("/repo"), |cb| {
+        store.list("/repo", Some(&dir), cb)
+    });
+
+    let unobserved_all = store.list_all(None, None).unwrap();
+    assert_eq!(unobserved_all.len(), 101);
+    check_list_progress(&unobserved_all, 100, None, |cb| store.list_all(None, cb));
+}
+
+fn check_list_progress(
+    unobserved: &[crate::list::SessionInfo],
+    cadence: usize,
+    expected_cwd: Option<&str>,
+    run: impl Fn(
+        Option<&mut crate::list::ListProgressFn<'_>>,
+    ) -> Result<Vec<crate::list::SessionInfo>, crate::storage::ListError>,
+) {
+    use std::ops::ControlFlow;
+
+    let mut calls = Vec::new();
+    let mut final_partial_ids = Vec::new();
+    let mut cb = |progress: crate::list::ListProgress<'_>| {
+        calls.push((progress.loaded, progress.total, progress.partial.is_some()));
+        let Some(slice) = progress.partial else {
+            return ControlFlow::Continue(());
+        };
+        assert!(expected_cwd.is_none_or(|cwd| slice.iter().all(|info| info.cwd == cwd)));
+        assert!(
+            slice
+                .windows(2)
+                .all(|pair| pair[0].modified >= pair[1].modified)
+        );
+        if progress.loaded == progress.total {
+            final_partial_ids = slice.iter().map(|info| info.id.clone()).collect();
+        }
+        ControlFlow::Continue(())
+    };
+    let mut cb_ref: &mut crate::list::ListProgressFn<'_> = &mut cb;
+    let observed = run(Some(&mut cb_ref)).unwrap();
+    drop(cb);
+    assert_eq!(calls.len(), 101);
+    for (idx, &(loaded, total, has_partial)) in calls.iter().enumerate() {
+        let expected_loaded = idx + 1;
+        assert_eq!(loaded, expected_loaded);
+        assert_eq!(total, 101);
+        assert_eq!(
+            has_partial,
+            expected_loaded == 1
+                || expected_loaded.is_multiple_of(cadence)
+                || expected_loaded == 101
+        );
+    }
+    let observed_ids: Vec<String> = observed.iter().map(|info| info.id.clone()).collect();
+    let unobserved_ids: Vec<String> = unobserved.iter().map(|info| info.id.clone()).collect();
+    assert_eq!(final_partial_ids, observed_ids);
+    assert_eq!(observed_ids, unobserved_ids);
+
+    for break_at in [1usize, 2] {
+        let mut seen = 0usize;
+        let mut cancel_cb = |_progress: crate::list::ListProgress<'_>| {
+            seen += 1;
+            if seen == break_at {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let mut cancel_cb_ref: &mut crate::list::ListProgressFn<'_> = &mut cancel_cb;
+        assert!(matches!(
+            run(Some(&mut cancel_cb_ref)),
+            Err(crate::storage::ListError::Cancelled)
+        ));
+        assert_eq!(seen, break_at);
+    }
+}
+
+#[test]
+fn failed_label_write_preserves_order_and_leaf() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, _) = store(temp.path());
+    let mut manager = store.create("/repo", CreateOptions::default()).unwrap();
+    let first = manager.append(NewEntry::Message(user("first"))).unwrap();
+    let second = manager.append(NewEntry::Message(user("second"))).unwrap();
+    manager
+        .append(NewEntry::Label {
+            target_id: first.clone(),
+            label: Some("alpha".to_owned()),
+        })
+        .unwrap();
+    let leaf_before = manager
+        .append(NewEntry::Label {
+            target_id: second.clone(),
+            label: Some("beta".to_owned()),
+        })
+        .unwrap();
+    let count_before = manager.session().entry_count();
+    let expected_order = vec![
+        (first.clone(), "alpha".to_owned()),
+        (second.clone(), "beta".to_owned()),
+    ];
+    let label_order = |session: &crate::session::Session, leaf: &str| {
+        let branched = session.branched_session(leaf, None).unwrap();
+        branched
+            .entries()
+            .filter(|entry| entry.entry_type() == Some("label"))
+            .map(|entry| {
+                (
+                    entry
+                        .as_map()
+                        .get("targetId")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap()
+                        .to_owned(),
+                    entry
+                        .as_map()
+                        .get("label")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap()
+                        .to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(label_order(manager.session(), &leaf_before), expected_order);
+
+    for failed in [
+        NewEntry::Label {
+            target_id: first.clone(),
+            label: None,
+        },
+        NewEntry::Label {
+            target_id: first.clone(),
+            label: Some("gamma".to_owned()),
+        },
+        NewEntry::Message(user("fail")),
+    ] {
+        FAIL_AFTER.set(Some(0));
+        assert!(matches!(
+            manager.append(failed),
+            Err(AppendError::Write { source, .. }) if source.kind() == std::io::ErrorKind::StorageFull
+        ));
+        assert_eq!(manager.session().leaf_id(), Some(leaf_before.as_str()));
+        assert_eq!(manager.session().entry_count(), count_before);
+        assert_eq!(manager.session().label(&first), Some("alpha"));
+        assert_eq!(manager.session().label(&second), Some("beta"));
+        assert_eq!(label_order(manager.session(), &leaf_before), expected_order);
+    }
+
+    let after = manager.append(NewEntry::Message(user("after"))).unwrap();
+    assert_eq!(
+        manager.session().entry(&after).unwrap().parent_id(),
+        Some(leaf_before.as_str())
+    );
+    assert_eq!(label_order(manager.session(), &after), expected_order);
+
+    let mem_session = crate::session::Session::new(
+        "/repo",
+        crate::session::NewSessionOptions::default(),
+        Arc::clone(store.sources()),
+    )
+    .unwrap();
+    let mut mem_manager = crate::storage::SessionManager::in_memory(mem_session);
+    let mem_target = mem_manager.append(NewEntry::Message(user("mem"))).unwrap();
+    mem_manager
+        .append(NewEntry::Label {
+            target_id: mem_target.clone(),
+            label: Some("tag".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(mem_manager.session().label(&mem_target), Some("tag"));
+}
