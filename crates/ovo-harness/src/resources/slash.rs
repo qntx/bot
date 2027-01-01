@@ -8,7 +8,9 @@ use super::source_info::SourceInfo;
 use super::templates::PromptTemplate;
 
 /// `SlashCommandSource`: what kind of resource backs the command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "lowercase")]
 pub enum SlashCommandSource {
     /// A registered extension command (extensions arrive with M5).
     Extension,

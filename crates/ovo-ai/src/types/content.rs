@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 /// Text block; `textSignature` is provider metadata (legacy id string or
 /// `TextSignatureV1` JSON).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct TextContent {
     /// The block's text.
@@ -18,6 +19,7 @@ pub struct TextContent {
 
 /// Thinking block; `thinkingSignature` replays provider reasoning data.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ThinkingContent {
     /// The model's reasoning text.
@@ -32,6 +34,7 @@ pub struct ThinkingContent {
 
 /// Base64-encoded image block.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ImageContent {
     /// Base64-encoded image data.
@@ -42,6 +45,7 @@ pub struct ImageContent {
 
 /// A tool call the model made.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCall {
     /// The provider's call identifier.
@@ -63,6 +67,7 @@ pub struct ToolCall {
 
 /// Block allowed in system message content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type")]
 #[non_exhaustive]
 pub enum SystemContentBlock {
@@ -73,6 +78,7 @@ pub enum SystemContentBlock {
 
 /// Block allowed in user and tool-result content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type")]
 #[non_exhaustive]
 pub enum UserContentBlock {
@@ -86,6 +92,7 @@ pub enum UserContentBlock {
 
 /// Block allowed in assistant content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type")]
 #[non_exhaustive]
 pub enum AssistantContentBlock {
@@ -102,6 +109,7 @@ pub enum AssistantContentBlock {
 
 /// `string | TextContent[]` (system message content).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum TextOrBlocks {
@@ -113,6 +121,7 @@ pub enum TextOrBlocks {
 
 /// `string | (TextContent | ImageContent)[]` (user message content).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum TextOrBlocksWithImages {
@@ -124,6 +133,7 @@ pub enum TextOrBlocksWithImages {
 
 /// Why the assistant stream terminated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[non_exhaustive]
 pub enum StopReason {
     /// Response is still being produced.

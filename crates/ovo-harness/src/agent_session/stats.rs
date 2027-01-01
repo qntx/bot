@@ -19,6 +19,7 @@ use crate::writer::WriteError;
 /// Token totals of one `SessionStats`; serializes like upstream's
 /// `tokens` object.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct TokenTotals {
@@ -37,6 +38,7 @@ pub struct TokenTotals {
 /// `getContextUsage` result; `tokens`/`percent` serialize as null when
 /// unknown (right after compaction).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ContextUsage {
@@ -50,6 +52,7 @@ pub struct ContextUsage {
 
 /// `getSessionStats` result; serializes like upstream's `SessionStats`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SessionStats {

@@ -158,6 +158,7 @@ impl NavigationRun {
 
 /// `getUserMessagesForForking` item; serializes as `{entryId, text}`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ForkMessage {

@@ -241,6 +241,7 @@ async fn generate_turn_prefix_summary(
 
 /// Persisted/event shape of one successful compaction.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CompactionResult {
