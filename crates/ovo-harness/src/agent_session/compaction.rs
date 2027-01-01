@@ -135,11 +135,11 @@ pub(super) fn summarization_request(
     let agent = Arc::clone(agent);
     let stream_fn = Arc::new(
         move |_: &Model, context, mut attempt: SimpleStreamOptions| {
-            let (selected, level) = session.model_selection(&agent);
-            let selected = selected
-                .ok_or_else(|| RunFailure("No model available for summarization".into()))?;
+            let (current, level) = session.model_selection(&agent);
+            let current =
+                current.ok_or_else(|| RunFailure("No model available for summarization".into()))?;
             attempt.reasoning = level.thinking();
-            stream_fn.stream(&selected, context, attempt)
+            stream_fn.stream(&current, context, attempt)
         },
     );
     SummarizationRequest {
@@ -154,6 +154,7 @@ pub(super) fn summarization_request(
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum RetrySource {
     Compaction(CompactionReason),
     BranchSummary,

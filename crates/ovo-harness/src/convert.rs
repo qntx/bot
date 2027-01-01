@@ -253,6 +253,31 @@ mod tests {
         }
     }
 
+    fn text_block(value: &str) -> UserContentBlock {
+        UserContentBlock::Text(TextContent {
+            text: value.to_owned(),
+            text_signature: None,
+        })
+    }
+
+    fn user_blocks(message: &Message) -> &[UserContentBlock] {
+        match message {
+            Message::User(user) => match &user.content {
+                TextOrBlocksWithImages::Blocks(blocks) => blocks,
+                _ => panic!("expected user blocks"),
+            },
+            Message::ToolResult(result) => &result.content,
+            _ => panic!("expected user or toolResult"),
+        }
+    }
+
+    fn first_text_ptr(message: &Message) -> *const u8 {
+        match &user_blocks(message)[0] {
+            UserContentBlock::Text(text) => text.text.as_ptr(),
+            _ => panic!("expected leading text block"),
+        }
+    }
+
     #[test]
     fn filter_blocked_images_replaces_and_deduplicates_without_touching_text_only() {
         use ovo_ai::types::content::ImageContent;
@@ -264,10 +289,17 @@ mod tests {
                 mime_type: "image/png".to_owned(),
             })
         };
-        let text_block = |s: &str| {
-            UserContentBlock::Text(TextContent {
-                text: s.to_owned(),
-                text_signature: None,
+        let tool_result = |id: &str, content: Vec<UserContentBlock>| {
+            Message::ToolResult(ToolResultMessage {
+                tool_call_id: id.to_owned(),
+                tool_name: "read".to_owned(),
+                content,
+                details: None,
+                usage: None,
+                nested_calls: None,
+                is_error: false,
+                timestamp: 3,
+                duration_ms: None,
             })
         };
 
@@ -280,17 +312,7 @@ mod tests {
                 content: TextOrBlocksWithImages::Blocks(vec![text_block("keep")]),
                 timestamp: 2,
             }),
-            Message::ToolResult(ToolResultMessage {
-                tool_call_id: "t1".to_owned(),
-                tool_name: "read".to_owned(),
-                content: vec![text_block("tool text")],
-                details: None,
-                usage: None,
-                nested_calls: None,
-                is_error: false,
-                timestamp: 3,
-                duration_ms: None,
-            }),
+            tool_result("t1", vec![text_block("tool text")]),
             Message::User(UserMessage {
                 content: TextOrBlocksWithImages::Blocks(vec![
                     text_block("before"),
@@ -301,107 +323,55 @@ mod tests {
                 ]),
                 timestamp: 4,
             }),
-            Message::ToolResult(ToolResultMessage {
-                tool_call_id: "t2".to_owned(),
-                tool_name: "read".to_owned(),
-                content: vec![
+            tool_result(
+                "t2",
+                vec![
                     image(),
                     text_block("Image reading is disabled."),
                     image(),
                     text_block("after"),
                 ],
-                details: None,
-                usage: None,
-                nested_calls: None,
-                is_error: false,
-                timestamp: 5,
-                duration_ms: None,
-            }),
+            ),
         ];
 
-        let keep_ptr = match &messages[1] {
-            Message::User(u) => match &u.content {
-                TextOrBlocksWithImages::Blocks(b) => match &b[0] {
-                    UserContentBlock::Text(t) => t.text.as_ptr(),
-                    _ => panic!("text"),
-                },
-                _ => panic!("blocks"),
-            },
-            _ => panic!("user"),
-        };
-        let before_ptr = match &messages[3] {
-            Message::User(u) => match &u.content {
-                TextOrBlocksWithImages::Blocks(b) => match &b[0] {
-                    UserContentBlock::Text(t) => t.text.as_ptr(),
-                    _ => panic!("text"),
-                },
-                _ => panic!("blocks"),
-            },
-            _ => panic!("user"),
-        };
-
+        let keep_ptr = first_text_ptr(&messages[1]);
+        let before_ptr = first_text_ptr(&messages[3]);
         let filtered = filter_blocked_images(messages);
         assert_eq!(filtered.len(), 5);
 
         match &filtered[0] {
             Message::User(u) => {
-                assert_eq!(u.content, TextOrBlocksWithImages::Text("plain".to_owned()))
+                assert_eq!(u.content, TextOrBlocksWithImages::Text("plain".to_owned()));
             }
             _ => panic!("user"),
         }
-        match &filtered[1] {
-            Message::User(u) => match &u.content {
-                TextOrBlocksWithImages::Blocks(b) => match &b[0] {
-                    UserContentBlock::Text(t) => {
-                        assert_eq!(t.text, "keep");
-                        assert_eq!(t.text.as_ptr(), keep_ptr, "text-only user not cloned");
-                    }
-                    _ => panic!("text"),
-                },
-                _ => panic!("blocks"),
-            },
-            _ => panic!("user"),
-        }
-        match &filtered[2] {
-            Message::ToolResult(r) => assert_eq!(r.content, vec![text_block("tool text")]),
-            _ => panic!("toolResult"),
-        }
-        match &filtered[3] {
-            Message::User(u) => match &u.content {
-                TextOrBlocksWithImages::Blocks(b) => {
-                    assert_eq!(
-                        b,
-                        &[
-                            text_block("before"),
-                            text_block("Image reading is disabled."),
-                            text_block("between"),
-                            text_block("Image reading is disabled."),
-                        ]
-                    );
-                    match &b[0] {
-                        UserContentBlock::Text(t) => {
-                            assert_eq!(
-                                t.text.as_ptr(),
-                                before_ptr,
-                                "untouched text block in mixed message not cloned"
-                            );
-                        }
-                        _ => panic!("text"),
-                    }
-                }
-                _ => panic!("blocks"),
-            },
-            _ => panic!("user"),
-        }
-        match &filtered[4] {
-            Message::ToolResult(r) => assert_eq!(
-                r.content,
-                vec![
-                    text_block("Image reading is disabled."),
-                    text_block("after"),
-                ]
-            ),
-            _ => panic!("toolResult"),
-        }
+        assert_eq!(user_blocks(&filtered[1]), &[text_block("keep")]);
+        assert_eq!(
+            first_text_ptr(&filtered[1]),
+            keep_ptr,
+            "text-only user not cloned"
+        );
+        assert_eq!(user_blocks(&filtered[2]), &[text_block("tool text")]);
+        assert_eq!(
+            user_blocks(&filtered[3]),
+            &[
+                text_block("before"),
+                text_block("Image reading is disabled."),
+                text_block("between"),
+                text_block("Image reading is disabled."),
+            ]
+        );
+        assert_eq!(
+            first_text_ptr(&filtered[3]),
+            before_ptr,
+            "untouched text block in mixed message not cloned"
+        );
+        assert_eq!(
+            user_blocks(&filtered[4]),
+            &[
+                text_block("Image reading is disabled."),
+                text_block("after"),
+            ]
+        );
     }
 }
