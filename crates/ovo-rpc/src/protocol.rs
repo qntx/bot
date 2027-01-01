@@ -622,10 +622,19 @@ struct RpcResponse<'a> {
     result: Result<Option<EncodedData>, String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartPhase {
+    Preparing,
+    Queued,
+    Submitted,
+    Written,
+    Retired,
+}
+
 pub(crate) enum Output {
     Reply(String),
     RetryCancelled(String),
-    Start(Option<String>, oneshot::Sender<()>),
+    Start(Option<String>, watch::Sender<StartPhase>),
     Diagnostic(String),
     Bind {
         session: Arc<AgentSession>,
@@ -691,7 +700,8 @@ impl Replies {
     ) -> Result<Option<EncodedData>, CommandError> {
         let id = id.map(str::to_owned);
         let output = self.output.clone();
-        let (submitted, mut transferred) = oneshot::channel();
+        let (progress, mut acknowledgement) = watch::channel(StartPhase::Preparing);
+        let start = progress.clone();
         let diagnostics = self.clone();
         let mut options = PromptOptions::default();
         options.images = input.images;
@@ -700,38 +710,51 @@ impl Replies {
             Box::pin(async move { diagnostics.expansion(error).await })
         }));
         options.on_started = Some(Box::pin(async move {
-            let (ready, written) = oneshot::channel();
-            output
-                .send(Output::Start(id, ready))
+            let permit = output.reserve().await.map_err(|_| PromptError::Cancelled)?;
+            start.send_replace(StartPhase::Queued);
+            permit.send(Output::Start(id, start));
+            acknowledgement
+                .wait_for(|phase| matches!(phase, StartPhase::Written | StartPhase::Retired))
                 .await
-                .map_err(|_| PromptError::Cancelled)?;
-            // Once enqueued, the forwarder owns the only reply. The agent
-            // still cannot enter until the writer acknowledges that record.
-            submitted.send(()).map_err(|()| PromptError::Cancelled)?;
-            written.await.map_err(|_| PromptError::Cancelled)
+                .map(|_| ())
+                .map_err(|_| PromptError::Cancelled)
         }));
         let mut closing = self.closing.clone();
+        let mut prompt = std::pin::pin!(async {
+            let outcome = session.prompt(input.message, options).await?;
+            match outcome {
+                PromptOutcome::Queued { .. } => Ok(PromptDisposition::Queued),
+                PromptOutcome::Started(mut run) => {
+                    while run.next().await.is_some() {}
+                    run.outcome().await?;
+                    Ok(PromptDisposition::Started)
+                }
+            }
+        });
         let outcome: Result<_, PromptError> = tokio::select! {
             biased;
             _ = closing.changed() => {
-                return if transferred.try_recv().is_ok() { Ok(None) } else { Err(PromptError::Cancelled.into()) };
-            }
-            result = async {
-                let outcome = session.prompt(input.message, options).await?;
-                match outcome {
-                    PromptOutcome::Queued { .. } => Ok(PromptDisposition::Queued),
-                    PromptOutcome::Started(mut run) => {
-                        while run.next().await.is_some() {}
-                        run.outcome().await?;
-                        Ok(PromptDisposition::Started)
-                    }
+                let phase = *progress.borrow();
+                if phase == StartPhase::Preparing {
+                    return Err(PromptError::Cancelled.into());
                 }
-            } => result,
+                if matches!(phase, StartPhase::Submitted | StartPhase::Written) {
+                    // A success handed to stdout cannot be retracted. Cancel
+                    // before polling through the gate so normal settlement
+                    // runs without dispatching, even while stdout is blocked.
+                    progress.send_replace(StartPhase::Retired);
+                    let ((), _) = tokio::join!(biased; session.abort(), prompt);
+                }
+                return Ok(None);
+            }
+            result = &mut prompt => result,
         };
         match outcome {
             Ok(PromptDisposition::Started) => {}
             Ok(queued) => return Ok(Some(disposition(queued)?)),
-            Err(error) if transferred.try_recv().is_err() => return Err(CommandError::from(error)),
+            Err(error) if *progress.borrow() == StartPhase::Preparing => {
+                return Err(CommandError::from(error));
+            }
             // Settlement owns history diagnostics even if EOF drops this future.
             Err(PromptError::Persist(_)) => {}
             Err(error) => {

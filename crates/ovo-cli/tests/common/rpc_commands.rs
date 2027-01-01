@@ -37,6 +37,171 @@ impl Client {
     }
 }
 
+#[test]
+fn replacement_at_started_write_barrier() {
+    for submitted in [false, true] {
+        super::observe_idle(|parked| replace_at_start(submitted, parked));
+    }
+}
+
+async fn replace_at_start(submitted: bool, mut parked: tokio::sync::watch::Receiver<()>) {
+    let dir = tempfile::tempdir().expect("temp");
+    let host = Host::memory(dir.path()).await;
+    let old = Arc::clone(host.runtime.session());
+    let state = Arc::clone(&host.faux.state);
+    let (mut client, input, mut output) = pipes();
+    let (open, gate) = tokio::sync::oneshot::channel();
+    output.gate = Some(("response", gate));
+    let dialogue = async move {
+        if !submitted {
+            client.command(json!({"type":"get_state"})).await;
+        }
+        client
+            .send(json!({"type":"prompt","id":"p","message":"start"}))
+            .await;
+        if submitted {
+            let start = client.next().await;
+            assert_eq!(start["id"], "p");
+            assert_eq!(start["data"]["disposition"], "started");
+        } else {
+            while !old.is_streaming() {
+                tokio::task::yield_now().await;
+            }
+            old.read_session(|_| ()).await.expect("startup read");
+            parked.mark_unchanged();
+            parked.changed().await.expect("queued");
+        }
+        client.send(json!({"type":"new_session"})).await;
+        super::wait_idle(&old).await;
+        open.send(()).expect("acknowledge");
+        let outcome = client.next().await;
+        if submitted {
+            assert_eq!(outcome, json!({"type":"agent_settled","aborted":true}));
+        } else {
+            assert_eq!(outcome["id"], "p");
+            assert_eq!(outcome["error"], "Prompt cancelled");
+        }
+        let replaced = client.next().await;
+        assert_eq!(replaced["command"], "new_session");
+        assert_eq!(replaced["success"], true);
+        assert_eq!(client.close().await, Vec::<Value>::new());
+        assert_eq!(state.lock().expect("state").call_count, 0);
+    };
+    let (errors, ()) = bounded(async { tokio::join!(host.run(input, output, 0), dialogue) }).await;
+    assert_eq!(errors, Vec::<String>::new());
+}
+
+#[test]
+fn overlapping_names_follow_history_order() {
+    for names in [["A", "B"], ["B", "A"]] {
+        super::observe_idle(|parked| rename_pair(names, parked));
+    }
+}
+
+async fn rename_pair(names: [&str; 2], mut parked: tokio::sync::watch::Receiver<()>) {
+    let dir = tempfile::tempdir().expect("temp");
+    let file = dir.path().join("history.jsonl");
+    let header = json!({"type":"session","version":3,"id":"history","cwd":dir.path()});
+    std::fs::write(&file, format!("{header}\n")).expect("history");
+    let mode = SessionMode::Open(file.to_string_lossy().into_owned());
+    let host = Host::start(dir.path(), "agent", mode, FAUX_MODEL, None).await;
+    let session = Arc::clone(host.runtime.session());
+    let (release, held) = tokio::sync::oneshot::channel();
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let block = session.read_session(move |_| {
+        entered.send(()).expect("writer");
+        held.blocking_recv().expect("release");
+    });
+    let dialogue = exercise(host, async move |client| {
+        ready.await.expect("held");
+        for name in names {
+            client
+                .send(json!({"type":"set_session_name","name":name,"id":name}))
+                .await;
+        }
+        parked.mark_unchanged();
+        parked.changed().await.expect("both appends queued");
+        release.send(()).expect("resume");
+        let mut records = client.until("response").await;
+        records.extend(client.until("response").await);
+        for name in names {
+            assert!(
+                records
+                    .iter()
+                    .any(|r| r["id"] == name && r["success"] == true)
+            );
+        }
+        let events: Vec<_> = records
+            .iter()
+            .filter(|r| r["type"] == "session_info_changed")
+            .map(|r| &r["name"])
+            .collect();
+        let history = client.command(json!({"type":"get_entries"})).await;
+        let persisted: Vec<Value> = std::fs::read_to_string(file)
+            .expect("history")
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str(line).expect("entry"))
+            .collect();
+        assert_eq!(history["data"]["entries"], json!(persisted));
+        let entries: Vec<_> = persisted
+            .iter()
+            .filter(|r| r["type"] == "session_info")
+            .map(|r| &r["name"])
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(events, entries);
+    });
+    let (result, ()) = tokio::join!(block, dialogue);
+    result.expect("writer");
+}
+
+#[tokio::test]
+async fn switch_uses_stored_cwd_for_resolved_paths() {
+    for exists in [false, true] {
+        for spelling in ["history.jsonl", "absent/../history.jsonl"] {
+            switch_to_project(spelling, exists).await;
+        }
+    }
+}
+
+async fn switch_to_project(spelling: &str, exists: bool) {
+    let dir = tempfile::tempdir().expect("temp");
+    let host = Host::memory(dir.path()).await;
+    let id = host.runtime.session().session_id();
+    let project = dir.path().join("other");
+    if exists {
+        std::fs::create_dir(&project).expect("cwd");
+        std::fs::write(project.join("marker"), "other").expect("marker");
+    }
+    let header = json!({"type":"session","version":3,"id":"other","cwd":project});
+    std::fs::write(dir.path().join("history.jsonl"), format!("{header}\n")).expect("history");
+    let path = dir.path().join(spelling);
+    exercise(host, async move |client| {
+        let reply = client
+            .command(json!({"type":"switch_session","sessionPath":path}))
+            .await;
+        assert_eq!(reply["success"], exists, "{spelling}: {reply}");
+        let state = client.command(json!({"type":"get_state"})).await;
+        if exists {
+            assert_eq!(state["data"]["sessionId"], "other");
+            let shell = client
+                .command(json!({"type":"bash","command":"cat marker"}))
+                .await;
+            assert_eq!(shell["data"]["output"], "other");
+        } else {
+            assert!(
+                reply["error"]
+                    .as_str()
+                    .expect("missing cwd")
+                    .contains("other")
+            );
+            assert_eq!(state["data"]["sessionId"], id);
+        }
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn replacement_orders_abort_switch_and_eof() {
     for abort_first in [false, true] {
@@ -214,6 +379,7 @@ async fn switch_failures_preserve_binding_and_unreadable_history() {
         + "\n";
     exercise(host, async move |client| {
         for (text, mode, reason) in [
+            ("", 0o600, "no cwd"),
             ("not a session", 0o600, "not a valid"),
             (header.as_str(), 0o600, "gone"),
             (header.as_str(), 0o000, "failed to read"),

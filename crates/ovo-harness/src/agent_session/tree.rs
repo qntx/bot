@@ -526,6 +526,23 @@ impl Drop for NavigationOccupancy {
     }
 }
 
+struct Rename {
+    shared: Arc<Shared>,
+    name: String,
+}
+
+impl crate::writer::AppendEntry for Rename {
+    type Receipt = ();
+
+    fn append_to(self, manager: &mut SessionManager) -> Result<(), WriteError> {
+        manager.append(NewEntry::SessionInfo { name: self.name })?;
+        self.shared.emit(&SessionEvent::SessionInfoChanged {
+            name: manager.session().session_name(),
+        });
+        Ok(())
+    }
+}
+
 impl AgentSession {
     /// Navigate to a different node in the session tree.
     ///
@@ -663,7 +680,8 @@ impl AgentSession {
         state.compaction_token.is_some() || state.branch_summary_token.is_some()
     }
 
-    /// Append and publish a display name for the current session.
+    /// Append and publish the sanitized display name in writer order, before
+    /// any subsequent rename can change it.
     ///
     /// # Errors
     /// Returns the session persistence failure.
@@ -671,15 +689,12 @@ impl AgentSession {
         self.shared
             .append(
                 AppendSource::Session,
-                NewEntry::SessionInfo {
+                Rename {
+                    shared: Arc::clone(&self.shared),
                     name: name.to_owned(),
                 },
             )
-            .await?;
-        let session_name = self.session_name().await?;
-        self.shared
-            .emit(&SessionEvent::SessionInfoChanged { name: session_name });
-        Ok(())
+            .await
     }
 
     /// Current sanitized session name.

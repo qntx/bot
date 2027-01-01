@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use ovo_session::{
-    CreateOptions, NewSessionOptions, OpenOptions, SessionManager, SessionStore,
+    CreateOptions, NewSessionOptions, OpenCwd, OpenOptions, SessionManager, SessionStore,
     assert_session_cwd_exists, paths_equal,
 };
 use serde_json::Value;
@@ -234,7 +234,7 @@ impl SessionFile {
     fn open(
         self,
         store: &SessionStore,
-        mut options: OpenOptions,
+        options: OpenOptions,
         fallback: &Path,
     ) -> Result<SessionManager, RuntimeError> {
         let Self { path, staged } = self;
@@ -242,8 +242,6 @@ impl SessionFile {
             staged
                 .persist_noclobber(&path)
                 .map_err(std::io::Error::from)?;
-        } else if options.cwd.is_none() && !path.try_exists()? {
-            options.cwd = Some(fallback.to_string_lossy().into_owned());
         }
         let manager = store.open(&path, options)?;
         assert_session_cwd_exists(&manager, &fallback.to_string_lossy())?;
@@ -260,7 +258,7 @@ impl SessionFile {
         let dir = path
             .parent()
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-        let mut input = std::fs::File::open(source)?;
+        let mut input = ovo_session::open_session_reader(source)?;
         let mut staged = NamedTempFile::new_in(dir)?;
         std::io::copy(&mut input, &mut staged)?;
         let manager = store.open(staged.path(), options)?;
@@ -313,10 +311,14 @@ impl std::fmt::Debug for AgentSessionRuntime {
     }
 }
 
-fn open_options(custom_dir: Option<PathBuf>, cwd: Option<&Path>) -> OpenOptions {
+fn override_cwd(cwd: &Path) -> OpenCwd {
+    OpenCwd::Override(cwd.to_string_lossy().into_owned())
+}
+
+fn open_options(custom_dir: Option<PathBuf>, cwd: OpenCwd) -> OpenOptions {
     let mut options = OpenOptions::default();
     options.session_dir = custom_dir;
-    options.cwd = cwd.map(|path| path.to_string_lossy().into_owned());
+    options.cwd = cwd;
     options
 }
 
@@ -494,7 +496,11 @@ impl AgentSessionRuntime {
         cwd_override: Option<&Path>,
     ) -> Result<(), RuntimeError> {
         let outgoing = self.outgoing().await?;
-        let options = open_options(outgoing.custom_session_dir, cwd_override);
+        let cwd = cwd_override.map_or_else(
+            || OpenCwd::IfMissing(self.cwd.to_string_lossy().into_owned()),
+            override_cwd,
+        );
+        let options = open_options(outgoing.custom_session_dir, cwd);
         self.switch_file(SessionFile::stored(path.to_path_buf()), options)
             .await
     }
@@ -610,9 +616,10 @@ impl AgentSessionRuntime {
             }
             // Keep the cwd the session runs in; it differs from the
             // header's after "continue in current cwd" (23b38e60 L339).
-            let mut manager = self
-                .store
-                .open(&current_file, open_options(custom_dir, Some(&self.cwd)))?;
+            let mut manager = self.store.open(
+                &current_file,
+                open_options(custom_dir, override_cwd(&self.cwd)),
+            )?;
             manager.create_branched_session(&target)?;
             self.teardown().await;
             let factory_cwd = PathBuf::from(manager.session().cwd());
@@ -651,12 +658,12 @@ impl AgentSessionRuntime {
         let input_path = self.cwd.join(input);
         let store = self.store.clone();
         let fallback = self.cwd.clone();
-        let requested_cwd = cwd_override.map(Path::to_path_buf);
+        let requested_cwd = cwd_override.map_or(OpenCwd::Header, override_cwd);
         self.session
             .read_session(move |manager| {
                 let options = open_options(
                     manager.custom_session_dir().map(Path::to_path_buf),
-                    requested_cwd.as_deref(),
+                    requested_cwd,
                 );
                 let plan = ImportPlan::prepare(input_path, manager)?;
                 if let ImportPlan::Copy {

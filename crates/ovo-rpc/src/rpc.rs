@@ -15,13 +15,13 @@ use ovo_ai::models::ModelsRefreshOptions;
 use ovo_harness::{AgentSession, AgentSessionRuntime, SessionEvent, SessionEvents};
 use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use self::owner::{Owner, Transition};
 use crate::jsonl::{JsonlEncoder, JsonlLines};
 use crate::output::{StdoutWriteError, StdoutWriter};
-use crate::protocol::{Control, Decoded, Output, Replacement, Replies, Request};
+use crate::protocol::{Control, Decoded, Output, Replacement, Replies, Request, StartPhase};
 
 /// Signals that initiate RPC shutdown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -312,7 +312,7 @@ struct Forwarder {
     reply: Option<Output>,
     backlog: usize,
     retrying: bool,
-    acknowledgement: Option<oneshot::Sender<()>>,
+    acknowledgement: Option<watch::Sender<StartPhase>>,
     closing: watch::Receiver<()>,
 }
 
@@ -327,7 +327,7 @@ impl Forwarder {
             if let Some(ready) = self.acknowledgement.take()
                 && self.live()
             {
-                ready.send(()).map_err(|()| RpcError::Closed)?;
+                ready.send_replace(StartPhase::Written);
             }
             if self.backlog > 0 || self.awaiting_retry_end() {
                 let event = self.events.next().await.ok_or(RpcError::Closed)?;
@@ -398,7 +398,10 @@ impl Forwarder {
             Output::Start(id, ready) => {
                 let live = self.live();
                 writer.submit_drained(crate::protocol::start_response(id.as_deref(), live)?)?;
-                self.acknowledgement = live.then_some(ready);
+                if live {
+                    ready.send_replace(StartPhase::Submitted);
+                    self.acknowledgement = Some(ready);
+                }
             }
             Output::Diagnostic(message) => report(&message),
             Output::Bind {
