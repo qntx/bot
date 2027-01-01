@@ -58,6 +58,10 @@ pub(crate) enum Item {
         event: AssistantMessageEvent,
     },
     Meta(Metadata),
+    #[cfg(feature = "http")]
+    ClearResponseId,
+    #[cfg(feature = "http")]
+    Snapshot(tokio::sync::oneshot::Sender<AssistantMessage>),
     /// Authoritative block fields (signatures, tool-call id/name, initial
     /// arguments) which the wire events do not carry — upstream assigns
     /// them to the live `output` object between events.
@@ -195,6 +199,32 @@ impl AssistantStreamSender {
     #[cfg(feature = "http")]
     pub(crate) const fn redactor_mut(&mut self) -> &mut CredentialRedactor {
         &mut self.publication.matcher
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) const fn started(&self) -> bool {
+        self.started
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) const fn has_blocks(&self) -> bool {
+        self.next_index != 0
+    }
+
+    /// Discard an abandoned attempt's ID in queue order, before the next
+    /// attempt can publish metadata or request a snapshot.
+    #[cfg(feature = "http")]
+    pub(crate) async fn clear_response_id(&mut self) -> Result<(), StreamClosed> {
+        self.send(Item::ClearResponseId).await
+    }
+
+    /// Read the consumer's fold after all preceding patches, including when
+    /// lazy forwarding puts another queue between us and the accumulator.
+    #[cfg(feature = "http")]
+    pub(crate) async fn snapshot(&mut self) -> Result<AssistantMessage, StreamClosed> {
+        let (reply, snapshot) = tokio::sync::oneshot::channel();
+        self.send(Item::Snapshot(reply)).await?;
+        snapshot.await.map_err(|_| StreamClosed)
     }
 
     /// Non-async send for pre-filled channels (`AssistantStream::failed`):

@@ -159,6 +159,16 @@ impl AssistantStream {
     /// `ToolcallReplace`).
     fn fold_item(&mut self, item: Item) -> Option<AssistantMessageEvent> {
         match item {
+            #[cfg(feature = "http")]
+            Item::ClearResponseId => {
+                self.acc.message_mut().response_id = None;
+                None
+            }
+            #[cfg(feature = "http")]
+            Item::Snapshot(reply) => {
+                drop(reply.send(self.acc.message().clone()));
+                None
+            }
             Item::Meta(metadata) => {
                 self.acc.apply_metadata(metadata);
                 None

@@ -248,6 +248,7 @@ async fn replay_case(http: &Arc<HttpClient>, identity: &Value, case: &Value, acc
     assert_events(name, case, &outcome.events);
     assert_callbacks(name, case, &capture);
     assert_message(name, case, outcome.message);
+    api.close_websocket_sessions(None);
     assert_wire(name, case, &server, account).await;
 }
 

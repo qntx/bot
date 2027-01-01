@@ -3,7 +3,9 @@
 //!
 //! The default auto mode opens a WebSocket first and falls back to compressed
 //! SSE when the connection fails before the first mapped event;
-//! `Transport::Sse` skips the WebSocket entirely. Each turn owns its socket.
+//! `Transport::Sse` skips the WebSocket entirely. Clones share in-memory
+//! connections by original session ID and account. Only explicit `Auto` and
+//! `WebsocketCached` can continue a matching input on the same connection.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -33,8 +35,11 @@ use crate::transcript::{TranscriptContext, get_declared_tools, resolve_transcrip
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevelMapValue};
 use crate::types::tool::ToolChoice;
 
+mod sessions;
 mod stream;
 mod websocket;
+
+pub use sessions::OpenAiCodexWebSocketDebugStats;
 
 const INVALID_TOKEN: &str = "Failed to extract accountId from token";
 const ABORTED: &str = "Request was aborted";
@@ -204,7 +209,8 @@ pub struct CodexRequest {
 
 struct WebsocketRequest {
     headers: ProviderHeaders,
-    frame: Vec<u8>,
+    body: Value,
+    account: String,
 }
 
 impl std::fmt::Debug for CodexRequest {
@@ -219,13 +225,17 @@ impl std::fmt::Debug for CodexRequest {
 #[derive(Clone, Debug)]
 pub struct OpenAiCodexResponsesApi {
     http: Arc<HttpClient>,
+    sessions: sessions::Sessions,
 }
 
 impl OpenAiCodexResponsesApi {
     /// Construct the adapter without opening a connection.
     #[must_use]
-    pub const fn new(http: Arc<HttpClient>) -> Self {
-        Self { http }
+    pub fn new(http: Arc<HttpClient>) -> Self {
+        Self {
+            http,
+            sessions: sessions::Sessions::default(),
+        }
     }
 
     /// Prepare the selected transports from one resolved credential snapshot, without I/O.
@@ -272,21 +282,7 @@ impl OpenAiCodexResponsesApi {
             model,
             &transcript,
             &OPENAI_TOOL_CALL_PROVIDERS,
-            &ConvertOptions {
-                grammar_tool_input_properties: &grammar_tool_input_properties,
-                supports_mid_convo_system_messages: compat.supports_mid_convo_system_messages,
-                supports_additional_tools: compat.supports_additional_tools,
-                supports_tool_search: compat.supports_tool_search,
-                tool_options: ToolOptions {
-                    supports_strict_mode: compat.supports_strict_mode,
-                    default_strict: None,
-                    supports_openai_grammar_tools: compat.supports_openai_grammar_tools,
-                },
-                effort_updates: current.map(|current| EffortUpdates {
-                    current,
-                    fixed_baseline: None,
-                }),
-            },
+            &conversion(&compat, &grammar_tool_input_properties, current),
         )?;
         let mut body = request_body(
             model,
@@ -312,7 +308,8 @@ impl OpenAiCodexResponsesApi {
         } else {
             Some(WebsocketRequest {
                 headers: websocket_headers(headers.clone(), session),
-                frame: websocket::response_create_frame(&body)?,
+                body,
+                account,
             })
         };
         Ok(CodexRequest {
@@ -323,6 +320,28 @@ impl OpenAiCodexResponsesApi {
             grammar_tool_input_properties,
             provider_thinking_level: current.map(str::to_owned),
         })
+    }
+}
+
+fn conversion<'a>(
+    compat: &OpenAiResponsesCompat,
+    grammar: &'a BTreeMap<String, String>,
+    effort: Option<&'a str>,
+) -> ConvertOptions<'a> {
+    ConvertOptions {
+        grammar_tool_input_properties: grammar,
+        supports_mid_convo_system_messages: compat.supports_mid_convo_system_messages,
+        supports_additional_tools: compat.supports_additional_tools,
+        supports_tool_search: compat.supports_tool_search,
+        tool_options: ToolOptions {
+            supports_strict_mode: compat.supports_strict_mode,
+            default_strict: None,
+            supports_openai_grammar_tools: compat.supports_openai_grammar_tools,
+        },
+        effort_updates: effort.map(|current| EffortUpdates {
+            current,
+            fixed_baseline: None,
+        }),
     }
 }
 

@@ -43,6 +43,12 @@ pub(crate) enum FrameScript {
         #[serde(default)]
         data: Option<Vec<u8>>,
     },
+    /// A pong keepalive frame.
+    Pong {
+        /// The pong payload.
+        #[serde(default)]
+        data: Option<Vec<u8>>,
+    },
     /// A close frame.
     Close {
         /// The close code; absent means a frame without a status.
@@ -73,6 +79,8 @@ pub(crate) struct ConnectionScript {
     pub refuse_status: Option<u16>,
     /// Wire frames after the upgrade and the request frame.
     pub frames: Vec<FrameScript>,
+    /// Per-request overrides on a reused connection.
+    pub turns: Vec<Vec<FrameScript>>,
     /// Rust-only: send this value instead of the derived accept key.
     #[serde(default)]
     pub accept_override: Option<String>,
@@ -413,6 +421,7 @@ async fn pump_frames(
     .await;
     let (mut writer, mut reader) = stream.split();
     let recording_shared = Arc::clone(&shared);
+    let (sent, mut requests) = tokio::sync::mpsc::channel(1);
     let reader_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
         while let Some(frame) = reader.next().await {
             let recorded = match frame {
@@ -426,26 +435,57 @@ async fn pump_frames(
                 ),
                 Ok(Message::Frame(_)) | Err(_) => continue,
             };
+            let request = recorded["type"] == "text";
             note(&recording_shared, |recording| {
                 if let Some(frames) = recording.client_frames.get_mut(index) {
                     frames.push(recorded);
                 }
             });
+            if request && sent.send(()).await.is_err() {
+                break;
+            }
         }
     }));
-    // Scripted frames model server responses: the client's request frame is
-    // always read first, so a truncation or close never swallows it into a
-    // reset. Bounded in case the send itself failed.
-    let first_frame = poll_recording(&shared, std::time::Duration::from_secs(2), |recording| {
-        recording
-            .client_frames
-            .get(index)
-            .is_some_and(|frames| !frames.is_empty())
-    })
-    .await;
-    debug_assert!(first_frame, "client never sent its request frame");
     let gap = std::time::Duration::from_millis(script.frame_delay_ms.unwrap_or(1));
-    for frame in &script.frames {
+    let mut turns = script.turns.iter();
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), requests.recv()).await;
+    debug_assert!(
+        matches!(first, Ok(Some(()))),
+        "client never sent its request frame"
+    );
+    let mut request = first.ok().flatten();
+    while request.is_some() {
+        let frames = turns.next().unwrap_or(&script.frames);
+        if !send_frames(&mut writer, frames, gap).await {
+            break;
+        }
+        if frames.iter().any(|frame| matches!(frame, FrameScript::Eof)) {
+            // Observe a close already in flight before sending FIN.
+            poll_recording(
+                &shared,
+                std::time::Duration::from_millis(500),
+                |recording| {
+                    recording.client_frames[index]
+                        .iter()
+                        .any(|frame| frame["type"] == "close")
+                },
+            )
+            .await;
+            reader_task.abort();
+            break;
+        }
+        request = requests.recv().await;
+    }
+    drop(writer);
+    drop(reader_task.await);
+}
+
+async fn send_frames(
+    writer: &mut (impl futures::Sink<Message> + Unpin),
+    frames: &[FrameScript],
+    gap: std::time::Duration,
+) -> bool {
+    for frame in frames {
         if matches!(frame, FrameScript::Eof) {
             break;
         }
@@ -461,6 +501,7 @@ async fn pump_frames(
             }
             FrameScript::Binary { data } => Message::Binary(data.clone().into()),
             FrameScript::Ping { data } => Message::Ping(data.clone().unwrap_or_default().into()),
+            FrameScript::Pong { data } => Message::Pong(data.clone().unwrap_or_default().into()),
             FrameScript::Close { code, reason } => Message::Close(code.map(|code| {
                 tokio_tungstenite::tungstenite::protocol::CloseFrame {
                     code: code.into(),
@@ -471,37 +512,10 @@ async fn pump_frames(
         };
         if writer.feed(message).await.is_err() || (!gap.is_zero() && writer.flush().await.is_err())
         {
-            break;
+            return false;
         }
     }
-    drop(writer.flush().await);
-    drop(writer);
-    if script
-        .frames
-        .iter()
-        .any(|frame| matches!(frame, FrameScript::Eof))
-    {
-        // EOF drops the socket without a close frame. A client close already
-        // in flight (the success path closes its turn) is still wire data,
-        // so the socket survives until that frame arrives or the grace
-        // expires; aborting the reader then releases the last handle and
-        // the kernel sends FIN.
-        poll_recording(
-            &shared,
-            std::time::Duration::from_millis(500),
-            |recording| {
-                recording
-                    .client_frames
-                    .get(index)
-                    .is_some_and(|frames| frames.iter().any(|frame| frame["type"] == "close"))
-            },
-        )
-        .await;
-        reader_task.abort();
-        drop(reader_task.await);
-        return;
-    }
-    drop(reader_task.await);
+    writer.flush().await.is_ok()
 }
 
 /// Poll the recording until `predicate` holds or the deadline passes.
