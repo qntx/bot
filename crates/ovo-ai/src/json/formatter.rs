@@ -8,9 +8,6 @@ use std::rc::Rc;
 
 use serde_json::ser::{CompactFormatter, Formatter, PrettyFormatter};
 
-/// Largest key value JS treats as an array index (`2^32 - 2`).
-const ARRAY_INDEX_MAX: u64 = 4_294_967_294;
-
 /// Largest integer JS serializes without f64 rounding (`2^53 - 1`).
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
@@ -46,7 +43,7 @@ struct Entry {
     /// Offset one past the last byte of the value.
     end: usize,
     /// Numeric value when the key is a canonical array-index string.
-    index_key: Option<u64>,
+    index_key: Option<u32>,
 }
 
 /// `serde_json` `Formatter` with `JSON.stringify` semantics, generic over
@@ -130,7 +127,7 @@ impl<F> JsFormatter<F> {
         let Some(content_end) = entries.last().map(|entry| entry.end) else {
             return Ok(());
         };
-        let mut order: Vec<(usize, bool, u64)> = entries
+        let mut order: Vec<(usize, bool, u32)> = entries
             .iter()
             .enumerate()
             .map(|(position, entry)| {
@@ -203,19 +200,9 @@ fn range_error() -> io::Error {
 /// Classify serialized `"key"` bytes (quotes included): `Some(index)` when
 /// the key is a canonical array-index string (`0`–`4294967294`, no leading
 /// zeros except `"0"` itself).
-fn array_index_key(bytes: &[u8]) -> Option<u64> {
+fn array_index_key(bytes: &[u8]) -> Option<u32> {
     let inner = bytes.strip_prefix(b"\"")?.strip_suffix(b"\"")?;
-    if inner.is_empty() || inner.len() > 10 || (inner.len() > 1 && inner.first() == Some(&b'0')) {
-        return None;
-    }
-    let mut value = 0u64;
-    for &byte in inner {
-        if !byte.is_ascii_digit() {
-            return None;
-        }
-        value = value * 10 + u64::from(byte - b'0');
-    }
-    (value <= ARRAY_INDEX_MAX).then_some(value)
+    super::array_index_bytes(inner)
 }
 
 impl<F: Formatter> Formatter for JsFormatter<F> {
