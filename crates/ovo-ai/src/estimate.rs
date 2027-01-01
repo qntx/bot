@@ -96,9 +96,7 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
                 + estimate_tools_tokens(message.tools_removed.as_deref())
         }
         Message::User(user) => estimate_text_and_image_content_tokens(&user.content),
-        Message::ToolResult(result) => estimate_text_and_image_content_tokens(
-            &TextOrBlocksWithImages::Blocks(result.content.clone()),
-        ),
+        Message::ToolResult(result) => ceil_tokens(estimate_blocks_chars(&result.content) as f64),
         Message::Assistant(assistant) => {
             let mut chars = 0u64;
             for block in &assistant.content {

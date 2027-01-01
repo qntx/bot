@@ -92,35 +92,49 @@ fn replace_images_with_placeholder(
     result
 }
 
-fn downgrade_unsupported_images(messages: Vec<Message>, model: &Model) -> Vec<Message> {
-    if model.input.contains(&ModelInputModality::Image) {
-        return messages;
-    }
-    messages
-        .into_iter()
-        .map(|mut msg| {
-            match &mut msg {
-                Message::User(user) => {
-                    if let crate::types::content::TextOrBlocksWithImages::Blocks(blocks) =
-                        &mut user.content
-                    {
-                        *blocks = replace_images_with_placeholder(
-                            blocks,
-                            NON_VISION_USER_IMAGE_PLACEHOLDER,
-                        );
-                    }
-                }
-                Message::ToolResult(result) => {
-                    result.content = replace_images_with_placeholder(
-                        &result.content,
-                        NON_VISION_TOOL_IMAGE_PLACEHOLDER,
-                    );
-                }
-                Message::System(_) | Message::Assistant(_) => {}
+fn downgrade_message_images(msg: &mut Message) {
+    match msg {
+        Message::User(user) => {
+            if let crate::types::content::TextOrBlocksWithImages::Blocks(blocks) = &mut user.content
+            {
+                *blocks =
+                    replace_images_with_placeholder(blocks, NON_VISION_USER_IMAGE_PLACEHOLDER);
             }
-            msg
-        })
-        .collect()
+        }
+        Message::ToolResult(result) => {
+            result.content =
+                replace_images_with_placeholder(&result.content, NON_VISION_TOOL_IMAGE_PLACEHOLDER);
+        }
+        Message::System(_) | Message::Assistant(_) => {}
+    }
+}
+
+fn close_pending_tool_calls(
+    out: &mut Vec<Message>,
+    pending: &mut Vec<(String, String)>,
+    existing: &mut BTreeSet<String>,
+    held: &mut Vec<Message>,
+) {
+    for (id, name) in pending.drain(..) {
+        if !existing.contains(&id) {
+            out.push(Message::ToolResult(ToolResultMessage {
+                tool_call_id: id,
+                tool_name: name,
+                content: vec![UserContentBlock::Text(TextContent {
+                    text: "No result provided".to_owned(),
+                    text_signature: None,
+                })],
+                details: None,
+                usage: None,
+                nested_calls: None,
+                is_error: true,
+                timestamp: crate::stream::accumulator::wall_ms(),
+                duration_ms: None,
+            }));
+        }
+    }
+    existing.clear();
+    out.append(held);
 }
 
 /// `transformMessages`: downgrade unsupported images, drop other models'
@@ -135,79 +149,54 @@ pub fn transform_messages(
     model: &Model,
     normalize_tool_call_id: Option<NormalizeToolCallId<'_>>,
 ) -> Vec<Message> {
+    let supports_images = model.input.contains(&ModelInputModality::Image);
     let mut tool_call_id_map: BTreeMap<String, String> = BTreeMap::new();
     // Normalize null/undefined content from untyped callers: our `Message`
     // cannot carry missing content, so this pass is a no-op by construction.
-    let normalized = messages.to_vec();
-    let image_aware = downgrade_unsupported_images(normalized, model);
-
-    let transformed: Vec<Message> = image_aware
-        .into_iter()
-        .map(|mut msg| {
-            if let Message::ToolResult(tool_result) = &mut msg
-                && let Some(mapped_id) = tool_call_id_map.get(&tool_result.tool_call_id)
-                && mapped_id != &tool_result.tool_call_id
-            {
-                tool_result.tool_call_id.clone_from(mapped_id);
+    let mut transformed = Vec::with_capacity(messages.len());
+    for original in messages {
+        let mut msg = original.clone();
+        if !supports_images {
+            downgrade_message_images(&mut msg);
+        }
+        if let Message::ToolResult(tool_result) = &mut msg
+            && let Some(mapped_id) = tool_call_id_map.get(&tool_result.tool_call_id)
+            && mapped_id != &tool_result.tool_call_id
+        {
+            tool_result.tool_call_id.clone_from(mapped_id);
+        }
+        if let Message::Assistant(assistant) = &mut msg {
+            let same_model = is_same_model(assistant, model);
+            let mut content = Vec::with_capacity(assistant.content.len());
+            for block in &assistant.content {
+                transform_block(
+                    block,
+                    assistant,
+                    model,
+                    same_model,
+                    normalize_tool_call_id,
+                    &mut tool_call_id_map,
+                    &mut content,
+                );
             }
-            if let Message::Assistant(assistant) = &mut msg {
-                let same_model = is_same_model(assistant, model);
-                let mut content = Vec::with_capacity(assistant.content.len());
-                for block in &assistant.content {
-                    transform_block(
-                        block,
-                        assistant,
-                        model,
-                        same_model,
-                        normalize_tool_call_id,
-                        &mut tool_call_id_map,
-                        &mut content,
-                    );
-                }
-                assistant.content = content;
-            }
-            msg
-        })
-        .collect();
+            assistant.content = content;
+        }
+        transformed.push(msg);
+    }
 
     // Second pass: synthetic empty tool results for orphaned tool calls.
     let mut result = Vec::with_capacity(transformed.len());
-    let mut pending_tool_calls: Vec<crate::types::content::ToolCall> = Vec::new();
+    let mut pending_tool_calls: Vec<(String, String)> = Vec::new();
     let mut existing_result_ids: BTreeSet<String> = BTreeSet::new();
     // System messages are transparent to tool-call accounting: one that
     // lands between a call and its results is emitted after the results so
     // it never causes a duplicate result for a call answered later.
     let mut held_system_messages = Vec::new();
-    let close_pending = |out: &mut Vec<Message>,
-                         pending: &mut Vec<crate::types::content::ToolCall>,
-                         existing: &mut BTreeSet<String>,
-                         held: &mut Vec<Message>| {
-        for call in pending.drain(..) {
-            if !existing.contains(&call.id) {
-                out.push(Message::ToolResult(ToolResultMessage {
-                    tool_call_id: call.id,
-                    tool_name: call.name,
-                    content: vec![UserContentBlock::Text(TextContent {
-                        text: "No result provided".to_owned(),
-                        text_signature: None,
-                    })],
-                    details: None,
-                    usage: None,
-                    nested_calls: None,
-                    is_error: true,
-                    timestamp: crate::stream::accumulator::wall_ms(),
-                    duration_ms: None,
-                }));
-            }
-        }
-        existing.clear();
-        out.append(held);
-    };
 
     for msg in transformed {
         match &msg {
             Message::Assistant(assistant) => {
-                close_pending(
+                close_pending_tool_calls(
                     &mut result,
                     &mut pending_tool_calls,
                     &mut existing_result_ids,
@@ -219,11 +208,13 @@ pub fn transform_messages(
                 ) {
                     continue;
                 }
-                let tool_calls: Vec<crate::types::content::ToolCall> = assistant
+                let tool_calls: Vec<(String, String)> = assistant
                     .content
                     .iter()
                     .filter_map(|block| match block {
-                        AssistantContentBlock::ToolCall(call) => Some(call.clone()),
+                        AssistantContentBlock::ToolCall(call) => {
+                            Some((call.id.clone(), call.name.clone()))
+                        }
                         _ => None,
                     })
                     .collect();
@@ -245,7 +236,7 @@ pub fn transform_messages(
                 }
             }
             Message::User(_) => {
-                close_pending(
+                close_pending_tool_calls(
                     &mut result,
                     &mut pending_tool_calls,
                     &mut existing_result_ids,
@@ -255,7 +246,7 @@ pub fn transform_messages(
             }
         }
     }
-    close_pending(
+    close_pending_tool_calls(
         &mut result,
         &mut pending_tool_calls,
         &mut existing_result_ids,
@@ -346,14 +337,65 @@ fn serialize_images<S: serde::Serializer>(
     images: &[ImageContent],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(images.iter().map(|image| {
-        let mut value = serde_json::to_value(image).unwrap_or_default();
-        if let serde_json::Value::Object(members) = &mut value {
-            let mut tagged = serde_json::Map::with_capacity(members.len() + 1);
-            tagged.insert("type".to_owned(), serde_json::Value::from("image"));
-            tagged.append(members);
-            value = serde_json::Value::Object(tagged);
-        }
-        value
-    }))
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TaggedImage<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        data: &'a str,
+        mime_type: &'a str,
+    }
+
+    serializer.collect_seq(
+        images
+            .iter()
+            .map(|ImageContent { data, mime_type }| TaggedImage {
+                kind: "image",
+                data,
+                mime_type,
+            }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::event::tests::StructOnlySerializer;
+
+    #[test]
+    fn serialize_images_writes_type_first_directly() {
+        let images = vec![ImageContent {
+            data: String::from("abc"),
+            mime_type: String::from("image/png"),
+        }];
+        let fields = serialize_images(
+            &images,
+            StructOnlySerializer {
+                allow_seq: true,
+                fail_on_struct: false,
+            },
+        )
+        .expect("should serialize image as a struct directly");
+        assert_eq!(fields, vec![vec!["type", "data", "mimeType"]]);
+
+        let err = serialize_images(
+            &images,
+            StructOnlySerializer {
+                allow_seq: true,
+                fail_on_struct: true,
+            },
+        );
+        assert!(err.is_err(), "serializer errors must propagate");
+
+        let split = SplitErrorToolResult {
+            content: Vec::new(),
+            caption: String::from("cap"),
+            images,
+        };
+        let wire = crate::json::to_string(&split).expect("wire json");
+        assert!(
+            wire.contains(r#""images":[{"type":"image","data":"abc","mimeType":"image/png"}]"#),
+            "wire order: {wire}"
+        );
+    }
 }

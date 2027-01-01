@@ -304,8 +304,6 @@ pub fn azure(http: &Arc<HttpClient>, env: &Arc<dyn Env>) -> Result<SpecProvider,
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
 }
 
@@ -492,8 +490,6 @@ pub fn openai_codex(
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
 }
 
@@ -1019,8 +1015,6 @@ pub fn google_vertex(
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
 }
 
@@ -1239,8 +1233,6 @@ fn provider(
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
 }
 

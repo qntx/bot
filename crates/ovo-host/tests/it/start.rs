@@ -235,8 +235,6 @@ fn register_synthetic_catalog_provider(
                     ))]
                 })
             })),
-            filter_models: None,
-            filter_all_models: None,
         };
         let provider =
             ovo_ai::provider::create_provider(spec).map_err(|error| error.to_string())?;
