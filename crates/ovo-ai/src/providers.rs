@@ -1,4 +1,5 @@
 // Ported from earendil-works/pi packages/ai/src/providers/all.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/amazon-bedrock.ts (MIT).
 // Ported from earendil-works/pi packages/ai/src/providers/ant-ling.ts (MIT).
 // Ported from earendil-works/pi packages/ai/src/providers/anthropic.ts (MIT).
 // Ported from earendil-works/pi packages/ai/src/providers/azure.ts (MIT).
@@ -85,6 +86,8 @@ pub fn builtin_providers(
     file_read: &Arc<dyn FileRead>,
 ) -> Result<Vec<SpecProvider>, ModelsError> {
     Ok(vec![
+        #[cfg(feature = "bedrock")]
+        amazon_bedrock(http, env, None)?,
         ant_ling(http)?,
         anthropic(http)?,
         azure(http, env)?,
@@ -141,6 +144,92 @@ pub fn builtin_models(
         models.set_provider(Arc::new(provider));
     }
     Ok(models)
+}
+
+/// `amazonBedrockProvider`. The built-in registration uses only the injected
+/// environment. Supply a chain here and register the returned provider with
+/// [`Models::set_provider`] to allow profile or role lookups.
+///
+/// # Errors
+/// As [`builtin_providers`].
+#[cfg(feature = "bedrock")]
+pub fn amazon_bedrock(
+    http: &Arc<HttpClient>,
+    env: &Arc<dyn Env>,
+    chain: Option<Arc<dyn crate::auth::AwsCredentialChain>>,
+) -> Result<SpecProvider, ModelsError> {
+    use crate::api::bedrock_converse_stream::BedrockConverseStreamApi;
+    let mut api = BedrockConverseStreamApi::new(Arc::clone(http), Arc::clone(env));
+    if let Some(chain) = chain {
+        api = api.with_credential_chain(chain);
+    }
+    provider(
+        "amazon-bedrock",
+        "Amazon Bedrock",
+        None,
+        ApiKeyAuth::custom(
+            "AWS credentials or bearer token",
+            Arc::new(resolve_bedrock_auth),
+        ),
+        ApiDispatch::Single(Arc::new(api)),
+    )
+}
+
+// Discovery reports the source, not AWS key material. The adapter resolves
+// the final request-scoped credentials only when the call is dispatched.
+#[cfg(feature = "bedrock")]
+fn resolve_bedrock_auth(
+    input: crate::auth::resolve::ApiKeyResolveInput<'_>,
+) -> crate::provider::BoxFuture<'_, Result<Option<AuthResult>, String>> {
+    Box::pin(async move {
+        use secrecy::ExposeSecret as _;
+        if input.signal.is_cancelled() {
+            return Err("Request aborted".into());
+        }
+        if input
+            .credential
+            .and_then(|c| c.key.as_ref())
+            .is_some_and(|key| !key.expose_secret().is_empty())
+        {
+            return Ok(crate::auth::resolve::resolve_api_key_env(
+                &[],
+                input.credential,
+                input.env,
+            ));
+        }
+        let stored = input.credential.and_then(|c| c.env.as_ref());
+        let profile = stored
+            .and_then(|e| e.get("AWS_PROFILE"))
+            .and_then(Value::as_str);
+        let has = |name| env_get(input.env, name).is_some();
+        let (source, env) = if has("AWS_BEARER_TOKEN_BEDROCK") {
+            ("AWS_BEARER_TOKEN_BEDROCK", None)
+        } else if profile.map_or_else(|| has("AWS_PROFILE"), |v| !v.is_empty()) {
+            (
+                if profile.is_some() {
+                    "stored credential"
+                } else {
+                    "AWS_PROFILE"
+                },
+                stored.cloned(),
+            )
+        } else if has("AWS_ACCESS_KEY_ID") && has("AWS_SECRET_ACCESS_KEY") {
+            ("AWS access keys", None)
+        } else if has("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+            || has("AWS_CONTAINER_CREDENTIALS_FULL_URI")
+        {
+            ("ECS task role", None)
+        } else if has("AWS_WEB_IDENTITY_TOKEN_FILE") {
+            ("web identity token", None)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(AuthResult {
+            auth: ModelAuth::default(),
+            env,
+            source: Some(source.to_owned()),
+        }))
+    })
 }
 
 /// `anthropicProvider`.

@@ -770,12 +770,27 @@
     },
     {
       "id": "AI-API-BEDROCK",
-      "upstream": ["packages/ai/src/api/bedrock-converse-stream.ts"],
-      "vectors": ["vectors/ai/bedrock-request.json", "vectors/ai/bedrock-stream.json"],
+      "upstream": [
+        "packages/ai/src/api/bedrock-converse-stream.ts",
+        "packages/ai/src/providers/amazon-bedrock.ts"
+      ],
+      "vectors": [
+        "vectors/ai/bedrock-request.json",
+        "vectors/ai/bedrock-stream.json",
+        "vectors/ai/bedrock-signing.json",
+        "vectors/ai/bedrock-auth.json",
+        "vectors/ai/providers.json"
+      ],
       "rust": [
         "crates/ovo-ai/tests/it/bedrock.rs",
         "crates/ovo-ai/tests/it/bedrock_stream.rs",
-        "crates/ovo-ai/tests/it/redaction.rs"
+        "crates/ovo-ai/tests/it/bedrock_signing.rs",
+        "crates/ovo-ai/tests/it/bedrock_credentials.rs",
+        "crates/ovo-ai/tests/it/providers.rs",
+        "crates/ovo-ai/tests/it/redaction.rs",
+        "crates/ovo-ai/src/http/client.rs",
+        "crates/ovo-ai/src/auth/bedrock.rs",
+        "crates/ovo-ai/src/api/bedrock_converse_stream/stream.rs"
       ],
       "classes": [
         "engine-error-text",
@@ -787,8 +802,8 @@
       ],
       "audit": {
         "round": 1,
-        "status": "partial",
-        "issues": [258, 259, 260]
+        "status": "proven",
+        "issues": []
       }
     },
     {

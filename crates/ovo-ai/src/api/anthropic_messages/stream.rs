@@ -19,9 +19,9 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    PayloadMerge, STREAM_CAPACITY, ScopedPost, closed, finish_provider, header_pairs,
-    initial_message, post_provider_json, publish_effort, publish_provider_event, publish_response,
-    send,
+    DeltaEvent, DeltaQueue, Field, Fragment, PayloadMerge, STREAM_CAPACITY, ScopedPost, Settlement,
+    closed, finish_provider, header_pairs, initial_message, post_provider_json, publish_effort,
+    publish_provider_event, publish_response, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{
@@ -192,7 +192,8 @@ async fn run(
             .as_ref()
             .map_or_default(ExposeSecret::expose_secret),
     );
-    let mut disable_preferred_strict_tools = false;
+    let session = base.session_id.as_deref();
+    let mut disable_preferred_strict_tools = http.exceeded_strict_limit(session);
     let response = loop {
         // `signal.throwIfAborted()` throws the signal's default reason.
         if signal.is_cancelled() {
@@ -240,6 +241,7 @@ async fn run(
             Ok(response) => break response,
             Err(diagnostic) => {
                 // Only a rejected request is downgraded, never a started stream.
+                http.mark_strict_limit(session);
                 disable_preferred_strict_tools = true;
                 sender
                     .strict_fallback(diagnostic)
@@ -263,10 +265,21 @@ async fn run(
     } else {
         Vec::new()
     };
-    let mut state = EventState::new(model, claude_code_tool_names, &tools);
+    let state = EventState::new(model, claude_code_tool_names, &tools);
+    fold_response(response, state, sender, base, signal).await
+}
+
+async fn fold_response(
+    response: reqwest::Response,
+    mut state: EventState<'_>,
+    sender: &mut AssistantStreamSender,
+    base: &StreamOptions,
+    signal: &CancellationToken,
+) -> Result<DoneReason, ProviderFailure> {
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     let mut gate = Gate::default();
-    loop {
+    let mut queue = DeltaQueue::new();
+    let (end, outcome) = loop {
         let next = tokio::select! {
             biased;
             () = signal.cancelled() => {
@@ -274,16 +287,41 @@ async fn run(
             }
             next = events.next_record() => next,
         };
-        let Some(next) = next else { break };
-        let (sse, end) = next.map_err(|error| error.to_string())?;
-        if let Some(event) = gate.admit(&sse, end, sender.publication())? {
-            if !publish_provider_event(sender, base, &event, model, signal).await {
-                return Err(TerminalDiagnostic::fixed("Request was aborted").into());
+        let (sse, record_end) = match next {
+            None => {
+                break match gate.finish() {
+                    Ok(()) => (Settlement::Complete, Ok(())),
+                    Err(error) => (Settlement::Truncated, Err(ProviderFailure::from(error))),
+                };
             }
-            state.apply(&event, sender).await?;
+            Some(Err(error)) => break (Settlement::Truncated, Err(error.to_string().into())),
+            Some(Ok(record)) => record,
+        };
+        let incoming = match gate.admit(&sse, record_end, sender.publication()) {
+            Ok(Some(event)) => event,
+            Ok(None) => continue,
+            Err(error) => {
+                let end = if record_end == RecordEnd::Delimiter
+                    && sse.event.as_deref() == Some("error")
+                {
+                    Settlement::Complete
+                } else {
+                    Settlement::Truncated
+                };
+                break (end, Err(error.into()));
+            }
+        };
+        if let Err(error) = queue.push(incoming, sse.data.len(), sender) {
+            break (Settlement::Truncated, Err(error.into()));
         }
+        for event in queue.ready() {
+            state.apply(&event, sender, base, signal).await?;
+        }
+    };
+    for event in queue.finish(end, sender)? {
+        state.apply(&event, sender, base, signal).await?;
     }
-    gate.finish()?;
+    outcome?;
     if signal.is_cancelled() {
         return Err(TerminalDiagnostic::fixed("Request was aborted").into());
     }
@@ -446,6 +484,61 @@ impl Gate {
     }
 }
 
+impl DeltaEvent for Value {
+    fn fragment(&mut self) -> Fragment<'_> {
+        let key = self.get("index").and_then(Self::as_u64).unwrap_or(0);
+        let field = match self.get("type").and_then(Self::as_str) {
+            Some("content_block_stop") => return Fragment::End(key),
+            Some("content_block_start") => "content_block",
+            Some("content_block_delta") => "delta",
+            _ => return Fragment::Other,
+        };
+        let Some(part) = self.get_mut(field) else {
+            return Fragment::Other;
+        };
+        // Match the fold's envelope and kind together. A malformed delta
+        // tagged as a start must not release the real field's prefix.
+        let replaces_block = field == "content_block";
+        let (name, channel) = match (field, part.get("type").and_then(Self::as_str)) {
+            ("content_block", Some("text")) | ("delta", Some("text_delta")) => {
+                ("text", Field::Text(key))
+            }
+            ("content_block", Some("thinking")) | ("delta", Some("thinking_delta")) => {
+                ("thinking", Field::Thinking(key))
+            }
+            ("content_block", Some("redacted_thinking")) => {
+                return Fragment::ReplaceBlock(key);
+            }
+            ("content_block", Some("tool_use")) => {
+                return Fragment::Tool {
+                    index: key,
+                    id: part.get("id").and_then(Self::as_str).unwrap_or_default(),
+                    name: part.get("name").and_then(Self::as_str).unwrap_or_default(),
+                    input: part.get("input"),
+                };
+            }
+            ("delta", Some("input_json_delta")) => {
+                return Fragment::Argument(
+                    key,
+                    part.get("partial_json")
+                        .and_then(Self::as_str)
+                        .unwrap_or_default(),
+                );
+            }
+            _ => return Fragment::Other,
+        };
+        match part.get_mut(name) {
+            Some(Self::String(text)) => Fragment::Piece {
+                field: channel,
+                text,
+                replaces_block,
+            },
+            _ if replaces_block => Fragment::ReplaceBlock(key),
+            _ => Fragment::Other,
+        }
+    }
+}
+
 /// A content block still receiving deltas, keyed by Anthropic's block index.
 #[derive(Debug)]
 enum OpenBlock {
@@ -497,7 +590,12 @@ impl<'a> EventState<'a> {
         &mut self,
         event: &Value,
         sender: &mut AssistantStreamSender,
+        base: &StreamOptions,
+        signal: &CancellationToken,
     ) -> Result<(), ProviderFailure> {
+        if !publish_provider_event(sender, base, event, self.model, signal).await {
+            return Err(TerminalDiagnostic::fixed("Request was aborted").into());
+        }
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => self.message_start(event, sender).await,
             Some("content_block_start") => return self.block_start(event, sender).await,
@@ -667,7 +765,12 @@ impl<'a> EventState<'a> {
                 };
                 sender.text_end(index, block).await
             }
-            Some(OpenBlock::Thinking { index, block }) => sender.thinking_end(index, block).await,
+            Some(OpenBlock::Thinking { index, mut block }) => {
+                block.thinking_signature = block
+                    .thinking_signature
+                    .filter(|s| sender.redactor().safe_to_replay(s));
+                sender.thinking_end(index, block).await
+            }
             Some(OpenBlock::ToolCall { index }) => sender.toolcall_end(index).await,
             None => Ok(()),
         };

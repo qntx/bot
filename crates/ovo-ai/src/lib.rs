@@ -40,10 +40,9 @@
 //!   and `ProcessCommandRunner` for `!command` config values. Without it the
 //!   crate ships no process filesystem or command implementation.
 //! - `bedrock` (optional, implies `http`) — Amazon Bedrock
-//!   `ConverseStream` request preparation and bearer-token streaming. `SigV4`
-//!   signing, profiles, AWS SDK retries, strict-tool fallback policy, custom
-//!   fetch and provider registration are outside this bearer transport; no AWS
-//!   crate is enabled by default.
+//!   `ConverseStream` provider, bearer and `SigV4` authentication, and
+//!   AWS retries. Profiles and role credentials require an explicitly
+//!   injected `AwsCredentialChain`. No AWS SDK crate is enabled by default.
 //!
 /// Compiles the README's first request as a doctest under `http` — the
 /// environment-key path imports `http`/`providers` and no host capability.
