@@ -3197,18 +3197,112 @@
 	],
 	"threadHook": [
 		{
-			"hookBetas": [
-				"message-threads-2026-08-12"
+			"sessionId": "mt-hook-betas",
+			"betas": [
+				"message-threads-2026-08-12",
+				"probe-beta"
 			],
-			"beta": "message-threads-2026-08-12,probe-beta",
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			"turns": [
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				},
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}}"
+				}
+			]
 		},
 		{
-			"hookBetas": [
-				"message-threads-2026-08-12"
-			],
-			"beta": "message-threads-2026-08-12,probe-beta",
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}}"
+			"sessionId": "mt-hook-omitted",
+			"configured": "message-threads-2026-08-12,probe-beta",
+			"turns": [
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				},
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}}"
+				}
+			]
+		},
+		{
+			"sessionId": "mt-hook-null",
+			"configured": "message-threads-2026-08-12,probe-beta",
+			"betas": null,
+			"turns": [
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				},
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "message-threads-2026-08-12,probe-beta",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}}"
+				}
+			]
+		},
+		{
+			"sessionId": "mt-hook-empty",
+			"configured": "message-threads-2026-08-12,probe-beta",
+			"betas": [],
+			"turns": [
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				},
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12",
+						"probe-beta"
+					],
+					"beta": "",
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}}"
+				}
+			]
+		},
+		{
+			"sessionId": "mt-hook-no-default",
+			"turns": [
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12"
+					],
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				},
+				{
+					"hookBetas": [
+						"message-threads-2026-08-12"
+					],
+					"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}}"
+				}
+			]
 		}
 	]
 }

@@ -292,6 +292,18 @@ pub(crate) fn get_cache_control(
     }
 }
 
+// The SDK keeps this client default even when a hook removes the request
+// override. Preserve its exact value, including an explicit null suppression.
+fn configured_beta<'a>(model: &'a Model, base: &'a StreamOptions) -> Option<&'a Value> {
+    [model.headers.as_ref(), base.headers.as_ref()]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .rev()
+        .find(|(name, _)| name.eq_ignore_ascii_case("anthropic-beta"))
+        .map(|(_, value)| value)
+}
+
 /// `getBetaFeatures`: a configured `anthropic-beta` header (last one wins,
 /// `null` disables) replaces the composed list.
 #[must_use]
@@ -302,18 +314,7 @@ pub(crate) fn get_beta_features(
     native_tool_changes: bool,
     options: &AnthropicOptions,
 ) -> Vec<String> {
-    let mut configured: Option<&Value> = None;
-    for headers in [model.headers.as_ref(), options.base.headers.as_ref()]
-        .into_iter()
-        .flatten()
-    {
-        for (name, value) in headers {
-            if name.eq_ignore_ascii_case("anthropic-beta") {
-                configured = Some(value);
-            }
-        }
-    }
-    match configured {
+    match configured_beta(model, &options.base) {
         Some(Value::String(text)) => {
             return unique(
                 text.split(',')

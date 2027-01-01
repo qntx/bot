@@ -259,13 +259,13 @@ async fn apply_on_payload(
     model: &Model,
     signal: &CancellationToken,
     federated: bool,
-) -> Result<(), ProviderFailure> {
+) -> Result<Option<String>, ProviderFailure> {
     let request = &mut prepared.request;
-    let betas = &mut prepared.betas;
-    if let Some(hook) = &base.on_payload {
+    let built = std::mem::take(&mut prepared.betas);
+    let override_betas = if let Some(hook) = &base.on_payload {
         let mut input = std::mem::take(&mut request.params);
-        if !betas.is_empty() {
-            input.insert("betas".into(), Value::from(std::mem::take(betas)));
+        if !built.is_empty() {
+            input.insert("betas".into(), Value::from(built));
         }
         let payload = Value::Object(input);
         let next = tokio::select! {
@@ -278,29 +278,41 @@ async fn apply_on_payload(
             _ => Map::new(),
         };
         params.insert("stream".into(), Value::Bool(true));
-        *betas = match params.shift_remove("betas") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(list) => serde_json::from_value(list)
-                .map_err(|_| TerminalDiagnostic::fixed("Invalid Anthropic beta list"))?,
-        };
+        let list = params.shift_remove("betas").unwrap_or(Value::Null);
         request.params = params;
-    }
-    if federated
-        && !betas
-            .iter()
+        serde_json::from_value::<Option<Vec<String>>>(list)
+            .map_err(|_| TerminalDiagnostic::fixed("Invalid Anthropic beta list"))?
+    } else {
+        (!built.is_empty()).then_some(built)
+    };
+    // Absent/null inherits the SDK client default. An empty array instead
+    // supplies an explicit empty header, distinct from no header at all.
+    let mut beta = override_betas.map(|list| list.join(",")).or_else(|| {
+        super::configured_beta(model, base)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    if federated {
+        let value = beta.get_or_insert_default();
+        if !value
+            .split(',')
             .any(|b| crate::text::js_trim(b) == OAUTH_API_BETA_HEADER)
-    {
-        betas.push(OAUTH_API_BETA_HEADER.to_owned());
+        {
+            if !value.is_empty() {
+                value.push(',');
+            }
+            value.push_str(OAUTH_API_BETA_HEADER);
+        }
     }
     request
         .headers
         .retain(|name, _| !name.eq_ignore_ascii_case("anthropic-beta"));
-    if !betas.is_empty() {
+    if let Some(value) = &beta {
         request
             .headers
-            .insert("anthropic-beta".into(), Value::from(betas.join(",")));
+            .insert("anthropic-beta".into(), Value::from(value.as_str()));
     }
-    Ok(())
+    Ok(beta)
 }
 
 struct FederatedAuth {
@@ -620,7 +632,7 @@ async fn run(
             sender.bind_provider(&post);
         }
         publish_effort(sender, initial.provider_thinking_level.take()).await?;
-        apply_on_payload(&mut prepared, base, model, signal, auth.is_some()).await?;
+        let beta = apply_on_payload(&mut prepared, base, model, signal, auth.is_some()).await?;
         // A hook can cancel and return Ready in the same poll. Do not take
         // the single-use reply for a turn that will never be submitted.
         if signal.is_cancelled() {
@@ -634,7 +646,7 @@ async fn run(
             threads
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .prepare(model, sid, &params, &prepared.betas)?
+                .prepare(model, sid, &params, beta.as_deref())?
         } else {
             None
         };
@@ -656,7 +668,7 @@ async fn run(
                     response,
                     active_thread,
                     params,
-                    prepared.betas,
+                    beta,
                     prepared.allow_empty_signature,
                 );
             }
@@ -698,7 +710,7 @@ async fn run(
                 model,
                 session_id: &active_thread.session_id,
                 params: &params,
-                betas: &prepared_betas,
+                beta: prepared_betas.as_deref(),
                 claude_code_tool_names,
                 allow_empty_signature,
             },

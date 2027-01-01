@@ -112,7 +112,7 @@ impl ThreadStore {
         model: &Model,
         session_id: &str,
         params: &Map<String, Value>,
-        betas: &[String],
+        beta: Option<&str>,
     ) -> Result<Option<ThreadRequest>, String> {
         let matches = match self.entries.get(session_id) {
             Some((_, ThreadEntry::Off)) => return Ok(None),
@@ -130,7 +130,7 @@ impl ThreadStore {
                     .map_or_default(Vec::as_slice);
                 messages.len() > *prefix_count
                     && messages.get(..*prefix_count).is_some_and(|prefix| {
-                        hash_thread_prefix(model, params, betas, prefix)
+                        hash_thread_prefix(model, params, beta, prefix)
                             .is_ok_and(|hash| hash == *prefix_hash)
                     })
             }
@@ -220,15 +220,10 @@ pub(super) fn classify_thread_error(
 pub(super) fn hash_thread_prefix(
     model: &Model,
     params: &Map<String, Value>,
-    betas: &[String],
+    beta: Option<&str>,
     messages: &[Value],
 ) -> Result<String, String> {
     let field = |name: &str| params.get(name).cloned().unwrap_or(Value::Null);
-    let effective_betas = if betas.is_empty() {
-        Value::Null
-    } else {
-        Value::Array(betas.iter().cloned().map(Value::from).collect())
-    };
     let settings = Value::Array(vec![
         Value::from(model.provider.as_str()),
         Value::from(model.base_url.as_str()),
@@ -238,7 +233,7 @@ pub(super) fn hash_thread_prefix(
         field("thinking"),
         field("output_config"),
         field("tool_choice"),
-        effective_betas,
+        Value::from(beta),
         field("fallbacks"),
     ]);
     let mut normalized = messages.to_vec();
@@ -258,7 +253,18 @@ fn normalize_message(message: &mut Value) {
         return;
     };
     message.shift_remove("cache_control");
-    match message.get_mut("content") {
+    normalize_content(message);
+    if let Some(Value::Array(blocks)) = message.get_mut("content") {
+        for block in blocks.iter_mut().filter_map(Value::as_object_mut) {
+            if block.get("type").and_then(Value::as_str) == Some("tool_result") {
+                normalize_content(block);
+            }
+        }
+    }
+}
+
+fn normalize_content(envelope: &mut Map<String, Value>) {
+    match envelope.get_mut("content") {
         Some(content @ Value::String(_)) => {
             *content = json!([{ "type": "text", "text": content.take() }]);
         }
@@ -276,7 +282,7 @@ pub(super) struct ThreadReplyContext<'a> {
     pub(super) model: &'a Model,
     pub(super) session_id: &'a str,
     pub(super) params: &'a Map<String, Value>,
-    pub(super) betas: &'a [String],
+    pub(super) beta: Option<&'a str>,
     pub(super) claude_code_tool_names: bool,
     pub(super) allow_empty_signature: bool,
 }
@@ -315,7 +321,7 @@ pub(super) fn record_thread_reply(
             .into_iter()
             .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant")),
     );
-    let prefix_hash = hash_thread_prefix(ctx.model, ctx.params, ctx.betas, &prefix)?;
+    let prefix_hash = hash_thread_prefix(ctx.model, ctx.params, ctx.beta, &prefix)?;
     let entry = ThreadEntry::Active {
         prefix_count: prefix.len(),
         prefix_hash,
@@ -395,20 +401,20 @@ mod tests {
             ("model".into(), Value::from("claude-test")),
             ("system".into(), json!([{ "type": "text", "text": "sys" }])),
         ]);
-        let betas = vec![String::from("message-threads-2026-08-12")];
+        let beta = Some("message-threads-2026-08-12");
         let block_msg = vec![json!({
             "role": "user",
             "content": [{ "type": "text", "text": "hi", "cache_control": { "type": "ephemeral" } }]
         })];
         let str_msg = vec![json!({ "role": "user", "content": "hi" })];
-        let h1 = hash_thread_prefix(&model, &params, &betas, &block_msg)?;
-        let h2 = hash_thread_prefix(&model, &params, &betas, &str_msg)?;
+        let h1 = hash_thread_prefix(&model, &params, beta, &block_msg)?;
+        let h2 = hash_thread_prefix(&model, &params, beta, &str_msg)?;
         if h1 != h2 {
             return Err(format!("expected equal hashes, got {h1} != {h2}"));
         }
         let mut changed_params = params;
         changed_params.insert("fallbacks".into(), json!([{ "model": "claude-fb" }]));
-        let h3 = hash_thread_prefix(&model, &changed_params, &betas, &str_msg)?;
+        let h3 = hash_thread_prefix(&model, &changed_params, beta, &str_msg)?;
         if h3 == h1 {
             return Err("fallbacks change must alter prefix hash".into());
         }

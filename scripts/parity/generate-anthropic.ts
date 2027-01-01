@@ -744,7 +744,11 @@ for (const testCase of CASES) {
 }
 // Keep the exact create and continue bytes, including how the SDK splits
 // the hook's beta list from the JSON body.
-async function captureThreadHook() {
+async function captureThreadHook(
+  sessionId: string,
+  configured: string | undefined,
+  betas?: unknown,
+) {
   const recorded: CapturedRequest[] = [];
   const hookBetas: unknown[] = [];
   const reply = SSE.replace(
@@ -759,11 +763,12 @@ async function captureThreadHook() {
   );
   const options = {
     ...BASE_OPTIONS,
-    sessionId: "mt-hook-betas",
+    sessionId,
+    ...(configured === undefined ? {} : { headers: { "anthropic-beta": configured } }),
     fetch: captureFetch(recorded, reply),
-    onPayload(params: Record<string, unknown>) {
-      hookBetas.push(params["betas"]);
-      return { ...params, betas: ["message-threads-2026-08-12", "probe-beta"] };
+    onPayload({ betas: built, ...params }: Record<string, unknown>) {
+      hookBetas.push(built);
+      return betas === undefined ? params : { ...params, betas };
     },
   };
   const first: Context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
@@ -775,13 +780,26 @@ async function captureThreadHook() {
   if (answer.stopReason !== "stop" || second.stopReason !== "stop" || recorded.length !== 2) {
     throw new Error("Anthropic thread capture failed");
   }
-  return recorded.map(({ body, headers }, index) => ({
-    hookBetas: hookBetas[index],
-    beta: headers["anthropic-beta"],
-    body,
-  }));
+  return {
+    sessionId,
+    configured,
+    betas,
+    turns: recorded.map(({ body, headers }, index) => ({
+      hookBetas: hookBetas[index],
+      beta: headers["anthropic-beta"],
+      body,
+    })),
+  };
 }
-const threadHook = await captureThreadHook();
+const features = ["message-threads-2026-08-12", "probe-beta"];
+const configured = features.join(",");
+const threadHook = [
+  await captureThreadHook("mt-hook-betas", undefined, features),
+  await captureThreadHook("mt-hook-omitted", configured),
+  await captureThreadHook("mt-hook-null", configured, null),
+  await captureThreadHook("mt-hook-empty", configured, []),
+  await captureThreadHook("mt-hook-no-default", undefined),
+];
 const generator = {
   script: "scripts/parity/generate-anthropic.ts",
   node: process.version,

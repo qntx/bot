@@ -2933,15 +2933,92 @@ async fn anthropic_thread_tool_edits() {
 
 /// parity: AI-API-ANTHROPIC
 #[tokio::test]
-async fn anthropic_thread_hook_betas() {
+async fn anthropic_thread_result_shape() {
+    use ovo_ai::types::content::StopReason;
+    use ovo_ai::types::message::AssistantMessage;
     use serde_json::json;
+    for text in ["contents", "edited"] {
+        let server = MockServer::start().await;
+        let model = thread_model(&server.uri(), Some(json!({"supportsMessageThreads":true})));
+        let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
+        mount_sse(&server, sse_text_reply("reply_A", &model.id, "ok"), false).await;
+        let mut call = AssistantMessage::empty(&model, 0);
+        call.stop_reason = StopReason::ToolUse;
+        call.content.push(
+            serde_json::from_value(json!({
+                "type":"toolCall", "id":"call_1", "name":"Read", "arguments":{"path":"a.txt"}
+            }))
+            .unwrap_or_else(|_| panic!("tool fixture")),
+        );
+        let mut ctx = thread_context(
+            None,
+            vec![tool_def("Read", false)],
+            vec![user_msg("hi"), assistant_msg(call), read_tool_result()],
+        );
+        let mut opts = thread_opts(Some("result-shape"), &marker());
+        opts.base.on_payload = Some(Arc::new(move |params, _| {
+            let mut next = params.clone();
+            if let Some(last) = next["messages"]
+                .as_array_mut()
+                .and_then(|messages| messages.last_mut())
+                && last["content"][0]["type"] == "tool_result"
+            {
+                last["content"][0]["content"] = json!([{"type":"text", "text":text}]);
+            }
+            Box::pin(async move { Some(next) })
+        }));
+        let reply = run_thread_turn(&api, &model, ctx.clone(), opts.clone()).await;
+        ctx.messages.extend([assistant_msg(reply), user_msg("two")]);
+        run_thread_turn(&api, &model, ctx, opts).await;
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(requests.len(), 2);
+        let body = parsed_body(&requests[1]);
+        if text == "contents" {
+            assert_eq!(
+                body["thread"]["previous_message_id"], "reply_A",
+                "equivalent result shape"
+            );
+            assert_eq!(body["messages"].as_array().map(Vec::len), Some(1));
+            assert_eq!(body["messages"][0]["content"][0]["text"], "two");
+        } else {
+            assert_eq!(body["thread"]["type"], "create", "result text changed");
+            assert_eq!(body["messages"][2]["content"][0]["content"], "contents");
+        }
+    }
+}
+
+/// parity: AI-API-ANTHROPIC
+#[tokio::test]
+async fn anthropic_thread_hook_betas() {
     let expected = vector("vectors/ai/anthropic-request.json");
+    let cases = expected["threadHook"]
+        .as_array()
+        .unwrap_or_else(|| panic!("thread hook cases"));
+    assert_eq!(cases.len(), 5);
+    for case in cases {
+        check_thread_hook_betas(case).await;
+    }
+}
+
+async fn check_thread_hook_betas(case: &Value) {
+    use serde_json::json;
     let server = MockServer::start().await;
-    let model = thread_model(&server.uri(), Some(json!({"supportsMessageThreads":true})));
+    let mut model = thread_model(&server.uri(), Some(json!({"supportsMessageThreads":true})));
     let api = AnthropicMessagesApi::new(Arc::new(HttpClient::default()));
     mount_sse(&server, sse_text_reply("msg_1", &model.id, "ok"), false).await;
     let mut ctx = simple_context();
-    let mut opts = thread_opts(Some("mt-hook-betas"), &marker());
+    let mut opts = thread_opts(case["sessionId"].as_str(), &marker());
+    if let Some(configured) = case.get("configured") {
+        model.headers = Some(serde_json::Map::from_iter([(
+            "Anthropic-Beta".into(),
+            json!("model-beta"),
+        )]));
+        opts.base.headers = Some(serde_json::Map::from_iter([(
+            "anthropic-beta".into(),
+            configured.clone(),
+        )]));
+    }
+    let replacement = case.get("betas").cloned();
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = Arc::clone(&seen);
     opts.base.on_payload = Some(Arc::new(move |params, _| {
@@ -2950,7 +3027,11 @@ async fn anthropic_thread_hook_betas() {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(params["betas"].clone());
         let mut next = params.clone();
-        next["betas"] = json!(["message-threads-2026-08-12", "probe-beta"]);
+        if let Some(value) = &replacement {
+            next["betas"] = value.clone();
+        } else if let Some(map) = next.as_object_mut() {
+            map.shift_remove("betas");
+        }
         Box::pin(async move { Some(next) })
     }));
     for _ in 0..2 {
@@ -2960,16 +3041,24 @@ async fn anthropic_thread_hook_betas() {
     opts.base.on_payload = None;
     run_thread_turn(&api, &model, ctx, opts).await;
     let requests = server.received_requests().await.unwrap_or_default();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests.len(),
+        3,
+        "two hooked turns and one unhooked control"
+    );
     let betas = seen
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for i in 0..2 {
-        let turn = &expected["threadHook"][i];
+        let turn = &case["turns"][i];
         assert_eq!(
-            beta_header(&requests[i]),
-            turn["beta"],
-            "effective beta header"
+            requests[i]
+                .headers
+                .get("anthropic-beta")
+                .and_then(|value| value.to_str().ok()),
+            turn["beta"].as_str(),
+            "effective beta header for {}",
+            case["sessionId"]
         );
         assert_eq!(
             turn["body"].as_str().map(str::as_bytes),
@@ -2980,8 +3069,12 @@ async fn anthropic_thread_hook_betas() {
     }
     assert_eq!(
         parsed_body(&requests[2])["thread"]["type"],
-        "create",
-        "changed betas reset the thread"
+        if case.get("configured").is_some() && case["betas"].is_null() {
+            "continue"
+        } else {
+            "create"
+        },
+        "only changed effective betas reset the thread"
     );
 }
 
