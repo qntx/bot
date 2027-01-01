@@ -156,18 +156,41 @@ pub(crate) struct PostHeaders<'a> {
 pub(crate) struct PreparedPost {
     route: Route,
     headers: HeaderMap,
+    // Signing material and signatures from earlier attempts are not
+    // recoverable from this attempt's final header map.
+    signing: CredentialRedactor,
 }
 
 impl PreparedPost {
     /// Use the actual last-write-wins map and only the selected proxy.
     pub(crate) fn credentials(&self) -> CredentialRedactor {
-        let mut matcher = CredentialRedactor::from_headers(
+        let mut matcher = self.signing.clone();
+        matcher.extend_headers(
             self.headers
                 .iter()
                 .map(|(name, value)| (name.as_str(), String::from_utf8_lossy(value.as_bytes()))),
         );
         matcher.add_proxy(self.route.proxy.as_ref());
         matcher
+    }
+
+    #[cfg(feature = "bedrock")]
+    pub(crate) async fn send_signed(
+        self,
+        url: &str,
+        body: &Bytes,
+        timeout: Duration,
+        signal: &CancellationToken,
+    ) -> Result<reqwest::Response, SendError> {
+        send_once(
+            &self.route.client,
+            url,
+            body,
+            self.headers,
+            Some(timeout),
+            signal,
+        )
+        .await
     }
 }
 
@@ -808,6 +831,21 @@ impl HttpClient {
                 },
             )?,
             headers: request_headers(pairs)?,
+            signing: CredentialRedactor::unconfigured(),
+        })
+    }
+
+    #[cfg(feature = "bedrock")]
+    pub(crate) fn prepare_signed_post(
+        &self,
+        url: &str,
+        pairs: &[(&str, &str)],
+        signing: &CredentialRedactor,
+    ) -> Result<PreparedPost, SendError> {
+        Ok(PreparedPost {
+            route: self.client_for(url, Redirects::Manual)?,
+            headers: request_headers(pairs)?,
+            signing: signing.clone(),
         })
     }
 

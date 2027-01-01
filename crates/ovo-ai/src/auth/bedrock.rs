@@ -3,7 +3,8 @@
 use std::time::SystemTime;
 
 use aws_config::default_provider::credentials::DefaultCredentialsChain;
-use aws_config::profile::ProfileFileCredentialsProvider;
+use aws_config::meta::region::ProvideRegion;
+use aws_config::profile::{ProfileFileCredentialsProvider, ProfileFileRegionProvider};
 use aws_config::provider_config::ProviderConfig;
 use aws_credential_types::Credentials;
 use aws_credential_types::provider::ProvideCredentials;
@@ -15,7 +16,7 @@ use aws_smithy_runtime_api::client::http::SharedHttpClient;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value};
 
-use super::env::{Env, env_value};
+use super::env::{Env, env_get, env_value};
 use super::redact::CredentialRedactor;
 use crate::options::StreamOptions;
 use crate::provider::BoxFuture;
@@ -23,6 +24,10 @@ use crate::provider::BoxFuture;
 /// An injected signing-key source. A named profile is authoritative: it
 /// must not fall through to another identity if it fails.
 pub trait AwsCredentialChain: Send + Sync {
+    /// Resolve the selected shared profile's region without defaulting to
+    /// a different profile, environment variable or metadata service.
+    fn profile_region<'a>(&'a self, profile: &'a str) -> BoxFuture<'a, Option<String>>;
+
     /// Resolve fresh credentials for one Bedrock call. Never expose SDK
     /// diagnostics (they can contain service responses and profile data).
     fn credentials<'a>(
@@ -60,6 +65,18 @@ impl SdkAwsCredentialChain {
 }
 
 impl AwsCredentialChain for SdkAwsCredentialChain {
+    fn profile_region<'a>(&'a self, profile: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let provider = ProfileFileRegionProvider::builder()
+                .profile_name(profile)
+                .build();
+            provider
+                .region()
+                .await
+                .map(|region| region.as_ref().to_owned())
+        })
+    }
+
     fn credentials<'a>(
         &'a self,
         profile: Option<&'a str>,
@@ -103,6 +120,31 @@ pub(crate) enum AuthError {
     Signing,
 }
 
+// Snapshot the ambient selection once. An explicit profile overrides static
+// keys, but only an ambient profile delegates the region to the SDK in pi.
+pub(crate) struct Profiles<'a> {
+    explicit: Option<&'a str>,
+    ambient: Option<String>,
+}
+
+impl<'a> Profiles<'a> {
+    pub(crate) fn new(base: &'a StreamOptions, profile: Option<&'a str>, env: &dyn Env) -> Self {
+        let scoped = base
+            .env
+            .as_ref()
+            .and_then(|vars| vars.get("AWS_PROFILE"))
+            .and_then(Value::as_str);
+        Self {
+            explicit: profile.into_iter().chain(scoped).find(|p| !p.is_empty()),
+            ambient: env_get(env, "AWS_PROFILE"),
+        }
+    }
+
+    fn selected(&self) -> Option<&str> {
+        self.explicit.or(self.ambient.as_deref())
+    }
+}
+
 pub(crate) enum Auth {
     Bearer(SecretString),
     SigV4(Credentials),
@@ -112,7 +154,7 @@ impl Auth {
     pub(crate) async fn resolve(
         base: &StreamOptions,
         bearer: Option<&SecretString>,
-        profile: Option<&str>,
+        profiles: &Profiles<'_>,
         ambient: &dyn Env,
         chain: Option<&dyn AwsCredentialChain>,
         region: &str,
@@ -137,14 +179,7 @@ impl Auth {
         {
             return Ok(Self::Bearer(token));
         }
-        let scoped_profile = scoped
-            .and_then(|env| env.get("AWS_PROFILE"))
-            .and_then(Value::as_str);
-        let selected = profile
-            .into_iter()
-            .chain(scoped_profile)
-            .find(|p| !p.is_empty());
-        if selected.is_none()
+        if profiles.explicit.is_none()
             && let (Some(id), Some(secret)) =
                 (get("AWS_ACCESS_KEY_ID"), get("AWS_SECRET_ACCESS_KEY"))
         {
@@ -157,14 +192,25 @@ impl Auth {
             )));
         }
         let chain = chain.ok_or(AwsCredentialError)?;
-        let selected = selected.map(str::to_owned).or_else(|| get("AWS_PROFILE"));
         let credentials = tokio::time::timeout(
             std::time::Duration::from_secs(15),
-            chain.credentials(selected.as_deref(), region),
+            chain.credentials(profiles.selected(), region),
         )
         .await
         .map_err(|_| AuthError::Timeout)??;
         Ok(Self::SigV4(credentials))
+    }
+
+    pub(crate) fn bind(&self, redactor: &mut CredentialRedactor) {
+        match self {
+            Self::Bearer(token) => redactor
+                .extend_headers([("authorization", format!("Bearer {}", token.expose_secret()))]),
+            Self::SigV4(keys) => redactor.extend_confidential_headers([
+                ("access", keys.access_key_id()),
+                ("secret", keys.secret_access_key()),
+                ("session", keys.session_token().unwrap_or_default()),
+            ]),
+        }
     }
 
     pub(crate) fn authorize(
@@ -179,7 +225,6 @@ impl Auth {
         let keys = match self {
             Self::Bearer(token) => {
                 let value = format!("Bearer {}", token.expose_secret());
-                redactor.extend_headers([("authorization", &value)]);
                 headers.insert("authorization".into(), Value::from(value));
                 return Ok(());
             }
@@ -239,13 +284,13 @@ impl Auth {
             .map_err(|_| AuthError::Signing)?
             .into_parts();
         // Signatures can be echoed separately, even on a later attempt.
-        redactor.extend_confidential_headers([
-            ("access", keys.access_key_id()),
-            ("secret", keys.secret_access_key()),
-            ("session", keys.session_token().unwrap_or_default()),
-            ("signature", &signature),
-        ]);
+        redactor.extend_confidential_headers([("signature", &signature)]);
         for (name, value) in instructions.headers() {
+            // Keep the whole authorization alongside its nested access ID
+            // and signature, including across attempts and header reordering.
+            if name.eq_ignore_ascii_case("authorization") {
+                redactor.extend_headers([(name, value)]);
+            }
             headers.insert(name.to_owned(), Value::from(value));
         }
         Ok(())
@@ -304,10 +349,11 @@ fn dns_suffix(region: &str) -> &'static str {
 }
 
 impl Endpoint {
-    pub(crate) fn resolve(
+    pub(crate) async fn resolve(
         model: &crate::types::model::Model,
         configured: Option<&str>,
-        ambient: &dyn Env,
+        profiles: &Profiles<'_>,
+        chain: Option<&dyn AwsCredentialChain>,
     ) -> Result<Self, AuthError> {
         let endpoint = url::Url::parse(&model.base_url).map_err(|_| AuthError::Endpoint)?;
         if !matches!(endpoint.scheme(), "http" | "https")
@@ -319,24 +365,30 @@ impl Endpoint {
             return Err(AuthError::Endpoint);
         }
         let standard = standard_region(endpoint.host_str().ok_or(AuthError::Endpoint)?);
-        let derive =
-            standard.is_some() && (configured.is_some() || ambient.get("AWS_PROFILE").is_some());
-        let region = arn_region(&model.id)
-            .or(configured)
-            .or_else(|| standard.filter(|_| !derive))
-            .unwrap_or("us-east-1");
-        if !region_label(region) {
+        let derive = standard.is_some() && (configured.is_some() || profiles.ambient.is_some());
+        let region = if let Some(region) = arn_region(&model.id).or(configured) {
+            region.to_owned()
+        } else if let Some(ambient) = profiles.ambient.as_deref() {
+            let chain = chain.ok_or(AuthError::Endpoint)?;
+            tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                chain.profile_region(profiles.explicit.unwrap_or(ambient)),
+            )
+            .await
+            .map_err(|_| AuthError::Timeout)?
+            .ok_or(AuthError::Endpoint)?
+        } else {
+            standard.unwrap_or("us-east-1").to_owned()
+        };
+        if !region_label(&region) {
             return Err(AuthError::Endpoint);
         }
         let base = if derive {
-            format!("https://bedrock-runtime.{region}.{}", dns_suffix(region))
+            format!("https://bedrock-runtime.{region}.{}", dns_suffix(&region))
         } else {
             endpoint.as_str().trim_end_matches('/').to_owned()
         };
-        Ok(Self {
-            base,
-            region: region.to_owned(),
-        })
+        Ok(Self { base, region })
     }
 }
 
@@ -356,31 +408,58 @@ mod tests {
     use super::*;
     use crate::auth::MapEnv;
 
+    struct WestProfile;
+
+    impl AwsCredentialChain for WestProfile {
+        fn profile_region<'a>(&'a self, profile: &'a str) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async move { (profile == "west").then(|| "eu-west-1".to_owned()) })
+        }
+
+        fn credentials<'a>(
+            &'a self,
+            _: Option<&'a str>,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Credentials, AwsCredentialError>> {
+            Box::pin(async { Err(AwsCredentialError) })
+        }
+    }
+
     /// parity: AI-API-BEDROCK
-    #[test]
-    fn bedrock_endpoints() -> Result<(), Box<dyn std::error::Error>> {
+    #[tokio::test]
+    async fn bedrock_endpoints() -> Result<(), Box<dyn std::error::Error>> {
         let vectors = ovo_testkit::support::vector("vectors/ai/bedrock-stream.json");
         let mut model: crate::types::model::Model =
             serde_json::from_value(vectors.get("model").ok_or("model")?.clone())?;
-        let ambient = MapEnv::default();
+        let base = StreamOptions::default();
+        let ambient = Profiles::new(&base, None, &MapEnv::default());
         model.base_url = "https://bedrock-runtime-fips.cn-north-1.amazonaws.com.cn/prefix/".into();
-        let pinned = Endpoint::resolve(&model, None, &ambient)?;
+        let pinned = Endpoint::resolve(&model, None, &ambient, None).await?;
         assert_eq!(pinned.region, "cn-north-1");
         assert_eq!(pinned.base, model.base_url.trim_end_matches('/'));
         let profile = MapEnv::new([("AWS_PROFILE".into(), "ambient".into())]);
-        let derived = Endpoint::resolve(&model, None, &profile)?;
-        assert_eq!(
-            derived.base,
-            "https://bedrock-runtime.us-east-1.amazonaws.com"
+        let selected = Profiles::new(&base, None, &profile);
+        assert!(
+            matches!(
+                Endpoint::resolve(&model, None, &selected, None).await,
+                Err(AuthError::Endpoint)
+            ),
+            "never guess a profile's region"
         );
-        let choice = Endpoint::resolve(&model, Some("cn-northwest-1"), &ambient)?;
+        let west = Profiles::new(&base, Some("west"), &profile);
+        let resolved = Endpoint::resolve(&model, None, &west, Some(&WestProfile)).await?;
+        assert_eq!(
+            resolved.base,
+            "https://bedrock-runtime.eu-west-1.amazonaws.com"
+        );
+        assert_eq!(resolved.region, "eu-west-1");
+        let choice = Endpoint::resolve(&model, Some("cn-northwest-1"), &selected, None).await?;
         assert_eq!(
             choice.base,
             "https://bedrock-runtime.cn-northwest-1.amazonaws.com.cn"
         );
         model.id = "arn:aws-us-gov:bedrock:us-gov-west-1:123:inference-profile/name".into();
         model.base_url = "https://vpce.private.test/gateway".into();
-        let custom = Endpoint::resolve(&model, Some("us-west-1"), &ambient)?;
+        let custom = Endpoint::resolve(&model, Some("us-west-1"), &selected, None).await?;
         assert_eq!(custom.base, model.base_url);
         assert_eq!(custom.region, "us-gov-west-1");
         Ok(())

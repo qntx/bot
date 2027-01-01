@@ -19,8 +19,8 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    DeltaEvent, DeltaQueue, Fragment, PayloadMerge, STREAM_CAPACITY, ScopedPost, closed,
-    finish_provider, header_pairs, initial_message, post_provider_json, publish_effort,
+    DeltaEvent, DeltaQueue, Field, Fragment, PayloadMerge, STREAM_CAPACITY, ScopedPost, Settlement,
+    closed, finish_provider, header_pairs, initial_message, post_provider_json, publish_effort,
     publish_provider_event, publish_response, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
@@ -261,11 +261,21 @@ async fn run(
 
     let tools = get_current_tools(context.messages());
     let claude_code_tool_names = oauth && options.claude_code_tool_names != Some(false);
-    let mut state = EventState::new(model, claude_code_tool_names, &tools);
+    let state = EventState::new(model, claude_code_tool_names, &tools);
+    fold_response(response, state, sender, base, signal).await
+}
+
+async fn fold_response(
+    response: reqwest::Response,
+    mut state: EventState<'_>,
+    sender: &mut AssistantStreamSender,
+    base: &StreamOptions,
+    signal: &CancellationToken,
+) -> Result<DoneReason, ProviderFailure> {
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     let mut gate = Gate::default();
     let mut queue = DeltaQueue::new();
-    loop {
+    let (end, outcome) = loop {
         let next = tokio::select! {
             biased;
             () = signal.cancelled() => {
@@ -273,20 +283,39 @@ async fn run(
             }
             next = events.next_record() => next,
         };
-        let Some(next) = next else { break };
-        let (sse, end) = next.map_err(|error| error.to_string())?;
-        let Some(incoming) = gate.admit(&sse, end, sender.publication())? else {
-            continue;
+        let (sse, record_end) = match next {
+            None => {
+                break match gate.finish() {
+                    Ok(()) => (Settlement::Complete, Ok(())),
+                    Err(error) => (Settlement::Truncated, Err(ProviderFailure::from(error))),
+                };
+            }
+            Some(Err(error)) => break (Settlement::Truncated, Err(error.to_string().into())),
+            Some(Ok(record)) => record,
+        };
+        let incoming = match gate.admit(&sse, record_end, sender.publication()) {
+            Ok(Some(event)) => event,
+            Ok(None) => continue,
+            Err(error) => {
+                let end = if record_end == RecordEnd::Delimiter
+                    && sse.event.as_deref() == Some("error")
+                {
+                    Settlement::Complete
+                } else {
+                    Settlement::Truncated
+                };
+                break (end, Err(error.into()));
+            }
         };
         queue.push(incoming, sse.data.len(), sender)?;
         for event in queue.ready() {
             state.apply(&event, sender, base, signal).await?;
         }
-    }
-    for event in queue.finish() {
+    };
+    for event in queue.finish(end, sender)? {
         state.apply(&event, sender, base, signal).await?;
     }
-    gate.finish()?;
+    outcome?;
     if signal.is_cancelled() {
         return Err(TerminalDiagnostic::fixed("Request was aborted").into());
     }
@@ -461,13 +490,35 @@ impl DeltaEvent for Value {
         let Some(part) = self.get_mut(field) else {
             return Fragment::Other;
         };
-        let name = match part.get("type").and_then(Self::as_str) {
-            Some("text" | "text_delta") => "text",
-            Some("thinking" | "thinking_delta") => "thinking",
+        // Match the fold's envelope and kind together. A malformed delta
+        // tagged as a start must not release the real field's prefix.
+        let (name, channel) = match (field, part.get("type").and_then(Self::as_str)) {
+            ("content_block", Some("text")) | ("delta", Some("text_delta")) => {
+                ("text", Field::Text(key))
+            }
+            ("content_block", Some("thinking")) | ("delta", Some("thinking_delta")) => {
+                ("thinking", Field::Thinking(key))
+            }
+            ("content_block", Some("tool_use")) => {
+                return Fragment::Tool {
+                    index: key,
+                    id: part.get("id").and_then(Self::as_str).unwrap_or_default(),
+                    name: part.get("name").and_then(Self::as_str).unwrap_or_default(),
+                    input: part.get("input"),
+                };
+            }
+            ("delta", Some("input_json_delta")) => {
+                return Fragment::Argument(
+                    key,
+                    part.get("partial_json")
+                        .and_then(Self::as_str)
+                        .unwrap_or_default(),
+                );
+            }
             _ => return Fragment::Other,
         };
         match part.get_mut(name) {
-            Some(Self::String(text)) => Fragment::Text(key, text),
+            Some(Self::String(text)) => Fragment::Piece(channel, text),
             _ => Fragment::Other,
         }
     }

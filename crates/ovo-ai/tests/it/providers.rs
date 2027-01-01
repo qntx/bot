@@ -1420,6 +1420,24 @@ async fn bedrock_auth_precedence() {
     let context =
         serde_json::from_value(json!({"messages":[{"role":"user","content":"hi","timestamp":0}]}))
             .unwrap_or_else(|_| panic!("context"));
+    model.headers = Some(
+        serde_json::from_value(json!({"X-Api-Key":marker})).unwrap_or_else(|_| panic!("headers")),
+    );
+    // Built-ins have no implicit profile reader. Even bearer requests must
+    // not guess the destination when the ambient profile selects a region.
+    let missing = models.stream(&model, &context, None).result().await;
+    assert!(
+        missing
+            .error_message
+            .as_deref()
+            .is_some_and(|s| s.contains("region"))
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .is_some_and(|r| r.is_empty())
+    );
     for request in [None, Some("request")] {
         server.reset().await;
         Mock::given(method("POST"))
@@ -1428,6 +1446,18 @@ async fn bedrock_auth_precedence() {
             .await;
         let mut options = StreamOptions::default();
         options.api_key = request.map(Into::into);
+        options.env = Some(Map::from_iter([("AWS_REGION".into(), json!("us-west-2"))]));
+        if request.is_some() {
+            options.transform_headers = Some(Arc::new(|headers| {
+                assert!(
+                    headers
+                        .keys()
+                        .any(|key| key.eq_ignore_ascii_case("x-api-key")),
+                    "transform sees the model headers"
+                );
+                Box::pin(async { Map::new() })
+            }));
+        }
         let result = models
             .stream(&model, &context, Some(options))
             .result()
@@ -1436,6 +1466,11 @@ async fn bedrock_auth_precedence() {
         let captured = server.received_requests().await.unwrap_or_default();
         assert_eq!(captured.len(), 1);
         assert!(captured[0].url.path().ends_with("/converse-stream"));
+        assert_eq!(
+            captured[0].headers.contains_key("x-api-key"),
+            request.is_none(),
+            "transform removal by omission must survive signing"
+        );
         assert!(
             captured[0].headers["authorization"]
                 == format!("Bearer {}", request.unwrap_or(&marker))

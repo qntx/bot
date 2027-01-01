@@ -371,6 +371,43 @@ async fn bedrock_signed_echoes_are_private() -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
+/// parity: AI-API-BEDROCK
+#[tokio::test]
+async fn bedrock_byte_headers() {
+    let server = MockServer::start().await;
+    let (model, context) = model_and_context(server.uri());
+    let marker = format!("probe-é-{}", server.address().port());
+    Mock::given(method("POST"))
+        .respond_with(|req: &Request| {
+            ResponseTemplate::new(403)
+                .insert_header("x-echo", req.headers["x-api-key"].clone())
+                .insert_header("x-clean", "control")
+        })
+        .mount(&server)
+        .await;
+    let mut options = BedrockOptions::default();
+    options.bearer_token = Some("bearer-marker".into());
+    options.base.headers = Some(serde_json::Map::from_iter([(
+        "X-Api-Key".into(),
+        json!(marker),
+    )]));
+    let safe = Arc::new(Mutex::new(false));
+    let seen = Arc::clone(&safe);
+    options.base.on_response = Some(Arc::new(move |metadata, _| {
+        *seen.lock().unwrap_or_else(PoisonError::into_inner) =
+            metadata.headers["x-echo"] == "<redacted>" && metadata.headers["x-clean"] == "control";
+        Box::pin(async {})
+    }));
+    signed_api("access", "secret")
+        .stream_with(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert!(
+        *safe.lock().unwrap_or_else(PoisonError::into_inner),
+        "byte-string echo reached the hook"
+    );
+}
+
 #[tokio::test]
 async fn bedrock_invalid_dispatch_never_sends() -> Result<(), Box<dyn std::error::Error>> {
     let server = MockServer::start().await;

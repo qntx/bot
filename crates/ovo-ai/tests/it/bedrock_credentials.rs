@@ -8,7 +8,7 @@ use aws_smithy_runtime_api::client::http::{
 use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
 use aws_smithy_types::body::SdkBody;
 use ovo_ai::api::bedrock_converse_stream::{BedrockConverseStreamApi, BedrockOptions};
-use ovo_ai::auth::{MapEnv, SdkAwsCredentialChain};
+use ovo_ai::auth::{AwsCredentialChain, MapEnv, SdkAwsCredentialChain};
 use ovo_ai::http::client::HttpClient;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::content::StopReason;
@@ -98,11 +98,17 @@ fn bedrock_sdk_chain_matches_pi() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&cache)?;
     std::fs::write(
         home.join("credentials"),
-        "[profile]\naws_access_key_id=profile-id\naws_secret_access_key=profile-marker\n",
+        ["profile", "west", "central"]
+            .map(|name| {
+                format!(
+                    "[{name}]\naws_access_key_id={name}-id\naws_secret_access_key={name}-marker\n"
+                )
+            })
+            .concat(),
     )?;
     std::fs::write(
         home.join("config"),
-        "[profile role]\nrole_arn=arn:aws:iam::000000000000:role/example\nsource_profile=profile\n[profile sso]\nsso_start_url=https://example.invalid/start\nsso_region=us-east-1\nsso_account_id=000000000000\nsso_role_name=example\n",
+        "[profile west]\nregion=eu-west-1\n[profile central]\nregion=eu-central-1\n[profile role]\nrole_arn=arn:aws:iam::000000000000:role/example\nsource_profile=profile\n[profile sso]\nsso_start_url=https://example.invalid/start\nsso_region=us-east-1\nsso_account_id=000000000000\nsso_role_name=example\n",
     )?;
     // The SDK keys legacy cached tokens by SHA-1 of the start URL.
     std::fs::write(
@@ -140,6 +146,70 @@ async fn isolated_aws_chain() {
     model.base_url = server.uri();
     let context =
         serde_json::from_value(fixture["context"].clone()).unwrap_or_else(|_| panic!("context"));
+    check_profile_regions(&server, &model, &context).await;
+    check_credential_sources(&server, &model, &context).await;
+}
+
+async fn check_profile_regions(
+    server: &MockServer,
+    model: &ovo_ai::types::model::Model,
+    context: &ovo_ai::types::context::Context,
+) {
+    let client = http_client_fn(|_, _| panic!("region lookup must not access the network"));
+    let chain: Arc<dyn AwsCredentialChain> = Arc::new(SdkAwsCredentialChain::new(client));
+    for (name, override_region, expected) in [
+        ("west", None, Some("eu-west-1")),
+        ("central", None, Some("eu-central-1")),
+        ("west", Some("us-west-2"), Some("us-west-2")),
+        ("profile", None, None),
+    ] {
+        server.reset().await;
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(server)
+            .await;
+        let env = MapEnv::new([("AWS_PROFILE".into(), name.to_owned())]);
+        let api = BedrockConverseStreamApi::new(Arc::new(HttpClient::default()), Arc::new(env))
+            .with_credential_chain(Arc::clone(&chain));
+        let mut options = BedrockOptions::default();
+        options.region = override_region.map(str::to_owned);
+        let result = api
+            .stream_with(model, normalize_context(context), options)
+            .result()
+            .await;
+        let requests = server
+            .received_requests()
+            .await
+            .unwrap_or_else(|| panic!("capture"));
+        assert_eq!(
+            requests.len(),
+            usize::from(expected.is_some()),
+            "{name} region missing must fail closed"
+        );
+        if let Some(region) = expected {
+            assert!(
+                requests[0].headers["authorization"]
+                    .to_str()
+                    .is_ok_and(|s| s.contains(&format!("/{region}/bedrock/aws4_request"))),
+                "wrong region for {name}"
+            );
+        } else {
+            assert!(
+                result
+                    .error_message
+                    .as_deref()
+                    .is_some_and(|s| s.contains("region")),
+                "missing region diagnostic"
+            );
+        }
+    }
+}
+
+async fn check_credential_sources(
+    server: &MockServer,
+    model: &ovo_ai::types::model::Model,
+    context: &ovo_ai::types::context::Context,
+) {
     let mut observed = Vec::new();
     for (profile, expected_calls, refuse) in [
         (Some("profile"), &[][..], false),
@@ -154,7 +224,7 @@ async fn isolated_aws_chain() {
         server.reset().await;
         Mock::given(wiremock::matchers::method("POST"))
             .respond_with(ResponseTemplate::new(403))
-            .mount(&server)
+            .mount(server)
             .await;
         let calls = Arc::new(Mutex::new(Vec::new()));
         let services = Services {
@@ -175,11 +245,14 @@ async fn isolated_aws_chain() {
         let mut options = BedrockOptions::default();
         options.profile = profile.map(str::to_owned);
         let message = api
-            .stream_with(&model, normalize_context(&context), options)
+            .stream_with(model, normalize_context(context), options)
             .result()
             .await;
-        assert_eq!(message.stop_reason, StopReason::Error);
-        assert!(!format!("{message:?} {api:?}").contains("-marker"));
+        assert_eq!(message.stop_reason, StopReason::Error, "expected refusal");
+        assert!(
+            !format!("{message:?} {api:?}").contains("-marker"),
+            "credential in debug output"
+        );
         let sent = server
             .received_requests()
             .await
@@ -200,7 +273,8 @@ async fn isolated_aws_chain() {
             *calls
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-            expected_calls
+            expected_calls,
+            "unexpected credential service calls for {profile:?}"
         );
         if refuse {
             assert!(

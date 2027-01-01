@@ -61,7 +61,7 @@ pub(crate) enum ReplayFragment {
 
 /// Only the credential spellings of the current outgoing request survive.
 #[cfg(feature = "http")]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct CredentialRedactor {
     // None is offline. The source index distinguishes a bearer containing
     // its own token from two independent credentials that overlap.
@@ -403,6 +403,13 @@ impl CredentialRedactor {
             }
         }
         (unescape_json_level(&original) == original).then_some(masked)
+    }
+
+    /// Executable provider data must survive projection without any edits.
+    pub(crate) fn safe_json(&self, value: &Value) -> bool {
+        let mut projected = value.clone();
+        self.redact_json(&mut projected);
+        projected == *value
     }
 
     pub(crate) fn redact_json(&self, value: &mut Value) {

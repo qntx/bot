@@ -26,11 +26,39 @@ pub(super) const STREAM_CAPACITY: usize = 64;
 
 /// Provider hooks and assistant partials must see the same projection. A
 /// later delta can complete an echo, even across interleaved open blocks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Field {
+    Text(u64),
+    Thinking(u64),
+}
+
 pub(super) enum Fragment<'a> {
-    Text(u64, &'a mut String),
+    Piece(Field, &'a mut String),
+    Tool {
+        index: u64,
+        id: &'a str,
+        name: &'a str,
+        input: Option<&'a Value>,
+    },
+    Argument(u64, &'a str),
     End(u64),
     Other,
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum Settlement {
+    Complete,
+    Truncated,
+}
+
+enum Hold {
+    Ready,
+    // Offset of the first byte that a continuation could complete.
+    Prefix(usize),
+    Tool(u64),
+}
+
+const UNSAFE_TOOL: &str = "Provider tool call withheld: credential echo";
 
 pub(super) trait DeltaEvent {
     fn fragment(&mut self) -> Fragment<'_>;
@@ -39,7 +67,7 @@ pub(super) trait DeltaEvent {
 struct Held<E> {
     event: E,
     bytes: usize,
-    waiting: bool,
+    hold: Hold,
 }
 
 pub(super) struct DeltaQueue<E> {
@@ -66,36 +94,86 @@ impl<E: DeltaEvent> DeltaQueue<E> {
         if self.held.len() >= 1024 || bytes > MAX_RESPONSE_BYTES - self.bytes {
             return Err("Provider delta lookahead limit exceeded".into());
         }
-        let waiting = match event.fragment() {
-            Fragment::Other => false,
-            Fragment::End(key) => {
-                for (_, waiting) in self.pending(key) {
-                    *waiting = false;
-                }
-                false
+        let hold = match event.fragment() {
+            Fragment::Other => Hold::Ready,
+            Fragment::End(index) => {
+                self.end_block(index, sender)?;
+                Hold::Ready
             }
-            Fragment::Text(key, piece) => self.project(key, piece, sender),
+            Fragment::Piece(key, piece) => self.project(key, piece, sender),
+            Fragment::Tool {
+                index,
+                id,
+                name,
+                input,
+            } => {
+                let matcher = sender.redactor();
+                if !matcher.safe_to_replay(id)
+                    || !matcher.safe_to_replay(name)
+                    || input.is_some_and(|value| !matcher.safe_json(value))
+                {
+                    return Err(UNSAFE_TOOL.into());
+                }
+                Hold::Tool(index)
+            }
+            Fragment::Argument(index, _) => Hold::Tool(index),
         };
         self.bytes += bytes;
-        self.held.push_back(Held {
-            event,
-            bytes,
-            waiting,
-        });
+        self.held.push_back(Held { event, bytes, hold });
         Ok(())
     }
 
-    fn pending(&mut self, key: u64) -> impl Iterator<Item = (&mut String, &mut bool)> {
+    // Tool arguments are executable. Check the intact wire and decoded
+    // document before releasing even the start, never edit an argument.
+    fn end_block(&mut self, index: u64, sender: &AssistantStreamSender) -> Result<(), String> {
+        use crate::json::streaming::{JsonChange, ToolCallArgumentsStream};
+        let matcher = sender.redactor();
+        let mut input = ToolCallArgumentsStream::new();
+        for item in &mut self.held {
+            // Use the accumulator's parser: a later duplicate key can hide
+            // a decoded number that was visible in an earlier partial.
+            if matches!(item.hold, Hold::Tool(key) if key == index)
+                && let Fragment::Argument(_, piece) = item.event.fragment()
+                && input.append(piece).iter().any(|change| {
+                    matches!(change, JsonChange::Set { value, .. } if !matcher.safe_json(value))
+                })
+            {
+                return Err(UNSAFE_TOOL.into());
+            }
+        }
+        if !input.text().is_empty()
+            && (!matcher.safe_to_replay(input.text())
+                || !matcher.safe_json(&Value::Object(input.finish().arguments)))
+        {
+            return Err(UNSAFE_TOOL.into());
+        }
+        for item in &mut self.held {
+            let key = match item.hold {
+                Hold::Ready => continue,
+                Hold::Tool(key) => key,
+                Hold::Prefix(_) => match item.event.fragment() {
+                    Fragment::Piece(Field::Text(key) | Field::Thinking(key), _) => key,
+                    _ => continue,
+                },
+            };
+            if key == index {
+                item.hold = Hold::Ready;
+            }
+        }
+        Ok(())
+    }
+
+    fn pending(&mut self, key: Field) -> impl Iterator<Item = (&mut String, &mut Hold)> {
         self.held
             .iter_mut()
-            .filter(|item| item.waiting)
+            .filter(|item| matches!(item.hold, Hold::Prefix(_)))
             .filter_map(move |item| match item.event.fragment() {
-                Fragment::Text(index, text) if index == key => Some((text, &mut item.waiting)),
+                Fragment::Piece(field, text) if field == key => Some((text, &mut item.hold)),
                 _ => None,
             })
     }
 
-    fn project(&mut self, key: u64, piece: &mut String, sender: &AssistantStreamSender) -> bool {
+    fn project(&mut self, key: Field, piece: &mut String, sender: &AssistantStreamSender) -> Hold {
         let mut joined = String::new();
         for (text, _) in self.pending(key) {
             joined.push_str(text);
@@ -105,32 +183,70 @@ impl<E: DeltaEvent> DeltaQueue<E> {
         if joined != display {
             // A match may span several records or change length on decoding.
             // Keep their envelopes, publishing the replacement only once.
-            for (text, waiting) in self.pending(key) {
+            for (text, hold) in self.pending(key) {
                 text.clear();
-                *waiting = false;
+                *hold = Hold::Ready;
             }
             *piece = display;
-            return sender.redactor().has_partial_suffix(piece);
+            return prefix_hold(sender.redactor().delta_boundary(piece), piece.len());
         }
         let boundary = sender.redactor().delta_boundary(&joined);
         let mut offset = 0;
-        for (text, waiting) in self.pending(key) {
+        for (text, hold) in self.pending(key) {
+            *hold = prefix_hold(boundary.saturating_sub(offset), text.len());
             offset += text.len();
-            *waiting = offset > boundary;
         }
-        boundary < joined.len()
+        prefix_hold(boundary.saturating_sub(offset), piece.len())
     }
 
     pub(super) fn ready(&mut self) -> impl Iterator<Item = E> {
-        let count = self.held.iter().take_while(|item| !item.waiting).count();
+        let count = self
+            .held
+            .iter()
+            .take_while(|item| matches!(item.hold, Hold::Ready))
+            .count();
         self.held.drain(..count).map(|item| {
             self.bytes -= item.bytes;
             item.event
         })
     }
 
-    pub(super) fn finish(self) -> impl Iterator<Item = E> {
-        self.held.into_iter().map(|item| item.event)
+    pub(super) fn finish(
+        mut self,
+        end: Settlement,
+        sender: &AssistantStreamSender,
+    ) -> Result<impl Iterator<Item = E> + use<E>, String> {
+        // A final message may have omitted individual block stops. Verify
+        // those tools too; a broken transport cannot vouch for any open call.
+        if matches!(end, Settlement::Complete) {
+            while let Some(index) = self.held.iter().find_map(|item| match item.hold {
+                Hold::Tool(index) => Some(index),
+                _ => None,
+            }) {
+                self.end_block(index, sender)?;
+            }
+        }
+        Ok(self.held.into_iter().filter_map(move |mut item| {
+            if matches!(item.hold, Hold::Tool(_)) {
+                return None;
+            }
+            if matches!(end, Settlement::Truncated)
+                && let Hold::Prefix(safe) = item.hold
+                && let Fragment::Piece(_, text) = item.event.fragment()
+            {
+                text.truncate(safe);
+                text.push_str("<redacted>");
+            }
+            Some(item.event)
+        }))
+    }
+}
+
+const fn prefix_hold(safe: usize, len: usize) -> Hold {
+    if safe < len {
+        Hold::Prefix(safe)
+    } else {
+        Hold::Ready
     }
 }
 
