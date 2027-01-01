@@ -99,6 +99,7 @@ crates/ovo-ai/src/options.rs	packages/ai/src/types.ts
 crates/ovo-ai/src/overflow.rs	packages/ai/src/utils/overflow.ts
 crates/ovo-ai/src/provider.rs	packages/ai/src/models.ts
 crates/ovo-ai/src/providers.rs	packages/ai/src/providers/all.ts
+crates/ovo-ai/src/providers.rs	packages/ai/src/providers/amazon-bedrock.ts
 crates/ovo-ai/src/providers.rs	packages/ai/src/providers/ant-ling.ts
 crates/ovo-ai/src/providers.rs	packages/ai/src/providers/anthropic.ts
 crates/ovo-ai/src/providers.rs	packages/ai/src/providers/azure.ts

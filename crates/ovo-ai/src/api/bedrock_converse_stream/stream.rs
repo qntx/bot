@@ -1,27 +1,32 @@
 // Ported from earendil-works/pi packages/ai/src/api/bedrock-converse-stream.ts (MIT).
-//! Bearer-token transport, AWS `EventStream` decoding and the Bedrock stream fold.
+//! Authenticated transport, AWS `EventStream` decoding and the Bedrock stream fold.
 
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
+use aws_smithy_types::date_time::{DateTime, Format};
 use aws_smithy_types::event_stream::Message;
 use base64::Engine as _;
 use bytes::{Buf, BytesMut};
 use futures::StreamExt;
 use indexmap::IndexMap;
 use indexmap::map::Entry;
-use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{BedrockOptions, prepare_payload};
+use super::{BedrockOptions, BedrockPayload, prepare_payload};
+use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    request_policy, send,
+    DeltaEvent, DeltaQueue, Field, Fragment, STREAM_CAPACITY, Settlement, closed, finish,
+    header_pairs, initial_message, publish_response, request_policy, send,
 };
+use crate::auth::bedrock::{Auth, AwsCredentialChain, Endpoint, Profiles, ResolvedEndpoint};
 use crate::auth::env::{Env, env_value};
+use crate::auth::redact::CredentialRedactor;
 use crate::cost::calculate_cost;
 use crate::http::client::{HttpClient, SendError};
 use crate::http::error_body::{display_body, format_provider_error, normalize_provider_error};
@@ -30,7 +35,7 @@ use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::transcript::TranscriptContext;
 use crate::types::content::{AssistantContentBlock, TextContent, ThinkingContent, ToolCall};
-use crate::types::diagnostic::AssistantMessageDiagnostic;
+use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticErrorInfo};
 use crate::types::model::Model;
 use crate::types::usage::Usage;
 
@@ -48,14 +53,19 @@ const MAX_DIAGNOSTIC_VALUE_CHARS: usize = 200;
 const MAX_OPEN_BLOCKS: usize = 1024;
 const MAX_SIGNATURE_BYTES: usize = 16 * 1024 * 1024;
 
-/// The bearer-transport `bedrock-converse-stream` chat API.
+/// The `bedrock-converse-stream` chat API.
 ///
 /// Bearer resolution uses the explicit [`BedrockOptions::bearer_token`], then
 /// the resolved request API key, then `AWS_BEARER_TOKEN_BEDROCK` from scoped
-/// options before the injected ambient environment. Missing credentials fail
-/// before dispatch. Callers cannot override `authorization`, `host` or
+/// options before the injected ambient environment. Otherwise each attempt
+/// is signed with `SigV4` over the final payload and headers. Signing keys
+/// come from the environment or an explicitly injected credential chain.
+/// `AWS_BEDROCK_SKIP_AUTH=1` selects dummy signing keys for gateways.
+/// Missing credentials fail before dispatch. Callers cannot override `authorization`, `host` or
 /// `x-amz-*` headers; redirects are refused and credential-bearing header
-/// values are redacted in errors and diagnostics.
+/// values are redacted in errors and diagnostics. Only connection setup
+/// failures and retryable rejections permit another attempt. If a sent POST
+/// loses its response headers, acceptance is unknown; do not replay it.
 ///
 /// AWS `EventStream` frames are decoded incrementally with checksum validation
 /// and bounded at 16 MiB of payload plus 128 KiB of headers and 16 framing
@@ -76,6 +86,7 @@ const MAX_SIGNATURE_BYTES: usize = 16 * 1024 * 1024;
 pub struct BedrockConverseStreamApi {
     http: Arc<HttpClient>,
     env: Arc<dyn Env>,
+    chain: Option<Arc<dyn AwsCredentialChain>>,
 }
 
 impl std::fmt::Debug for BedrockConverseStreamApi {
@@ -92,7 +103,18 @@ impl BedrockConverseStreamApi {
     /// as the injected ambient environment for bearer resolution.
     #[must_use]
     pub fn new(http: Arc<HttpClient>, env: Arc<dyn Env>) -> Self {
-        Self { http, env }
+        Self {
+            http,
+            env,
+            chain: None,
+        }
+    }
+
+    /// Allow profile and role resolution when no higher-priority credential applies.
+    #[must_use]
+    pub fn with_credential_chain(mut self, chain: Arc<dyn AwsCredentialChain>) -> Self {
+        self.chain = Some(chain);
+        self
     }
 
     /// `stream` with Bedrock-specific options.
@@ -117,6 +139,118 @@ impl BedrockConverseStreamApi {
         .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
     }
 
+    async fn dispatch(
+        &self,
+        model: &Model,
+        context: &TranscriptContext,
+        options: &BedrockOptions,
+        signal: &CancellationToken,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<reqwest::Response, Exit> {
+        if signal.is_cancelled() {
+            return Err(Exit::Aborted);
+        }
+        let base = &options.base;
+        let env = self.env.as_ref();
+        let profiles = Profiles::new(base, options.profile.as_deref(), env);
+        let choice = Auth::select(base, options.bearer_token.as_ref(), env);
+        let resolved = wait(
+            signal,
+            Endpoint::resolve(
+                model,
+                super::configured_region(options, env).as_deref(),
+                &profiles,
+                self.chain.as_deref(),
+                choice,
+            ),
+        )
+        .await?
+        .map_err(|e| BedrockStreamError::plain(e.to_string()))?;
+        let max_attempts = env_value("AWS_MAX_ATTEMPTS", base.env.as_ref(), env)
+            .map(|v| v.parse::<u32>())
+            .transpose()
+            .map_err(|_| BedrockStreamError::plain("Invalid AWS_MAX_ATTEMPTS"))?
+            .unwrap_or(3);
+        let (endpoint_base, auth) = match resolved {
+            ResolvedEndpoint::Bearer {
+                base: endpoint_base,
+                token,
+            } => (endpoint_base, Auth::Bearer(token)),
+            ResolvedEndpoint::SkipAuth {
+                base: endpoint_base,
+                region,
+            } => (endpoint_base, Auth::skip_auth(region)),
+            ResolvedEndpoint::SigV4 {
+                base: endpoint_base,
+                region,
+            } => (
+                endpoint_base,
+                wait(
+                    signal,
+                    Auth::resolve_sigv4(base, &profiles, env, self.chain.as_deref(), region),
+                )
+                .await?
+                .map_err(|e| BedrockStreamError::plain(e.to_string()))?,
+            ),
+        };
+        let headers = request_headers(base);
+        sender.set_request_headers(&headers);
+        let mut signing = CredentialRedactor::unconfigured();
+        auth.bind(&mut signing);
+        sender.redactor_mut().merge(signing.clone());
+        let session = base.session_id.as_deref();
+        let mut disable_preferred = self.http.exceeded_strict_limit(session);
+        let mut dispatch = Dispatch {
+            http: &self.http,
+            model,
+            base,
+            signal,
+            endpoint_base,
+            auth,
+            signing,
+            headers,
+            jitter: &crate::http::retry::jitter,
+            now: &SystemTime::now,
+            max_attempts,
+            capacity: 500,
+            clock_offset_ms: 0,
+        };
+        loop {
+            let payload = wait(
+                signal,
+                prepare_payload(model, context, options, env, disable_preferred),
+            )
+            .await?
+            .map_err(|error| BedrockStreamError::plain(error.to_string()))?;
+            match dispatch.submit(payload, sender).await? {
+                Submission::Streaming(response) => return Ok(response),
+                Submission::StrictLimit(message) => {
+                    self.http.mark_strict_limit(session);
+                    disable_preferred = true;
+                    send(
+                        sender,
+                        Metadata::Diagnostic(AssistantMessageDiagnostic {
+                            kind: "bedrock_strict_tools_fallback".into(),
+                            timestamp: crate::stream::accumulator::wall_ms(),
+                            error: Some(DiagnosticErrorInfo {
+                                name: None,
+                                message,
+                                stack: None,
+                                code: None,
+                            }),
+                            details: Some(Map::from_iter([(
+                                "reason".into(),
+                                Value::from("strict_tool_limits_exceeded"),
+                            )])),
+                        }),
+                    )
+                    .await
+                    .map_err(BedrockStreamError::plain)?;
+                }
+            }
+        }
+    }
+
     async fn run(
         &self,
         model: &Model,
@@ -125,70 +259,34 @@ impl BedrockConverseStreamApi {
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
     ) -> Result<DoneReason, Exit> {
-        if signal.is_cancelled() {
-            return Err(Exit::Aborted);
-        }
-        let bearer = resolve_bearer(options, self.env.as_ref()).ok_or_else(|| {
-            BedrockStreamError::plain("No Bedrock bearer token for provider: amazon-bedrock")
-        })?;
-        let headers = request_headers(&bearer, &options.base, model);
-        sender.set_request_headers(&headers);
-        let payload = wait(
-            signal,
-            prepare_payload(model, context, options, self.env.as_ref(), false),
-        )
-        .await?
-        .map_err(|error| BedrockStreamError::plain(error.to_string()))?;
-        let url = format!("{}{}", model.base_url.trim_end_matches('/'), payload.path);
-        let mut response = self
-            .http
-            .send_single(
-                &url,
-                &bytes::Bytes::from(payload.body),
-                &header_pairs(&headers),
-                sender.redactor_mut(),
-                Some(request_policy(&options.base).timeout),
-                signal,
-            )
-            .await
-            .map_err(transport_exit)?;
-        wait(signal, notify_response(&options.base, &response, model)).await?;
-        let request_id = ["x-amzn-requestid", "x-amzn-request-id", "x-amz-request-id"]
-            .iter()
-            .find_map(|name| response.headers().get(*name))
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        if !response.status().is_success() {
-            let error_body = self
-                .http
-                .read_error_body(&mut response, signal)
-                .await
-                .map_err(transport_exit)?;
-            return Err(http_error(
-                response.status().as_u16(),
-                &error_body,
-                request_id.as_deref(),
-                response
-                    .headers()
-                    .get("x-amzn-errortype")
-                    .and_then(|value| value.to_str().ok()),
-                sender,
-            )
-            .into());
-        }
-
+        let response = self
+            .dispatch(model, context, options, signal, sender)
+            .await?;
+        let request_id = request_id(&response);
         let mut state = FoldState::new(model);
         let call = StreamFoldContext {
             base: &options.base,
             signal,
             response_request_id: request_id.as_deref(),
         };
-        let result = read_response_stream(response, &mut state, &call, sender).await;
+        let mut queue = DeltaQueue::new();
+        let mut result =
+            read_response_stream(response, &mut state, &call, sender, &mut queue).await;
+        let end = result.as_ref().copied().unwrap_or(Settlement::Truncated);
+        for event in queue
+            .finish(end, sender)
+            .map_err(BedrockStreamError::plain)?
+        {
+            if let Err(error) = state.publish_event(event, &call, sender).await {
+                result = result.and(Err(error));
+                break;
+            }
+        }
         state.flush_thinking(sender).await?;
         if signal.is_cancelled() {
             return Err(Exit::Aborted);
         }
-        match result.and_then(|()| state.settle().map_err(Exit::from)) {
+        match result.and_then(|_| state.settle().map_err(Exit::from)) {
             Err(Exit::Failed(mut error)) => {
                 if error.diagnostic.is_none() {
                     error.diagnostic = failure_diagnostic(None, None, request_id.as_deref());
@@ -297,88 +395,355 @@ async fn read_response_stream(
     state: &mut FoldState<'_>,
     call: &StreamFoldContext<'_>,
     sender: &mut AssistantStreamSender,
-) -> Result<(), Exit> {
+    queue: &mut DeltaQueue<BedrockEvent>,
+) -> Result<Settlement, Exit> {
+    let mut end = Settlement::Truncated;
     let mut frames = EventStreamFrames::default();
     let mut bytes = response.bytes_stream();
     while let Some(chunk) = wait(call.signal, bytes.next()).await? {
         let chunk = chunk.map_err(|error| BedrockStreamError::plain(error.to_string()))?;
         frames.push(&chunk);
         while let Some(item) = frames.next_item()? {
-            let event = match item {
+            let (incoming, size) = match item {
                 FrameItem::Skip => continue,
                 FrameItem::Exception(exception) => {
                     return Err(stream_exception_error(exception, call.response_request_id).into());
                 }
-                FrameItem::Event(event) => event,
+                FrameItem::Event(event, len) => (event, len),
             };
-            if call.signal.is_cancelled() {
-                return Err(Exit::Aborted);
+            // A held prefix may keep the stop itself out of the fold.
+            if matches!(incoming, BedrockEvent::MessageStop { .. }) {
+                end = Settlement::Complete;
             }
-            if let Some(hook) = &call.base.on_provider_stream_event {
-                let value = serde_json::to_value(&event)
-                    .map_err(|error| malformed_wire(error.to_string()))?;
-                wait(call.signal, hook(&value, state.model)).await?;
+            queue
+                .push(incoming, size, sender)
+                .map_err(BedrockStreamError::plain)?;
+            for event in queue.ready() {
+                state.publish_event(event, call, sender).await?;
             }
-            state.fold_event(event, sender).await?;
         }
     }
     frames.finish()?;
-    Ok(())
+    Ok(end)
 }
 
-/// Resolve the bearer at the start of every attempt: explicit Bedrock token,
-/// then the resolved API key, then `AWS_BEARER_TOKEN_BEDROCK` through the
-/// scoped and injected environments.
-fn resolve_bearer(options: &BedrockOptions, ambient: &dyn Env) -> Option<secrecy::SecretString> {
-    if let Some(token) = &options.bearer_token
-        && !token.expose_secret().is_empty()
-    {
-        return Some(token.clone());
-    }
-    if let Some(key) = &options.base.api_key
-        && !key.expose_secret().is_empty()
-    {
-        return Some(key.clone());
-    }
-    env_value(
-        "AWS_BEARER_TOKEN_BEDROCK",
-        options.base.env.as_ref(),
-        ambient,
-    )
-    .map(secrecy::SecretString::from)
-}
-
-/// Headers owned by the bearer transport. Caller headers cannot overwrite
-/// authorization, host or `x-amz-*`, matching pi's middleware.
-fn request_headers(
-    bearer: &secrecy::SecretString,
-    base: &StreamOptions,
-    model: &Model,
-) -> Map<String, Value> {
-    let target = crate::identity::ClientIdentityTarget {
-        provider: model.provider.as_str().to_owned(),
-        base_url: model.base_url.clone(),
+// Models has already merged defaults and applied the caller's final transform.
+// Like pi's middleware, direct calls use only the supplied options.
+fn request_headers(base: &StreamOptions) -> Map<String, Value> {
+    use crate::identity::{OVO_PRODUCT, OVO_VERSION, UserAgentMode, get_client_version};
+    let identity = base.identity.as_ref();
+    let agent = match identity.and_then(|identity| identity.user_agent.as_ref()) {
+        Some(UserAgentMode::Short) => OVO_PRODUCT.to_owned(),
+        Some(UserAgentMode::Custom(custom)) => custom.clone(),
+        Some(UserAgentMode::Detailed) | None => format!(
+            "{OVO_PRODUCT}/{}",
+            get_client_version(identity, OVO_VERSION)
+        ),
     };
-    let mut identity = Map::new();
-    for (name, value) in crate::identity::get_identity_headers(
-        &target,
-        base.identity.as_ref(),
-        crate::identity::OVO_PRODUCT,
-        crate::identity::OVO_VERSION,
-    ) {
-        identity.insert(name, Value::from(value));
+    let defaults = Map::from_iter([("user-agent".into(), Value::from(agent))]);
+    let mut merged =
+        crate::http::headers::provider_headers_to_record(&[Some(&defaults), base.headers.as_ref()])
+            .unwrap_or_default();
+    merged.retain(|name, _| !is_reserved_header(name));
+    if !merged
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("content-type"))
+    {
+        merged.insert("content-type".into(), Value::from("application/json"));
     }
-    let mut merged: Map<String, Value> =
-        crate::http::headers::provider_headers_to_record(&[Some(&identity), base.headers.as_ref()])
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(name, _)| !is_reserved_header(name))
-            .collect();
-    merged.insert(
-        "authorization".into(),
-        Value::from(format!("Bearer {}", bearer.expose_secret())),
-    );
     merged
+}
+
+fn request_id(response: &reqwest::Response) -> Option<String> {
+    ["x-amzn-requestid", "x-amzn-request-id", "x-amz-request-id"]
+        .iter()
+        .find_map(|name| response.headers().get(*name))
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+enum Submission {
+    Streaming(reqwest::Response),
+    StrictLimit(String),
+}
+
+struct Dispatch<'a> {
+    http: &'a HttpClient,
+    model: &'a Model,
+    base: &'a StreamOptions,
+    signal: &'a CancellationToken,
+    endpoint_base: String,
+    auth: Auth,
+    signing: CredentialRedactor,
+    headers: Map<String, Value>,
+    jitter: &'a (dyn Fn() -> f64 + Sync),
+    now: &'a (dyn Fn() -> SystemTime + Sync),
+    max_attempts: u32,
+    capacity: u32,
+    clock_offset_ms: i64,
+}
+
+impl Dispatch<'_> {
+    async fn submit(
+        &mut self,
+        payload: BedrockPayload,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<Submission, Exit> {
+        let url = format!("{}{}", self.endpoint_base, payload.path);
+        let body = bytes::Bytes::from(payload.body);
+        let mut attempt = 1;
+        loop {
+            let mut headers = self.headers.clone();
+            let sent_at = (self.now)();
+            self.auth
+                .authorize(
+                    &url,
+                    &body,
+                    &mut headers,
+                    signing_time(sent_at, self.clock_offset_ms)?,
+                    &mut self.signing,
+                )
+                .map_err(|e| BedrockStreamError::plain(e.to_string()))?;
+            let post = self
+                .http
+                .prepare_signed_post(&url, &header_pairs(&headers), &self.signing)
+                .map_err(transport_exit)?;
+            sender.bind_provider(&post);
+            let sent = wait(
+                self.signal,
+                post.send_signed(&url, &body, request_policy(self.base).timeout, self.signal),
+            )
+            .await?;
+            let decision = match sent {
+                Err(error) => {
+                    let retry = transport_retry(&error)?;
+                    let delay = self
+                        .retry_delay(attempt, Some(retry), None)
+                        .ok_or_else(|| transport_exit(error))?;
+                    ControlFlow::Continue(delay)
+                }
+                Ok(response) => {
+                    self.handle_response(
+                        response,
+                        sent_at,
+                        attempt,
+                        payload.has_preferred_strict_tools,
+                        sender,
+                    )
+                    .await?
+                }
+            };
+            match decision {
+                ControlFlow::Break(submission) => return Ok(submission),
+                ControlFlow::Continue(delay) => {
+                    wait(self.signal, tokio::time::sleep(delay)).await?;
+                }
+            }
+            attempt += 1;
+        }
+    }
+
+    async fn handle_response(
+        &mut self,
+        mut response: reqwest::Response,
+        sent_at: SystemTime,
+        attempt: u32,
+        preferred_strict: bool,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<ControlFlow<Submission, Duration>, Exit> {
+        publish_response(sender, self.base, &response, self.model, self.signal)
+            .await
+            .ok_or(Exit::Aborted)?;
+        if response.status().is_success() {
+            return Ok(ControlFlow::Break(Submission::Streaming(response)));
+        }
+        let error_body = self
+            .http
+            .read_error_body(&mut response, self.signal)
+            .await
+            .map_err(transport_exit)?;
+        let status = response.status().as_u16();
+        let error = ServiceError::parse(&response, &error_body);
+        let received = (self.now)();
+        let corrected = matches!(self.auth, Auth::SigV4 { .. })
+            && update_clock(
+                &mut self.clock_offset_ms,
+                error.server_time,
+                response.headers(),
+                sent_at,
+                received,
+            );
+        let code = error.code.as_deref().map(sanitize_error_code);
+        let retry = Retry::classify(status, code, &error.core, corrected);
+        let hint = retry_after(response.headers(), received);
+        if let Some(delay) = self.retry_delay(attempt, retry, hint) {
+            return Ok(ControlFlow::Continue(delay));
+        }
+        if preferred_strict
+            && code == Some("ValidationException")
+            && is_strict_tool_limit_error_message(&error.core)
+        {
+            return Ok(ControlFlow::Break(Submission::StrictLimit(error.core)));
+        }
+        Err(error
+            .render(status, request_id(&response).as_deref(), sender)
+            .into())
+    }
+
+    fn retry_delay(
+        &mut self,
+        attempt: u32,
+        retry: Option<Retry>,
+        hint: Option<Duration>,
+    ) -> Option<Duration> {
+        let retry = retry?;
+        let cost = match retry {
+            Retry::Transient => 10,
+            Retry::Throttle => 5,
+        };
+        if attempt >= self.max_attempts || self.capacity < cost {
+            return None;
+        }
+        self.capacity -= cost;
+        Some(retry.delay(attempt, hint, (self.jitter)()))
+    }
+}
+
+enum Retry {
+    Throttle,
+    Transient,
+}
+
+impl Retry {
+    fn classify(status: u16, code: Option<&str>, message: &str, corrected: bool) -> Option<Self> {
+        if status == 429
+            || matches!(
+                code,
+                Some(
+                    "BandwidthLimitExceeded"
+                        | "EC2ThrottledException"
+                        | "LimitExceededException"
+                        | "PriorRequestNotComplete"
+                        | "ProvisionedThroughputExceededException"
+                        | "RequestLimitExceeded"
+                        | "RequestThrottled"
+                        | "RequestThrottledException"
+                        | "SlowDown"
+                        | "ThrottledException"
+                        | "Throttling"
+                        | "ThrottlingException"
+                        | "TooManyRequestsException"
+                        | "TransactionInProgressException"
+                )
+            )
+        {
+            return Some(Self::Throttle);
+        }
+        (code != Some("AbortError")
+            && (corrected
+                || matches!(status, 500 | 502..=504)
+                || matches!(
+                    code,
+                    Some(
+                        "TimeoutError"
+                            | "RequestTimeout"
+                            | "RequestTimeoutException"
+                            | "ModelNotReadyException"
+                    )
+                )
+                || (code == Some("InvalidSignatureException")
+                    && message.contains("Signature expired"))))
+        .then_some(Self::Transient)
+    }
+
+    fn delay(&self, attempt: u32, hint: Option<Duration>, jitter: f64) -> Duration {
+        let base: u32 = match self {
+            Self::Throttle => 500,
+            Self::Transient => 100,
+        };
+        let window = base
+            .saturating_mul(2u32.saturating_pow(attempt - 1))
+            .min(20_000);
+        let delay = Duration::from_secs_f64((f64::from(window) * jitter).floor() / 1000.0);
+        hint.map_or(delay, |hint| {
+            hint.clamp(delay, delay + Duration::from_secs(5))
+        })
+    }
+}
+
+fn transport_retry(error: &SendError) -> Result<Retry, Exit> {
+    match error {
+        SendError::Connect(_) => Ok(Retry::Transient),
+        SendError::Timeout {
+            source: Some(cause),
+        } if cause.is_connect() => Ok(Retry::Transient),
+        SendError::Aborted => Err(Exit::Aborted),
+        // No idempotency key or status lookup exists for ConverseStream.
+        // Do not pass transport text to the outer retry classifier either.
+        _ => Err(BedrockStreamError::plain(
+            "Bedrock inference acceptance is unknown; verify the request before resubmitting",
+        )
+        .into()),
+    }
+}
+
+fn signing_time(now: SystemTime, offset: i64) -> Result<SystemTime, BedrockStreamError> {
+    let delta = Duration::from_millis(offset.unsigned_abs());
+    if offset < 0 {
+        now.checked_sub(delta)
+    } else {
+        now.checked_add(delta)
+    }
+    .ok_or_else(|| BedrockStreamError::plain("Could not sign Bedrock request"))
+}
+
+fn update_clock(
+    offset: &mut i64,
+    server_time: Option<DateTime>,
+    headers: &reqwest::header::HeaderMap,
+    sent_at: SystemTime,
+    received: SystemTime,
+) -> bool {
+    if headers.contains_key("age")
+        || received
+            .duration_since(sent_at)
+            .is_ok_and(|d| d > Duration::from_mins(15))
+    {
+        return false;
+    }
+    let Some(server) = server_time.or_else(|| {
+        headers
+            .get("date")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| DateTime::from_str(v, Format::HttpDate).ok())
+    }) else {
+        return false;
+    };
+    let (Ok(server), Ok(now)) = (server.to_millis(), DateTime::from(received).to_millis()) else {
+        return false;
+    };
+    let next = server.saturating_sub(now);
+    let corrected = next.abs_diff(*offset) >= 240_000;
+    *offset = next;
+    corrected
+}
+
+fn retry_after(headers: &reqwest::header::HeaderMap, now: SystemTime) -> Option<Duration> {
+    let (name, value) = headers
+        .iter()
+        .find(|(k, _)| matches!(k.as_str(), "retry-after" | "x-amz-retry-after"))?;
+    let value = value.to_str().ok()?;
+    if name == "x-amz-retry-after" {
+        return Duration::try_from_secs_f64(value.parse::<f64>().ok()? / 1000.0).ok();
+    }
+    let numeric = value
+        .rsplit_once(" GMT, ")
+        .map_or(value, |(_, seconds)| seconds);
+    if let Ok(seconds) = numeric.parse::<f64>() {
+        return Duration::try_from_secs_f64(seconds).ok();
+    }
+    let date = DateTime::from_str(value, Format::HttpDate).ok()?;
+    SystemTime::try_from(date).ok()?.duration_since(now).ok()
 }
 
 fn is_reserved_header(name: &str) -> bool {
@@ -469,7 +834,7 @@ impl EventStreamFrames {
 /// A typed stream event decoded once at the wire boundary, an exception item
 /// thrown by the SDK unmarshaller, or an unmodeled event the SDK skips.
 enum FrameItem {
-    Event(BedrockEvent),
+    Event(BedrockEvent, usize),
     Exception(StreamException),
     Skip,
 }
@@ -1044,7 +1409,7 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
         }
         _ => return Ok(FrameItem::Skip),
     };
-    Ok(FrameItem::Event(event))
+    Ok(FrameItem::Event(event, message.payload().len()))
 }
 
 fn parse_exception(kind: &str, object: Map<String, Value>) -> StreamException {
@@ -1334,6 +1699,53 @@ fn wire_content_index(object: &mut Map<String, Value>) -> Result<usize, BedrockS
         .ok_or_else(|| malformed_wire("contentBlockIndex is missing"))
 }
 
+impl DeltaEvent for BedrockEvent {
+    fn fragment(&mut self) -> Fragment<'_> {
+        match self {
+            Self::ContentBlockStart {
+                content_block_index,
+                start: Some(WireUnion::Known(WireStart::ToolUse(tool))),
+                ..
+            } => Fragment::Tool {
+                index: *content_block_index as u64,
+                id: tool.tool_use_id.as_deref().unwrap_or_default(),
+                name: tool.name.as_deref().unwrap_or_default(),
+                input: None,
+            },
+            Self::ContentBlockDelta {
+                content_block_index,
+                delta: Some(WireUnion::Known(delta)),
+                ..
+            } => {
+                let key = *content_block_index as u64;
+                match delta {
+                    WireDelta::Text(text) => Fragment::Piece {
+                        field: Field::Text(key),
+                        text,
+                        replaces_block: false,
+                    },
+                    WireDelta::ReasoningContent(WireUnion::Known(Reasoning::Text(text))) => {
+                        Fragment::Piece {
+                            field: Field::Thinking(key),
+                            text,
+                            replaces_block: false,
+                        }
+                    }
+                    WireDelta::ToolUse { input, .. } => {
+                        Fragment::Argument(key, input.as_deref().unwrap_or_default())
+                    }
+                    _ => Fragment::Other,
+                }
+            }
+            Self::ContentBlockStop {
+                content_block_index,
+                ..
+            } => Fragment::End(*content_block_index as u64),
+            _ => Fragment::Other,
+        }
+    }
+}
+
 struct StreamFoldContext<'a> {
     base: &'a StreamOptions,
     signal: &'a CancellationToken,
@@ -1376,7 +1788,7 @@ enum Signature {
 }
 
 impl ThinkingState {
-    fn finish(self) -> ThinkingContent {
+    fn finish(self, sender: &AssistantStreamSender) -> ThinkingContent {
         let (signature, redacted) = match self.signature {
             Signature::Signed(text) => (text, None),
             Signature::Redacted(bytes) => (
@@ -1386,7 +1798,10 @@ impl ThinkingState {
         };
         ThinkingContent {
             thinking: self.thinking,
-            thinking_signature: Some(signature),
+            thinking_signature: sender
+                .redactor()
+                .safe_to_replay(&signature)
+                .then_some(signature),
             redacted,
         }
     }
@@ -1421,6 +1836,24 @@ impl<'a> FoldState<'a> {
             return Ok(());
         }
         Err(malformed_wire(format!("{event} before messageStart")))
+    }
+
+    async fn publish_event(
+        &mut self,
+        event: BedrockEvent,
+        call: &StreamFoldContext<'_>,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<(), Exit> {
+        if call.signal.is_cancelled() {
+            return Err(Exit::Aborted);
+        }
+        if let Some(hook) = &call.base.on_provider_stream_event {
+            let mut value =
+                serde_json::to_value(&event).map_err(|error| malformed_wire(error.to_string()))?;
+            sender.redactor().redact_json(&mut value);
+            wait(call.signal, hook(&value, self.model)).await?;
+        }
+        self.fold_event(event, sender).await.map_err(Exit::from)
     }
 
     async fn fold_event(
@@ -1669,7 +2102,7 @@ impl<'a> FoldState<'a> {
                     )
                     .await
             }
-            OpenKind::Thinking(state) => sender.thinking_end(index, state.finish()).await,
+            OpenKind::Thinking(state) => sender.thinking_end(index, state.finish(sender)).await,
             OpenKind::Tool => sender.toolcall_end(index).await,
         }
         .map_err(|_| BedrockStreamError::plain(closed()))
@@ -1748,7 +2181,7 @@ impl<'a> FoldState<'a> {
                 sender
                     .patch(
                         open.content_index,
-                        AssistantContentBlock::Thinking(state.finish()),
+                        AssistantContentBlock::Thinking(state.finish(sender)),
                     )
                     .await
                     .map_err(|_| BedrockStreamError::plain(closed()))?;
@@ -1882,89 +2315,262 @@ fn stream_exception_error(
     }
 }
 
-fn http_error(
-    status: u16,
-    body: &str,
-    response_request_id: Option<&str>,
-    response_error_type: Option<&str>,
-    sender: &mut AssistantStreamSender,
-) -> BedrockStreamError {
-    let parsed = crate::json::from_str::<Value>(body)
-        .ok()
-        .and_then(|value| value.as_object().cloned());
-    let parsed_json = parsed.is_some();
-    let core = parsed.as_ref().map_or_else(
-        || {
-            "expected JSON response body\n  Deserialization error: to see the raw response, inspect the hidden field {error}.$response on this object."
-                .to_owned()
-        },
-        |object| {
-            object
-                .get("message")
-                .or_else(|| object.get("Message"))
-                .and_then(Value::as_str)
-                .unwrap_or("UnknownError")
-                .to_owned()
-        },
-    );
-    let body_code = parsed.as_ref().and_then(|object| {
-        object
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case("code"))
-            .and_then(|(_, value)| error_code_value(value))
-            .or_else(|| object.get("__type").and_then(error_code_value))
-    });
-    let mut raw_code = response_error_type
-        .map(str::to_owned)
-        .or(body_code)
-        .or_else(|| parsed_json.then(|| "Unknown".to_owned()));
-    let original = raw_code.as_deref().map(sanitize_error_code);
-    let known = original.and_then(exception_prefix);
-    let exception = original.is_some_and(|code| code.ends_with("Exception"));
-    let render = |text: &str| {
-        let fields = serde_json::json!({"status":status,"body":text});
-        format_provider_error(&normalize_provider_error(&core, Some(&fields)), None)
-    };
-    let original_core = if parsed_json {
-        core.clone()
-    } else {
-        render(body)
-    };
-    let hint = retention_hint(&original_core);
-    sender.classify_terminal(&format_bedrock_error(
-        &original_core,
-        known.or(original),
-        hint,
-    ));
-    // AWS separators can occur inside an echoed token. Split only after
-    // masking for display, retaining the original exception classification.
-    if let Some(raw) = &mut raw_code {
-        sender.redactor().redact_field(raw);
-    }
-    let displayed = raw_code.as_deref().map(sanitize_error_code);
-    let prefix = known.or(displayed);
-    let message = if parsed_json {
-        format_bedrock_error(&core, prefix, hint)
-    } else {
-        match display_body(sender.redactor(), &Value::String(body.to_owned())) {
-            Ok(text) => format_bedrock_error(&render(&text), prefix, hint),
-            Err(error) => return BedrockStreamError::plain(error.to_string()),
-        }
-    };
-    let diagnostic = failure_diagnostic(
-        Some(status),
-        displayed.filter(|_| exception),
-        response_request_id,
-    );
-    BedrockStreamError {
-        message,
-        diagnostic,
-    }
+struct ServiceError<'a> {
+    server_time: Option<DateTime>,
+    core: String,
+    code: Option<String>,
+    raw: Option<&'a str>,
 }
 
+impl<'a> ServiceError<'a> {
+    fn parse(response: &reqwest::Response, body: &'a str) -> Self {
+        let response_error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok());
+        let parsed = crate::json::from_str::<Value>(body)
+            .ok()
+            .and_then(|value| value.as_object().cloned());
+        let server_time = parsed
+            .as_ref()
+            .and_then(|object| object.get("ServerTime"))
+            .and_then(Value::as_str)
+            .and_then(|time| DateTime::from_str(time, Format::DateTimeWithOffset).ok());
+        let parsed_json = parsed.is_some();
+        let core = parsed.as_ref().map_or(
+            "expected JSON response body\n  Deserialization error: to see the raw response, inspect the hidden field {error}.$response on this object.",
+            |object| object.get("message").or_else(|| object.get("Message"))
+                .and_then(Value::as_str).unwrap_or("UnknownError"),
+        ).to_owned();
+        let body_code = parsed.as_ref().and_then(|object| {
+            object
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("code"))
+                .and_then(|(_, value)| error_code_value(value))
+                .or_else(|| object.get("__type").and_then(error_code_value))
+        });
+        let code = response_error_type
+            .map(str::to_owned)
+            .or(body_code)
+            .or_else(|| parsed_json.then(|| "Unknown".to_owned()));
+        Self {
+            server_time,
+            core,
+            code,
+            raw: (!parsed_json).then_some(body),
+        }
+    }
+
+    fn render(
+        self,
+        status: u16,
+        response_request_id: Option<&str>,
+        sender: &mut AssistantStreamSender,
+    ) -> BedrockStreamError {
+        let core = self.core;
+        let mut raw_code = self.code;
+        let parsed_json = self.raw.is_none();
+        let body = self.raw.unwrap_or_default();
+        let original = raw_code.as_deref().map(sanitize_error_code);
+        let known = original.and_then(exception_prefix);
+        let exception = original.is_some_and(|code| code.ends_with("Exception"));
+        let render = |text: &str| {
+            let fields = serde_json::json!({"status":status,"body":text});
+            format_provider_error(&normalize_provider_error(&core, Some(&fields)), None)
+        };
+        let original_core = if parsed_json {
+            core.clone()
+        } else {
+            render(body)
+        };
+        let hint = retention_hint(&original_core);
+        sender.classify_terminal(&format_bedrock_error(
+            &original_core,
+            known.or(original),
+            hint,
+        ));
+        // AWS separators can occur inside an echoed token. Split only after
+        // masking for display, retaining the original exception classification.
+        if let Some(raw) = &mut raw_code {
+            sender.redactor().redact_field(raw);
+        }
+        let displayed = raw_code.as_deref().map(sanitize_error_code);
+        let prefix = known.or(displayed);
+        let message = if parsed_json {
+            format_bedrock_error(&core, prefix, hint)
+        } else {
+            match display_body(sender.redactor(), &Value::String(body.to_owned())) {
+                Ok(text) => format_bedrock_error(&render(&text), prefix, hint),
+                Err(error) => return BedrockStreamError::plain(error.to_string()),
+            }
+        };
+        let diagnostic = failure_diagnostic(
+            Some(status),
+            displayed.filter(|_| exception),
+            response_request_id,
+        );
+        BedrockStreamError {
+            message,
+            diagnostic,
+        }
+    }
+}
 fn error_code_value(value: &Value) -> Option<String> {
     value
         .as_str()
         .map(str::to_owned)
         .or_else(|| value.as_f64().map(|number| number.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct RetryTrace {
+        start: Option<tokio::time::Instant>,
+        delays: Vec<Duration>,
+    }
+
+    impl RetryTrace {
+        fn now(&mut self) -> SystemTime {
+            if let Some(start) = self.start.take() {
+                self.delays.push(start.elapsed());
+                tokio::time::resume();
+            }
+            SystemTime::now()
+        }
+    }
+
+    /// parity: AI-API-BEDROCK
+    #[tokio::test]
+    async fn bedrock_submit_waits_for_standard_backoff() -> Result<(), Box<dyn std::error::Error>> {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                ResponseTemplate::new(429).set_body_json(serde_json::json!({"message":"probe"})),
+            )
+            .mount(&server)
+            .await;
+        let vectors = ovo_testkit::support::vector("vectors/ai/bedrock-stream.json");
+        let model = serde_json::from_value(vectors.get("model").ok_or("model")?.clone())?;
+        let (mut sender, _receiver) =
+            AssistantStream::channel(initial_message(&model), STREAM_CAPACITY);
+        // Pause only between retry classification and signing the next
+        // attempt. Socket I/O never advances the paused Tokio clock.
+        let observed = std::sync::Mutex::new(RetryTrace::default());
+        let clock = || {
+            observed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let now = || clock().now();
+        let jitter = || {
+            tokio::time::pause();
+            clock().start = Some(tokio::time::Instant::now());
+            0.5
+        };
+        let base = StreamOptions::default();
+        let mut dispatch = Dispatch {
+            http: &HttpClient::default(),
+            model: &model,
+            base: &base,
+            signal: &CancellationToken::new(),
+            endpoint_base: server.uri(),
+            auth: Auth::Bearer("test-marker".into()),
+            signing: CredentialRedactor::unconfigured(),
+            headers: Map::new(),
+            jitter: &jitter,
+            now: &now,
+            max_attempts: 3,
+            capacity: 500,
+            clock_offset_ms: 0,
+        };
+        let payload = BedrockPayload {
+            path: "/".into(),
+            body: b"{}".to_vec(),
+            has_preferred_strict_tools: false,
+        };
+        if !matches!(
+            dispatch.submit(payload, &mut sender).await,
+            Err(Exit::Failed(_))
+        ) {
+            return Err("expected throttle".into());
+        }
+        let trace = ovo_testkit::support::vector_cases("vectors/ai/bedrock-signing.json")
+            .into_iter()
+            .find(|case| case.get("status") == Some(&Value::from(429)))
+            .ok_or("429 trace")?;
+        let delays: Vec<u64> =
+            serde_json::from_value(trace.get("delays").ok_or("delays")?.clone())?;
+        let actual = observed
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .delays;
+        // Tokio rounds a timer deadline up to the next millisecond.
+        let matches = |(elapsed, delay): (&Duration, &u64)| {
+            let expected = Duration::from_millis(*delay);
+            (expected..=expected + Duration::from_millis(1)).contains(elapsed)
+        };
+        if actual.len() != delays.len() || !actual.iter().zip(&delays).all(matches) {
+            return Err(format!("expected {delays:?} ms, waited {actual:?}").into());
+        }
+        Ok(())
+    }
+
+    /// parity: AI-API-BEDROCK
+    #[test]
+    fn bedrock_standard_retry_delays() -> Result<(), Box<dyn std::error::Error>> {
+        for case in ovo_testkit::support::vector_cases("vectors/ai/bedrock-signing.json") {
+            check_retry_delays(&case)?;
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "assertions compare delays while ? propagates fixture errors"
+    )]
+    fn check_retry_delays(case: &Value) -> Result<(), Box<dyn std::error::Error>> {
+        let status = serde_json::from_value(case.get("status").ok_or("status")?.clone())?;
+        let code = case.get("code").and_then(Value::as_str);
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (key, name) in [
+            ("retryAfter", "retry-after"),
+            ("amzRetryAfter", "x-amz-retry-after"),
+        ] {
+            if let Some(value) = case.get(key).and_then(Value::as_str) {
+                headers.insert(name, value.parse()?);
+            }
+        }
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let skew = case.get("skewSeconds").and_then(Value::as_i64).unwrap_or(0);
+        let date = DateTime::from_secs(1_700_000_000 + skew).fmt(Format::HttpDate)?;
+        headers.insert("date", date.parse()?);
+        if case.get("cached") == Some(&Value::Bool(true)) {
+            headers.insert("age", "0".parse()?);
+        }
+        let server = case
+            .get("serverTimeSeconds")
+            .and_then(Value::as_i64)
+            .map(|seconds| DateTime::from_secs(1_700_000_000 + seconds));
+        let mut offset = 0;
+        let corrected = update_clock(&mut offset, server, &headers, now, now);
+        assert!(!update_clock(&mut offset, server, &headers, now, now));
+        let hint = retry_after(&headers, now);
+        let delays: Vec<u64> = serde_json::from_value(case.get("delays").ok_or("delays")?.clone())?;
+        for (i, expected) in delays.into_iter().enumerate() {
+            let retry = if case.get("reset") == Some(&Value::Bool(true)) {
+                Retry::Transient
+            } else {
+                Retry::classify(status, code, "probe", corrected).ok_or("expected retry")?
+            };
+            assert_eq!(
+                retry.delay(u32::try_from(i)? + 1, hint, 0.5),
+                Duration::from_millis(expected)
+            );
+        }
+        Ok(())
+    }
 }

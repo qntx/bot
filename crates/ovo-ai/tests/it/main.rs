@@ -33,6 +33,10 @@ mod azure_stream;
 #[cfg(feature = "bedrock")]
 mod bedrock;
 #[cfg(feature = "bedrock")]
+mod bedrock_credentials;
+#[cfg(feature = "bedrock")]
+mod bedrock_signing;
+#[cfg(feature = "bedrock")]
 mod bedrock_stream;
 mod cache_warming;
 mod catalog;

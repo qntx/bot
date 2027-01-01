@@ -35,6 +35,7 @@ aws-config             = { workspace = true, optional = true }
 aws-credential-types   = { workspace = true, optional = true }
 aws-sigv4              = { workspace = true, optional = true }
 aws-smithy-eventstream = { workspace = true, optional = true }
+aws-smithy-runtime-api = { version = "=1.23.1", optional = true }
 aws-smithy-types       = { workspace = true, optional = true }
 zstd                   = { workspace = true, optional = true }
 uuid                   = { workspace = true, optional = true }
@@ -64,7 +65,7 @@ default = ["runtime", "http", "host"]
 runtime = ["dep:tokio", "dep:tokio-util", "dep:futures", "dep:bytes", "dep:url"]
 http    = ["runtime", "dep:reqwest", "dep:hyper", "dep:jsonwebtoken", "dep:base64", "dep:percent-encoding", "dep:zstd", "dep:uuid", "dep:tokio-tungstenite", "dep:tokio-websockets", "dep:regex-automata"]
 host    = ["runtime", "tokio/process", "dep:rustix"]
-bedrock = ["http", "dep:indexmap", "dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4", "dep:aws-smithy-eventstream", "dep:aws-smithy-types"]
+bedrock = ["http", "dep:indexmap", "dep:aws-config", "dep:aws-credential-types", "dep:aws-sigv4", "dep:aws-smithy-eventstream", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types"]
 specta  = ["dep:specta"]
 
 [[test]]
