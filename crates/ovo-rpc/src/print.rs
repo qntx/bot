@@ -5,7 +5,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use futures::{FutureExt, Stream, StreamExt};
+use futures::{FutureExt, Stream, StreamExt, TryFutureExt};
 use ovo_harness::{AgentSession, AgentSessionRuntime, SessionEvent, SessionEvents};
 use tokio::sync::watch;
 
@@ -295,11 +295,10 @@ async fn run_one_prompt(
         // a token to cancel. Abort the new token if startup overlapped it.
         if stopping.load(Ordering::Relaxed) {
             let ((), outcome) = tokio::join!(session.abort(), run.outcome());
-            outcome?;
-        } else {
-            while run.next().await.is_some() {}
-            run.outcome().await?;
+            return outcome.map(|()| PrintDisposition::NoOutput);
         }
+        while run.next().await.is_some() {}
+        run.outcome().await?;
         return Ok(PrintDisposition::CompletedRun);
     }
     Ok(PrintDisposition::NoOutput)
@@ -315,7 +314,12 @@ async fn drive_prompt(
     executor: &ovo_tools::LocalExecutor,
 ) -> Result<PrintDisposition, ForwardError> {
     let stopping = AtomicBool::new(false);
-    let run = run_one_prompt(session, prompt, stderr, &stopping);
+    let run = run_one_prompt(session, prompt, stderr, &stopping).map_err(|error| {
+        ForwardError::Prompt(match error {
+            ovo_harness::PromptError::Persist(write) => write.operator_detail(),
+            other => other.to_string(),
+        })
+    });
     tokio::pin!(run);
     let result = loop {
         tokio::select! {
@@ -330,10 +334,7 @@ async fn drive_prompt(
                     break Err(error);
                 }
             }
-            result = &mut run => return result.map_err(|error| ForwardError::Prompt(match error {
-                ovo_harness::PromptError::Persist(write) => write.operator_detail(),
-                other => other.to_string(),
-            })),
+            result = &mut run => return result,
         }
     };
     if let Some(stream) = subscription {
@@ -345,8 +346,11 @@ async fn drive_prompt(
         stopping.store(true, Ordering::Relaxed);
         // Cancel before killing a tool can unblock the agent. Abort itself
         // waits for settlement, so the prompt must keep draining alongside it.
-        let ((), (), _) =
+        let ((), (), settled) =
             tokio::join!(biased; session.abort(), async { executor.kill_all(); }, run);
+        // A signal still yields the interrupted run's final diagnostic. A
+        // forwarding failure takes precedence over the drained outcome.
+        return result.and(settled);
     }
     result
 }
