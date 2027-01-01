@@ -204,6 +204,11 @@ impl AssistantStreamSender {
         self.started
     }
 
+    #[cfg(feature = "http")]
+    pub(crate) const fn has_blocks(&self) -> bool {
+        self.next_index != 0
+    }
+
     /// Read the consumer's fold after all preceding patches, including when
     /// lazy forwarding puts another queue between us and the accumulator.
     #[cfg(feature = "http")]

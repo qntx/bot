@@ -10,6 +10,7 @@ use ovo_ai::options::{CacheRetention, StreamOptions, Transport};
 use ovo_ai::provider::ChatApi;
 use ovo_ai::stream::AssistantStream;
 use ovo_ai::transcript::normalize_context;
+use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::model::Model;
 use ovo_testkit::support::vector;
@@ -510,6 +511,341 @@ async fn codex_reuse_redacts_handshake_and_current_headers() {
     );
     for marker in [original, current] {
         assert!(!published.contains(&marker), "header echo");
+    }
+}
+
+fn text_frame(value: &Value) -> FrameScript {
+    FrameScript::Text {
+        data: value.to_string(),
+    }
+}
+
+async fn collect_stream(mut stream: AssistantStream) -> (Vec<Value>, StopReason) {
+    let mut kinds = Vec::new();
+    while let Some(event) = tokio::time::timeout(LIMIT, stream.next())
+        .await
+        .unwrap_or_else(|_| panic!("no next event"))
+    {
+        kinds.push(json!(event)["type"].clone());
+    }
+    let result = stream.result().await;
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| *k == "done" || *k == "error")
+            .count(),
+        1,
+        "single terminal: {kinds:?}"
+    );
+    assert!(
+        kinds.iter().filter(|k| *k == "start").count() <= 1,
+        "duplicate start: {kinds:?}"
+    );
+    (kinds, result.stop_reason)
+}
+
+struct MissingCase {
+    name: &'static str,
+    first: Vec<FrameScript>,
+    second: Vec<FrameScript>,
+}
+
+fn block_start_missing_cases() -> (FrameScript, Vec<MissingCase>) {
+    let missing_error =
+        text_frame(&json!({"type": "error", "code": "previous_response_not_found"}));
+    let missing_failed = text_frame(&json!({
+        "type": "response.failed",
+        "response": {
+            "error": {
+                "code": "previous_response_not_found",
+                "message": "Previous response not found"
+            }
+        }
+    }));
+    let unfinished_call = text_frame(&json!({
+        "type": "response.output_item.added",
+        "output_index": 0,
+        "item": {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_1",
+            "name": "delete_file",
+            "arguments": "{\"path\":\"/tmp/x\"}"
+        }
+    }));
+    let started_message = text_frame(&json!({
+        "type": "response.output_item.added",
+        "output_index": 0,
+        "item": { "type": "message", "id": "msg_1", "role": "assistant", "content": [] }
+    }));
+    let text_delta = text_frame(&json!({
+        "type": "response.output_text.delta",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": "partial"
+    }));
+    let started_reasoning = text_frame(&json!({
+        "type": "response.output_item.added",
+        "output_index": 0,
+        "item": { "type": "reasoning", "id": "rs_1", "summary": [] }
+    }));
+    let finished_message = text_frame(&json!({
+        "type": "response.output_item.done",
+        "output_index": 0,
+        "item": {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "partial" }]
+        }
+    }));
+    let close_1011 = FrameScript::Close {
+        code: Some(1011),
+        reason: Some("lost".into()),
+    };
+    let cases = vec![
+        MissingCase {
+            name: "unfinished-tool-error",
+            first: vec![unfinished_call.clone(), missing_error.clone()],
+            second: vec![completed("reply-1")],
+        },
+        MissingCase {
+            name: "unfinished-tool-response-failed",
+            first: vec![unfinished_call, missing_failed],
+            second: vec![completed("reply-1")],
+        },
+        MissingCase {
+            name: "started-message-close-retry",
+            first: vec![started_message.clone(), text_delta, missing_error.clone()],
+            second: vec![close_1011],
+        },
+        MissingCase {
+            name: "started-reasoning",
+            first: vec![started_reasoning, missing_error.clone()],
+            second: vec![completed("reply-1")],
+        },
+        MissingCase {
+            name: "completed-message",
+            first: vec![started_message, finished_message, missing_error.clone()],
+            second: vec![completed("reply-1")],
+        },
+    ];
+    (missing_error, cases)
+}
+
+#[tokio::test]
+async fn codex_previous_response_not_found_does_not_retry_after_block_start() {
+    let (missing_error, cases) = block_start_missing_cases();
+    let vectors = vector("vectors/ai/codex-sessions.json");
+    for transport in [Transport::Auto, Transport::WebsocketCached] {
+        for MissingCase {
+            name,
+            first,
+            second,
+        } in &cases
+        {
+            let server = Loopback::start(
+                vec![
+                    ConnectionScript {
+                        frames: first.clone(),
+                        frame_delay_ms: Some(0),
+                        ..ConnectionScript::default()
+                    },
+                    ConnectionScript {
+                        frames: second.clone(),
+                        frame_delay_ms: Some(0),
+                        ..ConnectionScript::default()
+                    },
+                ],
+                vec![ResponseScript {
+                    sse: vectors["sse"].as_str().map(str::to_owned),
+                    ..ResponseScript::default()
+                }],
+            )
+            .await;
+            let model = model(&vectors, &server);
+            let api = new_api();
+            let mut base = options("account", SESSION);
+            base.transport = Some(transport);
+            let (kinds, stop_reason) = collect_stream(start(&api, &model, base)).await;
+            assert_eq!(
+                server.recording().upgrades.len(),
+                1,
+                "{name} ({transport:?}) retried after block start: {kinds:?}"
+            );
+            assert!(
+                server.recording().posts.is_empty(),
+                "{name} ({transport:?}) fell back to SSE: {kinds:?}"
+            );
+            assert_eq!(
+                stop_reason,
+                StopReason::Error,
+                "{name} ({transport:?}) did not terminate with error: {kinds:?}"
+            );
+            assert_eq!(
+                kinds.last(),
+                Some(&json!("error")),
+                "{name} ({transport:?}) terminal: {kinds:?}"
+            );
+        }
+    }
+
+    let created = text_frame(&json!({
+        "type": "response.created",
+        "response": { "id": "resp_pending" }
+    }));
+    let server = Loopback::start(
+        vec![
+            ConnectionScript {
+                frames: vec![created, missing_error],
+                frame_delay_ms: Some(0),
+                ..ConnectionScript::default()
+            },
+            script(1),
+        ],
+        vec![ResponseScript {
+            sse: vectors["sse"].as_str().map(str::to_owned),
+            ..ResponseScript::default()
+        }],
+    )
+    .await;
+    let model = model(&vectors, &server);
+    let api = new_api();
+    let (kinds, stop_reason) =
+        collect_stream(start(&api, &model, options("account", SESSION))).await;
+    assert_eq!(server.recording().upgrades.len(), 2, "created-only retries");
+    assert!(
+        server.recording().posts.is_empty(),
+        "created-only stays on ws"
+    );
+    assert_eq!(kinds, ["start", "done"]);
+    assert_eq!(stop_reason, StopReason::Stop);
+}
+
+#[tokio::test]
+async fn codex_idle_control_frames_preserve_reuse_and_evict_others() {
+    let ping = |data: Vec<u8>| FrameScript::Ping { data: Some(data) };
+    let pong = |data: Vec<u8>| FrameScript::Pong { data: Some(data) };
+    let vectors = vector("vectors/ai/codex-sessions.json");
+
+    let run_pair = |trailing: Vec<FrameScript>, wait_eof: bool| {
+        let vectors = vectors.clone();
+        async move {
+            let mut turn_0 = vec![completed("reply-0")];
+            turn_0.extend(trailing);
+            let server = Loopback::start(
+                vec![
+                    ConnectionScript {
+                        turns: vec![turn_0, vec![completed("reply-1")]],
+                        frame_delay_ms: Some(0),
+                        ..ConnectionScript::default()
+                    },
+                    script(1),
+                ],
+                vec![],
+            )
+            .await;
+            let model = model(&vectors, &server);
+            let api = new_api();
+            let mut first = options("account", SESSION);
+            first.transport = Some(Transport::Auto);
+            assert_eq!(events(start(&api, &model, first)).await, ["start", "done"]);
+            if wait_eof {
+                assert!(
+                    server.wait_for(|r| r.finished_upgrades == 1, LIMIT).await,
+                    "server did not close idle EOF socket"
+                );
+            } else {
+                // Ensure the trailing frame batch flushed into the client socket buffer.
+                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let mut second = options("account", SESSION);
+            second.transport = Some(Transport::WebsocketCached);
+            assert_eq!(events(start(&api, &model, second)).await, ["start", "done"]);
+            let stats = api.websocket_debug_stats(SESSION).unwrap();
+            (server, stats)
+        }
+    };
+
+    let (ping_server, ping_stats) =
+        run_pair(vec![ping(vec![1, 2, 3]), pong(vec![4, 5])], false).await;
+    assert_eq!(
+        ping_server.recording().upgrades.len(),
+        1,
+        "ping+pong preserved"
+    );
+    assert_eq!(ping_stats.connections_created, 1);
+    assert_eq!(ping_stats.connections_reused, 1);
+    assert_eq!(ping_stats.delta_requests, 1);
+    assert_eq!(ping_stats.full_context_requests, 1);
+    assert_eq!(
+        ping_stats.last_previous_response_id.as_deref(),
+        Some("reply-0")
+    );
+    assert!(
+        ping_server.recording().client_frames[0]
+            .iter()
+            .any(|frame| *frame == json!({"type": "pong", "data": [1, 2, 3]})),
+        "auto-pong must flush on reused turn: {:?}",
+        ping_server.recording().client_frames[0]
+    );
+
+    let (cap_server, cap_stats) = run_pair((0..32).map(|i| ping(vec![i])).collect(), false).await;
+    assert_eq!(
+        cap_server.recording().upgrades.len(),
+        1,
+        "32 pings preserved"
+    );
+    assert_eq!(cap_stats.connections_created, 1);
+    assert_eq!(cap_stats.connections_reused, 1);
+    assert_eq!(cap_stats.delta_requests, 1);
+    assert_eq!(
+        cap_server.recording().client_frames[0]
+            .iter()
+            .filter(|frame| frame["type"] == "pong")
+            .count(),
+        32,
+        "all 32 idle pings must be drained and ponged"
+    );
+
+    let (flood_server, flood_stats) =
+        run_pair((0..33).map(|i| ping(vec![i])).collect(), false).await;
+    assert_eq!(
+        flood_server.recording().upgrades.len(),
+        2,
+        "33 pings evicted"
+    );
+    assert_eq!(flood_stats.connections_created, 2);
+    assert_eq!(flood_stats.connections_reused, 0);
+    assert_eq!(flood_stats.delta_requests, 0);
+    assert_eq!(flood_stats.full_context_requests, 2);
+
+    for (name, trailing, wait_eof) in [
+        (
+            "ping-then-close",
+            vec![
+                ping(vec![9]),
+                FrameScript::Close {
+                    code: Some(1000),
+                    reason: Some("bye".into()),
+                },
+            ],
+            false,
+        ),
+        (
+            "ping-then-unsolicited-text",
+            vec![ping(vec![9]), text_frame(&json!({"type": "unsolicited"}))],
+            false,
+        ),
+        ("eof", vec![FrameScript::Eof], true),
+    ] {
+        let (evict_server, evict_stats) = run_pair(trailing, wait_eof).await;
+        assert_eq!(evict_server.recording().upgrades.len(), 2, "{name} evicted");
+        assert_eq!(evict_stats.connections_created, 2, "{name}");
+        assert_eq!(evict_stats.connections_reused, 0, "{name}");
+        assert_eq!(evict_stats.delta_requests, 0, "{name}");
+        assert_eq!(evict_stats.full_context_requests, 2, "{name}");
     }
 }
 

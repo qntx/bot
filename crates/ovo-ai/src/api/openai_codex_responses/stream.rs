@@ -105,7 +105,8 @@ impl OpenAiCodexResponsesApi {
     /// Unless SSE is forced, try a session WebSocket first. Transport failures
     /// select SSE for future turns in the session and fall back immediately
     /// only before start. A pre-start connection limit and a missing previous
-    /// response each retry once on a fresh socket with full context. Missing
+    /// response (before any output block starts) each retry once on a fresh
+    /// socket with full context. Missing
     /// sessions and busy connections use disposable sockets. `CacheRetention::None`
     /// bypasses both connection reuse and fallback memory.
     /// API and protocol errors otherwise end the turn. SSE retries default to
@@ -267,13 +268,21 @@ impl OpenAiCodexResponsesApi {
             if owner.is_cancelled() {
                 return Err(String::from(SESSION_CLOSED));
             }
-            match ws_recovery(&error, started, retried_connection_limit, retried_missing) {
+            let phase = if sender.has_blocks() {
+                AttemptPhase::HasBlocks
+            } else if started {
+                AttemptPhase::StartedWithoutBlocks
+            } else {
+                AttemptPhase::BeforeStart
+            };
+            match ws_recovery(&error, phase, retried_connection_limit, retried_missing) {
                 WsRecovery::RetryLimit => retried_connection_limit = true,
                 WsRecovery::RetryMissing => retried_missing = true,
                 WsRecovery::Rethrow => return Err(error.message()),
                 WsRecovery::Diagnostic => {
-                    lease.failed(error.message(), started, sender.redactor());
-                    after_transport_diagnostic(sender, &error, started, turn).await?;
+                    let emitted = phase != AttemptPhase::BeforeStart;
+                    lease.failed(error.message(), emitted, sender.redactor());
+                    after_transport_diagnostic(sender, &error, emitted, turn).await?;
                     return Ok(None);
                 }
             }
@@ -440,15 +449,26 @@ struct WsTurn<'a> {
     signal: &'a CancellationToken,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttemptPhase {
+    /// Before the first mapped event on this attempt.
+    BeforeStart,
+    /// Started on this attempt without opening any assistant output block.
+    StartedWithoutBlocks,
+    /// At least one assistant output block has been opened on the stream.
+    HasBlocks,
+}
+
 /// pi's websocket `catch` order.
 ///
 /// Abort rethrows, the connection limit retries once pre-start, non-transport
 /// errors rethrow, transport failures append the diagnostic and either
 /// rethrow post-start or fall back to SSE.
+#[derive(Debug, PartialEq, Eq)]
 enum WsRecovery {
     /// Retry a pre-start connection limit on a fresh socket.
     RetryLimit,
-    /// Retry a missing history with the full request, even after start.
+    /// Retry a missing history with the full request before any output block starts.
     RetryMissing,
     /// The error is final without a diagnostic.
     Rethrow,
@@ -458,23 +478,29 @@ enum WsRecovery {
 
 fn ws_recovery(
     error: &WsError,
-    started: bool,
+    phase: AttemptPhase,
     retried_connection_limit: bool,
     retried_missing: bool,
 ) -> WsRecovery {
     if !retried_missing
+        && phase != AttemptPhase::HasBlocks
         && matches!(error, WsError::Api { code: Some(code), .. } if code == "previous_response_not_found")
     {
         return WsRecovery::RetryMissing;
     }
-    if !started && error.is_connection_limit() && !retried_connection_limit {
+    if phase == AttemptPhase::BeforeStart
+        && error.is_connection_limit()
+        && !retried_connection_limit
+    {
         return WsRecovery::RetryLimit;
     }
     // upstream's rethrow needs `isCodexNonTransportError(error) &&
     // !connectionLimitBeforeStart`: a pre-start connection limit escapes the
     // non-transport class even after the single retry is spent, so it still
     // records the diagnostic and falls back to SSE.
-    if error.is_non_transport() && (started || !error.is_connection_limit()) {
+    if error.is_non_transport()
+        && (phase != AttemptPhase::BeforeStart || !error.is_connection_limit())
+    {
         return WsRecovery::Rethrow;
     }
     WsRecovery::Diagnostic
@@ -1101,5 +1127,78 @@ mod tests {
         assert!(!retryable(501, ""));
         assert!(retryable(400, "Service Unavailable"));
         assert!(!retryable(400, "bad input"));
+    }
+
+    #[test]
+    fn ws_recovery_blocks_retries_after_output_starts() {
+        use super::{AttemptPhase, WsError, WsRecovery, ws_recovery};
+
+        let missing = || WsError::Api {
+            code: Some(String::from("previous_response_not_found")),
+            message: String::from("missing"),
+        };
+        let limit = || WsError::Api {
+            code: Some(String::from("websocket_connection_limit_reached")),
+            message: String::from("limit"),
+        };
+        let api = || WsError::Api {
+            code: Some(String::from("server_error")),
+            message: String::from("boom"),
+        };
+        let protocol = || WsError::Protocol(String::from("bad json"));
+        let transport = || WsError::Transport(String::from("lost"));
+
+        assert_eq!(
+            ws_recovery(&missing(), AttemptPhase::BeforeStart, false, false),
+            WsRecovery::RetryMissing
+        );
+        assert_eq!(
+            ws_recovery(&missing(), AttemptPhase::StartedWithoutBlocks, false, false),
+            WsRecovery::RetryMissing
+        );
+        assert_eq!(
+            ws_recovery(&missing(), AttemptPhase::HasBlocks, false, false),
+            WsRecovery::Rethrow
+        );
+        assert_eq!(
+            ws_recovery(&missing(), AttemptPhase::BeforeStart, false, true),
+            WsRecovery::Rethrow
+        );
+
+        assert_eq!(
+            ws_recovery(&limit(), AttemptPhase::BeforeStart, false, false),
+            WsRecovery::RetryLimit
+        );
+        assert_eq!(
+            ws_recovery(&limit(), AttemptPhase::BeforeStart, true, false),
+            WsRecovery::Diagnostic
+        );
+        assert_eq!(
+            ws_recovery(&limit(), AttemptPhase::StartedWithoutBlocks, false, false),
+            WsRecovery::Rethrow
+        );
+        assert_eq!(
+            ws_recovery(&limit(), AttemptPhase::HasBlocks, false, false),
+            WsRecovery::Rethrow
+        );
+
+        for phase in [
+            AttemptPhase::BeforeStart,
+            AttemptPhase::StartedWithoutBlocks,
+            AttemptPhase::HasBlocks,
+        ] {
+            assert_eq!(
+                ws_recovery(&api(), phase, false, false),
+                WsRecovery::Rethrow
+            );
+            assert_eq!(
+                ws_recovery(&protocol(), phase, false, false),
+                WsRecovery::Rethrow
+            );
+            assert_eq!(
+                ws_recovery(&transport(), phase, false, false),
+                WsRecovery::Diagnostic
+            );
+        }
     }
 }

@@ -43,6 +43,12 @@ pub(crate) enum FrameScript {
         #[serde(default)]
         data: Option<Vec<u8>>,
     },
+    /// A pong keepalive frame.
+    Pong {
+        /// The pong payload.
+        #[serde(default)]
+        data: Option<Vec<u8>>,
+    },
     /// A close frame.
     Close {
         /// The close code; absent means a frame without a status.
@@ -495,6 +501,7 @@ async fn send_frames(
             }
             FrameScript::Binary { data } => Message::Binary(data.clone().into()),
             FrameScript::Ping { data } => Message::Ping(data.clone().unwrap_or_default().into()),
+            FrameScript::Pong { data } => Message::Pong(data.clone().unwrap_or_default().into()),
             FrameScript::Close { code, reason } => Message::Close(code.map(|code| {
                 tokio_tungstenite::tungstenite::protocol::CloseFrame {
                     code: code.into(),

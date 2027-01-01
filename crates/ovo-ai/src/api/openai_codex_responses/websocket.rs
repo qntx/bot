@@ -38,6 +38,9 @@ pub(crate) const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const OPENAI_BETA_RESPONSES_WEBSOCKETS: &str = "responses_websockets=2026-02-06";
 /// Close code the browser reports for a connection lost without a close frame.
 const ABNORMAL_CLOSE: u16 = 1006;
+/// Cap idle control frames drained per reuse check so a ping flood cannot
+/// spin or buffer unbounded auto-pongs before the next request flushes.
+const MAX_IDLE_CONTROL_FRAMES: usize = 32;
 
 pub(crate) type Socket = WebSocketStream<reqwest::Upgraded>;
 
@@ -51,10 +54,23 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    /// The peer can close or leave unsolicited data queued between turns.
-    /// Never attribute such a message to the next request.
+    /// The peer can send keepalive pings/pongs, close, or leave unsolicited
+    /// data queued between turns. Drain bounded control frames; reject
+    /// closure, errors, data, or a control-frame flood.
     pub(super) fn reusable(&mut self, url: &str) -> bool {
-        self.url == url && self.socket.next().now_or_never().is_none()
+        if self.url != url {
+            return false;
+        }
+        for drained in 0..=MAX_IDLE_CONTROL_FRAMES {
+            match self.socket.next().now_or_never() {
+                None => return true,
+                Some(Some(Ok(message)))
+                    if drained < MAX_IDLE_CONTROL_FRAMES
+                        && (message.is_ping() || message.is_pong()) => {}
+                Some(_) => return false,
+            }
+        }
+        false
     }
 }
 
