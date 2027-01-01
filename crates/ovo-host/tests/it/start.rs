@@ -1450,13 +1450,55 @@ async fn assert_handled(
     );
 }
 
+fn current_thread() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+}
+
+fn start_on(
+    runtime: &tokio::runtime::Runtime,
+) -> (tempfile::TempDir, ovo_harness::AgentSessionRuntime) {
+    let (temp, work, agent) = fixture();
+    let host = runtime
+        .block_on(start(
+            faux_options(work, agent),
+            Arc::new(ovo_tools::LocalExecutor::new()),
+            |_| {},
+        ))
+        .expect("host");
+    (temp, host)
+}
+
+async fn assert_disposed(session: &ovo_harness::AgentSession, dispose: impl Future<Output = ()>) {
+    use futures::FutureExt as _;
+    let mut observer = session.extensions().observe(2);
+    tokio::time::timeout(std::time::Duration::from_secs(3), dispose)
+        .await
+        .expect("dispose stalled on an idle runtime");
+    let name = session.session_name().await;
+    assert!(
+        matches!(name, Err(ovo_harness::WriteError::Closed)),
+        "writer still open: {name:?}"
+    );
+    assert_eq!(
+        observer.next().now_or_never(),
+        Some(Some(ovo_ext::ObserveItem::Event(
+            ovo_ext::ObservedEvent::SessionShutdown(ovo_ext::SessionShutdownReason::Quit)
+        ))),
+        "dispose returned before Quit"
+    );
+    assert!(
+        observer.next().now_or_never().is_none(),
+        "duplicate shutdown"
+    );
+}
+
 /// parity: EXT-EVENTS
 #[test]
 fn extension_start_drop_outside_runtime() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let runtime = current_thread();
     for phase in [Phase::Start, Phase::Discover] {
         let (_temp, work, agent) = fixture();
         let mut options = faux_options(work, agent);
@@ -1483,6 +1525,92 @@ fn extension_start_drop_outside_runtime() {
             [ovo_ext::SessionShutdownReason::Quit],
             "shutdown at {phase:?}"
         );
+    }
+    for stop in [false, true] {
+        let startup = current_thread();
+        let (_temp, host) = start_on(&startup);
+        let retained = Arc::clone(host.session());
+        if stop {
+            drop(startup);
+        }
+        runtime.block_on(assert_disposed(&retained, host.dispose()));
+    }
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_dispose_worker_drop() {
+    let startup = current_thread();
+    let (_temp, host) = start_on(&startup);
+    let retained = Arc::clone(host.session());
+    let mut dispose = Box::pin(host.dispose());
+    // On a current-thread runtime the scheduled worker cannot run during this poll.
+    startup.block_on(async { assert!(futures::poll!(&mut dispose).is_pending()) });
+    drop(startup);
+    current_thread().block_on(assert_disposed(&retained, dispose));
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_replacement_worker_drop() {
+    for phase in [Phase::Start, Phase::Discover] {
+        let runtime = current_thread();
+        let (_temp, mut host, factory) = runtime.block_on(paused_runtime(phase));
+        drop(runtime.block_on(paused(&factory.probe, host.new_session(None))));
+        let installed = Arc::clone(host.session());
+        drop(runtime);
+        current_thread().block_on(assert_disposed(&installed, host.dispose()));
+        assert_eq!(
+            *factory.probe.shutdowns.lock().expect("shutdowns"),
+            [
+                ovo_ext::SessionShutdownReason::New,
+                ovo_ext::SessionShutdownReason::Quit
+            ],
+            "shutdown at {phase:?}"
+        );
+    }
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_handoff_transitions() {
+    for stop in [false, true] {
+        let startup = current_thread();
+        let (_reload_dir, reload) = start_on(&startup);
+        let (_replace_dir, mut replace) = start_on(&startup);
+        if stop {
+            drop(startup);
+        }
+        current_thread().block_on(async {
+            let limit = std::time::Duration::from_secs(3);
+            let retained = Arc::clone(reload.session());
+            let previous = retained.extensions();
+            tokio::time::timeout(limit, retained.reload())
+                .await
+                .expect("reload stalled")
+                .expect("reload");
+            assert!(
+                !Arc::ptr_eq(&previous, &retained.extensions()),
+                "stale registration"
+            );
+            assert_disposed(&retained, reload.dispose()).await;
+
+            let old = Arc::clone(replace.session());
+            let applied = tokio::time::timeout(limit, replace.new_session(None))
+                .await
+                .expect("replacement stalled")
+                .expect("replace");
+            assert!(!applied.is_cancelled(), "unexpected veto");
+            assert!(
+                matches!(
+                    old.session_name().await,
+                    Err(ovo_harness::WriteError::Closed)
+                ),
+                "old writer still open"
+            );
+            let next = Arc::clone(replace.session());
+            assert_disposed(&next, replace.dispose()).await;
+        });
     }
 }
 

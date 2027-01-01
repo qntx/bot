@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use ovo_session::{
     CreateOptions, NewSessionOptions, OpenCwd, OpenOptions, SessionManager, SessionStore,
@@ -592,12 +593,12 @@ impl AgentSessionRuntime {
             return Ok(false);
         };
         let result = (&mut pending.worker).await;
-        let installed = Arc::clone(self.installed());
+        // Once installed, the successor owns the writer even if startup is interrupted.
+        self.current = Arc::clone(self.installed());
         self.pending = None;
         let Some(start) = result.map_err(std::io::Error::other)?? else {
             return Ok(false);
         };
-        self.current = installed;
         start.claim();
         Ok(true)
     }
@@ -1029,7 +1030,8 @@ impl AgentSessionRuntime {
     /// Close admission and adopt any committed replacement without rebinding
     /// the frontend. Settle active work, emit `session_shutdown`, join the writer
     /// and drain pending credential mutations.
-    /// Dropping the waiter cannot interrupt adoption or teardown.
+    /// Dropping the waiter leaves the worker in charge. If the executor drops
+    /// the worker, the waiter continues the same teardown without replaying it.
     pub async fn dispose(mut self) {
         if let Some(pending) = &mut self.pending {
             // Only a frontend acknowledgement is interruptible. After it, the
@@ -1039,14 +1041,23 @@ impl AgentSessionRuntime {
         let session = self.session();
         session.close_admission();
         let executor = Arc::clone(&session.spawner);
+        let cleanup = async move {
+            // Only an acknowledged retirement interruption proves the worker
+            // finished Quit. A lost worker leaves its session for us to close.
+            if self.pending.is_some() && matches!(self.adopt_replacement().await, Ok(false)) {
+                return;
+            }
+            self.session().quit().await;
+        }
+        .shared();
+        let worker = cleanup.clone();
         let (done, wait) = oneshot::channel();
         executor.spawn(Box::pin(async move {
-            // An interrupted retirement has already closed the outgoing session.
-            if self.pending.is_none() || matches!(self.adopt_replacement().await, Ok(true)) {
-                self.session().quit().await;
-            }
+            worker.await;
             let _closed = done.send(());
         }));
-        drop(wait.await);
+        if wait.await.is_err() {
+            cleanup.await;
+        }
     }
 }

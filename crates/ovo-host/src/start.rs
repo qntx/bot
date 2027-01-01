@@ -24,11 +24,16 @@ use crate::{HostError, HostOptions, custom_session_dir, home_dir, package_dir};
 
 type Report = Arc<dyn Fn(Diagnostic) + Send + Sync>;
 
-struct TokioSpawn(tokio::runtime::Handle);
+struct TokioSpawn {
+    startup: tokio::runtime::Handle,
+}
 
 impl ovo_agent::Spawn for TokioSpawn {
     fn spawn(&self, task: BoxFuture<'static, ()>) {
-        self.0.spawn(task);
+        // An active caller may have moved the session to another runtime.
+        // Dropping an unclaimed start outside block_on has no current handle.
+        let current = tokio::runtime::Handle::try_current();
+        current.as_ref().unwrap_or(&self.startup).spawn(task);
     }
 }
 
@@ -544,15 +549,14 @@ async fn build_session(
         extensions,
     } = parts;
     let tools = parse_tools_option(host_options.tools.entries.clone(), host_options.tools.none)?;
-    // A cancelled startup can be dropped outside the runtime that owns it.
-    let runtime = tokio::runtime::Handle::try_current()
+    let startup = tokio::runtime::Handle::try_current()
         .map_err(|error| HostError::CreateSession(error.to_string()))?;
     let mut options = AgentSessionOptions::new(
         session_cwd,
         Arc::clone(&models),
         settings,
         executor,
-        Arc::new(TokioSpawn(runtime)),
+        Arc::new(TokioSpawn { startup }),
         Arc::clone(sources),
         package_dir(),
     );
@@ -598,6 +602,10 @@ fn runtime_start_error(error: ovo_harness::RuntimeError) -> HostError {
 /// Start one session runtime from typed host options. Startup diagnostics go
 /// to `report` in CLI order. After a replacement the binding consumes
 /// [`AgentSessionRuntime::take_unreported_diagnostics`].
+///
+/// An idle session can move to another Tokio runtime. New operations spawn
+/// on the runtime polling them. Keep the startup runtime alive for cleanup
+/// if you drop a pending start outside a runtime.
 ///
 /// # Errors
 /// Returns a typed [`HostError`] for trust, session selection, model, tool,

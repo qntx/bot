@@ -1935,21 +1935,73 @@ impl ovo_harness::RebindSession for PendingRetire {
     }
 }
 
+async fn pause_retirement(rt: &mut AgentSessionRuntime) {
+    let retire = Arc::new(Pause::default());
+    rt.set_rebind_session(PendingRetire(Arc::clone(&retire)));
+    tokio::select! {
+        () = retire.entered.notified() => {},
+        result = rt.new_session(None) => panic!("premature transition: {result:?}"),
+    }
+}
+
+async fn assert_retired(old: &ovo_harness::AgentSession, mut observer: ovo_ext::Observer) {
+    use futures::FutureExt as _;
+    assert!(
+        matches!(
+            old.set_session_name("late").await,
+            Err(ovo_harness::WriteError::Closed)
+        ),
+        "retired session admitted rename"
+    );
+    assert_eq!(
+        observer.next().now_or_never(),
+        Some(Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
+            SessionShutdownReason::Quit
+        )))),
+        "retirement skipped Quit"
+    );
+    assert!(
+        observer.next().now_or_never().is_none(),
+        "duplicate shutdown"
+    );
+    assert!(
+        matches!(
+            old.session_name().await,
+            Err(ovo_harness::WriteError::Closed)
+        ),
+        "retirement left the writer open"
+    );
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_dispose_lost_retirement() {
+    let temp = tempfile::tempdir().expect("temp");
+    let mut builder = tokio::runtime::Builder::new_current_thread();
+    builder.enable_all();
+    let startup = builder.build().expect("startup runtime");
+    let (mut rt, _) = startup.block_on(tracked_runtime(&temp, Runner::empty()));
+    let old = Arc::clone(rt.session());
+    let observer = old.extensions().observe(2);
+    startup.block_on(pause_retirement(&mut rt));
+    drop(startup);
+    builder.build().expect("disposal runtime").block_on(async {
+        time::timeout(Duration::from_secs(3), rt.dispose())
+            .await
+            .expect("dispose stalled");
+        assert_retired(&old, observer).await;
+    });
+}
+
 /// parity: EXT-EVENTS
 #[tokio::test]
 async fn extension_dispose_retire() {
-    use futures::FutureExt as _;
     for dispose in [true, false] {
         let temp = tempfile::tempdir().expect("temp");
         let (mut rt, workers) = tracked_runtime(&temp, Runner::empty()).await;
         let old = Arc::clone(rt.session());
-        let mut observer = old.extensions().observe(8);
-        let retire = Arc::new(Pause::default());
-        rt.set_rebind_session(PendingRetire(Arc::clone(&retire)));
-        tokio::select! {
-            () = retire.entered.notified() => {},
-            result = rt.new_session(None) => panic!("premature transition: {result:?}"),
-        }
+        let observer = old.extensions().observe(8);
+        pause_retirement(&mut rt).await;
         if dispose {
             time::timeout(Duration::from_secs(3), rt.dispose())
                 .await
@@ -1960,24 +2012,7 @@ async fn extension_dispose_retire() {
         time::timeout(Duration::from_secs(3), workers.join())
             .await
             .expect("retirement stalled");
-        assert!(
-            matches!(
-                old.set_session_name("late").await,
-                Err(ovo_harness::WriteError::Closed)
-            ),
-            "retired session admitted rename, dispose={dispose}"
-        );
-        assert_eq!(
-            observer.next().now_or_never(),
-            Some(Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
-                SessionShutdownReason::Quit
-            ))))
-        );
-        assert!(observer.next().now_or_never().is_none());
-        assert!(matches!(
-            old.session_name().await,
-            Err(ovo_harness::WriteError::Closed)
-        ));
+        assert_retired(&old, observer).await;
     }
 }
 
