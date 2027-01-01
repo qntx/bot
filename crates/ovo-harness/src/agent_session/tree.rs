@@ -20,17 +20,6 @@ use crate::compaction::{BranchSummaryOptions, collect_entries_for_branch_summary
 use crate::tools::{create_tool_name_matcher, restored_tool_names};
 use crate::writer::WriteError;
 
-struct Rename(String);
-
-impl crate::writer::AppendEntry for Rename {
-    type Receipt = Option<String>;
-
-    fn append_to(self, manager: &mut SessionManager) -> Result<Self::Receipt, WriteError> {
-        manager.append(NewEntry::SessionInfo { name: self.0 })?;
-        Ok(manager.session().session_name())
-    }
-}
-
 /// `navigateTree` options.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
@@ -609,6 +598,29 @@ impl Drop for NavigationOccupancy {
     }
 }
 
+struct Rename {
+    shared: Arc<Shared>,
+    name: String,
+}
+
+impl crate::writer::AppendEntry for Rename {
+    type Receipt = ();
+
+    fn append_to(self, manager: &mut SessionManager) -> Result<(), WriteError> {
+        manager.append(NewEntry::SessionInfo { name: self.name })?;
+        let name = manager.session().session_name();
+        let mut state = self.shared.lock();
+        if !state.closing() {
+            state.push(
+                &SessionEvent::SessionInfoChanged { name },
+                std::iter::empty(),
+            );
+        }
+        drop(state);
+        Ok(())
+    }
+}
+
 impl AgentSession {
     /// Navigate to a different node in the session tree.
     ///
@@ -746,7 +758,8 @@ impl AgentSession {
         state.compaction_token.is_some() || state.branch_summary_token.is_some()
     }
 
-    /// Append and publish a display name for the current session.
+    /// Append and publish the sanitized display name in writer order, before
+    /// any subsequent rename can change it.
     ///
     /// # Errors
     /// Returns the session persistence failure.
@@ -757,22 +770,17 @@ impl AgentSession {
             if state.closing() {
                 return Err(WriteError::Closed);
             }
-            let write = self
-                .shared
-                .append(AppendSource::Session, Rename(name.to_owned()));
+            let write = self.shared.append(
+                AppendSource::Session,
+                Rename {
+                    shared: Arc::clone(&self.shared),
+                    name: name.to_owned(),
+                },
+            );
             drop(state);
             write
         };
-        let saved = reply.await?;
-        let mut state = self.shared.lock();
-        if !state.closing() {
-            state.push(
-                &SessionEvent::SessionInfoChanged { name: saved },
-                std::iter::empty(),
-            );
-        }
-        drop(state);
-        Ok(())
+        reply.await
     }
 
     /// Current sanitized session name.
@@ -863,29 +871,72 @@ mod tests {
         }
     }
 
-    async fn session_for_test(temp: &tempfile::TempDir) -> AgentSession {
+    struct TestFactory;
+
+    impl crate::SessionFactory for TestFactory {
+        fn create(
+            &self,
+            request: crate::SessionRequest,
+        ) -> futures::future::BoxFuture<'_, Result<crate::CreatedSession, crate::FactoryError>>
+        {
+            Box::pin(async move {
+                let session = build_session(request).await;
+                Ok(crate::CreatedSession::new(session, Vec::new()))
+            })
+        }
+    }
+
+    async fn build_session(request: crate::SessionRequest) -> AgentSession {
         let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
             .expect("faux");
         let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
         models.set_provider(Arc::clone(&faux.provider));
-        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
-        let store = ovo_session::SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
-        let session = store
-            .create(
-                &temp.path().to_string_lossy(),
-                ovo_session::CreateOptions::default(),
-            )
-            .expect("session");
         let options = crate::AgentSessionOptions::new(
-            temp.path().to_path_buf(),
+            request.cwd.clone(),
             models,
             ovo_config::SettingsManager::in_memory(Map::new()),
             Arc::new(ovo_tools::LocalExecutor::new()),
             Arc::new(TokioSpawn),
-            sources,
-            temp.path().to_path_buf(),
+            Arc::new(ovo_session::SystemSources),
+            request.cwd,
         );
-        AgentSession::new(options, session).await.expect("runtime")
+        AgentSession::new(options, request.manager)
+            .await
+            .expect("runtime")
+    }
+
+    fn fixture(temp: &tempfile::TempDir) -> (ovo_session::SessionStore, crate::SessionRequest) {
+        let store = ovo_session::SessionStore::new(
+            temp.path().join("agent"),
+            Arc::new(ovo_session::SystemSources),
+        );
+        let manager = store
+            .create(
+                &temp.path().to_string_lossy(),
+                ovo_session::CreateOptions::default(),
+            )
+            .expect("manager");
+        (
+            store,
+            crate::SessionRequest::new(temp.path().to_path_buf(), manager),
+        )
+    }
+
+    async fn session_for_test(temp: &tempfile::TempDir) -> AgentSession {
+        build_session(fixture(temp).1).await
+    }
+
+    #[tokio::test]
+    async fn replacement_releases_listener_and_hooks() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (store, request) = fixture(&temp);
+        let mut runtime = crate::AgentSessionRuntime::start(store, Arc::new(TestFactory), request)
+            .await
+            .expect("start");
+        let retired = Arc::downgrade(&runtime.session().shared);
+        runtime.new_session(None).await.expect("replace");
+        assert!(retired.upgrade().is_none());
+        runtime.dispose().await;
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use futures::future::BoxFuture;
 use ovo_session::{
-    CreateOptions, NewSessionOptions, OpenOptions, SessionManager, SessionStore,
+    CreateOptions, NewSessionOptions, OpenCwd, OpenOptions, SessionManager, SessionStore,
     assert_session_cwd_exists, paths_equal,
 };
 use serde_json::Value;
@@ -30,6 +30,12 @@ use crate::{AgentSession, WriteError};
 /// The next replacement uses the same callback unless it registered a new one.
 /// Implementations must not start another replacement inside the callback.
 pub trait RebindSession: Send + Sync {
+    /// Stop session-bound work after validation but before the writer closes.
+    /// The replacement worker owns this wait. Drain events until `rebind`.
+    fn retire(&mut self) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
     /// Rebind to `runtime`'s newly applied session.
     fn rebind<'a>(&'a mut self, runtime: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()>;
 }
@@ -255,7 +261,7 @@ impl SessionFile {
     fn open(
         self,
         store: &SessionStore,
-        mut options: OpenOptions,
+        options: OpenOptions,
         fallback: &Path,
     ) -> Result<SessionManager, RuntimeError> {
         let Self { path, staged } = self;
@@ -263,8 +269,6 @@ impl SessionFile {
             staged
                 .persist_noclobber(&path)
                 .map_err(std::io::Error::from)?;
-        } else if options.cwd.is_none() && !path.try_exists()? {
-            options.cwd = Some(fallback.to_string_lossy().into_owned());
         }
         let manager = store.open(&path, options)?;
         assert_session_cwd_exists(&manager, &fallback.to_string_lossy())?;
@@ -281,7 +285,7 @@ impl SessionFile {
         let dir = path
             .parent()
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-        let mut input = std::fs::File::open(source)?;
+        let mut input = ovo_session::open_session_reader(source)?;
         let mut staged = NamedTempFile::new_in(dir)?;
         std::io::copy(&mut input, &mut staged)?;
         let manager = store.open(staged.path(), options)?;
@@ -306,23 +310,21 @@ struct Installed {
 /// installed session. Session admission waits for discovery, not for rebind.
 struct Replacement {
     installed: Arc<OnceLock<Arc<Installed>>>,
-    worker: tokio::task::JoinHandle<Result<Arc<Installed>, RuntimeError>>,
+    worker: tokio::sync::oneshot::Receiver<Result<Arc<Installed>, RuntimeError>>,
 }
 
 /// Owns the current [`AgentSession`] and the factory that builds its
 /// replacements (`AgentSessionRuntime`).
 ///
-/// Session replacement methods tear down the current session first, then
-/// create and apply the next one. If creation fails, the error propagates
-/// to the caller.
+/// Validation failures leave the current session active. Once a binding
+/// receives [`RebindSession::retire`], teardown is irreversible: if the
+/// replacement fails, dispose the runtime instead of using the old session.
 pub struct AgentSessionRuntime {
     current: Arc<Installed>,
     pending: Option<Replacement>,
     store: SessionStore,
     factory: Arc<dyn SessionFactory>,
-    /// `kind\0message` of every diagnostic `take_unreported_diagnostics`
-    /// returned so far.
-    reported_diagnostic_keys: std::collections::HashSet<String>,
+    reported: std::collections::HashSet<Diagnostic>,
     rebind_session: Option<Box<dyn RebindSession>>,
 }
 
@@ -348,11 +350,23 @@ impl std::fmt::Debug for AgentSessionRuntime {
     }
 }
 
-fn open_options(custom_dir: Option<PathBuf>, cwd: Option<&Path>) -> OpenOptions {
+fn override_cwd(cwd: &Path) -> OpenCwd {
+    OpenCwd::Override(cwd.to_string_lossy().into_owned())
+}
+
+fn open_options(custom_dir: Option<PathBuf>, cwd: OpenCwd) -> OpenOptions {
     let mut options = OpenOptions::default();
     options.session_dir = custom_dir;
-    options.cwd = cwd.map(|path| path.to_string_lossy().into_owned());
+    options.cwd = cwd;
     options
+}
+
+fn session_exists(path: &Path) -> Result<bool, ovo_session::OpenError> {
+    path.try_exists()
+        .map_err(|source| ovo_session::OpenError::Read {
+            path: path.to_path_buf(),
+            source,
+        })
 }
 
 fn create_options(custom_dir: Option<PathBuf>, previous_file: Option<&PathBuf>) -> CreateOptions {
@@ -398,7 +412,7 @@ impl AgentSessionRuntime {
             pending: None,
             store,
             factory,
-            reported_diagnostic_keys: std::collections::HashSet::new(),
+            reported: std::collections::HashSet::new(),
             rebind_session: None,
         })
     }
@@ -441,15 +455,8 @@ impl AgentSessionRuntime {
     /// left out, so an unchanged settings warning is not repeated on every
     /// replacement (agent-session-runtime.ts L127-L134).
     pub fn take_unreported_diagnostics(&mut self) -> Vec<Diagnostic> {
-        let mut unreported = Vec::new();
         let current = Arc::clone(self.installed());
-        for diagnostic in &current.diagnostics {
-            let key = format!("{}\0{}", diagnostic.kind.as_str(), diagnostic.message);
-            if self.reported_diagnostic_keys.insert(key) {
-                unreported.push(diagnostic.clone());
-            }
-        }
-        unreported
+        crate::diagnostics::deduplicate_diagnostics(&current.diagnostics, &mut self.reported)
     }
 
     async fn outgoing(&self) -> Result<OutgoingSession, RuntimeError> {
@@ -478,7 +485,11 @@ impl AgentSessionRuntime {
         let installed = Arc::new(OnceLock::new());
         let slot = Arc::clone(&installed);
         let activity = outgoing.activity().await;
-        let worker = tokio::spawn(async move {
+        let retire = self.rebind_session.as_mut().map(|binding| binding.retire());
+        let replace = async move {
+            if let Some(retire) = retire {
+                retire.await;
+            }
             let manager = outgoing.close_with_manager(Some((shutdown, target))).await;
             drop(activity);
             let request = prepare(manager).await?;
@@ -507,7 +518,16 @@ impl AgentSessionRuntime {
                 .await?;
             publication.finish();
             Ok(Arc::clone(next))
-        });
+        };
+        // The factory reads configuration synchronously and can itself need
+        // the blocking pool. Keep it off both pools even after waiter cancellation.
+        let handle = tokio::runtime::Handle::try_current().map_err(std::io::Error::other)?;
+        let (done, worker) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("ovo-session-replacement".into())
+            .spawn(move || {
+                let _closed = done.send(handle.block_on(replace));
+            })?;
         self.pending = Some(Replacement { installed, worker });
         self.finish_replacement().await
     }
@@ -621,7 +641,11 @@ impl AgentSessionRuntime {
             return Ok(TransitionOutcome::Cancelled);
         }
         let outgoing = self.outgoing().await?;
-        let options = open_options(outgoing.custom_session_dir, cwd_override);
+        let cwd = cwd_override.map_or_else(
+            || OpenCwd::IfMissing(self.cwd().to_string_lossy().into_owned()),
+            override_cwd,
+        );
+        let options = open_options(outgoing.custom_session_dir, cwd);
         self.switch_file(SessionFile::stored(path.to_path_buf()), options)
             .await?;
         Ok(TransitionOutcome::Applied(()))
@@ -831,15 +855,16 @@ impl AgentSessionRuntime {
             )?;
             return Ok((self.cwd().to_owned(), manager));
         };
-        let current_file = previous_file
-            .filter(|file| file.exists())
-            .cloned()
-            .ok_or(RuntimeError::Unsaved)?;
+        let current_file = previous_file.ok_or(RuntimeError::Unsaved)?;
+        if !session_exists(current_file)? {
+            return Err(RuntimeError::Unsaved);
+        }
         // Keep the cwd the session runs in; it differs from the
         // header's after "continue in current cwd" (23b38e60 L339).
-        let mut manager = self
-            .store
-            .open(&current_file, open_options(custom_dir, Some(self.cwd())))?;
+        let mut manager = self.store.open(
+            current_file,
+            open_options(custom_dir, override_cwd(self.cwd())),
+        )?;
         manager.create_branched_session(target)?;
         let factory_cwd = PathBuf::from(manager.session().cwd());
         Ok((factory_cwd, manager))
@@ -853,12 +878,12 @@ impl AgentSessionRuntime {
         let input_path = self.cwd().join(input);
         let store = self.store.clone();
         let fallback = self.cwd().to_owned();
-        let requested_cwd = cwd_override.map(Path::to_path_buf);
+        let requested_cwd = cwd_override.map_or(OpenCwd::Header, override_cwd);
         self.session()
             .read_session(move |manager| {
                 let options = open_options(
                     manager.custom_session_dir().map(Path::to_path_buf),
-                    requested_cwd.as_deref(),
+                    requested_cwd,
                 );
                 let plan = ImportPlan::prepare(input_path, manager)?;
                 if let ImportPlan::Copy {

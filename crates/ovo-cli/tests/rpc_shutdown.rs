@@ -411,6 +411,42 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn switch_rejects_fifo_and_drains_eof() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().expect("temp");
+        std::fs::write(dir.path().join("script.json"), SCRIPT).expect("script");
+        let target = dir.path().join("history.jsonl");
+        make_fifo(&target).await;
+        let mut child = rpc_command(dir.path()).spawn().expect("ovo");
+        let mut input = child.stdin.take().expect("stdin");
+        let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+        tokio::time::timeout(TIMEOUT, async {
+            let state = json!({"type":"get_state"});
+            let switch = json!({"id":"fifo","type":"switch_session","sessionPath":target});
+            input
+                .write_all(format!("{state}\n").as_bytes())
+                .await
+                .expect("initial state");
+            let before = reply(&mut lines).await;
+            input
+                .write_all(format!("{switch}\n{state}\n").as_bytes())
+                .await
+                .expect("commands");
+            drop(input);
+            let failed = reply(&mut lines).await;
+            let after = reply(&mut lines).await;
+            assert_eq!(failed.get("id"), Some(&json!("fifo")));
+            assert_eq!(failed.get("success"), Some(&json!(false)));
+            assert!(before.pointer("/data/sessionId").is_some());
+            assert_eq!(before, after);
+            assert!(lines.next_line().await.expect("read").is_none());
+            assert!(child.wait().await.expect("exit").success());
+        })
+        .await
+        .expect("FIFO blocked the session writer");
+    }
+
     async fn startup(first: Option<&str>, handoff: Handoff, code: i32) {
         let dir = tempfile::tempdir().expect("temp");
         let mut command = rpc_command(dir.path());

@@ -9,17 +9,15 @@ use serde_json::{Map, Value, json};
 
 use super::compat::OpenAiCompletionsCompat;
 use crate::api::constrained_sampling::{
-    GrammarFormat, grammar_tool_input, json_schema_tool_parameters,
-    resolve_grammar_constrained_sampling, resolve_json_schema_strict_sampling,
+    GrammarFormat, grammar_tool_input, resolve_grammar_constrained_sampling,
+    resolve_tool_parameters,
 };
 use crate::hash::short_hash;
 use crate::text::{
     get_system_message_text, js_len, js_slice, js_trim, render_system_message_update,
     replace_non_id_chars, sanitize_surrogates,
 };
-use crate::transcript::{
-    TranscriptContext, TranscriptToolSupport, resolve_transcript, resolve_transcript_tools,
-};
+use crate::transcript::TranscriptToolSupport;
 use crate::types::content::{
     AssistantContentBlock, TextOrBlocksWithImages, ThinkingContent, ToolCall, UserContentBlock,
 };
@@ -105,19 +103,19 @@ pub(crate) fn convert_tools(
                     },
                 }));
             }
-            let strict =
-                resolve_json_schema_strict_sampling(tool, compat.supports_strict_mode, None)
-                    .map_err(|error| error.to_string())?;
-            let parameters =
-                json_schema_tool_parameters(tool, strict).map_err(|error| error.to_string())?;
+            let resolved = resolve_tool_parameters(tool, compat.supports_strict_mode, None)
+                .map_err(|error| error.to_string())?;
             let mut function = Map::new();
             function.insert("name".into(), Value::from(tool.name.clone()));
             function.insert("description".into(), Value::from(tool.description.clone()));
-            function.insert("parameters".into(), Value::Object(parameters));
+            function.insert("parameters".into(), Value::Object(resolved.parameters));
             // Some providers reject unknown fields, so `strict` is only sent
             // where supported.
             if compat.supports_strict_mode {
-                function.insert("strict".into(), Value::from(strict.unwrap_or(false)));
+                function.insert(
+                    "strict".into(),
+                    Value::from(resolved.strict.unwrap_or(false)),
+                );
             }
             Ok(json!({ "type": "function", "function": function }))
         })
@@ -134,16 +132,13 @@ pub(crate) fn convert_tools(
 /// call has no string input.
 pub(crate) fn convert_messages(
     model: &Model,
-    context: &TranscriptContext,
+    messages: &[Message],
     compat: &OpenAiCompletionsCompat,
+    folded: usize,
     grammar_tool_input_properties: &BTreeMap<String, String>,
 ) -> Result<Vec<Value>, String> {
-    let normalized = resolve_transcript(context, Some(compat.supports_mid_convo_system_messages));
     let normalize = |id: &str, _: &Model, _: &AssistantMessage| normalize_tool_call_id(id, model);
-    let transformed =
-        crate::transform::transform_messages(normalized.messages(), model, Some(&normalize));
-    let folded = resolve_transcript_tools(normalized.messages(), tool_support(compat))
-        .folded_system_messages;
+    let transformed = crate::transform::transform_messages(messages, model, Some(&normalize));
     let instruction_role = if model.reasoning && compat.supports_developer_role {
         "developer"
     } else {
@@ -460,7 +455,10 @@ fn reasoning_details(thinking: &[&ThinkingContent], calls: &[&ToolCall]) -> Opti
             .iter()
             .find_map(|block| match parse(block.thinking_signature.as_deref())? {
                 Value::Array(details)
-                    if !details.is_empty() && details.iter().all(is_reasoning_detail) =>
+                    if !details.is_empty()
+                        && details
+                            .iter()
+                            .all(|detail| validated_reasoning_detail(detail).is_some()) =>
                 {
                     Some(details)
                 }
@@ -477,42 +475,45 @@ fn reasoning_details(thinking: &[&ThinkingContent], calls: &[&ToolCall]) -> Opti
     (!legacy.is_empty()).then_some(legacy)
 }
 
-/// `isOpenAIReasoningDetail`.
-fn is_reasoning_detail(detail: &Value) -> bool {
-    let Value::Object(detail) = detail else {
-        return false;
+/// `isOpenAIReasoningDetail`: returns the validated object when `detail`
+/// has valid common fields and one of the three detail shapes.
+pub(super) fn validated_reasoning_detail(detail: &Value) -> Option<&Map<String, Value>> {
+    let Value::Object(object) = detail else {
+        return None;
     };
-    let common = detail
+    let common = object
         .get("id")
         .is_none_or(|id| id.is_null() || id.is_string())
-        && detail.get("format").is_none_or(Value::is_string)
-        && detail.get("index").is_none_or(Value::is_number);
-    let string = |key: &str| detail.get(key).is_some_and(Value::is_string);
-    common
-        && match detail.get("type").and_then(Value::as_str) {
-            Some("reasoning.summary") => string("summary"),
-            Some("reasoning.encrypted") => string("data"),
-            Some("reasoning.text") => {
-                string("text")
-                    && detail
-                        .get("signature")
-                        .is_none_or(|signature| signature.is_null() || signature.is_string())
-            }
-            _ => false,
+        && object.get("format").is_none_or(Value::is_string)
+        && object.get("index").is_none_or(Value::is_number);
+    let string = |key: &str| object.get(key).is_some_and(Value::is_string);
+    let valid_type = match object.get("type").and_then(Value::as_str) {
+        Some("reasoning.summary") => string("summary"),
+        Some("reasoning.encrypted") => string("data"),
+        Some("reasoning.text") => {
+            string("text")
+                && object
+                    .get("signature")
+                    .is_none_or(|signature| signature.is_null() || signature.is_string())
         }
+        _ => false,
+    };
+    (common && valid_type).then_some(object)
 }
 
 /// `parseLegacyEncryptedReasoningDetail`: an encrypted detail with an id
 /// and data.
 fn is_legacy_encrypted_detail(detail: &Value) -> bool {
+    let Some(object) = validated_reasoning_detail(detail) else {
+        return false;
+    };
     let non_empty = |key: &str| {
-        detail
+        object
             .get(key)
             .and_then(Value::as_str)
             .is_some_and(|value| !value.is_empty())
     };
-    is_reasoning_detail(detail)
-        && detail.get("type").and_then(Value::as_str) == Some("reasoning.encrypted")
+    object.get("type").and_then(Value::as_str) == Some("reasoning.encrypted")
         && non_empty("id")
         && non_empty("data")
 }

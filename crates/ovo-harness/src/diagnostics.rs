@@ -25,13 +25,23 @@ impl DiagnosticKind {
 }
 
 /// One startup diagnostic.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub struct Diagnostic {
     /// Severity.
     pub kind: DiagnosticKind,
     /// Message text without the `Error: ` / `Warning: ` prefix.
     pub message: String,
+}
+
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let prefix = match self.kind {
+            DiagnosticKind::Error => "Error",
+            DiagnosticKind::Warning => "Warning",
+        };
+        write!(f, "{prefix}: {}", self.message)
+    }
 }
 
 impl Diagnostic {
@@ -57,11 +67,14 @@ impl Diagnostic {
 /// `deduplicateDiagnostics`: remove duplicate type/message diagnostics
 /// while preserving their first occurrence.
 #[must_use]
-pub fn deduplicate_diagnostics(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    let mut seen = std::collections::HashSet::new();
+pub(crate) fn deduplicate_diagnostics(
+    diagnostics: &[Diagnostic],
+    seen: &mut std::collections::HashSet<Diagnostic>,
+) -> Vec<Diagnostic> {
     diagnostics
-        .into_iter()
-        .filter(|diagnostic| seen.insert((diagnostic.kind, diagnostic.message.clone())))
+        .iter()
+        .filter(|diagnostic| seen.insert((*diagnostic).clone()))
+        .cloned()
         .collect()
 }
 
@@ -89,7 +102,7 @@ mod tests {
             Diagnostic::warning("a"),
             Diagnostic::warning("b"),
         ];
-        let out = deduplicate_diagnostics(diagnostics);
+        let out = deduplicate_diagnostics(&diagnostics, &mut std::collections::HashSet::new());
         assert_eq!(
             out,
             vec![

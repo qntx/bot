@@ -17,6 +17,7 @@ use crate::auth::env::{Env, env_value};
 use crate::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
 use crate::simple_options::{
     ThinkingBudgets, adjust_max_tokens_for_thinking, clamp_max_tokens_to_context,
+    thinking_budget_for_level,
 };
 use crate::transcript::TranscriptContext;
 use crate::types::model::{Model, ThinkingLevel, ThinkingLevelMapValue};
@@ -536,12 +537,7 @@ fn build_system_prompt(
     let system_prompt = system_prompt.filter(|prompt| !prompt.is_empty());
     let mut blocks = vec![json!({ "text": crate::text::sanitize_surrogates(system_prompt?) })];
     if cache_retention != CacheRetention::None && supports_prompt_caching(model, env, ambient_env) {
-        let mut cache_point = Map::new();
-        cache_point.insert("type".into(), Value::from("default"));
-        if cache_retention == CacheRetention::Long {
-            cache_point.insert("ttl".into(), Value::from("1h"));
-        }
-        blocks.push(json!({ "cachePoint": cache_point }));
+        blocks.push(convert::cache_point(cache_retention));
     }
     Some(blocks)
 }
@@ -634,30 +630,10 @@ fn build_claude_additional_model_request_fields(
         }
         result
     } else {
-        let default_budget = match reasoning {
-            ThinkingLevel::Minimal => 1024,
-            ThinkingLevel::Low => 2048,
-            ThinkingLevel::Medium => 8192,
-            ThinkingLevel::High | ThinkingLevel::Xhigh | ThinkingLevel::Max => 16384,
-        };
-        let custom_level = match reasoning {
-            ThinkingLevel::Xhigh | ThinkingLevel::Max => ThinkingLevel::High,
-            other => other,
-        };
-        let custom = options
-            .thinking_budgets
-            .and_then(|budgets| match custom_level {
-                ThinkingLevel::Minimal => budgets.minimal,
-                ThinkingLevel::Low => budgets.low,
-                ThinkingLevel::Medium => budgets.medium,
-                ThinkingLevel::High | ThinkingLevel::Xhigh | ThinkingLevel::Max => budgets.high,
-            });
+        let budget = thinking_budget_for_level(reasoning, options.thinking_budgets.as_ref());
         let mut thinking = Map::new();
         thinking.insert("type".into(), Value::from("enabled"));
-        thinking.insert(
-            "budget_tokens".into(),
-            Value::from(custom.unwrap_or(default_budget)),
-        );
+        thinking.insert("budget_tokens".into(), Value::from(budget));
         if let Some(display) = display {
             thinking.insert("display".into(), Value::from(display.as_str()));
         }

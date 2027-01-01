@@ -1662,6 +1662,16 @@ async fn extension_shutdown_admission() {
         old.session_name().await.expect("read").as_deref(),
         Some("committed")
     );
+    for name in ["early", "committed"] {
+        assert_eq!(
+            observer.next().now_or_never(),
+            Some(Some(ObserveItem::Event(
+                ObservedEvent::SessionInfoChanged {
+                    name: Some(name.into()),
+                }
+            )))
+        );
+    }
     let history = std::fs::read(&file).expect("history");
     let probe = async {
         pause.entered.notified().await;
@@ -1704,9 +1714,6 @@ async fn extension_shutdown_admission() {
     pending.await.expect("committed before retirement");
     assert_eq!(std::fs::read(file).expect("reopen"), history);
     for event in [
-        ObservedEvent::SessionInfoChanged {
-            name: Some("early".into()),
-        },
         ObservedEvent::SessionShutdown(SessionShutdownReason::New),
         ObservedEvent::SessionStart(SessionStartReason::New),
         ObservedEvent::ResourcesDiscover(ResourcesDiscoverReason::Startup),

@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::{MistralConversationsApi, MistralOptions, derive_tool_call_id};
 use crate::api::stream_support::{
     STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    on_provider_stream_event, send,
+    on_provider_stream_event, response_status_text, send,
 };
 use crate::cost::calculate_cost;
 use crate::http::client::SendError;
@@ -165,22 +165,11 @@ impl MistralConversationsApi {
 fn error_detail(response: &reqwest::Response, body: &str) -> String {
     let status = response.status();
     if body.is_empty() {
-        // Hyper stores only noncanonical HTTP/1 reason phrases. Fetch
-        // exposes statusText as a ByteString, one character per byte.
-        let phrase = response
-            .extensions()
-            .get::<hyper::ext::ReasonPhrase>()
-            .map(|phrase| {
-                phrase
-                    .as_bytes()
-                    .iter()
-                    .copied()
-                    .map(char::from)
-                    .collect::<String>()
-            });
-        match phrase.as_deref().or_else(|| status.canonical_reason()) {
-            None | Some("") => format!("Request failed with status {}", status.as_u16()),
-            Some(text) => text.to_owned(),
+        let text = response_status_text(response);
+        if text.is_empty() {
+            format!("Request failed with status {}", status.as_u16())
+        } else {
+            text
         }
     } else {
         truncate_error_text(body, MAX_PROVIDER_ERROR_BODY_CHARS)

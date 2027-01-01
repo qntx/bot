@@ -265,7 +265,7 @@ impl OpenAiResponsesCompat {
         }
     }
 
-    const fn tool_options(&self) -> ToolOptions {
+    pub(crate) const fn tool_options(&self) -> ToolOptions {
         ToolOptions {
             supports_strict_mode: self.supports_strict_mode,
             default_strict: Some(false),
@@ -384,8 +384,7 @@ impl RequestSetup {
         Ok(OpenAiResponsesRequest {
             url: endpoint_url(&model.base_url, "responses")?,
             headers,
-            body: crate::json::to_vec(&Value::Object(params.clone()))
-                .map_err(|error| error.to_string())?,
+            body: crate::json::to_vec(&params).map_err(|error| error.to_string())?,
             params,
             grammar_tool_input_properties,
         })

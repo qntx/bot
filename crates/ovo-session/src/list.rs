@@ -97,7 +97,7 @@ pub struct SessionInfo {
 /// scan-limit overrun, or any I/O error yields `None`.
 #[must_use]
 pub(crate) fn read_session_header(path: &Path) -> Option<SessionHeader> {
-    let mut file = fs::File::open(path).ok()?;
+    let mut file = crate::open_session_reader(path).ok()?;
     let mut bytes: Vec<u8> = Vec::new();
     let mut chunk = [0u8; SCAN_CHUNK];
     let mut over_limit = false;
@@ -226,7 +226,7 @@ pub(crate) fn build_session_info(path: &Path, stats: Option<&fs::Metadata>) -> O
         Some(metadata) => Some(metadata.clone()),
         None => fs::metadata(path).ok(),
     };
-    let bytes = fs::read(path).ok()?;
+    let bytes = crate::lines::read_session_bytes(path).ok()?;
     let text = String::from_utf8_lossy(&bytes);
 
     let mut header: Option<Value> = None;

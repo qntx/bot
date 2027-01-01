@@ -16,10 +16,10 @@ use serde_json::{Map, Value, json};
 
 use crate::api::constrained_sampling::create_grammar_tool_input_properties;
 use crate::api::openai_prompt_cache::clamp_openai_prompt_cache_key;
-use crate::api::openai_responses::convert::{
-    ConvertOptions, ToolOptions, prepare_responses_prompt,
+use crate::api::openai_responses::convert::{ConvertOptions, prepare_responses_prompt};
+use crate::api::openai_responses::{
+    MIN_OUTPUT_TOKENS, OpenAiResponsesCompat, PromptCacheKeyMode, ReasoningSummary, mapped_effort,
 };
-use crate::api::openai_responses::{PromptCacheKeyMode, ReasoningSummary, mapped_effort};
 use crate::api::openai_sdk::tool_choice_value;
 use crate::auth::env::{Env, env_value};
 use crate::http::url::redact_url_for_diagnostics;
@@ -40,9 +40,6 @@ pub const API: &str = "azure-openai-responses";
 
 /// Providers whose `call|item` tool call ids keep their item part.
 const AZURE_TOOL_CALL_PROVIDERS: [&str; 4] = ["openai", "openai-codex", "opencode", "azure"];
-
-/// The Responses API rejects `max_output_tokens` below 16.
-const MIN_OUTPUT_TOKENS: u64 = 16;
 
 /// `DEFAULT_AZURE_API_VERSION`.
 const DEFAULT_AZURE_API_VERSION: &str = "v1";
@@ -407,66 +404,13 @@ fn responses_endpoint_url(base_url: &str, api_version: &str) -> Result<String, S
     )
 }
 
-/// The resolved compat settings Azure reads; unlike the `OpenAI` Responses
-/// default, strict mode defaults to true.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "mirrors upstream's flat boolean compat surface"
-)]
-#[derive(Clone, Copy, Debug)]
-struct AzureResponsesCompat {
-    supports_mid_convo_system_messages: bool,
-    supports_strict_mode: bool,
-    supports_openai_grammar_tools: bool,
-    supports_additional_tools: bool,
-    supports_tool_search: bool,
-    prompt_cache_key_mode: PromptCacheKeyMode,
-}
-
-impl AzureResponsesCompat {
-    fn of(model: &Model) -> Self {
-        let overrides = model.compat.as_ref();
-        let flag = |key: &str, default: bool| {
-            overrides
-                .and_then(|compat| compat.get(key))
-                .and_then(Value::as_bool)
-                .unwrap_or(default)
-        };
-        Self {
-            supports_mid_convo_system_messages: flag("supportsMidConvoSystemMessages", false),
-            supports_strict_mode: flag("supportsStrictMode", true),
-            supports_openai_grammar_tools: flag("supportsOpenAIGrammarTools", false),
-            supports_additional_tools: flag("supportsAdditionalTools", false),
-            supports_tool_search: flag("supportsToolSearch", false),
-            prompt_cache_key_mode: overrides
-                .and_then(|compat| compat.get("promptCacheKeyMode"))
-                .and_then(Value::as_str)
-                .map_or(PromptCacheKeyMode::Auto, |mode| {
-                    if mode == "disabled" {
-                        PromptCacheKeyMode::Disabled
-                    } else {
-                        PromptCacheKeyMode::Auto
-                    }
-                }),
-        }
-    }
-
-    const fn tool_options(self) -> ToolOptions {
-        ToolOptions {
-            supports_strict_mode: self.supports_strict_mode,
-            default_strict: Some(false),
-            supports_openai_grammar_tools: self.supports_openai_grammar_tools,
-        }
-    }
-}
-
 /// `buildParams`: the body in upstream insertion order.
 fn build_params(
     model: &Model,
     transcript: &TranscriptContext,
     options: &AzureOpenAiResponsesOptions,
     deployment_name: &str,
-    compat: AzureResponsesCompat,
+    compat: OpenAiResponsesCompat,
     grammar_tool_input_properties: &BTreeMap<String, String>,
 ) -> Result<Map<String, Value>, String> {
     let base = &options.base;
@@ -621,7 +565,7 @@ async fn build_request_with_target(
         .ok_or_else(|| format!("No API key for provider: {}", model.provider))?;
     let config = target.config.clone()?;
     let deployment_name = target.deployment_name.clone();
-    let compat = AzureResponsesCompat::of(model);
+    let compat = OpenAiResponsesCompat::with_strict_default(model, true);
     let transcript = resolve_transcript(context, Some(compat.supports_mid_convo_system_messages));
     let grammar_tool_input_properties = create_grammar_tool_input_properties(
         &get_declared_tools(transcript.messages()),
@@ -641,7 +585,7 @@ async fn build_request_with_target(
     let body = crate::api::stream_support::on_payload_body(
         base,
         &params_value,
-        &initial_body,
+        initial_body,
         model,
         crate::api::stream_support::PayloadMerge::ReplaceReadingStream,
         None,

@@ -2777,8 +2777,13 @@ impl AgentSession {
         self.bash_tasks.wait().await;
         self.resource_reads.close();
         self.resource_reads.wait().await;
+        // Detach the outgoing event route exactly once. A failed replacement
+        // can leave the runtime disposing this same session again.
         if let Some((reason, target)) = shutdown {
-            self.shutdown_extensions(reason, target).await;
+            let attached = self.shared.lock().extensions.take().is_some();
+            if attached {
+                self.shutdown_extensions(reason, target).await;
+            }
         }
         self.shared.writer.close().await
     }

@@ -147,12 +147,16 @@ pub(super) fn run_case(input: &Value) -> Value {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let steps = serde_json::from_value(input["steps"].clone()).expect("steps");
+    let mut steps: Vec<Step> = serde_json::from_value(input["steps"].clone()).expect("steps");
+    for line in steps.iter_mut().flat_map(|step| &mut step.send) {
+        *line = line.replace("$ROOT", &root.to_string_lossy());
+    }
     let mut result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
         .block_on(run(command, steps));
+    assert!(!root.join("work/branch.html").try_exists().expect("export"));
     let mut files = serde_json::Map::new();
     super::common::collect_jsonl(&root, &root, &mut files);
     if let Some(history) = files.get("work/history.jsonl") {
@@ -188,11 +192,36 @@ pub(super) fn run_case(input: &Value) -> Value {
     result
 }
 
+// pi's parentSession path allocates an extra, discarded manager id. Compare
+// generated identities by first appearance, including every filename, header,
+// parent reference and provider request. Reusing an identity stays observable.
+fn normalize_session_ids(result: &mut Value) {
+    let mut ids = Vec::new();
+    for record in result["stdout"].as_array().expect("records") {
+        if let Some(id) = record["data"]["sessionId"].as_str()
+            && let Some((prefix, sequence)) = id.rsplit_once('-')
+            && !ids.contains(&(id, prefix))
+        {
+            assert_eq!(sequence.len(), 12);
+            assert!(sequence.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            ids.push((id, prefix));
+        }
+    }
+    let mut text = result.to_string();
+    for (index, (id, prefix)) in ids.into_iter().enumerate() {
+        text = text.replace(id, &format!("{prefix}-$SESSION{index}"));
+    }
+    *result = serde_json::from_str(&text).expect("normalized JSON");
+}
+
 pub(super) fn replay(case: &Value) {
     let name = &case["name"];
     let mut actual = run_case(&case["input"]);
     let mut expected = case["expected"].clone();
     for result in [&mut actual, &mut expected] {
+        if name == "replacement" {
+            normalize_session_ids(result);
+        }
         for record in result["stdout"].as_array_mut().expect("records") {
             if record["command"] == "parse" {
                 let detail = record["error"]

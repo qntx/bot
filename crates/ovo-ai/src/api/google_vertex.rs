@@ -8,10 +8,7 @@
 
 use serde_json::{Map, Value};
 
-use super::google_shared::{
-    GoogleThinking, get_google_budget, resolve_google_thinking_level, to_google_thinking_level,
-    uses_google_thinking_level,
-};
+use super::google_shared::{GoogleThinking, resolve_simple_options};
 use crate::auth::env::{Env, env_value};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::transcript::TranscriptContext;
@@ -65,58 +62,11 @@ impl GoogleVertexOptions {
         context: &TranscriptContext,
         options: &SimpleStreamOptions,
     ) -> Result<Self, String> {
-        let base = crate::options::build_base_options(model, context, Some(options), None);
-        let tool_choice = options.tool_choice.as_ref().map(|choice| {
-            match choice {
-                crate::types::tool::ToolChoice::Auto => "auto",
-                crate::types::tool::ToolChoice::None => "none",
-            }
-            .to_owned()
-        });
-        let disabled = || GoogleThinking {
-            enabled: false,
-            budget_tokens: None,
-            level: None,
-        };
-        let Some(reasoning) = options.reasoning else {
-            return Ok(Self {
-                base,
-                tool_choice,
-                thinking: Some(disabled()),
-                ..Self::default()
-            });
-        };
-        let clamped = crate::cost::clamp_thinking_level(model, reasoning.into());
-        let Some(level) = clamped.thinking() else {
-            return Ok(Self {
-                base,
-                tool_choice,
-                thinking: Some(disabled()),
-                ..Self::default()
-            });
-        };
-        let resolved = resolve_google_thinking_level(model, level);
-        let thinking = match resolved {
-            Ok(resolved) if uses_google_thinking_level(model) => GoogleThinking {
-                enabled: true,
-                budget_tokens: None,
-                level: Some(to_google_thinking_level(resolved)),
-            },
-            Ok(resolved) => GoogleThinking {
-                enabled: true,
-                budget_tokens: Some(get_google_budget(
-                    model,
-                    resolved,
-                    options.thinking_budgets.as_ref(),
-                )),
-                level: None,
-            },
-            Err(error) => return Err(error),
-        };
+        let resolved = resolve_simple_options(model, context, options)?;
         Ok(Self {
-            base,
-            tool_choice,
-            thinking: Some(thinking),
+            base: resolved.base,
+            tool_choice: resolved.tool_choice,
+            thinking: resolved.thinking,
             ..Self::default()
         })
     }
@@ -463,13 +413,12 @@ mod stream {
             if key.is_none() && scoped.location.as_deref().is_none_or(str::is_empty) {
                 scoped.location = Some(resolve_location(options, self.env.as_ref())?);
             }
-            let normalized = crate::transcript::collapse_system_messages(context);
             // The SDK validates and transforms the payload before its lazy auth
             // token acquisition. Keep that order here: request-shape and abort
             // errors win over credential-file and token-exchange errors.
             let params_map = build_params(
                 model,
-                &normalized,
+                context,
                 &scoped.base,
                 scoped.tool_choice.as_deref(),
                 scoped.thinking.as_ref(),
