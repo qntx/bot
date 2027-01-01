@@ -1192,8 +1192,9 @@ async fn execute_bash_after_close_does_not_record_or_poison() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compaction_end_is_last_during_shell_output() {
     tokio::time::timeout(Duration::from_secs(10), async {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cwd = temp.path();
         for offset in (1..=256).cycle().take(1024) {
-            let temp = tempfile::tempdir().expect("tempdir");
             let faux = provider();
             let entered = Arc::new(Notify::new());
             faux.set_responses(vec![waiting_step(
@@ -1204,16 +1205,25 @@ async fn compaction_end_is_last_during_shell_output() {
                 entered.clone(),
             )]);
             let workers = Arc::new(Workers::default());
-            let session = Arc::new(
-                scripted(
-                    temp.path(),
-                    super::models_with(&faux),
-                    Arc::new(Shell),
-                    workers.clone(),
-                    super::sources(),
-                )
-                .await,
+            // Exercise the real writer and routes without creating and flushing
+            // a separate on-disk history for every cancellation offset.
+            let sources = super::sources();
+            let history = ovo_session::Session::new(
+                &cwd.to_string_lossy(),
+                ovo_session::NewSessionOptions::default(),
+                sources.clone(),
+            )
+            .expect("session");
+            let mut manager = ovo_session::SessionManager::in_memory(history);
+            super::seed_history(&mut manager);
+            let options = scripted_options(
+                cwd,
+                super::models_with(&faux),
+                Arc::new(Shell),
+                workers.clone(),
+                sources,
             );
+            let session = Arc::new(AgentSession::new(options, manager).await.expect("runtime"));
             let mut run = session.compact(None).await;
             entered.notified().await;
             let writer = session.clone();
