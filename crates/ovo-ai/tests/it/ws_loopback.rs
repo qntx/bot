@@ -12,6 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::protocol::frame::Frame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 
 const HEAD_CAP: usize = 32 * 1024;
@@ -22,14 +24,19 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// One scripted wire frame from the vector `frames` arrays.
-#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(crate) enum FrameScript {
+    /// Flush preceding frames and wait for the test to release the next batch.
+    #[serde(skip)]
+    Wait(Arc<tokio::sync::Notify>),
     /// A text message.
     Text {
         /// The exact message text.
         data: String,
     },
+    /// One half of a text message split across scripted writes.
+    Fragment { data: String, last: bool },
     /// A text frame whose payload is not valid UTF-8.
     InvalidText,
     /// A binary message.
@@ -493,10 +500,19 @@ async fn send_frames(
             tokio::time::sleep(gap).await;
         }
         let message = match frame {
+            FrameScript::Wait(gate) => {
+                if writer.flush().await.is_err() {
+                    return false;
+                }
+                gate.notified().await;
+                continue;
+            }
             FrameScript::Text { data } => Message::Text(Utf8Bytes::from(data.clone())),
+            FrameScript::Fragment { data, last } => {
+                let opcode = if *last { Data::Continue } else { Data::Text };
+                Message::Frame(Frame::message(data.clone(), OpCode::Data(opcode), *last))
+            }
             FrameScript::InvalidText => {
-                use tokio_tungstenite::tungstenite::protocol::frame::Frame;
-                use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
                 Message::Frame(Frame::message(vec![0xff], OpCode::Data(Data::Text), true))
             }
             FrameScript::Binary { data } => Message::Binary(data.clone().into()),

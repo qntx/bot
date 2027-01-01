@@ -466,51 +466,83 @@ async fn codex_original_session_and_adapter_scope() {
 
 #[tokio::test]
 async fn codex_reuse_redacts_handshake_and_current_headers() {
-    let original = uuid::Uuid::now_v7().to_string();
-    let current = uuid::Uuid::now_v7().to_string();
-    let mut connection = script(0);
-    connection.turns = vec![
-        vec![completed("reply-0")],
-        vec![FrameScript::Close {
+    for retry in [
+        None,
+        Some("previous_response_not_found"),
+        Some("websocket_connection_limit_reached"),
+    ] {
+        let original = uuid::Uuid::now_v7().to_string();
+        let current = uuid::Uuid::now_v7().to_string();
+        let close = FrameScript::Close {
             code: Some(1011),
             reason: Some(format!("failure {original} {current}")),
-        }],
-    ];
-    let vectors = vector("vectors/ai/codex-sessions.json");
-    let server = Loopback::start(
-        vec![connection],
-        vec![ResponseScript {
-            sse: vectors["sse"].as_str().map(str::to_owned),
-            ..ResponseScript::default()
-        }],
-    )
-    .await;
-    let model = model(&vectors, &server);
-    let api = new_api();
-    let marked = |marker: &str| {
-        let mut base = options("account", SESSION);
-        base.headers = Some(serde_json::from_value(json!({"x-private":marker})).unwrap());
-        base
-    };
-    repeat(&api, &server, &model, marked(&original), None).await;
-    let mut stream = start(&api, &model, marked(&current));
-    let first = stream.next().await.unwrap();
-    assert_eq!(json!(first)["type"], "start");
-    let stats = api.websocket_debug_stats(SESSION).unwrap();
-    assert_eq!(
-        stats.last_websocket_error.as_deref(),
-        Some("WebSocket closed 1011 failure <redacted> <redacted>")
-    );
-    assert_eq!(stats.connections_reused, 1);
-    let partial = format!("{:?}", stream.partial());
-    let result = stream.result().await;
-    let published = format!(
-        "{api:?} {stats:?} {} {partial} {result:?} {}",
-        json!(stats),
-        json!(result)
-    );
-    for marker in [original, current] {
-        assert!(!published.contains(&marker), "header echo");
+        };
+        let response = retry.map_or_else(
+            || close.clone(),
+            |code| text_frame(&json!({"type":"error","code":code})),
+        );
+        let mut connection = script(0);
+        connection.turns = vec![vec![completed("reply-0")], vec![response]];
+        let vectors = vector("vectors/ai/codex-sessions.json");
+        let server = Loopback::start(
+            vec![
+                connection,
+                ConnectionScript {
+                    frames: vec![close],
+                    ..script(1)
+                },
+            ],
+            vec![ResponseScript {
+                sse: vectors["sse"].as_str().map(str::to_owned),
+                ..ResponseScript::default()
+            }],
+        )
+        .await;
+        let model = model(&vectors, &server);
+        let api = new_api();
+        let marked = |marker: &str| {
+            let mut base = options("account", SESSION);
+            base.headers = Some(serde_json::from_value(json!({"x-private":marker})).unwrap());
+            base
+        };
+        repeat(&api, &server, &model, marked(&original), None).await;
+        let mut stream = start(&api, &model, marked(&current));
+        let first = stream.next().await.unwrap();
+        assert_eq!(json!(first)["type"], "start");
+        let stats = api.websocket_debug_stats(SESSION).unwrap();
+        let recording = server.recording();
+        assert_eq!(recording.posts.len(), 1);
+        assert_eq!(recording.upgrades.len(), 1 + usize::from(retry.is_some()));
+        for (i, upgrade) in recording.upgrades.iter().enumerate() {
+            let expected = if i == 0 { &original } else { &current };
+            assert!(
+                upgrade
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k == "x-private" && v == expected)
+            );
+        }
+        assert_eq!(stats.connections_reused, 1);
+        let partial = format!("{:?}", stream.partial());
+        let result = stream.result().await;
+        let published = format!(
+            "{api:?} {stats:?} {} {partial} {result:?} {}",
+            json!(stats),
+            json!(result)
+        );
+        for marker in [original, current] {
+            assert!(!published.contains(&marker), "header echo on {retry:?}");
+        }
+        assert_eq!(
+            stats.last_websocket_error.as_deref(),
+            Some("WebSocket closed 1011 failure <redacted> <redacted>")
+        );
+        assert!(partial.contains("failure <redacted> <redacted>"));
+        assert!(
+            json!(result)
+                .to_string()
+                .contains("failure <redacted> <redacted>")
+        );
     }
 }
 
@@ -814,6 +846,122 @@ async fn codex_retry_does_not_forward_abandoned_id_to_sse() {
     assert_eq!(stream.partial().response_id, None);
     assert_eq!(server.recording().upgrades.len(), 3);
     assert_eq!(server.recording().posts.len(), 1);
+}
+
+#[tokio::test]
+async fn codex_close_inside_ready_callback_stops_the_fold() {
+    for transport in [None, Some(Transport::Websocket), Some(Transport::Auto)] {
+        for coalesced in [false, true] {
+            let mut connection = script(0);
+            if coalesced {
+                connection.frames.insert(
+                    0,
+                    text_frame(&json!({"type":"response.created","response":{"id":"early"}})),
+                );
+            }
+            let server = Loopback::start(vec![connection, script(1)], vec![]).await;
+            let model = model(&vector("vectors/ai/codex-sessions.json"), &server);
+            let api = new_api();
+            let close = api.clone();
+            let mut base = options("account", SESSION);
+            base.transport = transport;
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = Arc::clone(&calls);
+            base.on_provider_stream_event = Some(Arc::new(move |_, _| {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                close.close_websocket_sessions(Some(SESSION));
+                Box::pin(std::future::ready(()))
+            }));
+            let mut stream = start(&api, &model, base);
+            let first = tokio::time::timeout(LIMIT, stream.next())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(json!(first)["type"], "error");
+            let result = tokio::time::timeout(LIMIT, stream.result()).await.unwrap();
+            assert_eq!(result.stop_reason, StopReason::Error);
+            assert_eq!(
+                result.error_message.as_deref(),
+                Some("WebSocket session closed")
+            );
+            assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+            assert!(server.recording().posts.is_empty());
+            repeat(&api, &server, &model, options("account", SESSION), None).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_idle_fragment_cannot_complete_the_next_turn() {
+    let FrameScript::Text { data } = completed("stale") else {
+        unreachable!()
+    };
+    for split in [data.len() - 1, 0, data.len() / 2] {
+        let (prefix, suffix) = data.split_at(split);
+        let mut connection = script(0);
+        connection.turns = vec![
+            vec![
+                completed("reply-0"),
+                FrameScript::Fragment {
+                    data: prefix.into(),
+                    last: false,
+                },
+            ],
+            vec![
+                FrameScript::Fragment {
+                    data: suffix.into(),
+                    last: true,
+                },
+                completed("reply-1"),
+            ],
+        ];
+        let server = Loopback::start(vec![connection, script(1)], vec![]).await;
+        let model = model(&vector("vectors/ai/codex-sessions.json"), &server);
+        let api = new_api();
+        let base = options("account", SESSION);
+        repeat(&api, &server, &model, base.clone(), None).await;
+        let second = start(&api, &model, base.clone());
+        let result = tokio::time::timeout(LIMIT, second.result()).await.unwrap();
+        assert_eq!(result.response_id.as_deref(), Some("reply-1"));
+        assert_eq!(
+            api.websocket_debug_stats(SESSION)
+                .unwrap()
+                .full_context_requests,
+            2
+        );
+        repeat(&api, &server, &model, base, Some(1)).await;
+    }
+}
+
+#[tokio::test]
+async fn codex_idle_ping_is_answered_before_acquisition() {
+    let gate = Arc::new(Notify::new());
+    let mut connection = script(0);
+    connection.turns = vec![vec![
+        completed("reply-0"),
+        FrameScript::Wait(Arc::clone(&gate)),
+        FrameScript::Ping {
+            data: Some(vec![42]),
+        },
+    ]];
+    let server = Loopback::start(vec![connection], vec![]).await;
+    let model = model(&vector("vectors/ai/codex-sessions.json"), &server);
+    let api = new_api();
+    let base = options("account", SESSION);
+    repeat(&api, &server, &model, base.clone(), None).await;
+    gate.notify_one();
+    let pong = json!({"type":"pong","data":[42]});
+    assert!(
+        server
+            .wait_for(
+                |r| r.client_frames[0].contains(&pong),
+                Duration::from_secs(1)
+            )
+            .await,
+        "no idle pong"
+    );
+    advance(1).await;
+    repeat(&api, &server, &model, base, Some(0)).await;
 }
 
 #[tokio::test]

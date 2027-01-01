@@ -6,6 +6,7 @@
 //! `tokio-websockets` takes over the upgraded connection without logging frames.
 
 use std::collections::BTreeMap;
+use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use futures::{FutureExt, SinkExt, StreamExt};
@@ -17,6 +18,10 @@ use tokio_util::sync::CancellationToken;
 use tokio_websockets::{
     ClientBuilder, CloseCode, Error as FrameError, Limits, Message, WebSocketStream,
 };
+
+mod inbound;
+
+use inbound::Inbound;
 
 use super::{
     ABORTED, OPENAI_TOOL_CALL_PROVIDERS, OpenAiResponsesCompat, conversion, node_timeout,
@@ -39,11 +44,10 @@ pub(crate) const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const OPENAI_BETA_RESPONSES_WEBSOCKETS: &str = "responses_websockets=2026-02-06";
 /// Close code the browser reports for a connection lost without a close frame.
 const ABNORMAL_CLOSE: u16 = 1006;
-/// Cap idle control frames drained per reuse check so a ping flood cannot
-/// spin or buffer unbounded auto-pongs before the next request flushes.
+/// One budget for the entire idle interval, including the handoff probe.
 const MAX_IDLE_CONTROL_FRAMES: usize = 32;
 
-pub(crate) type Socket = WebSocketStream<reqwest::Upgraded>;
+pub(crate) type Socket = WebSocketStream<Inbound<reqwest::Upgraded>>;
 
 pub(super) struct Connection {
     pub socket: Socket,
@@ -54,22 +58,27 @@ pub(super) struct Connection {
     pub continuation: Option<Continuation>,
 }
 
-impl Connection {
-    pub(super) fn reusable(&mut self, url: &str) -> bool {
-        self.url == url && stream_reusable(&mut self.socket)
-    }
-}
-
-/// Probe once past the keepalive limit: only a pending read permits reuse.
-fn stream_reusable<T: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<T>) -> bool {
-    for _ in 0..=MAX_IDLE_CONTROL_FRAMES {
-        match socket.next().now_or_never() {
-            None => return true,
-            Some(Some(Ok(message))) if message.is_ping() || message.is_pong() => {}
-            Some(_) => return false,
+/// Pending means a clean, empty socket with a read waker installed. During
+/// handoff, the same probe drains any frames that raced the idle task.
+pub(super) fn poll_idle<T: AsyncRead + AsyncWrite + Unpin>(
+    socket: &mut WebSocketStream<Inbound<T>>,
+    controls: &mut usize,
+    cx: &mut TaskContext<'_>,
+) -> Poll<()> {
+    loop {
+        match socket.poll_next_unpin(cx) {
+            Poll::Pending if socket.get_ref().at_boundary() => return Poll::Pending,
+            Poll::Ready(Some(Ok(message))) if message.is_ping() || message.is_pong() => {
+                *controls += 1;
+                if *controls > MAX_IDLE_CONTROL_FRAMES
+                    || !matches!(socket.poll_flush_unpin(cx), Poll::Ready(Ok(())))
+                {
+                    return Poll::Ready(());
+                }
+            }
+            _ => return Poll::Ready(()),
         }
     }
-    false
 }
 
 impl Drop for Connection {
@@ -211,6 +220,8 @@ pub(super) enum WsError {
     Protocol(String),
     /// The stream consumer dropped the channel; never a transport failure.
     ConsumerClosed,
+    /// The session was closed before this owner committed its turn.
+    SessionClosed,
     /// The cancellation token fired.
     Aborted,
 }
@@ -225,6 +236,7 @@ impl WsError {
             | Self::Protocol(message)
             | Self::Api { message, .. } => message.clone(),
             Self::ConsumerClosed => crate::api::stream_support::closed(),
+            Self::SessionClosed => String::from("WebSocket session closed"),
             Self::Aborted => String::from(ABORTED),
         }
     }
@@ -257,7 +269,9 @@ impl WsError {
                 code.clone().map(DiagnosticCode::Text),
             ),
             Self::Protocol(message) => (Some("CodexProtocolError"), message.clone(), None),
-            Self::ConsumerClosed | Self::Aborted => (Some("Error"), self.message(), None),
+            Self::ConsumerClosed | Self::SessionClosed | Self::Aborted => {
+                (Some("Error"), self.message(), None)
+            }
         }
     }
 
@@ -269,7 +283,7 @@ impl WsError {
     pub(crate) const fn is_non_transport(&self) -> bool {
         matches!(
             self,
-            Self::Api { .. } | Self::Protocol(_) | Self::ConsumerClosed
+            Self::Api { .. } | Self::Protocol(_) | Self::ConsumerClosed | Self::SessionClosed
         )
     }
 
@@ -373,7 +387,7 @@ async fn handshake(
     // The decoder applies this to frame headers and reassembled messages.
     Ok(ClientBuilder::new()
         .limits(Limits::default().max_payload_len(Some(MAX_SSE_EVENT_BYTES)))
-        .take_over(upgraded))
+        .take_over(Inbound::new(upgraded)))
 }
 
 fn map_send_error(error: SendError) -> WsError {
@@ -541,15 +555,18 @@ mod tests {
     use serde_json::json;
     use tokio_websockets::ClientBuilder;
 
-    use super::{Closed, WsError, close_message, response_create_frame, stream_reusable};
+    use super::{
+        Closed, Inbound, TaskContext, WsError, close_message, poll_idle, response_create_frame,
+    };
 
     #[test]
     fn idle_stream_rejects_eof() {
         let (client, server) = tokio::io::duplex(1);
-        let mut socket = ClientBuilder::new().take_over(client);
-        assert!(stream_reusable(&mut socket));
+        let mut socket = ClientBuilder::new().take_over(Inbound::new(client));
+        let cx = &mut TaskContext::from_waker(std::task::Waker::noop());
+        assert!(poll_idle(&mut socket, &mut 0, cx).is_pending());
         drop(server);
-        assert!(!stream_reusable(&mut socket));
+        assert!(poll_idle(&mut socket, &mut 0, cx).is_ready());
     }
 
     fn frame_text(body: &serde_json::Value) -> String {

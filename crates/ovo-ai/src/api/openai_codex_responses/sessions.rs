@@ -2,7 +2,9 @@
 //! Adapter-local reservations, connection lifetimes and session diagnostics.
 
 use std::collections::HashMap;
+use std::future::poll_fn;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -11,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
 use super::OpenAiCodexResponsesApi;
-use super::websocket::{self, Connection};
+use super::websocket::{self, Connection, WsError};
 use crate::auth::redact::CredentialRedactor;
 use crate::options::{CacheRetention, StreamOptions};
 
@@ -63,16 +65,105 @@ struct Key {
     account: String,
 }
 
-struct Idle {
+struct Parked {
     connection: Connection,
+    controls: usize,
+}
+
+impl Parked {
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        websocket::poll_idle(&mut self.connection.socket, &mut self.controls, cx)
+    }
+}
+
+struct Idle {
+    // Only a nonblocking socket poll or an exclusive take holds this lock.
+    slot: Arc<Mutex<Option<Parked>>>,
     deadline: Instant,
-    timer: AbortOnDropHandle<()>,
+    task: AbortOnDropHandle<()>,
+}
+
+impl Idle {
+    fn new(
+        connection: Connection,
+        sessions: &Sessions,
+        key: Key,
+        owner: Arc<CancellationToken>,
+    ) -> Self {
+        let weak = Arc::downgrade(&sessions.0);
+        let deadline = Instant::now() + IDLE;
+        let slot = Arc::new(Mutex::new(Some(Parked {
+            connection,
+            controls: 0,
+        })));
+        let reader = Arc::clone(&slot);
+        let task = AbortOnDropHandle::new(tokio::spawn(async move {
+            tokio::select! {
+                () = tokio::time::sleep_until(deadline) => {},
+                () = poll_fn(|cx| Self::service(&reader, cx)) => {},
+            }
+            if let Some(pool) = weak.upgrade()
+                && let Some(idle) = Sessions(pool).remove_owned(&key, &owner)
+            {
+                idle.close("idle_timeout");
+            }
+        }));
+        Self {
+            slot,
+            deadline,
+            task,
+        }
+    }
+
+    fn service(reader: &Mutex<Option<Parked>>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut slot = reader.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(parked) = slot.as_mut() {
+            std::task::ready!(parked.poll(cx));
+        }
+        // Invalidate before unlocking, even if acquisition already replaced
+        // the pool entry and is waiting to take this socket.
+        let discarded = slot.take();
+        drop(slot);
+        drop(discarded);
+        Poll::Ready(())
+    }
+
+    fn take(&self) -> Option<Parked> {
+        self.slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn close(&self, reason: &str) {
+        if let Some(mut parked) = self.take() {
+            websocket::close(&mut parked.connection.socket, reason);
+        }
+    }
+
+    fn acquire(&self, url: &str) -> Option<Connection> {
+        let stopped = self.task.is_finished();
+        let mut parked = self.take()?;
+        let connection = &mut parked.connection;
+        if connection.opened.elapsed() >= MAX_AGE {
+            websocket::close(&mut connection.socket, "connection_age_limit");
+        } else if Instant::now() >= self.deadline || stopped {
+            websocket::close(&mut connection.socket, "idle_timeout");
+        } else if connection.url == url
+            && parked
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        {
+            return Some(parked.connection);
+        }
+        None
+    }
 }
 
 struct Entry {
     owner: Arc<CancellationToken>,
     // None reserves the slot for the entire turn, including dialing and retries.
-    idle: Option<Box<Idle>>,
+    idle: Option<Idle>,
 }
 
 #[derive(Default)]
@@ -113,7 +204,9 @@ impl OpenAiCodexResponsesApi {
 
     /// Close idle sockets and cancel outstanding reservations for all accounts
     /// in a session. `None` or an empty ID closes all sessions. Statistics and
-    /// sticky SSE selection survive until reset.
+    /// sticky SSE selection survive until reset. If close wins before the
+    /// owning turn releases its connection, that turn ends with a session
+    /// closed error. Disposable connections are not session owners.
     pub fn close_websocket_sessions(&self, session_id: Option<&str>) {
         let id = session_id.filter(|id| !id.is_empty());
         let removed: Vec<_> = self
@@ -126,8 +219,8 @@ impl OpenAiCodexResponsesApi {
                 entry.idle
             })
             .collect();
-        for mut idle in removed {
-            websocket::close(&mut idle.connection.socket, "debug_close");
+        for idle in removed {
+            idle.close("debug_close");
         }
     }
 }
@@ -137,7 +230,7 @@ impl Sessions {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn remove_owned(&self, key: &Key, owner: &Arc<CancellationToken>) -> Option<Box<Idle>> {
+    fn remove_owned(&self, key: &Key, owner: &Arc<CancellationToken>) -> Option<Idle> {
         let mut pool = self.lock();
         if Arc::ptr_eq(&pool.entries.get(key)?.owner, owner) {
             return pool.entries.remove(key)?.idle;
@@ -189,14 +282,8 @@ impl Sessions {
         let old = pool.entries.insert(key.clone(), reservation);
         drop(pool);
         lease.key = Some(key);
-        if let Some(mut idle) = old.and_then(|entry| entry.idle) {
-            if idle.connection.opened.elapsed() >= MAX_AGE {
-                websocket::close(&mut idle.connection.socket, "connection_age_limit");
-            } else if Instant::now() >= idle.deadline || idle.timer.is_finished() {
-                websocket::close(&mut idle.connection.socket, "idle_timeout");
-            } else if idle.connection.reusable(url) {
-                lease.connection = Some(idle.connection);
-            }
+        if let Some(idle) = old.and_then(|entry| entry.idle) {
+            lease.connection = idle.acquire(url);
         }
         Some(lease)
     }
@@ -216,39 +303,39 @@ impl Lease<'_> {
         self.key.is_some()
     }
 
-    pub(super) fn release(&mut self, connection: Connection) {
-        let Some(key) = self.key.take() else { return };
-        let timer_key = key.clone();
-        let weak = Arc::downgrade(&self.sessions.0);
-        let owner = Arc::clone(&self.owner);
-        let deadline = Instant::now() + IDLE;
-        let timer = AbortOnDropHandle::new(tokio::spawn(async move {
-            tokio::time::sleep_until(deadline).await;
-            if let Some(pool) = weak.upgrade()
-                && let Some(mut idle) = Sessions(pool).remove_owned(&timer_key, &owner)
-            {
-                websocket::close(&mut idle.connection.socket, "idle_timeout");
-            }
-        }));
-        let idle = Box::new(Idle {
+    /// Commit the completed turn only if close has not revoked this reservation.
+    pub(super) fn release(&mut self, connection: Connection) -> Result<(), WsError> {
+        let Some(key) = self.key.take() else {
+            return Ok(());
+        };
+        let mut pool = self.sessions.lock();
+        let entry = pool
+            .entries
+            .get_mut(&key)
+            .filter(|entry| Arc::ptr_eq(&entry.owner, &self.owner))
+            .ok_or(WsError::SessionClosed)?;
+        entry.idle = Some(Idle::new(
             connection,
-            deadline,
-            timer,
-        });
-        if let Some(entry) = self.sessions.lock().entries.get_mut(&key)
-            && Arc::ptr_eq(&entry.owner, &self.owner)
-        {
-            entry.idle = Some(idle);
-        }
+            self.sessions,
+            key,
+            Arc::clone(&self.owner),
+        ));
+        drop(pool);
+        Ok(())
     }
 
-    fn update(&self, record: impl FnOnce(&mut OpenAiCodexWebSocketDebugStats)) {
+    fn update(
+        &self,
+        record: impl FnOnce(&mut OpenAiCodexWebSocketDebugStats),
+    ) -> Result<(), WsError> {
         if let Some(session) = self.session {
             let mut pool = self.sessions.lock();
-            if !self.owner.is_cancelled() {
-                record(pool.stats.entry(session.to_owned()).or_default());
+            if self.owner.is_cancelled() {
+                return Err(WsError::SessionClosed);
             }
+            record(pool.stats.entry(session.to_owned()).or_default());
         }
+        Ok(())
     }
 
     pub(super) fn request(
@@ -257,7 +344,7 @@ impl Lease<'_> {
         reused: bool,
         cached: bool,
         redactor: &CredentialRedactor,
-    ) {
+    ) -> Result<(), WsError> {
         let mut previous = body
             .get("previous_response_id")
             .and_then(Value::as_str)
@@ -280,17 +367,22 @@ impl Lease<'_> {
             stats.full_context_requests += u64::from(previous.is_none());
             stats.last_delta_input_items = previous.as_ref().map(|_| stats.last_input_items);
             stats.last_previous_response_id = previous;
-        });
+        })
     }
 
-    pub(super) fn failed(&self, mut message: String, started: bool, redactor: &CredentialRedactor) {
+    pub(super) fn failed(
+        &self,
+        mut message: String,
+        started: bool,
+        redactor: &CredentialRedactor,
+    ) -> Result<(), WsError> {
         redactor.redact_field(&mut message);
         self.update(|stats| {
             stats.websocket_failures += 1;
             stats.last_websocket_error = Some(message);
             stats.websocket_fallback_active = Some(true);
             stats.sse_fallbacks += u64::from(!started);
-        });
+        })
     }
 }
 
