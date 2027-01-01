@@ -1133,12 +1133,16 @@
         "packages/coding-agent/src/core/export-html/index.ts"
       ],
       "vectors": ["vectors/session/export.json", "vectors/session/interop.json"],
-      "rust": ["crates/ovo-session/tests/it/export.rs", "crates/ovo-session/tests/it/interop.rs"],
+      "rust": [
+        "crates/ovo-session/tests/it/export.rs",
+        "crates/ovo-session/tests/it/interop.rs",
+        "crates/ovo-harness/tests/it/export.rs"
+      ],
       "classes": [],
       "audit": {
         "round": 1,
-        "status": "partial",
-        "issues": [229]
+        "status": "proven",
+        "issues": []
       }
     },
     {
