@@ -13,7 +13,7 @@ pub use runner::{
     BeforeForkDecision, Bus, CompactDecision, CompactGateReason, CompactOverride,
     CustomMessageDraft, ExtensionEvent, ForkGatePosition, Handler, InputAction, InputEvent,
     InputSource, ObserveItem, ObservedEvent, Observer, ProjectTrustEvent, PromptEdits,
-    ResourcesDiscoverEvent, ResourcesDiscoverReason, ResourcesDiscovery, Runner,
+    ResourcesDiscoverEvent, ResourcesDiscoverReason, ResourcesDiscovery, Runner, RunnerBinding,
     SessionBeforeCompactEvent, SessionBeforeForkEvent, SessionBeforeSwitchEvent,
     SessionBeforeTreeEvent, SessionShutdownEvent, SessionShutdownReason, SessionStartEvent,
     SessionStartReason, ShellDispatch, ShellOutput, Subscription, SwitchReason, TransitionGate,
@@ -46,7 +46,7 @@ pub enum ExtensionKind {
 }
 
 /// Failures contain public metadata only, never operation arguments.
-#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ExtensionError {
     /// The factory or handler could not complete.
     #[error("extension failed")]

@@ -2,10 +2,8 @@
 //! `AgentSession::reload` (agent-session.ts L3907-L3949): reload settings
 //! and resources mid-session and rebuild the runtime over them.
 //!
-//! The extension half of upstream's sequence — `session_shutdown`, runner
-//! invalidation, flag values, `session_start` — is latent: ovo has no
-//! extension host yet, so there is no runner to invalidate and no listener
-//! to notify. `resetApiProviders` (pi-ai compat.ts L212-L216) clears the
+//! Shutdown runs on the outgoing generation. Registration, startup and resource
+//! discovery use fresh listeners. `resetApiProviders` (pi-ai compat.ts L212-L216) clears the
 //! provider registry so runtime-registered providers drop and the
 //! stateless builtins re-register; ovo-ai has no such registry — api
 //! implementations associate statically and custom providers compose
@@ -25,6 +23,9 @@ use crate::tools::{ToolsOption, default_tool_modifiers, uses_default_tools};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReloadError {
+    /// A retired session cannot replace the host's active registrations.
+    #[error("Session is closing.")]
+    Closed,
     /// A response is streaming.
     #[error("Wait for the current response to finish before reloading.")]
     Streaming,
@@ -53,6 +54,9 @@ impl AgentSession {
             .activity_lock
             .try_write()
             .map_err(|_| ReloadError::Streaming)?;
+        if self.shared.lock().closing() {
+            return Err(ReloadError::Closed);
+        }
         if self.is_streaming() {
             return Err(ReloadError::Streaming);
         }
@@ -78,6 +82,7 @@ impl AgentSession {
                 .reload(settings);
         });
 
+        self.shared.extensions.reload().await;
         self.start_extensions(
             ovo_ext::SessionStartReason::Reload,
             ovo_ext::ResourcesDiscoverReason::Reload,

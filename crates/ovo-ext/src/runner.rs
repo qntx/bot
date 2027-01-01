@@ -1,8 +1,8 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use ovo_agent::{AgentMessage, AgentTool};
@@ -431,8 +431,40 @@ impl ObserverSlot {
 
 /// Bounded coalescing observer returned by [`Runner::observe`].
 pub struct Observer {
+    id: u64,
+    registry: Weak<Mutex<Observers>>,
     slot: Arc<ObserverSlot>,
     lag_emitted: bool,
+}
+
+#[derive(Default)]
+struct Observers {
+    next: u64,
+    slots: BTreeMap<u64, Arc<ObserverSlot>>,
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        if let Some(registry) = self.registry.upgrade() {
+            registry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .slots
+                .remove(&self.id);
+        }
+    }
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn observer_drop_releases_queue() {
+    let runner = Runner::empty();
+    for capacity in [0, 1, 1024] {
+        let observer = runner.observe(capacity);
+        let slot = Arc::downgrade(&observer.slot);
+        drop(observer);
+        assert!(slot.upgrade().is_none(), "abandoned queue still allocated");
+    }
 }
 
 impl fmt::Debug for Observer {
@@ -653,6 +685,29 @@ pub struct BeforeAgentStartResult {
     pub system_prompt: Option<String>,
 }
 
+impl BeforeAgentStartResult {
+    fn merge(&mut self, next: Self) {
+        if let Some(custom) = next.edits.custom_prompt {
+            self.edits.custom_prompt = Some(custom);
+        }
+        if let Some(append) = next.edits.append_system_prompt {
+            let text = self
+                .edits
+                .append_system_prompt
+                .get_or_insert_with(String::new);
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&append);
+        }
+        self.edits.sections.extend(next.edits.sections);
+        self.messages.extend(next.messages);
+        if let Some(prompt) = next.system_prompt {
+            self.system_prompt = Some(prompt);
+        }
+    }
+}
+
 /// A host notification, an input rewrite or a runner-local message.
 #[derive(Debug)]
 pub enum ExtensionEvent {
@@ -836,23 +891,70 @@ async fn timed<'a, T>(
     result.map_err(|error| error.at(owner, event))
 }
 
+/// A session and its host share one replaceable generation of registrations.
+#[derive(Clone, Debug)]
+pub struct RunnerBinding(Arc<RwLock<Arc<Runner>>>);
+
+impl From<Arc<Runner>> for RunnerBinding {
+    fn from(runner: Arc<Runner>) -> Self {
+        Self(Arc::new(RwLock::new(runner)))
+    }
+}
+
+impl RunnerBinding {
+    /// Take a snapshot without holding the binding lock during dispatch.
+    #[must_use]
+    pub fn current(&self) -> Arc<Runner> {
+        Arc::clone(
+            &self
+                .0
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// Re-run factories with the original exclusions and retire the old listeners.
+    pub async fn reload(&self) {
+        let old = self.current();
+        let disabled = old.disabled.iter().map(String::as_str).collect::<Vec<_>>();
+        let next = Runner::load_with_disabled(old.factories.clone(), &disabled).await;
+        for listener in &old.registrations.listeners {
+            listener.active.unsubscribe();
+        }
+        old.close_observers();
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(next);
+    }
+}
+
 /// One session's committed extension registrations.
 pub struct Runner {
+    factories: Vec<Arc<dyn Extension>>,
+    disabled: Vec<String>,
     registrations: Registrations,
     diagnostics: Vec<ExtensionError>,
     errors: watch::Sender<Option<ExtensionError>>,
-    observers: Mutex<Vec<Arc<ObserverSlot>>>,
+    observers: Arc<Mutex<Observers>>,
 }
 
 impl Drop for Runner {
     fn drop(&mut self) {
-        let observers = self
+        self.close_observers();
+    }
+}
+
+impl Runner {
+    fn close_observers(&self) {
+        let mut observers = self
             .observers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for slot in observers.iter() {
+        for slot in observers.slots.values() {
             slot.close();
         }
+        observers.slots.clear();
     }
 }
 
@@ -869,10 +971,12 @@ impl Runner {
     #[must_use]
     pub fn empty() -> Self {
         Self {
+            factories: Vec::new(),
+            disabled: Vec::new(),
             registrations: Registrations::default(),
             diagnostics: Vec::new(),
             errors: watch::Sender::new(None),
-            observers: Mutex::new(Vec::new()),
+            observers: Arc::default(),
         }
     }
 
@@ -886,7 +990,7 @@ impl Runner {
         items.sort_by_key(|item| item.kind() != ExtensionKind::Linked);
         let mut diagnostics = Vec::new();
         let mut staged = Vec::new();
-        for item in items {
+        for item in &items {
             if item.kind() != ExtensionKind::Linked && disabled.contains(&item.id()) {
                 continue;
             }
@@ -897,10 +1001,12 @@ impl Runner {
             }
         }
         Self {
+            factories: items,
+            disabled: disabled.iter().map(|id| (*id).to_owned()).collect(),
             registrations: Registrations::resolve(staged, &mut diagnostics),
             diagnostics,
             errors: watch::Sender::new(None),
-            observers: Mutex::new(Vec::new()),
+            observers: Arc::default(),
         }
     }
 
@@ -910,11 +1016,17 @@ impl Runner {
     #[must_use]
     pub fn observe(&self, capacity: usize) -> Observer {
         let slot = ObserverSlot::new(capacity.max(1));
-        self.observers
+        let mut registry = self
+            .observers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(Arc::clone(&slot));
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = registry.next;
+        registry.next += 1;
+        registry.slots.insert(id, Arc::clone(&slot));
+        drop(registry);
         Observer {
+            id,
+            registry: Arc::downgrade(&self.observers),
             slot,
             lag_emitted: false,
         }
@@ -927,7 +1039,7 @@ impl Runner {
             .observers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        observers.retain(|slot| slot.push(event.clone()));
+        observers.slots.retain(|_, slot| slot.push(event.clone()));
     }
 
     /// Observe the latest notification failure. Slow observers skip older errors.
@@ -1199,23 +1311,20 @@ impl Runner {
     /// Returns the first handler error or timeout.
     pub async fn before_agent_start(
         &self,
-        event: &BeforeAgentStartEvent,
+        mut event: BeforeAgentStartEvent,
+        render: impl Fn(&PromptEdits) -> String,
     ) -> Result<BeforeAgentStartResult, ExtensionError> {
         let mut combined = BeforeAgentStartResult::default();
         for listener in self.snapshot() {
             let Handler::BeforeAgentStart(handler) = &listener.handler else {
                 continue;
             };
-            let next = timed(&listener.owner, "before_agent_start", || handler(event)).await?;
-            combined.edits.custom_prompt =
-                next.edits.custom_prompt.or(combined.edits.custom_prompt);
-            combined.edits.append_system_prompt = next
-                .edits
-                .append_system_prompt
-                .or(combined.edits.append_system_prompt);
-            combined.edits.sections.extend(next.edits.sections);
-            combined.messages.extend(next.messages);
-            combined.system_prompt = next.system_prompt.or(combined.system_prompt);
+            let next = timed(&listener.owner, "before_agent_start", || handler(&event)).await?;
+            combined.merge(next);
+            event.system_prompt = combined
+                .system_prompt
+                .clone()
+                .unwrap_or_else(|| render(&combined.edits));
         }
         Ok(combined)
     }
@@ -1243,12 +1352,13 @@ impl Runner {
             let Some(next) = timed(&listener.owner, "context", || handler(slice)).await? else {
                 continue;
             };
-            if next.len() == slice.len()
-                && slice
-                    .iter()
-                    .zip(next.iter())
-                    .any(|(old, new)| old.role() != new.role())
-            {
+            // Filtering is allowed, but each replacement must consume a distinct
+            // source of the same role in order. System state belongs to the host.
+            let mut sources = slice.iter();
+            if next.iter().any(|new| {
+                matches!(new, AgentMessage::System(_))
+                    || !sources.any(|old| old.role() == new.role())
+            }) {
                 return Err(ExtensionError::RoleChange.at(&listener.owner, "context"));
             }
             current = Some(next);
@@ -1258,7 +1368,6 @@ impl Runner {
         };
         let llm: Vec<_> = messages.iter().filter_map(AgentMessage::to_llm).collect();
         if let Some(system) = ovo_ai::transcript::get_current_system_message(&llm) {
-            transformed.retain(|m| !matches!(m, AgentMessage::System(_)));
             transformed.insert(0, AgentMessage::System(system));
         }
         Ok(Some(transformed))

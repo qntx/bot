@@ -67,6 +67,9 @@ impl TreeNavigation {
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum NavigateTreeError {
+    /// The extension gate failed rather than vetoing the navigation.
+    #[error("tree extension failed")]
+    Extension(#[from] ovo_ext::ExtensionError),
     /// A run is active or a prompt is in preflight.
     #[error("Wait for the current response to finish before navigating the session tree.")]
     Streaming,
@@ -391,6 +394,7 @@ async fn mutate_navigation(
     let gate = context
         .shared
         .extensions
+        .current()
         .before_tree(&ovo_ext::SessionBeforeTreeEvent {
             target_id: context.target_id.clone(),
             old_leaf_id: old_leaf.clone(),
@@ -400,8 +404,8 @@ async fn mutate_navigation(
             label: context.options.label.clone(),
         })
         .await;
-    let nav_summary = match gate {
-        Ok(ovo_ext::TreeDecision::Cancel) | Err(_) => {
+    let nav_summary = match gate? {
+        ovo_ext::TreeDecision::Cancel => {
             return Ok(TreeNavigation {
                 editor_text: None,
                 cancelled: true,
@@ -409,7 +413,7 @@ async fn mutate_navigation(
                 summary_entry: None,
             });
         }
-        Ok(ovo_ext::TreeDecision::Replace { summary, label }) => {
+        ovo_ext::TreeDecision::Replace { summary, label } => {
             if let Some(label) = label {
                 context.options.label = Some(label);
             }
@@ -420,11 +424,11 @@ async fn mutate_navigation(
                 true,
             )))
         }
-        Ok(ovo_ext::TreeDecision::Continue {
+        ovo_ext::TreeDecision::Continue {
             custom_instructions,
             replace_instructions,
             label,
-        }) => {
+        } => {
             if let Some(custom) = custom_instructions {
                 context.options.custom_instructions = Some(custom);
             }
@@ -479,12 +483,13 @@ async fn mutate_navigation(
     let label = label_navigation(&context, summary_entry.as_ref()).await;
     let refresh = refresh_after_navigation(&context).await;
     label?;
-    refresh?;
+    let new_leaf_id = refresh?;
     context
         .shared
         .extensions
+        .current()
         .publish_observed(&ovo_ext::ObservedEvent::SessionTree {
-            new_leaf_id: context.new_leaf.clone(),
+            new_leaf_id,
             old_leaf_id: old_leaf,
             from_extension,
         });
@@ -528,7 +533,9 @@ async fn label_navigation(
     Ok(())
 }
 
-async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), NavigateTreeError> {
+async fn refresh_after_navigation(
+    context: &NavigationContext,
+) -> Result<Option<String>, NavigateTreeError> {
     let Some(messages) = context.shared.writer.projection_messages().await else {
         return Err(NavigateTreeError::Persist(WriteError::Closed));
     };
@@ -536,8 +543,12 @@ async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), Nav
     let Some(branch_entries) = context.shared.writer.branch_entries().await else {
         return Err(NavigateTreeError::Persist(WriteError::Closed));
     };
+    let leaf = branch_entries
+        .last()
+        .and_then(|entry| entry.get("id")?.as_str())
+        .map(str::to_owned);
     let Some(names) = restored_tool_names(&branch_entries, &[]) else {
-        return Ok(());
+        return Ok(leaf);
     };
     let current = context
         .active_tools
@@ -558,7 +569,7 @@ async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), Nav
         .active_tools
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = active_names;
-    Ok(())
+    Ok(leaf)
 }
 
 /// The tree-navigation occupancy. Dropping it clears the cancellation token and

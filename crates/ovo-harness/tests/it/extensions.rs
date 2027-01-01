@@ -80,7 +80,7 @@ impl SessionFactory for ExtSessionFactory {
                 Arc::new(SystemSources),
                 cwd,
             );
-            options.extensions = runner;
+            options.extensions = runner.into();
             let session = ovo_harness::AgentSession::new(options, request.manager).await?;
             Ok(ovo_harness::CreatedSession::new(session, Vec::new()))
         })
@@ -678,6 +678,785 @@ async fn extension_transforms() {
     );
     assert_eq!(faux4.state.lock().expect("state").call_count, 0);
     rt4.dispose().await;
+}
+
+async fn prompt_events(runtime: &AgentSessionRuntime) -> Vec<ovo_harness::SessionEvent> {
+    let mut run = super::support::prompt_run(runtime.session(), "start".into(), Vec::new()).await;
+    let events = super::collect(&mut run).await;
+    run.outcome().await.expect("settle");
+    events
+}
+
+fn capture_request(
+    messages: Arc<Mutex<Vec<ovo_ai::types::message::Message>>>,
+) -> ovo_testkit::faux::FauxResponseStep {
+    use ovo_testkit::faux::{FauxResponseStep, faux_assistant_message, faux_text};
+    FauxResponseStep::Factory(Box::new(move |context, _, _, _| {
+        *messages.lock().expect("request") = context.messages().to_vec();
+        Box::pin(async { Ok(faux_assistant_message(vec![faux_text("done")])) })
+    }))
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test(start_paused = true)]
+async fn extension_local_failure() {
+    use ovo_harness::SessionEvent;
+    for role in ["assistant", "user"] {
+        let runner = Runner::load(vec![ext("local", move |r| {
+            let first = std::sync::atomic::AtomicBool::new(true);
+            r.on(Handler::MessageEnd(Box::new(move |message| {
+                let reject = message.role() == role
+                    && first.swap(false, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    if reject {
+                        Err(ExtensionError::Timeout)
+                    } else {
+                        Ok(None)
+                    }
+                })
+            })));
+            Ok(())
+        })])
+        .await;
+        let temp = tempfile::tempdir().expect("temp");
+        let faux = super::provider();
+        faux.set_responses(vec![
+            super::text_message("first"),
+            super::text_message("second"),
+        ]);
+        let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+        let events = prompt_events(&rt).await;
+        assert_eq!(
+            faux.state.lock().expect("state").call_count,
+            usize::from(role == "assistant"),
+            "{role} failure sent another request"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                SessionEvent::AutoRetryStart { .. }
+                    | SessionEvent::CompactionStart { .. }
+                    | SessionEvent::AgentEnd {
+                        will_retry: true,
+                        ..
+                    }
+            )),
+            "local error started recovery"
+        );
+        assert!(
+            events.iter().any(|event| matches!(event,
+                SessionEvent::MessageEnd { message: ovo_agent::AgentMessage::Assistant(a) }
+                if a.error_classification.is_some()
+                    && !ovo_ai::retry::is_retryable_assistant_error(a)
+                    && !ovo_ai::overflow::is_context_overflow(a, None)
+            )),
+            "local failure lacked a terminal classification"
+        );
+        rt.dispose().await;
+    }
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_queue_suffix() {
+    use ovo_ai::types::content::TextOrBlocksWithImages;
+    use ovo_harness::InputSource;
+    for follow in [false, true] {
+        let runner = Runner::load(vec![ext("reject-first", |r| {
+            r.on(Handler::MessageEnd(Box::new(|message| {
+                let reject = matches!(message,
+                    ovo_agent::AgentMessage::User(user)
+                    if matches!(&user.content, TextOrBlocksWithImages::Blocks(blocks)
+                        if ovo_ai::text::content_text_blocks(blocks, "") == "A")
+                );
+                Box::pin(async move {
+                    if reject {
+                        Err(ExtensionError::Veto)
+                    } else {
+                        Ok(None)
+                    }
+                })
+            })));
+            Ok(())
+        })])
+        .await;
+        let temp = tempfile::tempdir().expect("temp");
+        let faux = super::provider();
+        faux.set_responses(vec![
+            super::text_message("first"),
+            super::text_message("second"),
+        ]);
+        let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+        let s = rt.session();
+        s.set_steering_mode(ovo_agent::QueueMode::All).expect("all");
+        s.set_follow_up_mode(ovo_agent::QueueMode::All)
+            .expect("all");
+        for item in ["A", "B", "C"] {
+            if follow {
+                s.follow_up(item.into(), vec![], InputSource::Interactive)
+                    .await
+                    .expect("follow");
+            } else {
+                s.steer(item.into(), vec![], InputSource::Interactive)
+                    .await
+                    .expect("steer");
+            }
+        }
+        super::support::prompt_to_end(s, "start").await;
+        assert_eq!(s.pending_message_count(), 2, "unstarted suffix in mirror");
+        let cleared = s.clear_queue().await;
+        assert_eq!(
+            if follow {
+                cleared.follow_up
+            } else {
+                cleared.steering
+            },
+            ["B", "C"],
+            "driver lost suffix"
+        );
+        assert_eq!(s.pending_message_count(), 0, "mirror still pending");
+        rt.dispose().await;
+    }
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_parallel_results() {
+    use ovo_agent::AgentMessage;
+    use ovo_harness::SessionEvent;
+    let runner = Runner::load(vec![ext("reject-result", |r| {
+        r.on(Handler::MessageEnd(Box::new(|message| {
+            let reject =
+                matches!(message, AgentMessage::ToolResult(result) if result.tool_call_id == "1-0");
+            Box::pin(async move {
+                if reject {
+                    Err(ExtensionError::Failed)
+                } else {
+                    Ok(None)
+                }
+            })
+        })));
+        Ok(())
+    })])
+    .await;
+    let temp = tempfile::tempdir().expect("temp");
+    let faux = super::provider();
+    faux.set_responses(vec![ovo_testkit::faux::FauxResponseStep::Message(
+        Box::new(super::session_model::tools(1, 2)),
+    )]);
+    let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+    let file = rt.session().session_file().expect("file");
+    let events = prompt_events(&rt).await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, SessionEvent::ToolExecutionEnd { .. }))
+            .count(),
+        2,
+        "completed operations"
+    );
+    let ends: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::MessageEnd {
+                message: AgentMessage::ToolResult(r),
+            } => Some(r.tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, ["1-0", "1-1"], "completed results in source order");
+    assert_eq!(
+        faux.state.lock().expect("state").call_count,
+        1,
+        "continued after failure"
+    );
+    rt.dispose().await;
+    let reopened = SessionStore::new(temp.path().join("agent"), Arc::new(SystemSources))
+        .open(&file, ovo_session::OpenOptions::default())
+        .expect("reopen");
+    let context = reopened.session().build_session_context();
+    let ids: Vec<_> = context
+        .messages
+        .iter()
+        .filter_map(|m| m.as_map().get("toolCallId")?.as_str())
+        .collect();
+    assert_eq!(ids, ends, "lost persisted results");
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_normalized_delivery() {
+    use ovo_ai::types::content::{ImageContent, TextOrBlocksWithImages, UserContentBlock};
+    let runner = Runner::load(vec![ext("edit-text", |r| {
+        r.on(Handler::MessageEnd(Box::new(|message| {
+            let mut edited = message.clone();
+            if let ovo_agent::AgentMessage::User(u) = &mut edited
+                && let TextOrBlocksWithImages::Blocks(blocks) = &mut u.content
+                && let Some(UserContentBlock::Text(t)) = blocks.first_mut()
+            {
+                t.text = t.text.replace("queued-image", "edited");
+            }
+            Box::pin(async move { Ok(Some(edited)) })
+        })));
+        Ok(())
+    })])
+    .await;
+    let temp = tempfile::tempdir().expect("temp");
+    let faux = super::provider();
+    let request = Arc::new(Mutex::new(Vec::new()));
+    faux.set_responses(vec![capture_request(Arc::clone(&request))]);
+    let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+    let file = rt.session().session_file().expect("file");
+    rt.session()
+        .steer(
+            "queued-image".into(),
+            vec![ImageContent {
+                mime_type: "image/png".into(),
+                data: "AQ==".into(),
+            }],
+            ovo_harness::InputSource::Interactive,
+        )
+        .await
+        .expect("steer");
+    let events = prompt_events(&rt).await;
+    rt.dispose().await;
+    let history = std::fs::read_to_string(file).expect("history");
+    for view in [
+        format!("{events:?}"),
+        history,
+        format!("{:?}", request.lock().expect("request")),
+    ] {
+        assert!(
+            view.contains("edited") && view.contains("Image omitted") && !view.contains("AQ=="),
+            "finalized delivery must retain the omission and not the image"
+        );
+    }
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_context_roles() {
+    use ovo_agent::AgentMessage;
+    use ovo_ai::types::content::TextOrBlocksWithImages;
+    use ovo_ai::types::message::UserMessage;
+    let user = AgentMessage::User(UserMessage {
+        content: TextOrBlocksWithImages::Text("input".into()),
+        timestamp: 0,
+    });
+    let system = AgentMessage::System(ovo_ai::types::message::SystemMessage {
+        content: ovo_ai::types::content::TextOrBlocks::Text("injected".into()),
+        sections: None,
+        tools_added: None,
+        tools_removed: None,
+        timestamp: 0,
+    });
+    let assistant = AgentMessage::Assistant(Box::new(super::session_model::tools(1, 1)));
+    for replacement in [
+        vec![system.clone(), user.clone()],
+        vec![assistant.clone(), assistant.clone()],
+        vec![assistant.clone()],
+    ] {
+        let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&seen);
+        let runner = Runner::load(vec![ext("context", move |r| {
+            let next = replacement.clone();
+            r.on(Handler::Context(Box::new(move |_| {
+                Box::pin(std::future::ready(Ok(Some(next.clone()))))
+            })));
+            let flag = Arc::clone(&flag);
+            r.on(Handler::Context(Box::new(move |_| {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Ok(None) })
+            })));
+            Ok(())
+        })])
+        .await;
+        for input in [vec![user.clone()], vec![system.clone(), user.clone()]] {
+            assert!(
+                runner.transform_context(&input).await.is_err(),
+                "accepted a forged role"
+            );
+            assert!(
+                !seen.load(std::sync::atomic::Ordering::SeqCst),
+                "exposed forged roles to the next handler"
+            );
+        }
+    }
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_prompt_fold() {
+    use ovo_ext::BeforeAgentStartResult;
+    for full in [true, false] {
+        let runner = Runner::load(vec![ext("compose", move |r| {
+            r.on(Handler::BeforeAgentStart(Box::new(move |_| {
+                Box::pin(async move {
+                    let mut result = BeforeAgentStartResult::default();
+                    if full {
+                        result.system_prompt = Some("FIRST".into());
+                    } else {
+                        result.edits.sections.push(("note".into(), "FIRST".into()));
+                    }
+                    Ok(result)
+                })
+            })));
+            r.on(Handler::BeforeAgentStart(Box::new(|event| {
+                let prompt = format!("{} SECOND", event.system_prompt);
+                Box::pin(async move {
+                    Ok(BeforeAgentStartResult {
+                        system_prompt: Some(prompt),
+                        ..Default::default()
+                    })
+                })
+            })));
+            Ok(())
+        })])
+        .await;
+        let temp = tempfile::tempdir().expect("temp");
+        let faux = super::provider();
+        let request = Arc::new(Mutex::new(Vec::new()));
+        faux.set_responses(vec![capture_request(Arc::clone(&request))]);
+        let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+        super::support::prompt_to_end(rt.session(), "start").await;
+        let prompt =
+            ovo_ai::transcript::get_current_system_prompt(&request.lock().expect("request"));
+        assert!(
+            prompt
+                .find("FIRST")
+                .zip(prompt.find("SECOND"))
+                .is_some_and(|(a, b)| a < b),
+            "outgoing prompt lost earlier edit (full={full})"
+        );
+        rt.dispose().await;
+    }
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_invalid_draft() {
+    use ovo_ext::{BeforeAgentStartResult, CustomMessageDraft};
+    let runner = Runner::load(vec![ext("draft", |r| {
+        r.on(Handler::BeforeAgentStart(Box::new(|_| {
+            Box::pin(async {
+                let details = (0..140).fold(serde_json::Value::Null, |v, _| {
+                    serde_json::Value::Array(vec![v])
+                });
+                let draft = CustomMessageDraft {
+                    custom_type: "note".into(),
+                    content: "included".into(),
+                    display: true,
+                    details: Some(details),
+                };
+                Ok(BeforeAgentStartResult {
+                    messages: vec![draft],
+                    ..Default::default()
+                })
+            })
+        })));
+        Ok(())
+    })])
+    .await;
+    let temp = tempfile::tempdir().expect("temp");
+    let faux = super::provider();
+    faux.set_responses(vec![super::text_message("unexpected")]);
+    let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut opts = ovo_harness::PromptOptions::default();
+    opts.on_started = Some(Box::pin(async move {
+        tx.send(()).expect("receiver");
+        Ok(())
+    }));
+    let result = rt.session().prompt("start".into(), opts).await;
+    assert!(
+        matches!(result, Err(ovo_harness::PromptError::Extension(_))),
+        "invalid draft not rejected"
+    );
+    assert!(rx.await.is_err(), "acknowledged malformed contribution");
+    assert_eq!(
+        faux.state.lock().expect("state").call_count,
+        0,
+        "dispatched invalid prompt"
+    );
+    assert!(
+        rt.session().messages().is_empty(),
+        "invalid prompt entered history"
+    );
+    rt.dispose().await;
+}
+
+async fn summary_runtime(
+    temp: &tempfile::TempDir,
+    faux: &FauxProvider,
+    runner: Runner,
+    auto: bool,
+) -> AgentSessionRuntime {
+    let reserve = if auto { 128_000 } else { 127_000 };
+    let settings = serde_json::json!({"compaction":{"reserveTokens":reserve,"keepRecentTokens":1}});
+    faux.set_responses(vec![super::text_message("one"), super::text_message("two")]);
+    let rt = start_runtime_with_settings(
+        temp,
+        faux,
+        Arc::new(runner),
+        settings.as_object().expect("settings").clone(),
+    )
+    .await;
+    super::support::prompt_to_end(rt.session(), "first").await;
+    rt
+}
+
+async fn first_assistant(rt: &AgentSessionRuntime) -> String {
+    rt.session()
+        .read_session(|m| {
+            m.session()
+                .entries()
+                .find(|entry| {
+                    entry
+                        .as_map()
+                        .get("message")
+                        .and_then(|v| v.get("role"))
+                        .and_then(serde_json::Value::as_str)
+                        == Some("assistant")
+                })
+                .and_then(ovo_session::Entry::id)
+                .expect("assistant")
+                .to_owned()
+        })
+        .await
+        .expect("history")
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_compaction_cut() {
+    for auto in [false, true] {
+        let runner = Runner::load(vec![ext("bad-cut", |r| {
+            r.on(Handler::SessionBeforeCompact(Box::new(|ev| {
+                let tokens_before = ev.tokens_before;
+                Box::pin(async move {
+                    Ok(CompactDecision::Replace(CompactOverride {
+                        summary: "invalid".into(),
+                        first_kept_entry_id: "absent".into(),
+                        tokens_before,
+                        details: None,
+                    }))
+                })
+            })));
+            Ok(())
+        })])
+        .await;
+        let temp = tempfile::tempdir().expect("temp");
+        let faux = super::provider();
+        let rt = summary_runtime(&temp, &faux, runner, auto).await;
+        let events = prompt_events(&rt).await;
+        let s = rt.session();
+        let file = s.session_file().expect("file");
+        if auto {
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    ovo_harness::SessionEvent::CompactionEnd {
+                        aborted: false,
+                        result: None,
+                        error_message: Some(_),
+                        ..
+                    }
+                )),
+                "bad auto cut did not fail"
+            );
+        } else {
+            let before = s.messages();
+            assert!(
+                matches!(
+                    s.compact(None).await.outcome().await,
+                    Err(ovo_harness::CompactError::InvalidCut)
+                ),
+                "invalid cut committed"
+            );
+            assert_eq!(s.messages(), before, "cut changed context");
+        }
+        assert_eq!(
+            faux.state.lock().expect("state").call_count,
+            2,
+            "generated summary"
+        );
+        rt.dispose().await;
+        let reopened = SessionStore::new(temp.path().join("agent"), Arc::new(SystemSources))
+            .open(&file, ovo_session::OpenOptions::default())
+            .expect("reopen");
+        assert!(
+            !reopened
+                .session()
+                .entries()
+                .any(|e| e.entry_type() == Some("compaction")),
+            "bad checkpoint persisted"
+        );
+        assert_eq!(
+            reopened
+                .session()
+                .build_session_context()
+                .messages
+                .iter()
+                .filter(|m| m.role() == Some("assistant"))
+                .count(),
+            2,
+            "cut hid a turn"
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GateFailure {
+    Cancel,
+    Failed,
+    Timeout,
+}
+
+impl GateFailure {
+    async fn decision<T>(self, cancel: T) -> Result<T, ExtensionError> {
+        match self {
+            Self::Cancel => Ok(cancel),
+            Self::Failed => Err(ExtensionError::Failed),
+            Self::Timeout => std::future::pending().await,
+        }
+    }
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test(start_paused = true)]
+async fn extension_summary_errors() {
+    for mode in [
+        GateFailure::Cancel,
+        GateFailure::Failed,
+        GateFailure::Timeout,
+    ] {
+        for auto in [false, true] {
+            let runner = Runner::load(vec![ext("gate", move |r| {
+                r.on(Handler::SessionBeforeTree(Box::new(move |_| {
+                    Box::pin(mode.decision(TreeDecision::Cancel))
+                })));
+                r.on(Handler::SessionBeforeCompact(Box::new(move |_| {
+                    Box::pin(mode.decision(CompactDecision::Cancel))
+                })));
+                Ok(())
+            })])
+            .await;
+            let temp = tempfile::tempdir().expect("temp");
+            let faux = super::provider();
+            let rt = summary_runtime(&temp, &faux, runner, auto).await;
+            let events = prompt_events(&rt).await;
+            let s = rt.session();
+            let veto = matches!(mode, GateFailure::Cancel);
+            if auto {
+                assert!(
+                    events.iter().any(|e| matches!(e,
+                        ovo_harness::SessionEvent::CompactionEnd {
+                            aborted, result: None, error_message, ..
+                        } if *aborted == veto && error_message.is_none() == veto
+                    )),
+                    "wrong auto diagnostic: {mode:?}"
+                );
+            } else {
+                let before = s.messages();
+                let target = first_assistant(&rt).await;
+                let tree = s
+                    .navigate_tree(&target, NavigateTreeOptions::default())
+                    .await
+                    .outcome()
+                    .await;
+                assert_eq!(tree.is_err(), !veto, "tree failed as veto: {mode:?}");
+                match tree {
+                    Ok(nav) => assert!(nav.cancelled, "veto ignored"),
+                    Err(error) => assert!(matches!(
+                        error,
+                        ovo_harness::NavigateTreeError::Extension(_)
+                    )),
+                }
+                let compact = s
+                    .compact(None)
+                    .await
+                    .outcome()
+                    .await
+                    .expect_err("gate rejected");
+                assert_eq!(
+                    matches!(compact, ovo_harness::CompactError::Cancelled),
+                    veto,
+                    "compaction failed as veto: {mode:?}"
+                );
+                if !veto {
+                    assert!(matches!(compact, ovo_harness::CompactError::Extension(_)));
+                }
+                assert_eq!(s.messages(), before, "gate mutated history");
+            }
+            assert_eq!(
+                faux.state.lock().expect("state").call_count,
+                2,
+                "generated summary despite gate"
+            );
+            rt.dispose().await;
+        }
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_tree_leaf() {
+    for label in [None, Some("branch")] {
+        let runner = Runner::load(vec![ext("tree", move |r| {
+            r.on(Handler::SessionBeforeTree(Box::new(move |_| {
+                Box::pin(async move {
+                    Ok(TreeDecision::Replace {
+                        summary: ovo_ext::TreeSummaryOverride {
+                            summary: "branch".into(),
+                            details: None,
+                        },
+                        label: label.map(str::to_owned),
+                    })
+                })
+            })));
+            Ok(())
+        })])
+        .await;
+        let temp = tempfile::tempdir().expect("temp");
+        let faux = super::provider();
+        let rt = summary_runtime(&temp, &faux, runner, false).await;
+        super::support::prompt_to_end(rt.session(), "second").await;
+        let target = first_assistant(&rt).await;
+        let s = rt.session();
+        let mut observer = s.extensions().observe(8);
+        let mut options = NavigateTreeOptions::default();
+        options.summarize = true;
+        let result = s
+            .navigate_tree(&target, options)
+            .await
+            .outcome()
+            .await
+            .expect("navigate");
+        let leaf = s
+            .read_session(|m| m.session().leaf_id().map(str::to_owned))
+            .await
+            .expect("leaf");
+        let summary = result.summary_entry.expect("summary");
+        assert_eq!(
+            leaf.as_deref() == summary.get("id").and_then(serde_json::Value::as_str),
+            label.is_none(),
+            "unexpected writer leaf"
+        );
+        let published = time::timeout(Duration::from_secs(2), observer.next())
+            .await
+            .expect("observed");
+        assert!(
+            matches!(published, Some(ObserveItem::Event(ObservedEvent::SessionTree {
+                new_leaf_id, from_extension: true, ..
+            })) if new_leaf_id == leaf),
+            "published anchor instead of committed leaf"
+        );
+        rt.dispose().await;
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_shutdown_admission() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&entered);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let wait = Arc::clone(&release);
+    let runner = Runner::load(vec![ext("shutdown", move |r| {
+        let signal = Arc::clone(&signal);
+        let wait = Arc::clone(&wait);
+        r.on(Handler::SessionShutdown(Box::new(move |ev| {
+            let wait = Arc::clone(&wait);
+            let new = ev.reason == SessionShutdownReason::New;
+            signal.notify_one();
+            Box::pin(async move {
+                if new {
+                    wait.notified().await;
+                }
+                Ok(())
+            })
+        })));
+        Ok(())
+    })])
+    .await;
+    let temp = tempfile::tempdir().expect("temp");
+    let faux = super::provider();
+    faux.set_responses(vec![super::text_message("late")]);
+    let mut rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+    let old = Arc::clone(rt.session());
+    let probe = async {
+        entered.notified().await;
+        let shell = old
+            .execute_bash(
+                "echo unexpected".into(),
+                ovo_harness::BashExecutionOptions::default(),
+            )
+            .await;
+        let prompt = old
+            .prompt("late".into(), ovo_harness::PromptOptions::default())
+            .await;
+        release.notify_one();
+        assert!(prompt.is_err(), "prompt admitted during shutdown");
+        assert!(
+            matches!(
+                shell,
+                Err(ovo_tools::UserBashError::Exec(
+                    ovo_tools::ExecError::Aborted
+                ))
+            ),
+            "shell admitted during shutdown"
+        );
+    };
+    let (result, ()) = time::timeout(Duration::from_secs(5), async {
+        tokio::join!(rt.new_session(None), probe)
+    })
+    .await
+    .expect("transition");
+    assert_eq!(
+        result.expect("replacement"),
+        TransitionOutcome::Applied(()),
+        "accepted transition"
+    );
+    assert_eq!(
+        faux.state.lock().expect("state").call_count,
+        0,
+        "late provider call"
+    );
+    rt.dispose().await;
+}
+
+struct PendingRebind(Arc<tokio::sync::Notify>);
+impl ovo_harness::RebindSession for PendingRebind {
+    fn rebind<'a>(&'a mut self, _: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()> {
+        self.0.notify_one();
+        Box::pin(std::future::pending())
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_rebind_ready() {
+    use futures::FutureExt as _;
+    let temp = tempfile::tempdir().expect("temp");
+    let faux = super::provider();
+    let runner = Arc::new(Runner::empty());
+    let mut rt = start_runtime(&temp, &faux, Arc::clone(&runner)).await;
+    let signal = Arc::new(tokio::sync::Notify::new());
+    rt.set_rebind_session(PendingRebind(Arc::clone(&signal)));
+    let mut observer = runner.observe(8);
+    tokio::select! { ()=signal.notified()=>{},result=rt.new_session(None)=>panic!("premature transition {result:?}") }
+    for event in [
+        ObservedEvent::SessionShutdown(SessionShutdownReason::New),
+        ObservedEvent::SessionStart(SessionStartReason::New),
+        ObservedEvent::ResourcesDiscover(ResourcesDiscoverReason::Startup),
+    ] {
+        assert_eq!(
+            observer.next().now_or_never(),
+            Some(Some(ObserveItem::Event(event))),
+            "replacement exposed before initialization"
+        );
+    }
+    rt.dispose().await;
 }
 
 struct FakeOps;

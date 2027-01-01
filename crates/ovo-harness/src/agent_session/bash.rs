@@ -340,7 +340,7 @@ mod tests {
                 stream_fn: Mutex::new(None),
                 base_stream_options: Mutex::new(None),
                 sources,
-                extensions: Arc::new(ovo_ext::Runner::empty()),
+                extensions: Arc::new(ovo_ext::Runner::empty()).into(),
             });
             shared
                 .lock()

@@ -1260,6 +1260,112 @@ impl ovo_ext::Extension for HostExt {
     }
 }
 
+#[derive(Default)]
+struct ReloadExtension {
+    registrations: std::sync::atomic::AtomicUsize,
+    inputs: Arc<Mutex<Vec<usize>>>,
+}
+
+impl ovo_ext::Extension for ReloadExtension {
+    fn id(&self) -> &'static str {
+        "reload"
+    }
+    fn register<'a>(
+        &'a self,
+        r: &'a mut ovo_ext::Registrar,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ext::ExtensionError>> {
+        let generation = self
+            .registrations
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let log = Arc::clone(&self.inputs);
+        let subscription = r.on(ovo_ext::Handler::Input(Box::new(move |_| {
+            log.lock().expect("log").push(generation);
+            Box::pin(async { Ok(ovo_ext::InputAction::Handled) })
+        })));
+        r.on(ovo_ext::Handler::SessionShutdown(Box::new(move |event| {
+            if event.reason == ovo_ext::SessionShutdownReason::Reload {
+                subscription.unsubscribe();
+            }
+            Box::pin(async { Ok(()) })
+        })));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_reload_registration() {
+    let (_temp, work, agent) = fixture();
+    let mut options = faux_options(work, agent);
+    let factory = Arc::new(ReloadExtension::default());
+    options
+        .extensions
+        .push(Arc::<ReloadExtension>::clone(&factory));
+    let mut rt = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("host");
+    for generation in 1..=2 {
+        let previous = rt.session().extensions();
+        let mut observer = previous.observe(1);
+        rt.session().reload().await.expect("reload");
+        let observed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            (observer.next().await, observer.next().await)
+        })
+        .await
+        .expect("retired observer still waiting");
+        assert_eq!(
+            observed,
+            (
+                Some(ovo_ext::ObserveItem::Event(
+                    ovo_ext::ObservedEvent::SessionShutdown(ovo_ext::SessionShutdownReason::Reload,)
+                )),
+                None,
+            ),
+        );
+        assert_eq!(
+            factory
+                .registrations
+                .load(std::sync::atomic::Ordering::SeqCst),
+            generation + 1,
+            "reload did not invoke factory"
+        );
+        assert!(
+            !Arc::ptr_eq(&previous, &rt.session().extensions()),
+            "runner not replaced"
+        );
+        assert!(
+            matches!(
+                rt.session()
+                    .prompt("handled".into(), ovo_harness::PromptOptions::default())
+                    .await,
+                Ok(ovo_harness::PromptOutcome::Handled)
+            ),
+            "fresh listener not active"
+        );
+    }
+    let retired = Arc::clone(rt.session());
+    rt.new_session(None).await.expect("replace");
+    assert!(
+        retired.reload().await.is_err(),
+        "retired session reloaded the live runner"
+    );
+    assert!(
+        matches!(
+            rt.session()
+                .prompt("handled".into(), ovo_harness::PromptOptions::default())
+                .await,
+            Ok(ovo_harness::PromptOutcome::Handled)
+        ),
+        "replacement used retired hooks"
+    );
+    assert_eq!(
+        *factory.inputs.lock().expect("log"),
+        [1, 2, 2],
+        "wrong generation"
+    );
+    rt.dispose().await;
+}
+
 struct TrustExt {
     id: &'static str,
     decision: ovo_ext::TrustDecision,
@@ -1361,6 +1467,18 @@ async fn extension_lifecycle_resources() {
         "startup system_prompt missing discovered skill: {}",
         runtime.session().system_prompt()
     );
+    log.lock().expect("log").clear();
+    runtime.session().reload().await.expect("reload");
+    assert_eq!(
+        *log.lock().expect("log"),
+        [
+            "register:active-ext",
+            "start:active-ext:Reload",
+            "discover:active-ext:Reload",
+        ],
+        "reload must preserve disabled built-ins"
+    );
+    assert!(runtime.session().system_prompt().contains("ext-hello"));
     runtime.dispose().await;
 }
 

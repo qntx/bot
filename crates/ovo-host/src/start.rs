@@ -293,7 +293,7 @@ fn sandbox_policy(cwd: &Path) -> std::io::Result<SandboxPolicy> {
 struct HostSessionFactory {
     options: HostOptions,
     executor: Arc<dyn Executor>,
-    extensions: Arc<ovo_ext::Runner>,
+    extensions: ovo_ext::RunnerBinding,
     report: Report,
     reported_catalog: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     process_trusted: bool,
@@ -365,7 +365,7 @@ impl HostSessionFactory {
                 agent,
                 self.options.trust_override,
                 self.policy,
-                &self.extensions,
+                &self.extensions.current(),
             )
             .await?
         };
@@ -464,7 +464,7 @@ impl HostSessionFactory {
                 runtime_credentials: &runtime_credentials,
                 resource_loader,
                 agent,
-                extensions: Arc::clone(&self.extensions),
+                extensions: self.extensions.clone(),
             },
             &self.report,
         )
@@ -491,7 +491,7 @@ struct RuntimeParts<'a> {
     runtime_credentials: &'a Arc<ovo_ai::auth::store::RuntimeCredentials>,
     resource_loader: ovo_harness::resources::ResourceLoader,
     agent: &'a ovo_config::AgentDir,
-    extensions: Arc<ovo_ext::Runner>,
+    extensions: ovo_ext::RunnerBinding,
 }
 
 fn create_session_error(error: ovo_harness::CreateError) -> HostError {
@@ -665,7 +665,7 @@ async fn start_inner(
         policy,
         options,
         executor,
-        extensions,
+        extensions: extensions.into(),
         report: Arc::clone(&report),
         reported_catalog: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
     });

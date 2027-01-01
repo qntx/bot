@@ -71,6 +71,14 @@ pub trait AgentHooks: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Normalize an incoming message at delivery, before its start event and finalizer.
+    fn prepare_delivery(&self, message: AgentMessage) -> AgentMessage {
+        message
+    }
+
+    /// Return the unstarted suffix of the most recently claimed batch on failure.
+    fn restore_undelivered(&self, _messages: Vec<AgentMessage>) {}
+
     /// Optionally rewrite a completed message before `message_end` is emitted.
     fn finalize_message<'a>(
         &'a self,

@@ -440,18 +440,12 @@ impl AgentSessionRuntime {
             .map_err(RuntimeError::Write)
     }
 
-    /// Abort the active response first so the aborted turn (including tool
-    /// results) is persisted to the outgoing session, then flush and join
-    /// the writer (upstream abort + dispose). Returns the manager the
-    /// writer owned.
-    async fn teardown(session: &Arc<AgentSession>) -> Option<SessionManager> {
-        session.close_with_manager().await
-    }
-
     async fn apply(
         &mut self,
         request_cwd: PathBuf,
         manager: SessionManager,
+        reason: ovo_ext::SessionStartReason,
+        previous_file: Option<PathBuf>,
     ) -> Result<(), RuntimeError> {
         let created = self
             .factory
@@ -461,6 +455,14 @@ impl AgentSessionRuntime {
             })
             .await
             .map_err(RuntimeError::Factory)?;
+        created
+            .session
+            .start_extensions(
+                reason,
+                ovo_ext::ResourcesDiscoverReason::Startup,
+                previous_file,
+            )
+            .await;
         self.session = Arc::new(created.session);
         self.diagnostics = created.diagnostics;
         self.cwd = request_cwd;
@@ -518,20 +520,16 @@ impl AgentSessionRuntime {
             SessionManager::in_memory(session)
         };
         let target_file = manager.session_file().map(Path::to_path_buf);
-        self.session.abort().await;
         self.session
-            .shutdown_extensions(ovo_ext::SessionShutdownReason::New, target_file)
+            .close_with_manager(Some((ovo_ext::SessionShutdownReason::New, target_file)))
             .await;
-        Self::teardown(&self.session).await;
-        let cwd = self.cwd.clone();
-        self.apply(cwd, manager).await?;
-        self.session
-            .start_extensions(
-                ovo_ext::SessionStartReason::New,
-                ovo_ext::ResourcesDiscoverReason::Startup,
-                previous_file,
-            )
-            .await;
+        self.apply(
+            self.cwd.clone(),
+            manager,
+            ovo_ext::SessionStartReason::New,
+            previous_file,
+        )
+        .await?;
         Ok(TransitionOutcome::Applied(()))
     }
 
@@ -595,26 +593,25 @@ impl AgentSessionRuntime {
                 Ok::<_, RuntimeError>((manager, refresh))
             })
             .await??;
-        self.session.abort().await;
         self.session
-            .shutdown_extensions(ovo_ext::SessionShutdownReason::Resume, Some(target_path))
+            .close_with_manager(Some((
+                ovo_ext::SessionShutdownReason::Resume,
+                Some(target_path),
+            )))
             .await;
-        Self::teardown(&self.session).await;
         if let Some(reopen) = refresh {
             manager = tokio::task::spawn_blocking(reopen)
                 .await
                 .map_err(std::io::Error::other)??;
         }
         let factory_cwd = PathBuf::from(manager.session().cwd());
-        self.apply(factory_cwd, manager).await?;
-        self.session
-            .start_extensions(
-                ovo_ext::SessionStartReason::Resume,
-                ovo_ext::ResourcesDiscoverReason::Startup,
-                previous_file,
-            )
-            .await;
-        Ok(())
+        self.apply(
+            factory_cwd,
+            manager,
+            ovo_ext::SessionStartReason::Resume,
+            previous_file,
+        )
+        .await
     }
 
     /// Clone the current session at its active leaf.
@@ -724,23 +721,25 @@ impl AgentSessionRuntime {
                 target.as_deref(),
             )?;
             let target_file = manager.session_file().map(Path::to_path_buf);
-            self.session.abort().await;
             self.session
-                .shutdown_extensions(ovo_ext::SessionShutdownReason::Fork, target_file)
+                .close_with_manager(Some((ovo_ext::SessionShutdownReason::Fork, target_file)))
                 .await;
-            Self::teardown(&self.session).await;
-            self.finish_fork(cwd, manager, previous_file).await?;
+            self.apply(
+                cwd,
+                manager,
+                ovo_ext::SessionStartReason::Fork,
+                previous_file,
+            )
+            .await?;
             return Ok(TransitionOutcome::Applied(selected_text));
         }
 
         // In-memory: the aborted turn is persisted to the shared manager
         // first; the branch then drops it again because it is not on the
         // forked path (#8724).
-        self.session.abort().await;
-        self.session
-            .shutdown_extensions(ovo_ext::SessionShutdownReason::Fork, None)
-            .await;
-        let mut manager = Self::teardown(&self.session)
+        let mut manager = self
+            .session
+            .close_with_manager(Some((ovo_ext::SessionShutdownReason::Fork, None)))
             .await
             .ok_or(RuntimeError::Write(WriteError::Closed))?;
         if let Some(target) = target {
@@ -754,8 +753,13 @@ impl AgentSessionRuntime {
                 options
             })?;
         }
-        let cwd = self.cwd.clone();
-        self.finish_fork(cwd, manager, previous_file).await?;
+        self.apply(
+            self.cwd.clone(),
+            manager,
+            ovo_ext::SessionStartReason::Fork,
+            previous_file,
+        )
+        .await?;
         Ok(TransitionOutcome::Applied(selected_text))
     }
 
@@ -784,23 +788,6 @@ impl AgentSessionRuntime {
         manager.create_branched_session(target)?;
         let factory_cwd = PathBuf::from(manager.session().cwd());
         Ok((factory_cwd, manager))
-    }
-
-    async fn finish_fork(
-        &mut self,
-        cwd: PathBuf,
-        manager: SessionManager,
-        previous_file: Option<PathBuf>,
-    ) -> Result<(), RuntimeError> {
-        self.apply(cwd, manager).await?;
-        self.session
-            .start_extensions(
-                ovo_ext::SessionStartReason::Fork,
-                ovo_ext::ResourcesDiscoverReason::Startup,
-                previous_file,
-            )
-            .await;
-        Ok(())
     }
 
     async fn plan_import(
@@ -895,13 +882,10 @@ impl AgentSessionRuntime {
         Ok(TransitionOutcome::Applied(()))
     }
 
-    /// Dispose the session for process exit: emit `session_shutdown`, abort,
-    /// flush, and join the writer.
+    /// Close admission, settle active work, emit `session_shutdown` and join the writer.
     pub async fn dispose(self) {
-        self.session.abort().await;
         self.session
-            .shutdown_extensions(ovo_ext::SessionShutdownReason::Quit, None)
+            .close_with_manager(Some((ovo_ext::SessionShutdownReason::Quit, None)))
             .await;
-        Self::teardown(&self.session).await;
     }
 }

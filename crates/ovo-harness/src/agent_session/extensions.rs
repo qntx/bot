@@ -13,8 +13,8 @@ use super::{AgentSession, SessionEvent};
 impl AgentSession {
     /// The extension runner bound to this session.
     #[must_use]
-    pub const fn extensions(&self) -> &Arc<Runner> {
-        &self.extensions
+    pub fn extensions(&self) -> Arc<Runner> {
+        self.shared.extensions.current()
     }
 
     /// Emit `session_start` then `resources_discover`, merging contributed
@@ -29,7 +29,7 @@ impl AgentSession {
             .read_session(|manager| manager.session().header().clone())
             .await
         {
-            self.extensions
+            self.extensions()
                 .emit_session_start(&SessionStartEvent {
                     header,
                     reason,
@@ -38,7 +38,7 @@ impl AgentSession {
                 .await;
         }
         let discovered = self
-            .extensions
+            .extensions()
             .discover_resources(&ResourcesDiscoverEvent {
                 cwd: self.cwd.clone(),
                 reason: discover_reason,
@@ -64,7 +64,7 @@ impl AgentSession {
         reason: SessionShutdownReason,
         target_session_file: Option<PathBuf>,
     ) {
-        self.extensions
+        self.extensions()
             .emit_session_shutdown(&SessionShutdownEvent {
                 reason,
                 target_session_file,

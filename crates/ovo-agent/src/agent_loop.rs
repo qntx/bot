@@ -237,32 +237,24 @@ async fn run_agent_loop(
         .emit(AgentEvent::TurnStart)
         .instrument(first_turn_span.clone())
         .await;
-    for message in initial_messages {
-        emitter
-            .emit(AgentEvent::MessageStart {
-                message: message.clone(),
-            })
-            .instrument(first_turn_span.clone())
-            .await;
-        let finalized =
-            match finalize_non_system_message(&message, config.hooks.as_ref(), &signal).await {
-                Ok(edited) => edited,
-                Err(failure) => {
-                    emitter
-                        .emit(AgentEvent::MessageEnd { message })
-                        .instrument(first_turn_span.clone())
-                        .await;
-                    let failure_model = config.model.clone();
-                    emit_run_failure(failure, &failure_model, &signal, &emitter).await;
-                    return;
-                }
-            };
-        current_context.messages.push(finalized.clone());
-        new_messages.push(finalized.clone());
-        emitter
-            .emit(AgentEvent::MessageEnd { message: finalized })
-            .instrument(first_turn_span.clone())
-            .await;
+    let delivery = Delivery {
+        hooks: config.hooks.as_ref(),
+        signal: &signal,
+        emitter: &emitter,
+    };
+    let count = initial_messages.len();
+    if let Err(failure) = delivery
+        .send(
+            initial_messages,
+            count,
+            &mut current_context,
+            &mut new_messages,
+        )
+        .instrument(first_turn_span.clone())
+        .await
+    {
+        emit_run_failure(failure.into(), &config.model, &signal, &emitter).await;
+        return;
     }
     run_loop(
         &current_context,
@@ -321,26 +313,71 @@ fn effective_thinking(config: &AgentLoopConfig) -> ModelThinkingLevel {
         .map_or(ModelThinkingLevel::Off, ModelThinkingLevel::from)
 }
 
+struct Delivery<'a> {
+    hooks: &'a dyn crate::AgentHooks,
+    signal: &'a CancellationToken,
+    emitter: &'a Emitter,
+}
+
+impl Delivery<'_> {
+    async fn send(
+        &self,
+        messages: Vec<AgentMessage>,
+        claimed: usize,
+        context: &mut AgentContext,
+        new_messages: &mut Vec<AgentMessage>,
+    ) -> Result<(), RunFailure> {
+        let mut remaining = messages.into_iter();
+        while let Some(message) = remaining.next() {
+            let message = self.hooks.prepare_delivery(message);
+            self.emitter
+                .emit(AgentEvent::MessageStart {
+                    message: message.clone(),
+                })
+                .await;
+            let finalized =
+                match finalize_non_system_message(&message, self.hooks, self.signal).await {
+                    Ok(edited) => edited,
+                    Err(failure) => {
+                        // Prepared messages and injected tool declarations precede the queue batch.
+                        let skip = remaining.len().saturating_sub(claimed);
+                        self.hooks
+                            .restore_undelivered(remaining.skip(skip).collect());
+                        self.emitter.emit(AgentEvent::MessageEnd { message }).await;
+                        return Err(failure);
+                    }
+                };
+            context.messages.push(finalized.clone());
+            new_messages.push(finalized.clone());
+            self.emitter
+                .emit(AgentEvent::MessageEnd { message: finalized })
+                .await;
+        }
+        Ok(())
+    }
+}
+
+enum LoopFailure {
+    Hook(RunFailure),
+    Stream(RunFailure),
+}
+
+impl From<RunFailure> for LoopFailure {
+    fn from(failure: RunFailure) -> Self {
+        Self::Hook(failure)
+    }
+}
+
 /// Emit the failure sequence of upstream `Agent.handleRunFailure`. The
 /// failure message is the only message of its synthetic turn and the only
 /// message carried by `agent_end`.
 async fn emit_run_failure(
-    failure: RunFailure,
+    failure: LoopFailure,
     model: &Model,
     signal: &CancellationToken,
     emitter: &Emitter,
 ) {
-    let mut assistant = AssistantMessage::empty(model, wall_clock_ms());
-    assistant.content = vec![AssistantContentBlock::Text(TextContent {
-        text: String::new(),
-        text_signature: None,
-    })];
-    assistant.stop_reason = if signal.is_cancelled() {
-        StopReason::Aborted
-    } else {
-        StopReason::Error
-    };
-    assistant.error_message = Some(failure.0);
+    let assistant = failed_assistant_message(failure, model, None, signal);
     let message = AgentMessage::Assistant(Box::new(assistant));
     emitter
         .emit(AgentEvent::MessageStart {
@@ -406,7 +443,7 @@ async fn run_turn(
     last_completed_turn: Option<&TurnRecord>,
     mut pending_messages: Vec<AgentMessage>,
     environment: &TurnEnvironment<'_>,
-) -> Result<TurnOutcome, RunFailure> {
+) -> Result<TurnOutcome, LoopFailure> {
     let mut prepared_messages = Vec::new();
     if let Some(record) = &last_completed_turn {
         if let Some(update) = config
@@ -420,7 +457,12 @@ async fn run_turn(
                 },
                 environment.signal,
             )
-            .await?
+            .await
+            .inspect_err(|_| {
+                config
+                    .hooks
+                    .restore_undelivered(std::mem::take(&mut pending_messages));
+            })?
         {
             if let Some(context) = update.context {
                 *current_context = context;
@@ -439,37 +481,21 @@ async fn run_turn(
         environment.emitter.emit(AgentEvent::TurnStart).await;
     }
 
-    let mut additions = prepared_messages;
-    additions.append(&mut pending_messages);
-    for message in declare_tool_changes(current_context, additions) {
-        environment
-            .emitter
-            .emit(AgentEvent::MessageStart {
-                message: message.clone(),
-            })
-            .await;
-        let finalized =
-            match finalize_non_system_message(&message, config.hooks.as_ref(), environment.signal)
-                .await
-            {
-                Ok(edited) => edited,
-                Err(failure) => {
-                    environment
-                        .emitter
-                        .emit(AgentEvent::MessageEnd { message })
-                        .await;
-                    return Err(failure);
-                }
-            };
-        environment
-            .emitter
-            .emit(AgentEvent::MessageEnd {
-                message: finalized.clone(),
-            })
-            .await;
-        current_context.messages.push(finalized.clone());
-        new_messages.push(finalized);
-    }
+    let claimed = pending_messages.len();
+    prepared_messages.append(&mut pending_messages);
+    let delivery = Delivery {
+        hooks: config.hooks.as_ref(),
+        signal: environment.signal,
+        emitter: environment.emitter,
+    };
+    delivery
+        .send(
+            declare_tool_changes(current_context, prepared_messages),
+            claimed,
+            current_context,
+            new_messages,
+        )
+        .await?;
 
     if let Some(update) = config
         .hooks
@@ -817,13 +843,21 @@ async fn finalize_assistant_message(
 }
 
 fn failed_assistant_message(
-    failure: RunFailure,
+    failure: LoopFailure,
     model: &Model,
-    thinking_level: ModelThinkingLevel,
+    thinking_level: Option<ModelThinkingLevel>,
     signal: &CancellationToken,
 ) -> AssistantMessage {
     let mut assistant = AssistantMessage::empty(model, wall_clock_ms());
-    assistant.thinking_level = Some(thinking_level);
+    assistant.thinking_level = thinking_level;
+    let failure = match failure {
+        LoopFailure::Hook(error) => {
+            assistant.error_classification =
+                Some(ovo_ai::types::message::ErrorClassification::LOCAL);
+            error
+        }
+        LoopFailure::Stream(error) => error,
+    };
     assistant.content = vec![AssistantContentBlock::Text(TextContent {
         text: String::new(),
         text_signature: None,
@@ -843,7 +877,7 @@ async fn stream_assistant_response(
     signal: &CancellationToken,
     emitter: &Emitter,
     stream_fn: &dyn StreamFn,
-) -> Result<AssistantMessage, RunFailure> {
+) -> Result<AssistantMessage, LoopFailure> {
     let span = tracing::info_span!("agent.model_call", model.id = %config.model.id);
     stream_assistant_response_inner(context, config, signal, emitter, stream_fn)
         .instrument(span)
@@ -856,7 +890,7 @@ async fn stream_assistant_response_inner(
     signal: &CancellationToken,
     emitter: &Emitter,
     stream_fn: &dyn StreamFn,
-) -> Result<AssistantMessage, RunFailure> {
+) -> Result<AssistantMessage, LoopFailure> {
     let transformed = config
         .hooks
         .transform_context(&context.messages, signal)
@@ -881,7 +915,9 @@ async fn stream_assistant_response_inner(
     // so only the configured identity is propagated.
     options.base.identity = merge_client_identity(&[options.base.identity.as_ref()]);
     options.base.signal = Some(signal.clone());
-    let mut stream = stream_fn.stream(&config.model, llm_context, options)?;
+    let mut stream = stream_fn
+        .stream(&config.model, llm_context, options)
+        .map_err(LoopFailure::Stream)?;
 
     let mut partial_seen = false;
     while let Some(event) = stream.next().await {
@@ -944,7 +980,9 @@ async fn finalize_and_emit_assistant(
     let final_message =
         match finalize_assistant_message(final_message, config.hooks.as_ref(), signal).await {
             Ok(message) => message,
-            Err(failure) => failed_assistant_message(failure, &config.model, thinking, signal),
+            Err(failure) => {
+                failed_assistant_message(failure.into(), &config.model, Some(thinking), signal)
+            }
         };
     if partial_seen {
         if let Some(last) = context.messages.last_mut() {
@@ -1182,13 +1220,20 @@ async fn execute_tool_calls_parallel(
         }
     });
     let ordered = future::join_all(futures).await;
-    let mut messages = Vec::new();
+    // All operations have completed. Record every result before failing the turn.
+    let mut messages = Vec::with_capacity(ordered.len());
+    let mut first_failure = None;
     for finalized in &ordered {
-        let result_message = create_tool_result_message(finalized);
-        let result_message =
-            emit_tool_result_message(result_message, config.hooks.as_ref(), signal, emitter)
-                .await?;
-        messages.push(result_message);
+        let result = create_tool_result_message(finalized);
+        match emit_tool_result_message(result, config.hooks.as_ref(), signal, emitter).await {
+            Ok(message) => messages.push(message),
+            Err(error) => {
+                first_failure.get_or_insert(error);
+            }
+        }
+    }
+    if let Some(error) = first_failure {
+        return Err(error);
     }
     Ok(ExecutedToolBatch {
         messages,

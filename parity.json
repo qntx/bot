@@ -1292,7 +1292,11 @@
         "packages/coding-agent/src/core/agent-session-runtime.ts"
       ],
       "vectors": [],
-      "rust": ["crates/ovo-harness/tests/it/extensions.rs", "crates/ovo-host/tests/it/start.rs"],
+      "rust": [
+        "crates/ovo-harness/tests/it/extensions.rs",
+        "crates/ovo-host/tests/it/start.rs",
+        "crates/ovo-ext/src/runner.rs"
+      ],
       "classes": [],
       "audit": {
         "round": 1,
@@ -1311,7 +1315,8 @@
         "crates/ovo-harness/tests/it/extensions.rs",
         "crates/ovo-host/tests/it/start.rs",
         "crates/ovo-ai/tests/it/models.rs",
-        "crates/ovo-cli/tests/rpc_vectors.rs"
+        "crates/ovo-cli/tests/rpc_vectors.rs",
+        "crates/ovo-agent/tests/it/agent.rs"
       ],
       "classes": [],
       "audit": {

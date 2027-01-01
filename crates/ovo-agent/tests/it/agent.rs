@@ -220,6 +220,68 @@ async fn prompt_text_shape_and_options_reach_stream_fn() {
     assert_eq!(seen[0]["hasProviderEvents"], json!(true));
 }
 
+struct RejectFirst;
+
+impl AgentHooks for RejectFirst {
+    fn finalize_message<'a>(
+        &'a self,
+        message: &'a AgentMessage,
+        _: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<AgentMessage>, ovo_agent::RunFailure>> {
+        Box::pin(async move {
+            if *message == user_text("A") {
+                return Err(ovo_agent::RunFailure("reject".into()));
+            }
+            Ok(None)
+        })
+    }
+}
+
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_queue_suffix_on_continue() {
+    for follow in [false, true] {
+        let mut options = AgentOptions::new(Arc::new(
+            |model: &Model, _: TranscriptContext, _: SimpleStreamOptions| {
+                text_stream(model, "done")
+            },
+        ));
+        options.initial_state.model = Some(model());
+        options.hooks = Arc::new(RejectFirst);
+        options.steering_mode = QueueMode::All;
+        options.follow_up_mode = QueueMode::All;
+        let agent = Agent::new(
+            options,
+            Arc::new(|task| {
+                tokio::spawn(task);
+            }),
+        );
+        agent.replace_messages(vec![AgentMessage::Assistant(Box::new(base_message(
+            &model(),
+        )))]);
+        for text in ["A", "B", "C"] {
+            if follow {
+                agent.follow_up(user_text(text));
+            } else {
+                agent.steer(user_text(text));
+            }
+        }
+        let run = agent.continue_run().expect("continuation");
+        if follow {
+            agent.follow_up(user_text("D"));
+        } else {
+            agent.steer(user_text("D"));
+        }
+        run.await;
+        let (steer, follow_up) = agent.clear_all_queues();
+        assert_eq!(
+            if follow { follow_up } else { steer },
+            [user_text("B"), user_text("C"), user_text("D")],
+            "restore before newer messages"
+        );
+    }
+}
+
 struct RoutingHooks {
     routed: Model,
 }

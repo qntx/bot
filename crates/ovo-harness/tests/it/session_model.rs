@@ -1345,7 +1345,7 @@ impl Executor for Gate {
     }
 }
 
-fn tools(turn: usize, count: usize) -> ovo_ai::types::message::AssistantMessage {
+pub(super) fn tools(turn: usize, count: usize) -> ovo_ai::types::message::AssistantMessage {
     let blocks = (0..count)
         .map(|index| {
             let mut args = serde_json::Map::new();

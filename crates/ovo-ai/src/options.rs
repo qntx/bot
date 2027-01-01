@@ -22,6 +22,15 @@ use crate::types::tool::ToolChoice;
 #[error("extension transform failed")]
 pub struct TransformError;
 
+impl crate::types::message::ErrorClassification {
+    /// A local hook failed. Its diagnostic is not a provider recovery signal.
+    pub const LOCAL: Self = Self {
+        retryable: false,
+        #[cfg(feature = "runtime")]
+        overflow: crate::types::message::OverflowMatch::Never,
+    };
+}
+
 /// The future a `transformHeaders` callback returns.
 pub type TransformHeadersFuture =
     std::pin::Pin<Box<dyn Future<Output = Result<ProviderHeaders, TransformError>> + Send>>;

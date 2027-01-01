@@ -106,7 +106,7 @@ impl MutableState {
         mut permits: impl Iterator<Item = OwnedSemaphorePermit>,
     ) {
         if let Some(extensions) = &self.extensions {
-            super::extensions::observe_session_event(extensions, event);
+            super::extensions::observe_session_event(&extensions.current(), event);
         }
         for route in self.routes() {
             // A reader can disappear between reservation and dispatch.
