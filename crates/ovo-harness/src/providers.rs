@@ -856,8 +856,6 @@ fn compose_provider(
             images: BTreeMap::new(),
             classifiers: BTreeMap::new(),
             fetch_models: None,
-            filter_models: None,
-            filter_all_models: None,
         };
         if spec.name.is_none() {
             spec.name = Some(provider_id.to_owned());

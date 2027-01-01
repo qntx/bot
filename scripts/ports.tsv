@@ -77,7 +77,6 @@ crates/ovo-ai/src/cost.rs	packages/ai/src/utils/openrouter-cost.ts
 crates/ovo-ai/src/estimate.rs	packages/ai/src/utils/estimate.ts
 crates/ovo-ai/src/hash.rs	packages/ai/src/utils/hash.ts
 crates/ovo-ai/src/http/client.rs	packages/ai/src/utils/provider-retry.ts
-crates/ovo-ai/src/http/env.rs	packages/ai/src/utils/provider-env.ts
 crates/ovo-ai/src/http/error_body.rs	packages/ai/src/utils/error-body.ts
 crates/ovo-ai/src/http/headers.rs	packages/ai/src/utils/headers.ts
 crates/ovo-ai/src/http/proxy.rs	packages/ai/src/utils/node-http-proxy.ts

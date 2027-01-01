@@ -117,17 +117,40 @@ pub(crate) fn serialize_tool_call<S: serde::Serializer>(
     call: &ToolCall,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    let mut value = crate::json::to_string(call)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .unwrap_or_default();
-    if let serde_json::Value::Object(members) = &mut value {
-        let mut tagged = serde_json::Map::with_capacity(members.len() + 1);
-        tagged.insert("type".to_owned(), serde_json::Value::from("toolCall"));
-        tagged.append(members);
-        value = serde_json::Value::Object(tagged);
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TaggedToolCall<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        id: &'a str,
+        name: &'a str,
+        arguments: &'a serde_json::Map<String, serde_json::Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thought_signature: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        namespace: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arguments_error: Option<&'a str>,
     }
-    value.serialize(serializer)
+
+    let ToolCall {
+        id,
+        name,
+        arguments,
+        thought_signature,
+        namespace,
+        arguments_error,
+    } = call;
+    TaggedToolCall {
+        kind: "toolCall",
+        id,
+        name,
+        arguments,
+        thought_signature: thought_signature.as_deref(),
+        namespace: namespace.as_deref(),
+        arguments_error: arguments_error.as_deref(),
+    }
+    .serialize(serializer)
 }
 
 /// Reasons a response finished normally (`stop`, `length`, `toolUse`,
@@ -180,5 +203,263 @@ impl From<ErrorReason> for StopReason {
             ErrorReason::Aborted => Self::Aborted,
             ErrorReason::Error => Self::Error,
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use serde::ser::{Impossible, SerializeSeq, SerializeStruct};
+    use serde::{Serialize, Serializer};
+
+    use super::*;
+
+    #[derive(Debug)]
+    pub(crate) struct TestError(pub(crate) String);
+
+    impl std::fmt::Display for TestError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    impl std::error::Error for TestError {}
+
+    impl serde::ser::Error for TestError {
+        fn custom<T: std::fmt::Display>(msg: T) -> Self {
+            Self(msg.to_string())
+        }
+    }
+
+    /// Rejects `serialize_map` so tests prove tagged values serialize directly
+    /// as structs rather than round-tripping through `serde_json::Value`.
+    pub(crate) struct StructOnlySerializer {
+        pub(crate) allow_seq: bool,
+        pub(crate) fail_on_struct: bool,
+    }
+
+    pub(crate) struct FieldRecorder {
+        fields: Vec<&'static str>,
+    }
+
+    impl SerializeStruct for FieldRecorder {
+        type Ok = Vec<Vec<&'static str>>;
+        type Error = TestError;
+
+        fn serialize_field<T: ?Sized + Serialize>(
+            &mut self,
+            key: &'static str,
+            _value: &T,
+        ) -> Result<(), Self::Error> {
+            self.fields.push(key);
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            Ok(vec![self.fields])
+        }
+    }
+
+    pub(crate) struct SeqRecorder {
+        fail_on_struct: bool,
+        elements: Vec<Vec<&'static str>>,
+    }
+
+    impl SerializeSeq for SeqRecorder {
+        type Ok = Vec<Vec<&'static str>>;
+        type Error = TestError;
+
+        fn serialize_element<T: ?Sized + Serialize>(
+            &mut self,
+            value: &T,
+        ) -> Result<(), Self::Error> {
+            let nested = value.serialize(StructOnlySerializer {
+                allow_seq: false,
+                fail_on_struct: self.fail_on_struct,
+            })?;
+            self.elements.extend(nested);
+            Ok(())
+        }
+
+        fn end(self) -> Result<Self::Ok, Self::Error> {
+            Ok(self.elements)
+        }
+    }
+
+    macro_rules! reject_scalar {
+        ($($method:ident($ty:ty)),* $(,)?) => {
+            $(fn $method(self, _v: $ty) -> Result<Self::Ok, Self::Error> {
+                Err(TestError(String::from("unexpected value")))
+            })*
+        };
+    }
+
+    impl Serializer for StructOnlySerializer {
+        type Ok = Vec<Vec<&'static str>>;
+        type Error = TestError;
+        type SerializeSeq = SeqRecorder;
+        type SerializeTuple = Impossible<Self::Ok, Self::Error>;
+        type SerializeTupleStruct = Impossible<Self::Ok, Self::Error>;
+        type SerializeTupleVariant = Impossible<Self::Ok, Self::Error>;
+        type SerializeMap = Impossible<Self::Ok, Self::Error>;
+        type SerializeStruct = FieldRecorder;
+        type SerializeStructVariant = Impossible<Self::Ok, Self::Error>;
+
+        reject_scalar!(
+            serialize_bool(bool),
+            serialize_i8(i8),
+            serialize_i16(i16),
+            serialize_i32(i32),
+            serialize_i64(i64),
+            serialize_u8(u8),
+            serialize_u16(u16),
+            serialize_u32(u32),
+            serialize_u64(u64),
+            serialize_f32(f32),
+            serialize_f64(f64),
+            serialize_char(char),
+            serialize_str(&str),
+            serialize_bytes(&[u8]),
+        );
+
+        fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected none")))
+        }
+        fn serialize_some<T: ?Sized + Serialize>(self, _v: &T) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected some")))
+        }
+        fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected unit")))
+        }
+        fn serialize_unit_struct(self, _name: &'static str) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected unit_struct")))
+        }
+        fn serialize_unit_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+        ) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected unit_variant")))
+        }
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            _v: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected newtype_struct")))
+        }
+        fn serialize_newtype_variant<T: ?Sized + Serialize>(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _v: &T,
+        ) -> Result<Self::Ok, Self::Error> {
+            Err(TestError(String::from("unexpected newtype_variant")))
+        }
+        fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+            if !self.allow_seq {
+                return Err(TestError(String::from("unexpected seq")));
+            }
+            Ok(SeqRecorder {
+                fail_on_struct: self.fail_on_struct,
+                elements: Vec::new(),
+            })
+        }
+        fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+            Err(TestError(String::from("unexpected tuple")))
+        }
+        fn serialize_tuple_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+            Err(TestError(String::from("unexpected tuple_struct")))
+        }
+        fn serialize_tuple_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+            Err(TestError(String::from("unexpected tuple_variant")))
+        }
+        fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+            Err(TestError(String::from(
+                "expected direct struct serialization, not map",
+            )))
+        }
+        fn serialize_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStruct, Self::Error> {
+            if self.fail_on_struct {
+                return Err(TestError(String::from("forced error")));
+            }
+            Ok(FieldRecorder { fields: Vec::new() })
+        }
+        fn serialize_struct_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStructVariant, Self::Error> {
+            Err(TestError(String::from("unexpected struct_variant")))
+        }
+    }
+
+    #[test]
+    fn serialize_tool_call_writes_type_first_directly() {
+        let mut args = serde_json::Map::new();
+        args.insert(String::from("path"), serde_json::Value::from("a.rs"));
+        let call = ToolCall {
+            id: String::from("c1"),
+            name: String::from("read"),
+            arguments: args,
+            thought_signature: Some(String::from("sig")),
+            namespace: None,
+            arguments_error: Some(String::from("bad")),
+        };
+        let fields = serialize_tool_call(
+            &call,
+            StructOnlySerializer {
+                allow_seq: false,
+                fail_on_struct: false,
+            },
+        )
+        .expect("should serialize as a struct directly");
+        assert_eq!(
+            fields,
+            vec![vec![
+                "type",
+                "id",
+                "name",
+                "arguments",
+                "thoughtSignature",
+                "argumentsError",
+            ]]
+        );
+
+        let err = serialize_tool_call(
+            &call,
+            StructOnlySerializer {
+                allow_seq: false,
+                fail_on_struct: true,
+            },
+        );
+        assert!(err.is_err(), "serializer errors must propagate");
+
+        let event = AssistantMessageEvent::ToolcallEnd {
+            content_index: 0,
+            tool_call: call,
+        };
+        let wire = crate::json::to_string(&event).expect("wire json");
+        assert!(
+            wire.contains(r#""toolCall":{"type":"toolCall","id":"c1","name":"read""#),
+            "wire order: {wire}"
+        );
     }
 }

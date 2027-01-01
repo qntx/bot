@@ -2647,8 +2647,6 @@ impl DeferredAuthFixture {
             images: std::collections::BTreeMap::new(),
             classifiers: std::collections::BTreeMap::new(),
             fetch_models: None,
-            filter_models: None,
-            filter_all_models: None,
         })
         .unwrap_or_else(|error| panic!("provider: {error}"));
         models.set_provider(Arc::new(provider_impl));
@@ -3011,8 +3009,6 @@ async fn deferred_auth_and_abort_errors_use_ordinary_dispatch_paths() {
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
     .unwrap_or_else(|error| panic!("provider: {error}"));
     models.set_provider(Arc::new(provider));
@@ -3101,8 +3097,6 @@ async fn deferred_by_api_capability_detection_and_per_api_errors() {
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
     .unwrap_or_else(|error| panic!("provider: {error}"));
     assert!(provider.supports_fetch_deferred());
@@ -3336,8 +3330,6 @@ fn recording_deferred_provider(
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
     .unwrap_or_else(|error| panic!("provider: {error}"))
 }
@@ -4494,8 +4486,6 @@ async fn catalog_snapshots_are_shared_until_publication() {
         fetch_models: Some(Arc::new(|_context| {
             Box::pin(async move { vec![AnyModel::Chat(Box::new(test_model("snapshot", "new")))] })
         })),
-        filter_models: None,
-        filter_all_models: None,
     };
     let provider: Arc<dyn Provider> =
         Arc::new(create_provider(spec).unwrap_or_else(|e| panic!("spec: {e}")));
@@ -4655,8 +4645,6 @@ fn codex_registry(
         images: BTreeMap::new(),
         classifiers: BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
     .unwrap_or_else(|e| panic!("{e}"));
     models.set_provider(Arc::new(provider));
