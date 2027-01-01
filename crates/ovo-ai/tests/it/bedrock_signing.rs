@@ -477,7 +477,7 @@ async fn bedrock_cancels_retry_during_backoff() -> Result<(), Box<dyn std::error
     );
     tokio::time::timeout(Duration::from_secs(10), seen.notified()).await?;
     signal.cancel();
-    let result = tokio::time::timeout(Duration::from_secs(10), stream.result()).await?;
+    let result = tokio::time::timeout(Duration::from_secs(1), stream.result()).await?;
     assert_eq!(result.stop_reason, StopReason::Aborted);
     assert_eq!(server.received_requests().await.ok_or("capture")?.len(), 1);
     Ok(())
