@@ -65,6 +65,21 @@ use crate::writer::{SessionWriter, message_entry};
 /// The active tool set produced by `apply_tool_loadout`.
 type ActiveTools = Vec<Arc<dyn ovo_agent::AgentTool>>;
 
+/// Configuration reads must neither block the injected executor nor depend on
+/// a Tokio blocking pool (which a session factory may itself need).
+pub(crate) async fn on_session_thread<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<T> {
+    let (send, result) = oneshot::channel();
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _closed = send.send(work());
+        })?;
+    result.await.map_err(std::io::Error::other)
+}
+
 /// Runtime construction inputs.
 #[non_exhaustive]
 pub struct AgentSessionOptions {

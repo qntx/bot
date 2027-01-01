@@ -165,6 +165,18 @@ fn replace_outside_tokio(tokio_start: bool) {
     }
     .expect("startup");
     let old = Arc::clone(runtime.session());
+    let previous = old.extensions();
+    block_on(old.reload()).expect("plain reload");
+    assert!(
+        !Arc::ptr_eq(&previous, &old.extensions()),
+        "reload kept old runner"
+    );
+    block_on(old.set_session_name("reloaded")).expect("admission after reload");
+    assert_eq!(
+        block_on(old.session_name()).expect("name").as_deref(),
+        Some("reloaded"),
+        "reload closed session"
+    );
     block_on(runtime.new_session(None)).expect("plain replacement");
     assert_ne!(
         old.session_id(),
@@ -1878,30 +1890,46 @@ impl ovo_harness::RebindSession for PendingRetire {
 #[tokio::test]
 async fn extension_dispose_retire() {
     use futures::FutureExt as _;
-    let temp = tempfile::tempdir().expect("temp");
-    let mut rt = start_runtime(&temp, &super::provider(), Runner::empty().into()).await;
-    let old = Arc::clone(rt.session());
-    let mut observer = old.extensions().observe(8);
-    let retire = Arc::new(Pause::default());
-    rt.set_rebind_session(PendingRetire(Arc::clone(&retire)));
-    tokio::select! {
-        () = retire.entered.notified() => {},
-        result = rt.new_session(None) => panic!("premature transition: {result:?}"),
+    for dispose in [true, false] {
+        let temp = tempfile::tempdir().expect("temp");
+        let (mut rt, workers) = tracked_runtime(&temp, Runner::empty()).await;
+        let old = Arc::clone(rt.session());
+        let mut observer = old.extensions().observe(8);
+        let retire = Arc::new(Pause::default());
+        rt.set_rebind_session(PendingRetire(Arc::clone(&retire)));
+        tokio::select! {
+            () = retire.entered.notified() => {},
+            result = rt.new_session(None) => panic!("premature transition: {result:?}"),
+        }
+        if dispose {
+            time::timeout(Duration::from_secs(3), rt.dispose())
+                .await
+                .expect("dispose blocked on retire");
+        } else {
+            drop(rt);
+        }
+        time::timeout(Duration::from_secs(3), workers.join())
+            .await
+            .expect("retirement stalled");
+        assert!(
+            matches!(
+                old.set_session_name("late").await,
+                Err(ovo_harness::WriteError::Closed)
+            ),
+            "retired session admitted rename, dispose={dispose}"
+        );
+        assert_eq!(
+            observer.next().now_or_never(),
+            Some(Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
+                SessionShutdownReason::Quit
+            ))))
+        );
+        assert!(observer.next().now_or_never().is_none());
+        assert!(matches!(
+            old.session_name().await,
+            Err(ovo_harness::WriteError::Closed)
+        ));
     }
-    time::timeout(Duration::from_secs(3), rt.dispose())
-        .await
-        .expect("dispose blocked on retire");
-    assert_eq!(
-        observer.next().now_or_never(),
-        Some(Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
-            SessionShutdownReason::Quit
-        ))))
-    );
-    assert!(observer.next().now_or_never().is_none());
-    assert!(matches!(
-        old.session_name().await,
-        Err(ovo_harness::WriteError::Closed)
-    ));
 }
 
 async fn tracked_runtime(

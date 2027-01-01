@@ -24,11 +24,11 @@ use crate::{HostError, HostOptions, custom_session_dir, home_dir, package_dir};
 
 type Report = Arc<dyn Fn(Diagnostic) + Send + Sync>;
 
-struct TokioSpawn;
+struct TokioSpawn(tokio::runtime::Handle);
 
 impl ovo_agent::Spawn for TokioSpawn {
     fn spawn(&self, task: BoxFuture<'static, ()>) {
-        tokio::spawn(task);
+        self.0.spawn(task);
     }
 }
 
@@ -544,12 +544,15 @@ async fn build_session(
         extensions,
     } = parts;
     let tools = parse_tools_option(host_options.tools.entries.clone(), host_options.tools.none)?;
+    // A cancelled startup can be dropped outside the runtime that owns it.
+    let runtime = tokio::runtime::Handle::try_current()
+        .map_err(|error| HostError::CreateSession(error.to_string()))?;
     let mut options = AgentSessionOptions::new(
         session_cwd,
         Arc::clone(&models),
         settings,
         executor,
-        Arc::new(TokioSpawn),
+        Arc::new(TokioSpawn(runtime)),
         Arc::clone(sources),
         package_dir(),
     );

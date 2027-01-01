@@ -1280,9 +1280,22 @@ struct LifecycleProbe {
     release: tokio::sync::Notify,
     starts: Mutex<Vec<(usize, ovo_ext::SessionStartReason)>>,
     discoveries: Mutex<Vec<usize>>,
+    worker: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    shutdowns: Mutex<Vec<ovo_ext::SessionShutdownReason>>,
 }
 
 impl LifecycleProbe {
+    fn start_worker(&self, stop: &tokio_util::sync::CancellationToken) {
+        let done = self.worker.lock().expect("worker").take();
+        if let Some(done) = done {
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                stop.cancelled().await;
+                done.send(()).expect("worker joined");
+            });
+        }
+    }
+
     async fn hit(&self, phase: Phase) {
         let pause = self.pause.lock().expect("phase").take_if(|p| *p == phase);
         if pause.is_some() {
@@ -1315,8 +1328,16 @@ impl ovo_ext::Extension for ReloadExtension {
             log.lock().expect("log").push(generation);
             Box::pin(async { Ok(ovo_ext::InputAction::Handled) })
         })));
+        let stop = tokio_util::sync::CancellationToken::new();
+        let worker = stop.clone();
         let shutdown_probe = Arc::clone(&self.probe);
         r.on(ovo_ext::Handler::SessionShutdown(Box::new(move |event| {
+            shutdown_probe
+                .shutdowns
+                .lock()
+                .expect("shutdowns")
+                .push(event.reason);
+            stop.cancel();
             if event.reason == ovo_ext::SessionShutdownReason::Reload {
                 subscription.unsubscribe();
             }
@@ -1330,6 +1351,7 @@ impl ovo_ext::Extension for ReloadExtension {
         r.on(ovo_ext::Handler::SessionStart(Box::new(move |event, _| {
             let probe = Arc::clone(&start_probe);
             let reason = event.reason;
+            probe.start_worker(&worker);
             Box::pin(async move {
                 probe.hit(Phase::Start).await;
                 probe
@@ -1426,6 +1448,42 @@ async fn assert_handled(
         Some(&generation),
         "input preceded discovery"
     );
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_start_drop_outside_runtime() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    for phase in [Phase::Start, Phase::Discover] {
+        let (_temp, work, agent) = fixture();
+        let mut options = faux_options(work, agent);
+        let factory = Arc::new(ReloadExtension::default());
+        let (done, stopped) = tokio::sync::oneshot::channel();
+        *factory.probe.worker.lock().expect("worker") = Some(done);
+        *factory.probe.pause.lock().expect("pause") = Some(phase);
+        options
+            .extensions
+            .push(Arc::<ReloadExtension>::clone(&factory));
+        let pending = runtime.block_on(paused(
+            &factory.probe,
+            start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {}),
+        ));
+        drop(pending);
+        runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(3), stopped)
+                .await
+                .expect("startup worker leaked")
+                .expect("worker stopped");
+        });
+        assert_eq!(
+            *factory.probe.shutdowns.lock().expect("shutdowns"),
+            [ovo_ext::SessionShutdownReason::Quit],
+            "shutdown at {phase:?}"
+        );
+    }
 }
 
 /// parity: EXT-EVENTS

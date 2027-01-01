@@ -318,26 +318,19 @@ struct Replacement {
     worker: oneshot::Receiver<Result<Option<UnclaimedStart>, RuntimeError>>,
 }
 
-// Factories can read configuration synchronously and themselves need the
-// blocking pool. Isolate this work from both pools, forwarding the executor's
-// Tokio context for factories using async I/O, without requiring one.
+// Forward the executor's Tokio context for factories using async I/O, without
+// requiring one for embedded sessions.
 async fn create_replacement(
     factory: Arc<dyn SessionFactory>,
     request: SessionRequest,
 ) -> Result<CreatedSession, RuntimeError> {
     let context = tokio::runtime::Handle::try_current().ok();
-    let (send, result) = oneshot::channel();
-    std::thread::Builder::new()
-        .name("ovo-session-factory".into())
-        .spawn(move || {
-            let _entered = context.as_ref().map(tokio::runtime::Handle::enter);
-            let created = futures::executor::block_on(factory.create(request));
-            let _closed = send.send(created);
-        })?;
-    result
-        .await
-        .map_err(std::io::Error::other)?
-        .map_err(RuntimeError::Factory)
+    crate::agent_session::on_session_thread("ovo-session-factory", move || {
+        let _entered = context.as_ref().map(tokio::runtime::Handle::enter);
+        futures::executor::block_on(factory.create(request))
+    })
+    .await?
+    .map_err(RuntimeError::Factory)
 }
 
 /// Owns the current [`AgentSession`] and the factory that builds its
@@ -520,7 +513,12 @@ impl AgentSessionRuntime {
             if let Some(retire) = retire {
                 tokio::select! {
                     biased;
-                    () = disposed.cancelled() => return Ok(None),
+                    () = disposed.cancelled() => {
+                        // The result receiver may already be gone. This worker
+                        // is the last owner of the outgoing session's cleanup.
+                        outgoing.quit().await;
+                        return Ok(None);
+                    },
                     () = retire => {},
                 }
             }
@@ -1019,7 +1017,8 @@ impl AgentSessionRuntime {
         let executor = Arc::clone(&session.spawner);
         let (done, wait) = oneshot::channel();
         executor.spawn(Box::pin(async move {
-            if self.adopt_replacement().await.is_ok() {
+            // An interrupted retirement has already closed the outgoing session.
+            if self.pending.is_none() || matches!(self.adopt_replacement().await, Ok(true)) {
                 self.session().quit().await;
             }
             let _closed = done.send(());

@@ -180,13 +180,13 @@ impl AgentSession {
         let publication = self.begin_publication()?;
         drop(staging);
         let session = Arc::clone(self);
-        tokio::spawn(async move {
+        let reload = async move {
             session
                 .shutdown_extensions(ovo_ext::SessionShutdownReason::Reload, None)
                 .await;
             let previous_defaults = session.default_tool_set();
             let settings = Arc::clone(&session);
-            tokio::task::spawn_blocking(move || settings.reload_settings())
+            super::on_session_thread("ovo-session-reload", move || settings.reload_settings())
                 .await
                 .map_err(|_| ReloadError::Worker)?;
             session.shared.extensions.install(next);
@@ -207,9 +207,12 @@ impl AgentSession {
             start.claim();
             publication.finish();
             Ok(())
-        })
-        .await
-        .map_err(|_| ReloadError::Worker)?
+        };
+        let (done, receipt) = oneshot::channel();
+        self.spawner.spawn(Box::pin(async move {
+            let _closed = done.send(reload.await);
+        }));
+        receipt.await.map_err(|_| ReloadError::Worker)?
     }
 
     fn reload_settings(&self) {
