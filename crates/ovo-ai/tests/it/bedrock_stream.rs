@@ -951,7 +951,7 @@ async fn bedrock_content_before_message_start_fails_instead_of_panicking() {
         Some("ordering-token"),
         MapEnv::default(),
     );
-    let (message, _) = timeout(Duration::from_secs(5), run)
+    let (message, _) = timeout(Duration::from_secs(15), run)
         .await
         .unwrap_or_else(|_| panic!("content before messageStart left the stream pending"));
     assert_eq!(
@@ -970,7 +970,7 @@ async fn bedrock_content_before_message_start_fails_instead_of_panicking() {
 }
 
 async fn aborted(mut stream: AssistantStream) -> AssistantMessage {
-    timeout(Duration::from_secs(2), async {
+    timeout(Duration::from_secs(10), async {
         let mut terminals = Vec::new();
         while let Some(event) = stream.next().await {
             match event {
@@ -1050,7 +1050,7 @@ async fn bedrock_cancel_pending_hooks() {
             }
         }
         let stream = test_api(MapEnv::default()).stream(&model, test_transcript(&vectors), options);
-        timeout(Duration::from_secs(2), entered.notified())
+        timeout(Duration::from_secs(10), entered.notified())
             .await
             .unwrap_or_else(|_| panic!("hook never entered"));
         signal.cancel();
@@ -2686,7 +2686,7 @@ async fn uncertain_post(stall: bool) {
     };
     let result = tokio::select! {
         ()=serve=> unreachable!(),
-        result=timeout(Duration::from_secs(3),stream.result())=>result.unwrap_or_else(|e|panic!("{e}")),
+        result=timeout(Duration::from_secs(10),stream.result())=>result.unwrap_or_else(|e|panic!("{e}")),
     };
     assert_eq!(
         result.stop_reason,

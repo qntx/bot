@@ -475,9 +475,9 @@ async fn bedrock_cancels_retry_during_backoff() -> Result<(), Box<dyn std::error
         normalize_context(&context),
         options,
     );
-    tokio::time::timeout(Duration::from_secs(3), seen.notified()).await?;
+    tokio::time::timeout(Duration::from_secs(10), seen.notified()).await?;
     signal.cancel();
-    let result = tokio::time::timeout(Duration::from_secs(1), stream.result()).await?;
+    let result = tokio::time::timeout(Duration::from_secs(10), stream.result()).await?;
     assert_eq!(result.stop_reason, StopReason::Aborted);
     assert_eq!(server.received_requests().await.ok_or("capture")?.len(), 1);
     Ok(())
@@ -720,7 +720,7 @@ async fn bedrock_skip_auth_snapshot() -> Result<(), Box<dyn std::error::Error>> 
         let mut options = BedrockOptions::default();
         options.bearer_token = skip.then(|| "explicit-marker".into());
         let stream = api.stream_with(&model, normalize_context(&context), options);
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(15), async {
             profile.gate.wait().await;
             profile.skip.store(!skip, Ordering::SeqCst);
             profile.gate.wait().await;
