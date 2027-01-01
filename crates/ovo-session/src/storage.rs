@@ -1217,7 +1217,8 @@ impl SessionManager {
                 source,
             })?;
         let previous_leaf = self.session.leaf_id().map(str::to_owned);
-        let labels = self.session.labels_snapshot();
+        let labels =
+            matches!(entry, NewEntry::Label { .. }).then(|| self.session.labels_snapshot());
         let id = self.session.append(entry)?;
         if let Err(source) = file.persist_append(&self.session) {
             self.session.rollback_append(&id, previous_leaf, labels);

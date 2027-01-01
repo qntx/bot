@@ -32,7 +32,6 @@ use ovo_agent::{Agent, AgentEvent, AgentListener, AgentMessage, AgentOptions, Qu
 use ovo_ai::cost::clamp_thinking_level;
 use ovo_ai::identity::ClientIdentity;
 use ovo_ai::options::SimpleStreamOptions;
-use ovo_ai::text::{content_text_blocks, js_trim};
 use ovo_ai::transcript::get_current_system_message;
 use ovo_ai::types::content::{
     StopReason, TextContent, TextOrBlocks, TextOrBlocksWithImages, UserContentBlock,
@@ -701,8 +700,7 @@ impl Listener {
 
     fn replace_in_agent_transcript(&self, original: &AgentMessage, normalized: &AgentMessage) {
         if let Some(agent) = self.shared.agent() {
-            let messages =
-                transcript_with_replacement(&agent.state().messages, original, normalized);
+            let messages = transcript_with_replacement(&agent.messages(), original, normalized);
             agent.replace_messages(messages);
         }
     }
@@ -1832,26 +1830,19 @@ impl AgentSession {
     /// when the reply contains no text.
     #[must_use]
     pub fn last_assistant_text(&self) -> Option<String> {
-        for message in self.messages().iter().rev() {
-            let AgentMessage::Assistant(reply) = message else {
-                continue;
-            };
-            let text = content_text_blocks(&reply.content, "");
-            let trimmed = js_trim(&text);
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
-            if reply.stop_reason == StopReason::Stop {
-                break;
-            }
-        }
-        None
+        self.agent.last_assistant_text()
+    }
+
+    /// The final transcript message without cloning prefix messages.
+    #[must_use]
+    pub fn last_message(&self) -> Option<AgentMessage> {
+        self.agent.last_message()
     }
 
     /// Current agent transcript.
     #[must_use]
     pub fn messages(&self) -> Vec<AgentMessage> {
-        self.agent.state().messages
+        self.agent.messages()
     }
 
     /// Current structured system prompt text.
@@ -1957,10 +1948,14 @@ impl AgentSession {
     fn system_patch(&self, now: i64, model: Option<&Model>) -> Option<AgentMessage> {
         let llm_messages = self
             .agent
-            .state()
-            .messages
-            .iter()
-            .filter_map(AgentMessage::to_llm)
+            .messages()
+            .into_iter()
+            .filter_map(|message| match message {
+                AgentMessage::System(system) => {
+                    Some(ovo_ai::types::message::Message::System(system))
+                }
+                _ => None,
+            })
             .collect::<Vec<_>>();
         let current = get_current_system_message(&llm_messages)
             .and_then(|message| message.sections)

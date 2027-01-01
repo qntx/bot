@@ -163,8 +163,8 @@ struct Outcome {
 
 /// `print-mode.ts` outcome (L146-L148): inspect only the final message of
 /// the session, and only when its role is assistant.
-fn compute_outcome(messages: &[ovo_agent::AgentMessage]) -> Outcome {
-    let last_assistant = messages.last().and_then(|message| match message {
+fn compute_outcome(last_message: Option<&ovo_agent::AgentMessage>) -> Outcome {
+    let last_assistant = last_message.and_then(|message| match message {
         ovo_agent::AgentMessage::Assistant(assistant) => Some(assistant),
         _ => None,
     });
@@ -481,7 +481,8 @@ pub async fn run_print_mode(input: PrintModeInput) -> PrintOutcome {
             exit_code = 1;
         }
         Ok(()) if mode == PrintMode::Text => {
-            let outcome = compute_outcome(&runtime.session().messages());
+            let last = runtime.session().last_message();
+            let outcome = compute_outcome(last.as_ref());
             if !outcome.stderr.is_empty() {
                 write_stderr(&stderr, &outcome.stderr);
             }
@@ -690,38 +691,42 @@ mod tests {
 
     #[test]
     fn outcome_reads_only_the_final_message() {
-        let error = assistant("error", Some("first failed"));
         let user: ovo_agent::AgentMessage = serde_json::from_value(json!({
             "role": "user",
             "content": "next",
             "timestamp": 0
         }))
         .expect("user");
-        let messages = vec![error, user];
-        let trailing_user = compute_outcome(&messages);
+        let empty = compute_outcome(None);
+        assert_eq!(empty.exit_code, 0);
+        assert_eq!(empty.stdout, "");
+        assert_eq!(empty.stderr, "");
+
+        let trailing_user = compute_outcome(Some(&user));
         assert_eq!(trailing_user.exit_code, 0);
+        assert_eq!(trailing_user.stdout, "");
         assert_eq!(trailing_user.stderr, "");
 
-        let ending_in_assistant = vec![assistant("stop", None)];
-        let ending = compute_outcome(&ending_in_assistant);
+        let ending_in_assistant = assistant("stop", None);
+        let ending = compute_outcome(Some(&ending_in_assistant));
         assert_eq!(ending.stdout, "answer\n");
         assert_eq!(ending.exit_code, 0);
     }
 
     #[test]
     fn outcome_fallback_uses_the_wire_stop_reason() {
-        let error = vec![assistant("error", None)];
-        let error_outcome = compute_outcome(&error);
+        let error = assistant("error", None);
+        let error_outcome = compute_outcome(Some(&error));
         assert_eq!(error_outcome.stderr, "Request error\n");
         assert_eq!(error_outcome.exit_code, 1);
 
-        let aborted = vec![assistant("aborted", None)];
-        let aborted_outcome = compute_outcome(&aborted);
+        let aborted = assistant("aborted", None);
+        let aborted_outcome = compute_outcome(Some(&aborted));
         assert_eq!(aborted_outcome.stderr, "Request aborted\n");
         assert_eq!(aborted_outcome.exit_code, 1);
 
-        let empty = vec![assistant("error", Some(""))];
-        let empty_outcome = compute_outcome(&empty);
+        let empty = assistant("error", Some(""));
+        let empty_outcome = compute_outcome(Some(&empty));
         assert_eq!(empty_outcome.stderr, "Request error\n");
     }
     struct BrokenStdout;

@@ -556,7 +556,7 @@ impl AgentHooks for Hooks {
 pub(crate) fn run_last_assistant(shared: &Shared) -> Option<AssistantMessage> {
     shared
         .agent()
-        .and_then(|agent| last_assistant(&agent.state().messages))
+        .and_then(|agent| last_assistant(&agent.messages()))
 }
 
 /// Manual compaction failure. `compaction_end` adds the `Compaction failed: `
