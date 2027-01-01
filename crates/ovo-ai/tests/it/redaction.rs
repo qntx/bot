@@ -799,6 +799,10 @@ mod echoes {
             api,
             stream: &|opts| provider.stream(model, normalize_context(&context), opts),
         };
+        #[cfg(feature = "bedrock")]
+        if api == "bedrock-converse-stream" {
+            return bedrock_route(marker, &route).await;
+        }
         let http = |text: &str| {
             ResponseTemplate::new(400)
                 .set_body_json(json!({"error":{"message":format!("echo|{text}|{text}")}}))
@@ -1082,6 +1086,11 @@ mod echoes {
             api: model.api.as_str(),
             stream: &|opts| api.stream(&model, normalize_context(&context), opts),
         };
+        bedrock_route(marker, &route).await;
+    }
+
+    #[cfg(feature = "bedrock")]
+    async fn bedrock_route(marker: &str, route: &Route<'_>) {
         let prefix = format!("😀{}", "a".repeat(3992));
         let cut =
             |text: &str| ResponseTemplate::new(403).set_body_string(format!("{prefix}{text}tail"));
