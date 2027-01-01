@@ -9,10 +9,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::{
-    Engine, alphabet,
-    engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
-};
 use secrecy::ExposeSecret;
 use serde_json::{Map, Value, json};
 
@@ -25,6 +21,7 @@ use crate::api::openai_responses::{
     MIN_OUTPUT_TOKENS, OPENAI_TOOL_CALL_PROVIDERS, OpenAiResponsesCompat, ServiceTier,
     mapped_effort,
 };
+use crate::auth::oauth::account_id;
 use crate::cost::clamp_thinking_level;
 use crate::http::client::HttpClient;
 use crate::http::headers::{FetchHeaders, ProviderHeaders};
@@ -411,43 +408,6 @@ fn request_body(
         body.insert("reasoning".into(), reasoning);
     }
     Value::Object(body)
-}
-
-// Decode only the routing claim. This is not authentication or signature verification.
-fn account_id(token: &str) -> Option<String> {
-    const ATOB: GeneralPurpose = GeneralPurpose::new(
-        &alphabet::STANDARD,
-        GeneralPurposeConfig::new()
-            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
-            .with_decode_allow_trailing_bits(true),
-    );
-    let mut parts = token.split('.');
-    let payload = parts.nth(1)?;
-    parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    // atob allows omitted padding but rejects partial padding. Each decoded
-    // byte becomes one character in the string passed to JSON.parse.
-    let payload: String = payload
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .collect();
-    if payload.ends_with('=') && !payload.len().is_multiple_of(4) {
-        return None;
-    }
-    let decoded: String = ATOB
-        .decode(payload)
-        .ok()?
-        .into_iter()
-        .map(char::from)
-        .collect();
-    let claims: Value = serde_json::from_str(&decoded).ok()?;
-    let id = claims
-        .get("https://api.openai.com/auth")?
-        .get("chatgpt_account_id")?
-        .as_str()?;
-    (!id.trim().is_empty()).then(|| id.to_owned())
 }
 
 fn codex_url(base: &str) -> Result<String, String> {

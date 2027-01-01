@@ -46,6 +46,16 @@ pub struct ModelsError {
 }
 
 impl ModelsError {
+    // Storage failures can contain credential data, even when a store has
+    // already tagged its own error as an OAuth or models error.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn credential_write_failed(provider_id: &str) -> Self {
+        Self::new(
+            ModelsErrorCode::Auth,
+            format!("Credential store modify failed for {provider_id}"),
+        )
+    }
+
     /// `new ModelsError(code, message)` — `withCauseDetail` appends
     /// `formatThrownValue(cause)` when it is not already in the message.
     #[must_use]

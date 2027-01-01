@@ -13,7 +13,7 @@ use ovo_ai::auth::config_value::{is_command_config_value, parse_config_value_tem
 use ovo_ai::auth::env::MapEnv;
 #[cfg(feature = "runtime")]
 use ovo_ai::auth::resolve::{find_env_keys, get_env_api_key};
-use ovo_ai::auth::types::{ApiKeyCredential, Credential};
+use ovo_ai::auth::types::{ApiKeyCredential, AuthError, Credential};
 use ovo_testkit::support::vector_cases;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
@@ -114,15 +114,16 @@ async fn runtime_credentials_overlay() {
     use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore, RuntimeCredentials};
 
     let inner = InMemoryCredentialStore::new();
-    let modify =
-        |_: Option<Credential>| -> Pin<Box<dyn Future<Output = Option<Credential>> + Send>> {
-            Box::pin(async {
-                Some(Credential::ApiKey(ApiKeyCredential {
-                    key: Some(SecretString::from("stored")),
-                    env: None,
-                }))
-            })
-        };
+    let modify = |_: Option<Credential>| -> Pin<
+        Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send>,
+    > {
+        Box::pin(async {
+            Ok(Some(Credential::ApiKey(ApiKeyCredential {
+                key: Some(SecretString::from("stored")),
+                env: None,
+            })))
+        })
+    };
     inner
         .modify("openai", Box::new(modify))
         .await

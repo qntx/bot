@@ -78,6 +78,15 @@ pub struct CreatedSession {
     pub session: AgentSession,
     /// Diagnostics collected during the build.
     pub diagnostics: Vec<Diagnostic>,
+    /// The credential overlay this session writes through, when the
+    /// factory backs credentials with a persistent store.
+    ///
+    /// Session replacement and [`AgentSessionRuntime::dispose`] drain pending mutations
+    /// after the session teardown: an OAuth refresh may already have
+    /// spent the single-use refresh token, so exiting before the result
+    /// is written would leave only the spent token in `auth.json`
+    /// (upstream `settleCredentialWrites`).
+    pub credentials: Option<Arc<ovo_ai::auth::store::RuntimeCredentials>>,
 }
 
 impl CreatedSession {
@@ -87,7 +96,28 @@ impl CreatedSession {
         Self {
             session,
             diagnostics,
+            credentials: None,
         }
+    }
+
+    /// Attach the credential overlay the session writes through.
+    #[must_use]
+    pub fn with_credentials(
+        mut self,
+        credentials: Arc<ovo_ai::auth::store::RuntimeCredentials>,
+    ) -> Self {
+        self.credentials = Some(credentials);
+        self
+    }
+
+    fn install(mut self, cwd: PathBuf) -> Arc<Installed> {
+        // Startup and teardown may outlive the runtime or its replacement waiter.
+        self.session.credentials = self.credentials;
+        Arc::new(Installed {
+            session: Arc::new(self.session),
+            cwd,
+            diagnostics: self.diagnostics,
+        })
     }
 }
 
@@ -415,8 +445,9 @@ impl AgentSessionRuntime {
             .create(request)
             .await
             .map_err(RuntimeError::Factory)?;
-        let session = Arc::new(created.session);
-        session
+        let current = created.install(cwd);
+        current
+            .session
             .start_extensions(
                 ovo_ext::SessionStartReason::Startup,
                 ovo_ext::ResourcesDiscoverReason::Startup,
@@ -425,11 +456,7 @@ impl AgentSessionRuntime {
             .await?
             .claim();
         Ok(Self {
-            current: Arc::new(Installed {
-                session,
-                cwd,
-                diagnostics: created.diagnostics,
-            }),
+            current,
             pending: None,
             store,
             factory,
@@ -526,18 +553,12 @@ impl AgentSessionRuntime {
             drop(activity);
             let request = prepare(manager).await?;
             let cwd = request.cwd.clone();
-            let created = create_replacement(factory, request).await?;
-            let session = Arc::new(created.session);
-            let publication = session
+            let next = create_replacement(factory, request).await?.install(cwd);
+            let publication = next
+                .session
                 .begin_publication()
                 .map_err(|error| RuntimeError::Factory(Box::new(error)))?;
-            let next = slot.get_or_init(|| {
-                Arc::new(Installed {
-                    session,
-                    cwd,
-                    diagnostics: created.diagnostics,
-                })
-            });
+            let next = slot.get_or_init(|| next);
             let start = next
                 .session
                 .start_extensions(
@@ -1003,8 +1024,11 @@ impl AgentSessionRuntime {
         Ok(TransitionOutcome::Applied(()))
     }
 
+    /// parity: AI-AUTH-OAUTH
+    ///
     /// Close admission and adopt any committed replacement without rebinding
-    /// the frontend. Settle active work, emit `session_shutdown` and join the writer.
+    /// the frontend. Settle active work, emit `session_shutdown`, join the writer
+    /// and drain pending credential mutations.
     /// Dropping the waiter cannot interrupt adoption or teardown.
     pub async fn dispose(mut self) {
         if let Some(pending) = &mut self.pending {

@@ -993,6 +993,7 @@ pub struct AgentSession {
     shared: Arc<Shared>,
     models: Arc<ovo_ai::models::Models>,
     pub(crate) spawner: Arc<dyn Spawn>,
+    pub(crate) credentials: Option<Arc<ovo_ai::auth::store::RuntimeCredentials>>,
     sources: Arc<dyn Sources>,
     package_dir: PathBuf,
     cwd: PathBuf,
@@ -1802,6 +1803,7 @@ impl AgentSession {
             tools_option: options.tools.clone(),
             models: options.models,
             spawner: options.spawner,
+            credentials: None,
             sources: options.sources,
             package_dir: options.package_dir,
             cwd: options.cwd.clone(),
@@ -2806,13 +2808,20 @@ impl AgentSession {
         self.resource_reads.wait().await;
         // Detach the outgoing event route exactly once. A failed replacement
         // can leave the runtime disposing this same session again.
+        let retiring = shutdown.is_some();
         if let Some((reason, target)) = shutdown {
             let attached = self.shared.lock().extensions.take().is_some();
             if attached {
                 self.shutdown_extensions(reason, target).await;
             }
         }
-        self.shared.writer.close().await
+        let manager = self.shared.writer.close().await;
+        // A replacement factory may reopen the same store. A plain writer
+        // close leaves the runtime responsible for draining at retirement.
+        if retiring && let Some(credentials) = &self.credentials {
+            drop(credentials.settled().await);
+        }
+        manager
     }
 }
 

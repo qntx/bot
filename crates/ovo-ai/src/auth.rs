@@ -15,6 +15,8 @@ pub mod env;
 pub mod file_exists;
 pub mod file_read;
 pub mod gcp;
+#[cfg(feature = "http")]
+pub mod oauth;
 pub(crate) mod redact;
 #[cfg(feature = "runtime")]
 pub mod resolve;
