@@ -10,45 +10,16 @@ use ovo_ai::api::openai_completions::OpenAiCompletionsApi;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::ChatApi;
-use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::message::Message;
 use ovo_ai::types::model::Model;
 use ovo_testkit::support::{js_value_eq, vector};
 use serde_json::Value;
-use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// An event as the generator records it: terminal events keep type and reason.
-fn recorded(
-    event: &AssistantMessageEvent,
-    partial: &ovo_ai::types::message::AssistantMessage,
-) -> Value {
-    let mut value: Value = ovo_ai::json::to_string(event)
-        .and_then(|text| ovo_ai::json::from_str(&text))
-        .unwrap_or_else(|e| panic!("event: {e}"));
-    match event {
-        AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
-            serde_json::json!({ "type": value["type"], "reason": value["reason"] })
-        }
-        AssistantMessageEvent::ToolcallStart { .. } => {
-            let mut partial: Value =
-                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
-                    .and_then(|text| ovo_ai::json::from_str(&text))
-                    .unwrap_or_else(|e| panic!("partial: {e}"));
-            if let Some(object) = partial.as_object_mut() {
-                object.shift_remove("timestamp");
-            }
-            if let Some(object) = value.as_object_mut() {
-                object.insert(String::from("partial"), partial);
-            }
-            value
-        }
-        _ => value,
-    }
-}
+use super::support::{mask_engine_errors, openai_stream_options, recorded};
 
 async fn serve(case: &Value) -> MockServer {
     let server = MockServer::start().await;
@@ -77,50 +48,6 @@ async fn serve(case: &Value) -> MockServer {
     server
 }
 
-/// engine-error-text: the V8 `JSON.parse` message before an
-/// `argumentsError`'s "Received arguments" template is masked.
-fn mask_engine_errors(value: &mut Value) {
-    match value {
-        Value::Object(object) => {
-            if let Some(Value::String(error)) = object.get_mut("argumentsError")
-                && let Some(at) = error.find("\n\nReceived arguments:\n")
-            {
-                error.replace_range(..at, "<engine>");
-            }
-            object.values_mut().for_each(mask_engine_errors);
-        }
-        Value::Array(items) => items.iter_mut().for_each(mask_engine_errors),
-        _ => {}
-    }
-}
-
-/// The options the generator passes: key, no retries, and the abort setup.
-fn stream_options(case: &Value) -> StreamOptions {
-    let mut options = {
-        let mut value = StreamOptions::default();
-        value.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
-        value.max_retries = case["options"]["maxRetries"]
-            .as_u64()
-            .and_then(|count| u32::try_from(count).ok())
-            .or(Some(0));
-        value
-    };
-    let signal = CancellationToken::new();
-    match case["abort"].as_str() {
-        Some("before") => signal.cancel(),
-        Some("on-response") => {
-            let token = signal.clone();
-            options.on_response = Some(Arc::new(move |_, _| {
-                token.cancel();
-                Box::pin(async {})
-            }));
-        }
-        _ => {}
-    }
-    options.signal = Some(signal);
-    options
-}
-
 /// parity: AI-API-OPENAI-COMPLETIONS-STREAM
 #[tokio::test]
 async fn openai_completions_stream_replays_upstream_events() {
@@ -137,7 +64,7 @@ async fn openai_completions_stream_replays_upstream_events() {
         let context: Context = serde_json::from_value(case["context"].clone())
             .unwrap_or_else(|e| panic!("{name}: context: {e}"));
         let context = normalize_context(&context);
-        let mut options = stream_options(case);
+        let mut options = openai_stream_options(case);
 
         let provider_events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         {

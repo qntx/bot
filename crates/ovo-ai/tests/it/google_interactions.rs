@@ -31,6 +31,7 @@ use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::raw_http::read_request;
+use crate::support::{recorded, recorded_partial};
 
 const COMPLETED_SSE: &str = concat!(
     "event: step.start\n",
@@ -223,36 +224,21 @@ async fn check_request_case(case: &Value) {
     );
 }
 
-/// An event as the generator records it: terminal events keep type and reason.
-fn recorded(
+/// The Interactions generator also snapshots each thinking event at push time.
+fn interaction_event(
     event: &AssistantMessageEvent,
     partial: &ovo_ai::types::message::AssistantMessage,
 ) -> Value {
-    let mut value: Value = ovo_ai::json::to_string(event)
-        .and_then(|text| ovo_ai::json::from_str(&text))
-        .unwrap_or_else(|e| panic!("event: {e}"));
-    match event {
-        AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
-            serde_json::json!({ "type": value["type"], "reason": value["reason"] })
-        }
-        AssistantMessageEvent::ToolcallStart { .. }
-        | AssistantMessageEvent::ThinkingStart { .. }
-        | AssistantMessageEvent::ThinkingDelta { .. }
-        | AssistantMessageEvent::ThinkingEnd { .. } => {
-            let mut partial: Value =
-                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
-                    .and_then(|text| ovo_ai::json::from_str(&text))
-                    .unwrap_or_else(|e| panic!("partial: {e}"));
-            if let Some(object) = partial.as_object_mut() {
-                object.shift_remove("timestamp");
-            }
-            if let Some(object) = value.as_object_mut() {
-                object.insert(String::from("partial"), partial);
-            }
-            value
-        }
-        _ => value,
+    let mut value = recorded(event, partial);
+    if matches!(
+        event,
+        AssistantMessageEvent::ThinkingStart { .. }
+            | AssistantMessageEvent::ThinkingDelta { .. }
+            | AssistantMessageEvent::ThinkingEnd { .. }
+    ) {
+        value["partial"] = recorded_partial(partial);
     }
+    value
 }
 
 fn engine_error_text(text: &str) -> bool {
@@ -470,7 +456,7 @@ async fn check_stream_case(case: &Value) {
     let mut stream = api.stream_with(&model, normalize_context(&context), options);
     let mut events = Vec::new();
     while let Some(event) = stream.next().await {
-        events.push(recorded(&event, stream.partial()));
+        events.push(interaction_event(&event, stream.partial()));
     }
     let message = Message::Assistant(Box::new(stream.result().await));
     let mut message: Value = ovo_ai::json::to_string(&message)

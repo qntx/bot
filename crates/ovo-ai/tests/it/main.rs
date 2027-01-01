@@ -80,6 +80,7 @@ mod redaction;
 mod stream;
 mod stream_forward;
 mod streaming_json;
+mod support;
 mod transcript;
 mod types;
 mod vertex;

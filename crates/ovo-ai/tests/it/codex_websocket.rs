@@ -22,37 +22,13 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::codex::token;
+use super::support::recorded;
 use super::ws_loopback::{ConnectionScript, FrameScript, Loopback, Recording, ResponseScript};
 
 mod boundaries;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn recorded(event: &AssistantMessageEvent, partial: &AssistantMessage) -> Value {
-    let mut value: Value = ovo_ai::json::to_string(event)
-        .and_then(|text| ovo_ai::json::from_str(&text))
-        .unwrap_or_else(|e| panic!("event: {e}"));
-    match event {
-        AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
-            json!({ "type": value["type"], "reason": value["reason"] })
-        }
-        AssistantMessageEvent::ToolcallStart { .. } => {
-            let mut partial: Value =
-                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
-                    .and_then(|text| ovo_ai::json::from_str(&text))
-                    .unwrap_or_else(|e| panic!("partial: {e}"));
-            if let Some(object) = partial.as_object_mut() {
-                object.shift_remove("timestamp");
-            }
-            if let Some(object) = value.as_object_mut() {
-                object.insert(String::from("partial"), partial);
-            }
-            value
-        }
-        _ => value,
-    }
 }
 
 struct Capture {
@@ -645,11 +621,14 @@ async fn codex_websocket_replays_upstream() {
 
 /// Started output is never replayed: a transport failure after the first
 /// mapped event terminates the stream once with its partials, without a
-/// second connection, retry or SSE fallback.
+/// second connection, retry or SSE fallback. `codex_websocket_replays_upstream`
+/// replays every vector case; this test verifies the five post-start failure
+/// cases retain their start-then-no-replay preconditions without duplicating
+/// loopback execution.
 ///
 /// parity: AI-API-CODEX
-#[tokio::test]
-async fn codex_never_replays_started_output() {
+#[test]
+fn codex_never_replays_started_output() {
     let vectors = vector("vectors/ai/codex-websocket.json");
     let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
     for name in [
@@ -667,13 +646,16 @@ async fn codex_never_replays_started_output() {
             case["events"][0]["type"], "start",
             "{name}: pi emitted the start before the failure"
         );
-        replay_case(
-            &Arc::new(HttpClient::new(HttpClientConfig::default())),
-            &vectors["identity"],
-            case,
-            vectors["account"].as_str().unwrap_or("synthetic"),
-        )
-        .await;
+        assert_eq!(
+            case["wsConnections"].as_array().map(Vec::len),
+            Some(1),
+            "{name}: post-start failure must not open a second websocket"
+        );
+        assert_eq!(
+            case["requestCount"].as_u64(),
+            Some(0),
+            "{name}: post-start failure must not fall back to SSE"
+        );
     }
 }
 

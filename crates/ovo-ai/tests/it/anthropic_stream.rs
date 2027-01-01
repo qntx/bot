@@ -20,6 +20,7 @@ use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::provider_retry::{self, Api::Anthropic, Reply, exchange, marker};
+use super::support::recorded;
 
 #[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key() {
@@ -101,35 +102,6 @@ async fn anthropic_retry_error_redacts_effective_key_in_header_names() {
 #[tokio::test]
 async fn anthropic_retry_error_redacts_effective_key_in_fetch_bytes() {
     provider_retry::fetch_bytes(Anthropic).await;
-}
-
-/// An event as the generator records it: terminal events keep type and reason.
-fn recorded(
-    event: &AssistantMessageEvent,
-    partial: &ovo_ai::types::message::AssistantMessage,
-) -> Value {
-    let mut value: Value = ovo_ai::json::to_string(event)
-        .and_then(|text| ovo_ai::json::from_str(&text))
-        .unwrap_or_else(|e| panic!("event: {e}"));
-    match event {
-        AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
-            serde_json::json!({ "type": value["type"], "reason": value["reason"] })
-        }
-        AssistantMessageEvent::ToolcallStart { .. } => {
-            let mut partial: Value =
-                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
-                    .and_then(|text| ovo_ai::json::from_str(&text))
-                    .unwrap_or_else(|e| panic!("partial: {e}"));
-            if let Some(object) = partial.as_object_mut() {
-                object.shift_remove("timestamp");
-            }
-            if let Some(object) = value.as_object_mut() {
-                object.insert(String::from("partial"), partial);
-            }
-            value
-        }
-        _ => value,
-    }
 }
 
 async fn serve_scripted(
