@@ -175,6 +175,43 @@ fn disabled_thinking_mapping_error_is_not_swallowed() {
     );
 }
 
+#[test]
+fn explicit_tool_choice_still_validates_late_strict_tools() {
+    let google = vector_cases("vectors/ai/google-request.json")
+        .into_iter()
+        .find(|case| case["name"] == "tools-strict-gemini3")
+        .unwrap_or_else(|| panic!("missing strict Gemini vector"));
+    let invalid = vector_cases("vectors/ai/constrained-sampling.json")
+        .into_iter()
+        .find(|case| case["name"] == "resolve-require-unsupported-supported")
+        .unwrap_or_else(|| panic!("missing unsupported schema vector"));
+    let model =
+        serde_json::from_value(google["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    let mut context: ovo_ai::types::context::Context =
+        serde_json::from_value(google["context"].clone())
+            .unwrap_or_else(|e| panic!("context: {e}"));
+    let update = serde_json::json!({
+        "role": "system", "content": "", "timestamp": 1, "toolsAdded": [invalid["tool"]]
+    });
+    context
+        .messages
+        .push(serde_json::from_value(update).unwrap_or_else(|e| panic!("update: {e}")));
+    let transcript = ovo_ai::transcript::normalize_context(&context);
+    for choice in ["none", "any"] {
+        let result = ovo_ai::api::google_shared::build_params(
+            &model,
+            &transcript,
+            &ovo_ai::options::StreamOptions::default(),
+            Some(choice),
+            None,
+        );
+        let Err(error) = result else {
+            panic!("{choice} bypassed strict tool validation");
+        };
+        assert_eq!(error, invalid["error"], "{choice}");
+    }
+}
+
 /// Direct `google_shared::build_params` calls collapse mid-conversation system
 /// messages before reading the initial system instruction and tools.
 #[test]

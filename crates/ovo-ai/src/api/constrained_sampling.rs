@@ -295,39 +295,10 @@ pub(crate) fn resolve_tool_parameters(
     supports_strict_mode: bool,
     unsupported: Option<UnsupportedKeyword>,
 ) -> Result<ResolvedToolParameters, StrictSamplingRequired> {
-    let Some(ConstrainedSampling::Config(ConstrainedSamplingConfig::JsonSchema { strict })) =
-        &tool.constrained_sampling
-    else {
-        return Ok(ResolvedToolParameters {
-            strict: None,
-            parameters: tool.parameters.clone(),
-        });
-    };
-    if supports_strict_mode {
-        return match make_strict_json_schema(&tool.parameters, unsupported) {
-            Ok(parameters) => Ok(ResolvedToolParameters {
-                strict: Some(true),
-                parameters,
-            }),
-            Err(_) if *strict != StrictMode::Require => Ok(ResolvedToolParameters {
-                strict: None,
-                parameters: tool.parameters.clone(),
-            }),
-            Err(error) => Err(StrictSamplingRequired(format!(
-                "Tool \"{}\" requires JSON-schema constrained sampling, but {error}.",
-                tool.name
-            ))),
-        };
-    }
-    if *strict == StrictMode::Require {
-        return Err(StrictSamplingRequired(format!(
-            "Tool \"{}\" requires JSON-schema constrained sampling, but strict tools are unsupported.",
-            tool.name
-        )));
-    }
+    let schema = strict_tool_schema(tool, supports_strict_mode, unsupported)?;
     Ok(ResolvedToolParameters {
-        strict: None,
-        parameters: tool.parameters.clone(),
+        strict: schema.as_ref().map(|_| true),
+        parameters: schema.unwrap_or_else(|| tool.parameters.clone()),
     })
 }
 
@@ -342,6 +313,14 @@ pub fn resolve_json_schema_strict_sampling(
     supports_strict_mode: bool,
     unsupported: Option<UnsupportedKeyword>,
 ) -> Result<Option<bool>, StrictSamplingRequired> {
+    Ok(strict_tool_schema(tool, supports_strict_mode, unsupported)?.map(|_| true))
+}
+
+fn strict_tool_schema(
+    tool: &Tool,
+    supports_strict_mode: bool,
+    unsupported: Option<UnsupportedKeyword>,
+) -> Result<Option<Map<String, Value>>, StrictSamplingRequired> {
     let Some(ConstrainedSampling::Config(ConstrainedSamplingConfig::JsonSchema { strict })) =
         &tool.constrained_sampling
     else {
@@ -349,7 +328,7 @@ pub fn resolve_json_schema_strict_sampling(
     };
     if supports_strict_mode {
         return match make_strict_json_schema(&tool.parameters, unsupported) {
-            Ok(_) => Ok(Some(true)),
+            Ok(schema) => Ok(Some(schema)),
             Err(_) if *strict != StrictMode::Require => Ok(None),
             Err(error) => Err(StrictSamplingRequired(format!(
                 "Tool \"{}\" requires JSON-schema constrained sampling, but {error}.",

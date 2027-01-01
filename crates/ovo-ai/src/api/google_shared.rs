@@ -25,7 +25,7 @@ use crate::api::constrained_sampling::{
 };
 use crate::text::{js_trim, sanitize_surrogates};
 use crate::transcript::{
-    TranscriptContext, collapse_system_messages, get_current_tools, get_initial_system_message,
+    TranscriptContext, collapse_system_messages, get_initial_system_message,
     without_initial_system_message,
 };
 use crate::types::content::{AssistantContentBlock, UserContentBlock};
@@ -737,13 +737,11 @@ pub fn map_tool_choice(choice: &str) -> &'static str {
 }
 
 fn function_calling_mode(tool_choice: Option<&str>, use_strict: bool) -> Option<&'static str> {
-    if tool_choice == Some("none") || tool_choice == Some("any") {
-        return Some(map_tool_choice(tool_choice.unwrap_or_default()));
+    match tool_choice {
+        Some(choice @ ("none" | "any")) => Some(map_tool_choice(choice)),
+        _ if use_strict => Some("VALIDATED"),
+        _ => tool_choice.map(map_tool_choice),
     }
-    if use_strict {
-        return Some("VALIDATED");
-    }
-    tool_choice.map(map_tool_choice)
 }
 
 /// `resolveGoogleFunctionCallingMode`: `VALIDATED` when a strict tool is
@@ -855,8 +853,11 @@ fn stop_reason(reason: &str) -> Result<crate::types::content::StopReason, &str> 
 /// `google-vertex.ts` at the pin: the `GenerateContentParameters` the
 /// `onPayload` hook sees.
 ///
+/// The collapsed system message supplies both the current instruction and
+/// the active tool declarations.
+///
 /// # Errors
-/// Upstream's abort error when the signal already fired.
+/// Strict tool or thinking-level errors take precedence over an aborted signal.
 pub fn build_params(
     model: &Model,
     context: &TranscriptContext,
@@ -868,7 +869,9 @@ pub fn build_params(
     let messages = collapsed.messages();
     let contents = convert_collapsed_messages(model, messages);
     let initial_system = get_initial_system_message(messages);
-    let current_tools = get_current_tools(messages);
+    let current_tools = initial_system
+        .and_then(|system| system.tools_added.as_deref())
+        .unwrap_or_default();
 
     let mut generation = Map::new();
     if let Some(temperature) = options.temperature {
@@ -879,7 +882,7 @@ pub fn build_params(
     }
 
     let supports_strict_mode = supports_google_strict_tool_sampling(model);
-    let converted_tools = convert_tools_with_strict(&current_tools, false, supports_strict_mode)?;
+    let converted_tools = convert_tools_with_strict(current_tools, false, supports_strict_mode)?;
     let function_calling_mode = converted_tools
         .as_ref()
         .and_then(|(_, use_strict)| function_calling_mode(tool_choice, *use_strict));
