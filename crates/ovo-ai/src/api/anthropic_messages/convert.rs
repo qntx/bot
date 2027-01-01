@@ -11,8 +11,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::api::constrained_sampling::{
-    json_schema_tool_parameters, prefers_json_schema_strict_sampling,
-    resolve_json_schema_strict_sampling,
+    prefers_json_schema_strict_sampling, resolve_tool_parameters,
 };
 use crate::text::{js_trim, render_system_message_update, sanitize_surrogates};
 use crate::types::content::{AssistantContentBlock, TextOrBlocksWithImages, UserContentBlock};
@@ -193,19 +192,18 @@ pub(crate) fn convert_tools(
         .iter()
         .enumerate()
         .map(|(index, tool)| {
-            let strict =
+            let (strict, parameters) =
                 if disable_preferred_strict_tools && prefers_json_schema_strict_sampling(tool) {
-                    None
+                    (None, tool.parameters.clone())
                 } else {
-                    resolve_json_schema_strict_sampling(
+                    let resolved = resolve_tool_parameters(
                         tool,
                         compat.supports_strict_tools,
                         Some(strict_unsupported),
                     )
-                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?;
+                    (resolved.strict, resolved.parameters)
                 };
-            let parameters =
-                json_schema_tool_parameters(tool, strict).map_err(|error| error.to_string())?;
             let mut legacy = Map::new();
             legacy.insert("type".into(), Value::from("object"));
             legacy.insert(

@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 use serde_json::{Map, Value, json};
 
 use crate::api::constrained_sampling::{
-    json_schema_tool_parameters, resolve_json_schema_strict_sampling,
+    resolve_json_schema_strict_sampling, resolve_tool_parameters,
 };
 use crate::text::{js_trim, sanitize_surrogates};
 use crate::transcript::{
@@ -374,14 +374,15 @@ fn convert_assistant_block(
 #[must_use]
 pub fn convert_messages(model: &Model, context: &TranscriptContext) -> Vec<Value> {
     let collapsed = collapse_system_messages(context);
-    let conversation = without_initial_system_message(collapsed.messages());
+    convert_collapsed_messages(model, collapsed.messages())
+}
+
+fn convert_collapsed_messages(model: &Model, messages: &[Message]) -> Vec<Value> {
+    let conversation = without_initial_system_message(messages);
     let mut contents: Vec<Value> = Vec::new();
     let requires_id = requires_tool_call_id(&model.id);
     let normalize =
-        move |id: &str, _model: &Model, _assistant: &crate::types::message::AssistantMessage| {
-            if !requires_id {
-                return id.to_owned();
-            }
+        |id: &str, _model: &Model, _assistant: &crate::types::message::AssistantMessage| {
             let replaced: String = id
                 .chars()
                 .map(|c| {
@@ -394,7 +395,9 @@ pub fn convert_messages(model: &Model, context: &TranscriptContext) -> Vec<Value
                 .collect();
             crate::text::owned_slice(&replaced, 0, 64)
         };
-    let transformed = crate::transform::transform_messages(conversation, model, Some(&normalize));
+    let normalizer: Option<crate::transform::NormalizeToolCallId<'_>> =
+        requires_id.then_some(&normalize);
+    let transformed = crate::transform::transform_messages(conversation, model, normalizer);
 
     for msg in &transformed {
         match msg {
@@ -412,12 +415,7 @@ pub fn convert_messages(model: &Model, context: &TranscriptContext) -> Vec<Value
                             UserContentBlock::Text(text) => parts.push(json!({
                                 "text": sanitize_surrogates(&text.text)
                             })),
-                            UserContentBlock::Image(image) => parts.push(json!({
-                                "inlineData": {
-                                    "mimeType": image.mime_type,
-                                    "data": image.data,
-                                }
-                            })),
+                            UserContentBlock::Image(image) => parts.push(inline_data_part(image)),
                         }
                     }
                     if parts.is_empty() {
@@ -509,16 +507,16 @@ fn push_tool_result(
     } else {
         String::new()
     };
-    let image_parts: Vec<Value> = images
-        .iter()
-        .map(|image| json!({ "inlineData": { "mimeType": image.mime_type, "data": image.data } }))
-        .collect();
+    let mut image_parts: Vec<Value> = images.iter().map(|image| inline_data_part(image)).collect();
     let mut function_response = Map::new();
     function_response.insert("name".into(), Value::from(result.tool_name.clone()));
     let key = if result.is_error { "error" } else { "output" };
     function_response.insert("response".into(), json!({ key: response_value }));
     if has_images && multimodal {
-        function_response.insert("parts".into(), Value::from(image_parts.clone()));
+        function_response.insert(
+            "parts".into(),
+            Value::from(std::mem::take(&mut image_parts)),
+        );
     }
     if requires_id {
         function_response.insert("id".into(), Value::from(result.tool_call_id.clone()));
@@ -544,6 +542,15 @@ fn push_tool_result(
         follow.extend(image_parts);
         contents.push(content("user", follow));
     }
+}
+
+fn inline_data_part(image: &crate::types::content::ImageContent) -> Value {
+    json!({
+        "inlineData": {
+            "mimeType": image.mime_type,
+            "data": image.data,
+        }
+    })
 }
 
 /// `{role, parts}` in pi's construction order (role first — the SDK
@@ -665,34 +672,46 @@ pub fn convert_tools(
     use_parameters: bool,
     supports_strict_mode: bool,
 ) -> Result<Option<Value>, String> {
+    convert_tools_with_strict(tools, use_parameters, supports_strict_mode)
+        .map(|converted| converted.map(|(value, _)| value))
+}
+
+fn convert_tools_with_strict(
+    tools: &[Tool],
+    use_parameters: bool,
+    supports_strict_mode: bool,
+) -> Result<Option<(Value, bool)>, String> {
     if tools.is_empty() {
         return Ok(None);
     }
     let mut declarations = Vec::with_capacity(tools.len());
+    let mut use_strict = false;
     for tool in tools {
-        let strict = resolve_json_schema_strict_sampling(tool, supports_strict_mode, None)
+        let resolved = resolve_tool_parameters(tool, supports_strict_mode, None)
             .map_err(|error| error.to_string())?;
-        let parameters =
-            json_schema_tool_parameters(tool, strict).map_err(|error| error.to_string())?;
+        if resolved.strict == Some(true) {
+            use_strict = true;
+        }
         let mut declaration = Map::new();
         declaration.insert("name".into(), Value::from(tool.name.clone()));
         declaration.insert("description".into(), Value::from(tool.description.clone()));
         if use_parameters {
             declaration.insert(
                 "parameters".into(),
-                sanitize_for_open_api(&Value::Object(parameters)),
+                sanitize_for_open_api(&Value::Object(resolved.parameters)),
             );
         } else {
             declaration.insert(
                 "parametersJsonSchema".into(),
-                rewrite_const_as_enum(&Value::Object(parameters), false),
+                rewrite_const_as_enum(&Value::Object(resolved.parameters), false),
             );
         }
         declarations.push(Value::Object(declaration));
     }
-    Ok(Some(Value::from(vec![
-        json!({ "functionDeclarations": declarations }),
-    ])))
+    Ok(Some((
+        Value::from(vec![json!({ "functionDeclarations": declarations })]),
+        use_strict,
+    )))
 }
 
 /// `supportsGoogleStrictToolSampling`.
@@ -717,6 +736,16 @@ pub fn map_tool_choice(choice: &str) -> &'static str {
     }
 }
 
+fn function_calling_mode(tool_choice: Option<&str>, use_strict: bool) -> Option<&'static str> {
+    if tool_choice == Some("none") || tool_choice == Some("any") {
+        return Some(map_tool_choice(tool_choice.unwrap_or_default()));
+    }
+    if use_strict {
+        return Some("VALIDATED");
+    }
+    tool_choice.map(map_tool_choice)
+}
+
 /// `resolveGoogleFunctionCallingMode`: `VALIDATED` when a strict tool is
 /// present, else the choice or no config.
 ///
@@ -737,13 +766,7 @@ pub fn resolve_google_function_calling_mode(
             use_strict = true;
         }
     }
-    if tool_choice == Some("none") || tool_choice == Some("any") {
-        return Ok(Some(map_tool_choice(tool_choice.unwrap_or_default())));
-    }
-    if use_strict {
-        return Ok(Some("VALIDATED"));
-    }
-    Ok(tool_choice.map(map_tool_choice))
+    Ok(function_calling_mode(tool_choice, use_strict))
 }
 
 /// `formatGooglePromptBlockError`.
@@ -841,9 +864,11 @@ pub fn build_params(
     tool_choice: Option<&str>,
     thinking: Option<&GoogleThinking>,
 ) -> Result<Map<String, Value>, String> {
-    let contents = convert_messages(model, context);
-    let initial_system = get_initial_system_message(context.messages());
-    let current_tools = get_current_tools(context.messages());
+    let collapsed = collapse_system_messages(context);
+    let messages = collapsed.messages();
+    let contents = convert_collapsed_messages(model, messages);
+    let initial_system = get_initial_system_message(messages);
+    let current_tools = get_current_tools(messages);
 
     let mut generation = Map::new();
     if let Some(temperature) = options.temperature {
@@ -854,11 +879,10 @@ pub fn build_params(
     }
 
     let supports_strict_mode = supports_google_strict_tool_sampling(model);
-    let function_calling_mode = if current_tools.is_empty() {
-        None
-    } else {
-        resolve_google_function_calling_mode(&current_tools, tool_choice, supports_strict_mode)?
-    };
+    let converted_tools = convert_tools_with_strict(&current_tools, false, supports_strict_mode)?;
+    let function_calling_mode = converted_tools
+        .as_ref()
+        .and_then(|(_, use_strict)| function_calling_mode(tool_choice, *use_strict));
     let system_instruction = initial_system.map_or_default(crate::text::get_system_message_text);
 
     let mut config = Map::new();
@@ -871,9 +895,7 @@ pub fn build_params(
             Value::from(sanitize_surrogates(&system_instruction)),
         );
     }
-    if !current_tools.is_empty()
-        && let Some(tools) = convert_tools(&current_tools, false, supports_strict_mode)?
-    {
+    if let Some((tools, _)) = converted_tools {
         config.insert("tools".into(), tools);
     }
     if let Some(mode) = function_calling_mode {
@@ -970,6 +992,77 @@ pub(crate) fn base_request_headers(
         merged.insert("x-goog-api-key".into(), Value::from(key));
     }
     merged
+}
+
+/// The fields both Google adapters produce from `SimpleStreamOptions`.
+pub(crate) struct ResolvedGoogleSimpleOptions {
+    pub base: crate::options::StreamOptions,
+    pub tool_choice: Option<String>,
+    pub thinking: Option<GoogleThinking>,
+}
+
+/// Resolve `streamSimple` options for `google-generative-ai` and
+/// `google-vertex`: the clamped level becomes a `thinkingLevel` or a
+/// `thinkingBudget`, or thinking is disabled.
+///
+/// # Errors
+/// Upstream's unsupported thinking-level mapping error.
+pub(crate) fn resolve_simple_options(
+    model: &Model,
+    context: &TranscriptContext,
+    options: &crate::options::SimpleStreamOptions,
+) -> Result<ResolvedGoogleSimpleOptions, String> {
+    let base = crate::options::build_base_options(model, context, Some(options), None);
+    let tool_choice = options.tool_choice.as_ref().map(|choice| {
+        match choice {
+            crate::types::tool::ToolChoice::Auto => "auto",
+            crate::types::tool::ToolChoice::None => "none",
+        }
+        .to_owned()
+    });
+    let disabled = || GoogleThinking {
+        enabled: false,
+        budget_tokens: None,
+        level: None,
+    };
+    let Some(reasoning) = options.reasoning else {
+        return Ok(ResolvedGoogleSimpleOptions {
+            base,
+            tool_choice,
+            thinking: Some(disabled()),
+        });
+    };
+    let clamped = crate::cost::clamp_thinking_level(model, reasoning.into());
+    let Some(level) = clamped.thinking() else {
+        return Ok(ResolvedGoogleSimpleOptions {
+            base,
+            tool_choice,
+            thinking: Some(disabled()),
+        });
+    };
+    let resolved = resolve_google_thinking_level(model, level)?;
+    let thinking = if uses_google_thinking_level(model) {
+        GoogleThinking {
+            enabled: true,
+            budget_tokens: None,
+            level: Some(to_google_thinking_level(resolved)),
+        }
+    } else {
+        GoogleThinking {
+            enabled: true,
+            budget_tokens: Some(get_google_budget(
+                model,
+                resolved,
+                options.thinking_budgets.as_ref(),
+            )),
+            level: None,
+        }
+    };
+    Ok(ResolvedGoogleSimpleOptions {
+        base,
+        tool_choice,
+        thinking: Some(thinking),
+    })
 }
 
 /// pi's `GoogleOptions.thinking` — what `streamSimple` resolves.
@@ -1471,16 +1564,6 @@ pub mod wire {
         let Value::Object(map) = config else {
             return Ok(generation);
         };
-        let mldev_only = |key: &str| {
-            format!(
-                "{key} parameter is only supported in Gemini Enterprise Agent Platform mode, not in Gemini Developer API mode."
-            )
-        };
-        let vertex_only = |key: &str| {
-            format!(
-                "{key} parameter is only supported in Gemini Developer API mode, not in Gemini Enterprise Agent Platform mode."
-            )
-        };
         // The converter's field order; destinations per variant where they
         // differ.
         let fields: [(&str, Dest); 35] = [
@@ -1532,12 +1615,12 @@ pub mod wire {
                     | "generationOutputConfig",
                     Variant::Mldev,
                 ) if map.contains_key(key) => {
-                    return Err(mldev_only(key));
+                    return Err(SupportedMode::Vertex.error(key));
                 }
                 ("enableEnhancedCivicAnswers" | "store", Variant::Vertex)
                     if map.contains_key(key) =>
                 {
-                    return Err(vertex_only(key));
+                    return Err(SupportedMode::Mldev.error(key));
                 }
                 _ => {}
             }
@@ -1925,7 +2008,7 @@ pub(crate) mod stream {
     use serde_json::Value;
     use tokio_util::sync::CancellationToken;
 
-    use super::{prompt_block_error, retain_thought_signature, stop_reason, wire};
+    use super::{is_thinking_part, prompt_block_error, stop_reason, wire};
     use crate::api::stream_support::{
         ScopedPost, closed, header_pairs, post_provider_json, publish_provider_event,
         publish_response,
@@ -2522,7 +2605,7 @@ pub(crate) mod stream {
             text: &str,
             sender: &mut AssistantStreamSender,
         ) -> Result<(), String> {
-            let thinking = part.get("thought").and_then(Value::as_bool) == Some(true);
+            let thinking = is_thinking_part(part);
             let matches = matches!(
                 (&self.current, thinking),
                 (Some(OpenBlock::Thinking(_, _)), true) | (Some(OpenBlock::Text(_, _)), false)
@@ -2553,11 +2636,8 @@ pub(crate) mod stream {
             let signature = part.get("thoughtSignature").and_then(Value::as_str);
             match &mut self.current {
                 Some(OpenBlock::Thinking(index, block)) => {
-                    let signature_changed = signature.is_some_and(|value| {
-                        !value.is_empty() && block.thinking_signature.as_deref() != Some(value)
-                    });
-                    block.thinking_signature =
-                        retain_thought_signature(block.thinking_signature.as_deref(), signature);
+                    let signature_changed =
+                        update_thought_signature(&mut block.thinking_signature, signature);
                     let index = *index;
                     // Patch the pre-delta block: the public delta event
                     // itself appends `text` in the consumer's fold.
@@ -2574,11 +2654,8 @@ pub(crate) mod stream {
                         .map_err(|_| closed())?;
                 }
                 Some(OpenBlock::Text(index, block)) => {
-                    let signature_changed = signature.is_some_and(|value| {
-                        !value.is_empty() && block.text_signature.as_deref() != Some(value)
-                    });
-                    block.text_signature =
-                        retain_thought_signature(block.text_signature.as_deref(), signature);
+                    let signature_changed =
+                        update_thought_signature(&mut block.text_signature, signature);
                     let index = *index;
                     // Patch the pre-delta block: the public delta event
                     // itself appends `text` in the consumer's fold.
@@ -2647,8 +2724,7 @@ pub(crate) mod stream {
                 arguments_error: None,
             };
             self.saw_tool_call = true;
-            let delta = crate::json::to_string(&Value::Object(tool_call.arguments.clone()))
-                .unwrap_or_default();
+            let delta = crate::json::to_string(&tool_call.arguments).unwrap_or_default();
             let index = sender
                 .toolcall_start(tool_call)
                 .await
@@ -2714,6 +2790,21 @@ pub(crate) mod stream {
                 _ => DoneReason::Stop,
             })
         }
+    }
+
+    /// Update a block's thought signature in place; returns whether it changed.
+    fn update_thought_signature(slot: &mut Option<String>, incoming: Option<&str>) -> bool {
+        let Some(value) = incoming.filter(|value| !value.is_empty()) else {
+            return false;
+        };
+        if slot.as_deref() == Some(value) {
+            return false;
+        }
+        match slot {
+            Some(existing) => value.clone_into(existing),
+            None => *slot = Some(value.to_owned()),
+        }
+        true
     }
 
     #[cfg(test)]

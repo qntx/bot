@@ -278,6 +278,59 @@ pub fn json_schema_tool_parameters(
     }
 }
 
+/// A tool's resolved strict-mode decision and resulting parameter schema.
+pub(crate) struct ResolvedToolParameters {
+    pub strict: Option<bool>,
+    pub parameters: Map<String, Value>,
+}
+
+/// Resolve strict sampling and produce the corresponding tool parameter schema
+/// in a single `make_strict_json_schema` pass.
+///
+/// # Errors
+/// Returns upstream's error text when the tool requires strict sampling and
+/// the provider or its schema cannot provide it.
+pub(crate) fn resolve_tool_parameters(
+    tool: &Tool,
+    supports_strict_mode: bool,
+    unsupported: Option<UnsupportedKeyword>,
+) -> Result<ResolvedToolParameters, StrictSamplingRequired> {
+    let Some(ConstrainedSampling::Config(ConstrainedSamplingConfig::JsonSchema { strict })) =
+        &tool.constrained_sampling
+    else {
+        return Ok(ResolvedToolParameters {
+            strict: None,
+            parameters: tool.parameters.clone(),
+        });
+    };
+    if supports_strict_mode {
+        return match make_strict_json_schema(&tool.parameters, unsupported) {
+            Ok(parameters) => Ok(ResolvedToolParameters {
+                strict: Some(true),
+                parameters,
+            }),
+            Err(_) if *strict != StrictMode::Require => Ok(ResolvedToolParameters {
+                strict: None,
+                parameters: tool.parameters.clone(),
+            }),
+            Err(error) => Err(StrictSamplingRequired(format!(
+                "Tool \"{}\" requires JSON-schema constrained sampling, but {error}.",
+                tool.name
+            ))),
+        };
+    }
+    if *strict == StrictMode::Require {
+        return Err(StrictSamplingRequired(format!(
+            "Tool \"{}\" requires JSON-schema constrained sampling, but strict tools are unsupported.",
+            tool.name
+        )));
+    }
+    Ok(ResolvedToolParameters {
+        strict: None,
+        parameters: tool.parameters.clone(),
+    })
+}
+
 /// `resolveJsonSchemaStrictSampling`: `Some(true)` to send the tool in strict
 /// mode, `None` to send it normally.
 ///

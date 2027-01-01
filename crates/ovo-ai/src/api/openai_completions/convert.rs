@@ -9,17 +9,15 @@ use serde_json::{Map, Value, json};
 
 use super::compat::OpenAiCompletionsCompat;
 use crate::api::constrained_sampling::{
-    GrammarFormat, grammar_tool_input, json_schema_tool_parameters,
-    resolve_grammar_constrained_sampling, resolve_json_schema_strict_sampling,
+    GrammarFormat, grammar_tool_input, resolve_grammar_constrained_sampling,
+    resolve_tool_parameters,
 };
 use crate::hash::short_hash;
 use crate::text::{
     get_system_message_text, js_len, js_slice, js_trim, render_system_message_update,
     replace_non_id_chars, sanitize_surrogates,
 };
-use crate::transcript::{
-    TranscriptContext, TranscriptToolSupport, resolve_transcript, resolve_transcript_tools,
-};
+use crate::transcript::TranscriptToolSupport;
 use crate::types::content::{
     AssistantContentBlock, TextOrBlocksWithImages, ThinkingContent, ToolCall, UserContentBlock,
 };
@@ -105,19 +103,19 @@ pub(crate) fn convert_tools(
                     },
                 }));
             }
-            let strict =
-                resolve_json_schema_strict_sampling(tool, compat.supports_strict_mode, None)
-                    .map_err(|error| error.to_string())?;
-            let parameters =
-                json_schema_tool_parameters(tool, strict).map_err(|error| error.to_string())?;
+            let resolved = resolve_tool_parameters(tool, compat.supports_strict_mode, None)
+                .map_err(|error| error.to_string())?;
             let mut function = Map::new();
             function.insert("name".into(), Value::from(tool.name.clone()));
             function.insert("description".into(), Value::from(tool.description.clone()));
-            function.insert("parameters".into(), Value::Object(parameters));
+            function.insert("parameters".into(), Value::Object(resolved.parameters));
             // Some providers reject unknown fields, so `strict` is only sent
             // where supported.
             if compat.supports_strict_mode {
-                function.insert("strict".into(), Value::from(strict.unwrap_or(false)));
+                function.insert(
+                    "strict".into(),
+                    Value::from(resolved.strict.unwrap_or(false)),
+                );
             }
             Ok(json!({ "type": "function", "function": function }))
         })
@@ -134,16 +132,13 @@ pub(crate) fn convert_tools(
 /// call has no string input.
 pub(crate) fn convert_messages(
     model: &Model,
-    context: &TranscriptContext,
+    messages: &[Message],
     compat: &OpenAiCompletionsCompat,
+    folded: usize,
     grammar_tool_input_properties: &BTreeMap<String, String>,
 ) -> Result<Vec<Value>, String> {
-    let normalized = resolve_transcript(context, Some(compat.supports_mid_convo_system_messages));
     let normalize = |id: &str, _: &Model, _: &AssistantMessage| normalize_tool_call_id(id, model);
-    let transformed =
-        crate::transform::transform_messages(normalized.messages(), model, Some(&normalize));
-    let folded = resolve_transcript_tools(normalized.messages(), tool_support(compat))
-        .folded_system_messages;
+    let transformed = crate::transform::transform_messages(messages, model, Some(&normalize));
     let instruction_role = if model.reasoning && compat.supports_developer_role {
         "developer"
     } else {
@@ -478,7 +473,7 @@ fn reasoning_details(thinking: &[&ThinkingContent], calls: &[&ToolCall]) -> Opti
 }
 
 /// `isOpenAIReasoningDetail`.
-fn is_reasoning_detail(detail: &Value) -> bool {
+pub(super) fn is_reasoning_detail(detail: &Value) -> bool {
     let Value::Object(detail) = detail else {
         return false;
     };

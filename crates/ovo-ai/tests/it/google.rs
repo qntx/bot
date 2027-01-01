@@ -174,3 +174,58 @@ fn disabled_thinking_mapping_error_is_not_swallowed() {
         "{error}"
     );
 }
+
+/// Direct `google_shared::build_params` calls collapse mid-conversation system
+/// messages before reading the initial system instruction and tools.
+#[test]
+fn build_params_collapses_mid_convo_system_messages_directly() {
+    let case = &vector_cases("vectors/ai/google-request.json")[0];
+    let model: ovo_ai::types::model::Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    let options = ovo_ai::options::StreamOptions::default();
+
+    let with_initial: ovo_ai::types::context::Context = serde_json::from_value(serde_json::json!({
+        "systemPrompt": "Base prompt",
+        "messages": [
+            { "role": "user", "content": "hi", "timestamp": 0 },
+            { "role": "system", "content": "Mid-convo update", "timestamp": 1 },
+            { "role": "user", "content": "follow-up", "timestamp": 2 }
+        ]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = ovo_ai::transcript::normalize_context(&with_initial);
+    let direct =
+        ovo_ai::api::google_shared::build_params(&model, &transcript, &options, None, None)
+            .unwrap_or_else(|e| panic!("direct build_params: {e}"));
+    let collapsed = ovo_ai::transcript::collapse_system_messages(&transcript);
+    let expected =
+        ovo_ai::api::google_shared::build_params(&model, &collapsed, &options, None, None)
+            .unwrap_or_else(|e| panic!("collapsed build_params: {e}"));
+    assert_eq!(
+        direct["config"]["systemInstruction"],
+        serde_json::json!("Base prompt\n\nMid-convo update"),
+        "direct build_params should merge mid-convo system updates into systemInstruction"
+    );
+    assert_eq!(
+        direct, expected,
+        "direct build_params should match pre-collapsed build_params"
+    );
+
+    let mid_only: ovo_ai::types::context::Context = serde_json::from_value(serde_json::json!({
+        "messages": [
+            { "role": "user", "content": "hi", "timestamp": 0 },
+            { "role": "system", "content": "Late instruction", "timestamp": 1 },
+            { "role": "user", "content": "next", "timestamp": 2 }
+        ]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let mid_transcript = ovo_ai::transcript::normalize_context(&mid_only);
+    let mid_direct =
+        ovo_ai::api::google_shared::build_params(&model, &mid_transcript, &options, None, None)
+            .unwrap_or_else(|e| panic!("mid-only build_params: {e}"));
+    assert_eq!(
+        mid_direct["config"]["systemInstruction"],
+        serde_json::json!("Late instruction"),
+        "direct build_params should promote mid-convo system message when no leading prompt exists"
+    );
+}

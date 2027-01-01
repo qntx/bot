@@ -149,7 +149,7 @@ impl PiMessagesApi {
         let body = crate::api::stream_support::on_payload_body(
             &options.base,
             &params,
-            &initial_body,
+            initial_body,
             model,
             crate::api::stream_support::PayloadMerge::Replace,
             None,

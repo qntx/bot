@@ -1,15 +1,12 @@
 // Ported from earendil-works/pi packages/ai/src/api/bedrock-converse-stream.ts (MIT).
 //! Message conversion and schema-ordered wire serialization for Bedrock.
 
-use std::fmt::Write as _;
-
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 
 use super::{BedrockPrepareError, MalformedBedrockPayload};
 use crate::api::constrained_sampling::{
-    json_schema_tool_parameters, prefers_json_schema_strict_sampling,
-    resolve_json_schema_strict_sampling,
+    prefers_json_schema_strict_sampling, resolve_tool_parameters,
 };
 use crate::auth::env::Env;
 use crate::options::CacheRetention;
@@ -49,15 +46,15 @@ pub(super) fn convert_tool_config(
     let mut bedrock_tools = Vec::with_capacity(tools.len());
     for tool in tools {
         let preferred = prefers_json_schema_strict_sampling(tool);
-        let strict = if disable_preferred_strict_tools && preferred {
-            None
+        let (strict, parameters) = if disable_preferred_strict_tools && preferred {
+            (None, tool.parameters.clone())
         } else {
-            resolve_json_schema_strict_sampling(tool, supports_strict_mode, None)?
+            let resolved = resolve_tool_parameters(tool, supports_strict_mode, None)?;
+            (resolved.strict, resolved.parameters)
         };
         if strict == Some(true) && preferred {
             has_preferred_strict_tools = true;
         }
-        let parameters = json_schema_tool_parameters(tool, strict)?;
         let mut tool_spec = Map::new();
         tool_spec.insert("name".into(), Value::from(tool.name.clone()));
         tool_spec.insert("description".into(), Value::from(tool.description.clone()));
@@ -373,7 +370,7 @@ fn convert_tool_result_group(
     Ok((json!({ "role": "user", "content": tool_results }), end))
 }
 
-fn cache_point(cache_retention: CacheRetention) -> Value {
+pub(super) fn cache_point(cache_retention: CacheRetention) -> Value {
     let mut cache_point = Map::new();
     cache_point.insert("type".into(), Value::from("default"));
     if cache_retention == CacheRetention::Long {
@@ -963,20 +960,6 @@ fn copy_type_overflow(converted: &mut Map<String, Value>, object: Map<String, Va
     }
 }
 
-/// `extendedEncodeURIComponent`: `encodeURIComponent` plus the RFC 3986
-/// escaping of `!'()*` used by Smithy HTTP labels.
-fn extended_encode_uri_component(text: &str) -> String {
-    let mut encoded = String::new();
-    for byte in text.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(*byte));
-        } else {
-            let _written = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
-}
-
 /// Validate, schema-convert and serialize the hook-visible command input.
 ///
 /// # Errors
@@ -1005,7 +988,7 @@ pub(super) fn serialize_command_input(input: Value) -> Result<WireCommand, Bedro
     Ok(WireCommand {
         path: format!(
             "/model/{}/converse-stream",
-            extended_encode_uri_component(&model_id)
+            crate::http::url::rfc3986_encode(&model_id)
         ),
         body,
     })

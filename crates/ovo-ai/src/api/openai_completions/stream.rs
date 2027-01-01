@@ -110,8 +110,8 @@ async fn run(
     let request = build_request(model, context, options)?;
     let body = crate::api::stream_support::on_payload_body(
         base,
-        &Value::Object(request.params.clone()),
-        &request.body,
+        &Value::Object(request.params),
+        request.body,
         model,
         crate::api::stream_support::PayloadMerge::ReplaceReadingStream,
         None,
@@ -930,21 +930,11 @@ impl ReasoningDetail {
     /// `isOpenAIReasoningDetail`: a plain object with valid common fields
     /// and one of the three detail types.
     fn parse(value: &Value) -> Option<Self> {
+        if !super::convert::is_reasoning_detail(value) {
+            return None;
+        }
         let object = value.as_object()?;
-        let field = |name: &str| object.get(name);
-        let valid_common = field("id").is_none_or(|id| id.is_null() || id.is_string())
-            && field("format").is_none_or(Value::is_string)
-            && field("index").is_none_or(Value::is_number);
-        let valid_type = match field("type").and_then(Value::as_str) {
-            Some("reasoning.summary") => field("summary").is_some_and(Value::is_string),
-            Some("reasoning.encrypted") => field("data").is_some_and(Value::is_string),
-            Some("reasoning.text") => {
-                field("text").is_some_and(Value::is_string)
-                    && field("signature").is_none_or(|s| s.is_null() || s.is_string())
-            }
-            _ => false,
-        };
-        (valid_common && valid_type).then(|| Self {
+        Some(Self {
             fields: object
                 .iter()
                 .map(|(name, entry)| (name.clone(), Some(entry.clone())))
@@ -987,12 +977,14 @@ impl ReasoningDetail {
 
     /// `target[name] += source[name]` for string fields.
     fn concat(&mut self, source: &Self, name: &str) {
-        let joined = format!(
-            "{}{}",
-            self.get(name).and_then(Value::as_str).unwrap_or_default(),
-            source.get(name).and_then(Value::as_str).unwrap_or_default()
-        );
-        self.set(name, Some(Value::from(joined)));
+        let addition = source.get(name).and_then(Value::as_str).unwrap_or_default();
+        if let Some((_, Some(Value::String(existing)))) =
+            self.fields.iter_mut().find(|(field, _)| field == name)
+        {
+            existing.push_str(addition);
+        } else {
+            self.set(name, Some(Value::from(addition)));
+        }
     }
 
     fn to_value(&self) -> Value {
