@@ -224,13 +224,11 @@ pub(super) fn hash_thread_prefix(
     messages: &[Value],
 ) -> Result<String, String> {
     let field = |name: &str| params.get(name).cloned().unwrap_or(Value::Null);
-    let effective_betas = params.get("betas").cloned().unwrap_or_else(|| {
-        if betas.is_empty() {
-            Value::Null
-        } else {
-            Value::Array(betas.iter().cloned().map(Value::from).collect())
-        }
-    });
+    let effective_betas = if betas.is_empty() {
+        Value::Null
+    } else {
+        Value::Array(betas.iter().cloned().map(Value::from).collect())
+    };
     let settings = Value::Array(vec![
         Value::from(model.provider.as_str()),
         Value::from(model.base_url.as_str()),
@@ -243,32 +241,33 @@ pub(super) fn hash_thread_prefix(
         effective_betas,
         field("fallbacks"),
     ]);
-    let normalized = Value::Array(messages.iter().map(normalize_thread_value).collect());
+    let mut normalized = messages.to_vec();
+    for message in &mut normalized {
+        normalize_message(message);
+    }
     let settings_json = crate::json::to_string(&settings).map_err(|e| e.to_string())?;
     let conv_json = crate::json::to_string(&normalized).map_err(|e| e.to_string())?;
     Ok(short_hash(&format!("{settings_json}{conv_json}")))
 }
 
-fn normalize_thread_value(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut out = Map::new();
-            for (key, entry) in map {
-                if key == "cache_control" {
-                    continue;
-                }
-                if key == "content"
-                    && let Value::String(text) = entry
-                {
-                    out.insert(key.clone(), json!([{ "type": "text", "text": text }]));
-                    continue;
-                }
-                out.insert(key.clone(), normalize_thread_value(entry));
-            }
-            Value::Object(out)
+// A moving cache marker can turn a plain user message into a text block.
+// Normalize only the protocol envelope: tool inputs and other nested JSON
+// are application data, even when they use the same field names.
+fn normalize_message(message: &mut Value) {
+    let Some(message) = message.as_object_mut() else {
+        return;
+    };
+    message.shift_remove("cache_control");
+    match message.get_mut("content") {
+        Some(content @ Value::String(_)) => {
+            *content = json!([{ "type": "text", "text": content.take() }]);
         }
-        Value::Array(items) => Value::Array(items.iter().map(normalize_thread_value).collect()),
-        other => other.clone(),
+        Some(Value::Array(blocks)) => {
+            for block in blocks.iter_mut().filter_map(Value::as_object_mut) {
+                block.shift_remove("cache_control");
+            }
+        }
+        _ => {}
     }
 }
 

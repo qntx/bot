@@ -12,14 +12,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { normalizeContext } from "@earendil-works/pi-ai";
-import type { Context } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 
 const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
 type StreamFn = (
   model: unknown,
   context: unknown,
   options: Record<string, unknown>,
-) => { result: () => Promise<unknown> };
+) => { result: () => Promise<AssistantMessage> };
 
 function isStreamModule(value: unknown): value is { stream: StreamFn; streamSimple: StreamFn } {
   return (
@@ -58,7 +58,7 @@ type CapturedRequest = {
   body: string;
 };
 
-function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
+function captureFetch(recorded: CapturedRequest[], reply = SSE): typeof globalThis.fetch {
   return async (url: string | URL | Request, init?: RequestInit) => {
     const headers: Record<string, string> = {};
     for (const [key, value] of new Headers(init?.headers)) {
@@ -74,7 +74,7 @@ function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
       headers,
       body: typeof init?.body === "string" ? init.body : await new Response(init?.body).text(),
     });
-    return new Response(SSE, { status: 200, headers: { "content-type": "text/event-stream" } });
+    return new Response(reply, { status: 200, headers: { "content-type": "text/event-stream" } });
   };
 }
 
@@ -725,9 +725,7 @@ for (const testCase of CASES) {
     // Cases run one at a time: each swaps the global fetch.
     // oxlint-disable-next-line no-await-in-loop -- sequential by design (global fetch swap)
     const message = await stream.result();
-    if (typeof message === "object" && message !== null && "errorMessage" in message) {
-      failure = String(message.errorMessage);
-    }
+    failure = message.errorMessage;
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
   } finally {
@@ -744,6 +742,46 @@ for (const testCase of CASES) {
     request: recorded[0] ?? { error: failure ?? "no request was sent" },
   });
 }
+// Keep the exact create and continue bytes, including how the SDK splits
+// the hook's beta list from the JSON body.
+async function captureThreadHook() {
+  const recorded: CapturedRequest[] = [];
+  const hookBetas: unknown[] = [];
+  const reply = SSE.replace(
+    "event: message_stop",
+    [
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}',
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}',
+      "event: message_stop",
+    ].join("\n\n"),
+  );
+  const options = {
+    ...BASE_OPTIONS,
+    sessionId: "mt-hook-betas",
+    fetch: captureFetch(recorded, reply),
+    onPayload(params: Record<string, unknown>) {
+      hookBetas.push(params["betas"]);
+      return { ...params, betas: ["message-threads-2026-08-12", "probe-beta"] };
+    },
+  };
+  const first: Context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+  const answer = await streamAnthropic(BASE_MODEL, normalizeContext(first), options).result();
+  const next: Context = {
+    messages: [...first.messages, answer, { role: "user", content: "two", timestamp: 0 }],
+  };
+  const second = await streamAnthropic(BASE_MODEL, normalizeContext(next), options).result();
+  if (answer.stopReason !== "stop" || second.stopReason !== "stop" || recorded.length !== 2) {
+    throw new Error("Anthropic thread capture failed");
+  }
+  return recorded.map(({ body, headers }, index) => ({
+    hookBetas: hookBetas[index],
+    beta: headers["anthropic-beta"],
+    body,
+  }));
+}
+const threadHook = await captureThreadHook();
 const generator = {
   script: "scripts/parity/generate-anthropic.ts",
   node: process.version,
@@ -751,6 +789,6 @@ const generator = {
 };
 writeFileSync(
   join(import.meta.dirname, "../../vectors/ai/anthropic-request.json"),
-  `${JSON.stringify({ generator, cases: results }, null, "\t")}\n`,
+  `${JSON.stringify({ generator, cases: results, threadHook }, null, "\t")}\n`,
 );
 console.log(`wrote ${results.length} cases`);

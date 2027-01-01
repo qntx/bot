@@ -251,24 +251,56 @@ fn handle_anthropic_outcome(
     }
 }
 
+// pi exposes `betas` to the hook; the SDK lifts them out of the body.
+// Use that same final list for every resend and for the thread fingerprint.
 async fn apply_on_payload(
+    prepared: &mut PreparedRequest,
     base: &StreamOptions,
-    params: Map<String, Value>,
     model: &Model,
-) -> Result<Map<String, Value>, String> {
-    let Some(hook) = &base.on_payload else {
-        return Ok(params);
-    };
-    let Some(next) = hook(&Value::Object(params.clone()), model).await else {
-        return Ok(params);
-    };
-    Ok(match next {
-        Value::Object(mut map) => {
-            map.insert("stream".into(), Value::Bool(true));
-            map
+    signal: &CancellationToken,
+    federated: bool,
+) -> Result<(), ProviderFailure> {
+    let request = &mut prepared.request;
+    let betas = &mut prepared.betas;
+    if let Some(hook) = &base.on_payload {
+        let mut input = std::mem::take(&mut request.params);
+        if !betas.is_empty() {
+            input.insert("betas".into(), Value::from(std::mem::take(betas)));
         }
-        _ => Map::from_iter([("stream".into(), Value::Bool(true))]),
-    })
+        let payload = Value::Object(input);
+        let next = tokio::select! {
+            biased;
+            () = signal.cancelled() => return Err(TerminalDiagnostic::fixed("This operation was aborted").into()),
+            next = hook(&payload, model) => next,
+        };
+        let mut params = match next.unwrap_or(payload) {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        params.insert("stream".into(), Value::Bool(true));
+        *betas = match params.shift_remove("betas") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(list) => serde_json::from_value(list)
+                .map_err(|_| TerminalDiagnostic::fixed("Invalid Anthropic beta list"))?,
+        };
+        request.params = params;
+    }
+    if federated
+        && !betas
+            .iter()
+            .any(|b| crate::text::js_trim(b) == OAUTH_API_BETA_HEADER)
+    {
+        betas.push(OAUTH_API_BETA_HEADER.to_owned());
+    }
+    request
+        .headers
+        .retain(|name, _| !name.eq_ignore_ascii_case("anthropic-beta"));
+    if !betas.is_empty() {
+        request
+            .headers
+            .insert("anthropic-beta".into(), Value::from(betas.join(",")));
+    }
+    Ok(())
 }
 
 struct FederatedAuth<'a> {
@@ -536,33 +568,6 @@ async fn resolve_federation<'a>(
     }
 }
 
-/// `prepareRequest`: token auth carries the OAuth beta after every header
-/// source has merged, preserving feature beta values already present.
-fn append_federation_beta(headers: &mut Map<String, Value>) {
-    let Some((_, value)) = headers
-        .iter_mut()
-        .find(|(name, _)| name.eq_ignore_ascii_case("anthropic-beta"))
-    else {
-        headers.insert("anthropic-beta".into(), Value::from(OAUTH_API_BETA_HEADER));
-        return;
-    };
-    let Some(existing) = value.as_str() else {
-        return;
-    };
-    let present = existing
-        .split(',')
-        .any(|feature| crate::text::js_trim(feature) == OAUTH_API_BETA_HEADER);
-    if present {
-        return;
-    }
-    let updated = if crate::text::js_trim(existing).is_empty() {
-        OAUTH_API_BETA_HEADER.to_owned()
-    } else {
-        format!("{existing},{OAUTH_API_BETA_HEADER}")
-    };
-    *value = Value::from(updated);
-}
-
 struct RunTarget<'a> {
     http: &'a HttpClient,
     threads: &'a Mutex<ThreadStore>,
@@ -600,35 +605,33 @@ async fn run(
         if signal.is_cancelled() {
             return Err(TerminalDiagnostic::fixed("This operation was aborted").into());
         }
-        let PreparedRequest {
-            mut request,
-            mut betas,
-            thread_session_id,
-            allow_empty_signature,
-        } = build_prepared_request(model, context, options, disable_preferred_strict_tools)?;
+        let mut prepared =
+            build_prepared_request(model, context, options, disable_preferred_strict_tools)?;
+        let initial = &mut prepared.request;
         if let Some(auth) = &mut auth {
-            append_federation_beta(&mut request.headers);
-            if !betas.iter().any(|b| b == OAUTH_API_BETA_HEADER) {
-                betas.push(OAUTH_API_BETA_HEADER.to_owned());
-            }
-            auth.seed_sender(http, &request.url, &mut request.headers, sender)?;
+            auth.seed_sender(http, &initial.url, &mut initial.headers, sender)?;
         } else {
             let post = http
-                .prepare_post(&request.url, &header_pairs(&request.headers))
+                .prepare_post(&initial.url, &header_pairs(&initial.headers))
                 .map_err(|error| crate::http::error_body::with_cause_detail(&error))?;
             sender.bind_provider(&post);
         }
-        publish_effort(sender, request.provider_thinking_level).await?;
-        // `onPayload` runs per attempt; a replacement is spread and
-        // `stream` forced on like `{ ...nextParams, stream: true }`.
-        let params = apply_on_payload(base, request.params, model).await?;
-        let thread = if let Some(sid) = thread_session_id.as_deref()
+        publish_effort(sender, initial.provider_thinking_level.take()).await?;
+        apply_on_payload(&mut prepared, base, model, signal, auth.is_some()).await?;
+        // A hook can cancel and return Ready in the same poll. Do not take
+        // the single-use reply for a turn that will never be submitted.
+        if signal.is_cancelled() {
+            return Err(TerminalDiagnostic::fixed("This operation was aborted").into());
+        }
+        let request = prepared.request;
+        let params = request.params;
+        let thread = if let Some(sid) = prepared.thread_session_id.as_deref()
             && base.disable_continuation != Some(true)
         {
             threads
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .prepare(model, sid, &params, &betas)?
+                .prepare(model, sid, &params, &prepared.betas)?
         } else {
             None
         };
@@ -650,8 +653,8 @@ async fn run(
                     response,
                     active_thread,
                     params,
-                    betas,
-                    allow_empty_signature,
+                    prepared.betas,
+                    prepared.allow_empty_signature,
                 );
             }
             Err(diagnostic) => {
