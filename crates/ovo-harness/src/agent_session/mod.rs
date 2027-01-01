@@ -303,6 +303,8 @@ pub(crate) struct MutableState {
     branch_summary_token: Option<CancellationToken>,
     prompt_preflight: u32,
     preflight_token: CancellationToken,
+    /// Direct queue inputs have no model-specific authentication to invalidate.
+    queue_token: CancellationToken,
     admission: Admission,
     generation: reload::Generation,
     activities: usize,
@@ -2360,8 +2362,8 @@ impl AgentSession {
         let _activity = self.activity().await;
         let token = {
             let state = self.shared.lock();
-            state.check_input(&state.preflight_token)?;
-            state.preflight_token.clone()
+            state.check_input(&state.queue_token)?;
+            state.queue_token.clone()
         };
         let mut options = PromptOptions {
             images,
@@ -2738,6 +2740,7 @@ impl AgentSession {
             return Err(crate::writer::WriteError::Closed);
         }
         state.admission = Admission::Importing;
+        std::mem::take(&mut state.queue_token).cancel();
         drop(state);
         Ok(ImportPause(&self.shared))
     }
@@ -2757,6 +2760,7 @@ impl AgentSession {
             return;
         }
         state.admission = Admission::Closed;
+        state.queue_token.cancel();
         if let reload::Generation::Staging(token) = &state.generation {
             token.cancel();
         }

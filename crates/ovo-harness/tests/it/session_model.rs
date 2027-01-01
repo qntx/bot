@@ -4433,6 +4433,109 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
 
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
+fn limited_model(faux: &ovo_testkit::faux::FauxProvider) -> ovo_ai::types::model::Model {
+    let mut limited = faux.get_model().clone();
+    limited.id = "limited".into();
+    limited.input_limits = Some(
+        serde_json::from_value(serde_json::json!({
+            "images": {"resize": {"maxBytes": 8}}
+        }))
+        .expect("image limits"),
+    );
+    limited
+}
+
+/// parity: EXT-COMPOSE
+#[test]
+fn extension_queue_selection() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_time()
+        .build()
+        .expect("runtime");
+    for retire in [true, false] {
+        runtime.block_on(queue_during_selection(retire));
+    }
+}
+
+async fn queue_during_selection(retire: bool) {
+    use ovo_harness::resources::{ResourceLoader, ResourceOptions};
+    use ovo_harness::{InputSource, PromptError, QueueOutcome, WriteError};
+
+    let temp = tempfile::tempdir().expect("temp");
+    let cwd = temp.path();
+    let agent = cwd.join("agent");
+    let skill = agent.join("skills/demo/SKILL.md");
+    std::fs::create_dir_all(skill.parent().expect("skill")).expect("directory");
+    std::fs::write(skill, "---\nname: demo\ndescription: Demo.\n---\nBody").expect("skill");
+    let sources = Arc::new(TestSources::default());
+    let store = ovo_session::SessionStore::new(&agent, sources.clone());
+    let faux = provider();
+    let mut options = scripted_options(
+        cwd,
+        super::models_with(&faux),
+        Arc::new(Shell),
+        Arc::new(Workers::default()),
+        sources,
+    );
+    options.model = Some(limited_model(&faux));
+    options.resource_loader = ResourceLoader::load(
+        ResourceOptions::new(cwd, &agent, cwd, false),
+        &options.settings,
+    );
+    let session = AgentSession::new(options, seeded_manager(&store, cwd))
+        .await
+        .expect("session");
+    let (open, gate) = oneshot::channel();
+    let blocker = tokio::task::spawn_blocking(move || gate.blocking_recv());
+    let mut steer = Box::pin(session.steer("/skill:demo".into(), vec![], InputSource::Rpc));
+    let mut follow = Box::pin(session.follow_up("/skill:demo".into(), vec![], InputSource::Rpc));
+    assert!(
+        futures::poll!(&mut steer).is_pending(),
+        "steer skipped skill read"
+    );
+    assert!(
+        futures::poll!(&mut follow).is_pending(),
+        "follow-up skipped skill read"
+    );
+    open.send(()).expect("release");
+    blocker.await.expect("worker").expect("gate");
+    if retire {
+        session.close().await;
+    } else {
+        session.set_model("faux", "faux-1").await.expect("switch");
+    }
+    for (result, queue) in [
+        (steer.await, session.steering_messages()),
+        (follow.await, session.follow_up_messages()),
+    ] {
+        if retire {
+            assert!(
+                matches!(result, Err(PromptError::Persist(WriteError::Closed))),
+                "{result:?}"
+            );
+            assert_eq!(queue, Vec::<String>::new(), "retired input enqueued");
+        } else {
+            assert!(
+                matches!(
+                    result,
+                    Ok(QueueOutcome::Queued {
+                        expansion_error: None
+                    })
+                ),
+                "{result:?}"
+            );
+            assert!(
+                matches!(queue.as_slice(), [body] if body.contains("Body")),
+                "skill not expanded: {queue:?}"
+            );
+        }
+    }
+    if !retire {
+        session.close().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn prompt_images_follow_selection_through_start_acknowledgement() {
     for switch_at_ack in [false, true] {
@@ -4450,15 +4553,7 @@ async fn prompt_images_follow_selection_through_start_acknowledgement() {
             workers.clone(),
             sources,
         );
-        let mut limited = faux.get_model().clone();
-        limited.id = "limited".into();
-        limited.input_limits = Some(
-            serde_json::from_value(serde_json::json!({
-                "images": {"resize": {"maxBytes": 8}}
-            }))
-            .expect("image limits"),
-        );
-        options.model = Some(limited);
+        options.model = Some(limited_model(&faux));
         let session = Arc::new(AgentSession::new(options, manager).await.expect("session"));
         let mut prompt = PromptOptions::default();
         prompt.images.push(image(PNG));
