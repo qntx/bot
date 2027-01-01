@@ -604,36 +604,67 @@ async fn bedrock_full_payload_is_publishable() {
 #[tokio::test]
 async fn bedrock_failed_admission_preserves_safe_prefix() {
     let limit = 16 * 1024 * 1024;
-    let second = r#"{"contentBlockIndex":0,"delta":{"text":"314159"}}"#;
-    let mut padded_second = String::with_capacity(limit);
-    padded_second.push_str(second);
-    padded_second.extend(std::iter::repeat_n(' ', limit - second.len()));
-    let mut body = message_start_frame();
-    body.extend(event_frame(
-        "contentBlockDelta",
-        r#"{"contentBlockIndex":0,"delta":{"text":"safe probe-"}}"#,
-    ));
-    body.extend(event_frame("contentBlockDelta", &padded_second));
-    let (message, output) = published(false, body, "probe-314159").await;
-    assert_eq!(message.stop_reason, StopReason::Error);
-    assert_eq!(
-        message.error_message.as_deref(),
-        Some("Provider delta lookahead limit exceeded")
-    );
-    assert!(
-        matches!(
-            message.content.as_slice(),
-            [AssistantContentBlock::Text(text)] if text.text == "safe <redacted>"
-        ),
-        "safe prefix was lost on failed admission: {:?}",
-        message.content
-    );
-    assert!(!output.contains("probe-"), "leaked credential prefix");
-    assert!(!output.contains("314159"), "leaked credential suffix");
-    assert!(
-        output.contains("safe <redacted>"),
-        "expected safe <redacted> in published output"
-    );
+    for anthropic in [false, true] {
+        let body = if anthropic {
+            let second = r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"314159"}}"#;
+            let sse_limit = limit - 128;
+            let mut padded = String::with_capacity(sse_limit);
+            padded.push_str(second);
+            padded.extend(std::iter::repeat_n(' ', sse_limit - second.len()));
+            let mut stream = sse(&[
+                json!({"type":"message_start","message":{}}),
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"safe probe-"}}),
+            ]);
+            stream.extend_from_slice(b"event: content_block_delta\ndata: ");
+            stream.extend_from_slice(padded.as_bytes());
+            stream.extend_from_slice(b"\n\n");
+            stream
+        } else {
+            let second = r#"{"contentBlockIndex":0,"delta":{"text":"314159"}}"#;
+            let mut padded_second = String::with_capacity(limit);
+            padded_second.push_str(second);
+            padded_second.extend(std::iter::repeat_n(' ', limit - second.len()));
+            let mut frames = message_start_frame();
+            frames.extend(event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"text":"safe probe-"}}"#,
+            ));
+            frames.extend(event_frame("contentBlockDelta", &padded_second));
+            frames
+        };
+        let (message, output) = published(anthropic, body, "probe-314159").await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Error,
+            "anthropic={anthropic}"
+        );
+        assert_eq!(
+            message.error_message.as_deref(),
+            Some("Provider delta lookahead limit exceeded"),
+            "anthropic={anthropic}"
+        );
+        assert!(
+            matches!(
+                message.content.as_slice(),
+                [AssistantContentBlock::Text(text)] if text.text == "safe <redacted>"
+            ),
+            "anthropic={anthropic}: safe prefix was lost on failed admission: {:?}",
+            message.content
+        );
+        assert!(
+            !output.contains("probe-"),
+            "anthropic={anthropic}: leaked credential prefix"
+        );
+        assert!(
+            !output.contains("314159"),
+            "anthropic={anthropic}: leaked credential suffix"
+        );
+        assert!(
+            output.contains("safe <redacted>"),
+            "anthropic={anthropic}: expected safe <redacted> in published output"
+        );
+    }
 }
 
 /// parity: AI-API-BEDROCK

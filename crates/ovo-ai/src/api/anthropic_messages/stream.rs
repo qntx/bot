@@ -307,7 +307,9 @@ async fn fold_response(
                 break (end, Err(error.into()));
             }
         };
-        queue.push(incoming, sse.data.len(), sender)?;
+        if let Err(error) = queue.push(incoming, sse.data.len(), sender) {
+            break (Settlement::Truncated, Err(error.into()));
+        }
         for event in queue.ready() {
             state.apply(&event, sender, base, signal).await?;
         }

@@ -1001,8 +1001,26 @@ mod tests {
 
         let flushed: Vec<_> = queue.finish(Settlement::Truncated, &sender)?.collect();
         match flushed.as_slice() {
-            [TestEvent::Text(0, text)] if text == "safe <redacted>" => Ok(()),
-            _ => Err("expected intact safe <redacted> prefix after failed admission".into()),
+            [TestEvent::Text(0, text)] if text == "safe <redacted>" => {}
+            _ => {
+                return Err("expected intact safe <redacted> prefix after failed admission".into());
+            }
+        }
+
+        let mut tool_queue = DeltaQueue::new();
+        tool_queue.push(TestEvent::Tool(0), 16, &sender)?;
+        expect_lookahead_limit(
+            tool_queue.push(TestEvent::Tool(0), MAX_RESPONSE_BYTES, &sender),
+            "oversized replacing Tool",
+        )?;
+        if tool_queue
+            .finish(Settlement::Truncated, &sender)?
+            .next()
+            .is_none()
+        {
+            Ok(())
+        } else {
+            Err("rejected replacing Tool must not release held tool on truncation".into())
         }
     }
 }
