@@ -690,19 +690,8 @@ async fn codex_previous_response_not_found_does_not_retry_after_block_start() {
         }
     }
 
-    let created = text_frame(&json!({
-        "type": "response.created",
-        "response": { "id": "resp_pending" }
-    }));
     let server = Loopback::start(
-        vec![
-            ConnectionScript {
-                frames: vec![created, missing_error],
-                frame_delay_ms: Some(0),
-                ..ConnectionScript::default()
-            },
-            script(1),
-        ],
+        vec![abandoned_attempt(missing_error), script(1)],
         vec![ResponseScript {
             sse: vectors["sse"].as_str().map(str::to_owned),
             ..ResponseScript::default()
@@ -720,6 +709,111 @@ async fn codex_previous_response_not_found_does_not_retry_after_block_start() {
     );
     assert_eq!(kinds, ["start", "done"]);
     assert_eq!(stop_reason, StopReason::Stop);
+}
+
+fn abandoned_attempt(missing: FrameScript) -> ConnectionScript {
+    ConnectionScript {
+        frames: vec![
+            text_frame(&json!({"type":"response.created","response":{"id":"resp_pending"}})),
+            missing,
+        ],
+        ..script(0)
+    }
+}
+
+fn completion_without_id() -> Value {
+    json!({"type":"response.completed","response":{"status":"completed","output":[]}})
+}
+
+#[tokio::test]
+async fn codex_retry_uses_only_the_successful_attempt_id() {
+    let vectors = vector("vectors/ai/codex-sessions.json");
+    let missing = json!({"code":"previous_response_not_found"});
+    let no_id = text_frame(&completion_without_id());
+    let created = text_frame(&json!({"type":"response.created","response":{"id":"fresh"}}));
+    for transport in [Transport::Auto, Transport::WebsocketCached] {
+        for failure in [
+            text_frame(&json!({"type":"error","error":missing})),
+            text_frame(&json!({"type":"response.failed","response":{"error":missing}})),
+        ] {
+            for (retry, expected) in [
+                (vec![no_id.clone()], None),
+                (vec![completed("")], None),
+                (vec![created.clone(), no_id.clone()], Some("fresh")),
+                (vec![created.clone(), completed("final")], Some("final")),
+            ] {
+                let server = Loopback::start(
+                    vec![
+                        abandoned_attempt(failure.clone()),
+                        ConnectionScript {
+                            turns: vec![retry],
+                            ..script(1)
+                        },
+                    ],
+                    vec![],
+                )
+                .await;
+                let model = model(&vectors, &server);
+                let api = new_api();
+                let mut base = options("account", SESSION);
+                base.transport = Some(transport);
+                let reply = tokio::time::timeout(LIMIT, start(&api, &model, base.clone()).result())
+                    .await
+                    .unwrap();
+                assert_eq!(reply.stop_reason, StopReason::Stop);
+                assert_eq!(events(start(&api, &model, base)).await, ["start", "done"]);
+                let sent = frames(&server);
+                assert_eq!(sent.len(), 2, "reuse the successful retry socket");
+                assert_eq!(sent[1][0], sent[0][0], "retry with full input");
+                if let Some(id) = expected {
+                    let frame: Value = serde_json::from_str(sent[1][1].as_str().unwrap()).unwrap();
+                    assert_eq!(frame["previous_response_id"], id);
+                    assert_eq!(frame["input"], json!([]));
+                } else {
+                    assert_eq!(sent[1][1], sent[0][0], "no ID on retry requires full input");
+                }
+                assert_eq!(reply.response_id.as_deref(), expected);
+                let stats = api.websocket_debug_stats(SESSION).unwrap();
+                assert_eq!(stats.last_previous_response_id.as_deref(), expected);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_retry_does_not_forward_abandoned_id_to_sse() {
+    let missing = text_frame(&json!({"type":"error","code":"previous_response_not_found"}));
+    let limit = text_frame(&json!({"type":"error","code":"websocket_connection_limit_reached"}));
+    let server = Loopback::start(
+        vec![
+            abandoned_attempt(missing),
+            ConnectionScript {
+                frames: vec![limit],
+                ..script(1)
+            },
+            ConnectionScript {
+                refuse_status: Some(503),
+                ..script(2)
+            },
+        ],
+        vec![ResponseScript {
+            sse: Some(format!("data: {}\n\n", completion_without_id())),
+            ..ResponseScript::default()
+        }],
+    )
+    .await;
+    let model = model(&vector("vectors/ai/codex-sessions.json"), &server);
+    let mut stream = start(&new_api(), &model, options("account", SESSION));
+    for kind in ["start", "done"] {
+        let event = tokio::time::timeout(LIMIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(json!(event)["type"], kind);
+    }
+    assert_eq!(stream.partial().response_id, None);
+    assert_eq!(server.recording().upgrades.len(), 3);
+    assert_eq!(server.recording().posts.len(), 1);
 }
 
 #[tokio::test]

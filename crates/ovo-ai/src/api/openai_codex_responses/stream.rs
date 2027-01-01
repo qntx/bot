@@ -106,9 +106,10 @@ impl OpenAiCodexResponsesApi {
     /// select SSE for future turns in the session and fall back immediately
     /// only before start. A pre-start connection limit and a missing previous
     /// response (before any output block starts) each retry once on a fresh
-    /// socket with full context. Missing
-    /// sessions and busy connections use disposable sockets. `CacheRetention::None`
-    /// bypasses both connection reuse and fallback memory.
+    /// socket with full context. Only an ID from the successful attempt can
+    /// continue the next turn. Missing sessions and busy connections use
+    /// disposable sockets. `CacheRetention::None` bypasses both connection
+    /// reuse and fallback memory.
     /// API and protocol errors otherwise end the turn. SSE retries default to
     /// zero and reuse the prepared body. A positive `timeout_ms` bounds SSE
     /// response headers and WebSocket message idleness, not callbacks.
@@ -286,6 +287,9 @@ impl OpenAiCodexResponsesApi {
                     return Ok(None);
                 }
             }
+            // Even before the first output block, response.created can have
+            // published an ID that belongs only to the discarded connection.
+            sender.clear_response_id().await.map_err(|_| closed())?;
         }
     }
 
