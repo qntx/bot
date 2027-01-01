@@ -5,39 +5,7 @@
 use ovo_testkit::support::vector_cases;
 use serde_json::Value;
 
-/// `payloadPatch`/`payloadUndefined` — the deterministic `onPayload`
-/// the vectors' generator applies before the request is sent.
-/// `thread` is appended after the replacement like upstream's
-/// `prepareThreadRequest` create body.
-fn patched_body(
-    case: &Value,
-    params: &serde_json::Map<String, Value>,
-    body: &[u8],
-    merge_stream: bool,
-    thread: Option<&Value>,
-) -> Vec<u8> {
-    if case["payloadUndefined"].as_bool() == Some(true) || case["payloadPatch"].is_null() {
-        return body.to_vec();
-    }
-    let mut params = params.clone();
-    if let Some(keys) = case["payloadPatch"]["delete"].as_array() {
-        for key in keys {
-            params.shift_remove(key.as_str().unwrap_or_default());
-        }
-    }
-    if let Some(set) = case["payloadPatch"]["set"].as_object() {
-        for (key, value) in set {
-            params.insert(key.clone(), value.clone());
-        }
-    }
-    if merge_stream {
-        params.insert("stream".into(), Value::Bool(true));
-    }
-    if let Some(thread) = thread {
-        params.insert("thread".into(), thread.clone());
-    }
-    ovo_ai::json::to_vec(&Value::Object(params)).unwrap_or_else(|e| panic!("patched body: {e}"))
-}
+use super::support::{apply_payload_patch, stream_options};
 
 #[test]
 fn anthropic_request() {
@@ -70,12 +38,16 @@ fn anthropic_request() {
             continue;
         }
         let request = built.unwrap_or_else(|e| panic!("{name}: build_request: {e}"));
-        let body = patched_body(
-            case,
-            &request.params,
-            &request.body,
-            true,
-            request.thread.as_ref(),
+        let body = apply_payload_patch(case, &request.params).map_or_else(
+            || request.body.clone(),
+            |mut params| {
+                params.insert("stream".into(), Value::Bool(true));
+                if let Some(thread) = &request.thread {
+                    params.insert("thread".into(), thread.clone());
+                }
+                ovo_ai::json::to_vec(&Value::Object(params))
+                    .unwrap_or_else(|e| panic!("patched body: {e}"))
+            },
         );
         let (url, headers) = (request.url, request.headers);
         assert_eq!(
@@ -127,27 +99,6 @@ fn anthropic_request() {
                 "{name}: header {key}"
             );
         }
-    }
-}
-
-/// The stream option fields the vectors set.
-fn stream_options(options: &Value) -> ovo_ai::options::StreamOptions {
-    {
-        let mut value = ovo_ai::options::StreamOptions::default();
-        value.api_key = options["apiKey"]
-            .as_str()
-            .map(|k| secrecy::SecretString::from(k.to_owned()));
-        value.temperature = options["temperature"].as_f64();
-        value.max_tokens = options["maxTokens"].as_u64();
-        value.cache_retention = options["cacheRetention"].as_str().map(|r| match r {
-            "long" => ovo_ai::options::CacheRetention::Long,
-            "none" => ovo_ai::options::CacheRetention::None,
-            _ => ovo_ai::options::CacheRetention::Short,
-        });
-        value.session_id = options["sessionId"].as_str().map(str::to_owned);
-        value.metadata = options["metadata"].as_object().cloned();
-        value.headers = options["headers"].as_object().cloned();
-        value
     }
 }
 

@@ -7,29 +7,7 @@ use ovo_ai::api::google_shared::{GoogleApiThinkingLevel, GoogleThinking};
 use ovo_testkit::support::vector_cases;
 use serde_json::Value;
 
-/// Apply the case's `payloadPatch` to pi's params the way the generator's
-/// `onPayload` does: delete keys, then assign the set keys (existing keys
-/// keep their position, new keys append — `Object.assign` order).
-fn patched_params(
-    case: &Value,
-    params: &serde_json::Map<String, Value>,
-) -> serde_json::Map<String, Value> {
-    let mut params = params.clone();
-    if case["payloadUndefined"].as_bool() == Some(true) {
-        return params;
-    }
-    if let Some(keys) = case["payloadPatch"]["delete"].as_array() {
-        for key in keys {
-            params.shift_remove(key.as_str().unwrap_or_default());
-        }
-    }
-    if let Some(set) = case["payloadPatch"]["set"].as_object() {
-        for (key, value) in set {
-            params.insert(key.clone(), value.clone());
-        }
-    }
-    params
-}
+use super::support::{apply_payload_patch, stream_options};
 
 fn thinking_level(level: &str) -> GoogleApiThinkingLevel {
     match level {
@@ -41,19 +19,6 @@ fn thinking_level(level: &str) -> GoogleApiThinkingLevel {
         "XHIGH" => GoogleApiThinkingLevel::Xhigh,
         other => panic!("unknown thinking level {other}"),
     }
-}
-
-/// The stream option fields the vectors set.
-fn stream_options(options: &Value) -> ovo_ai::options::StreamOptions {
-    let mut value = ovo_ai::options::StreamOptions::default();
-    value.api_key = options["apiKey"]
-        .as_str()
-        .map(|k| secrecy::SecretString::from(k.to_owned()));
-    value.temperature = options["temperature"].as_f64();
-    value.max_tokens = options["maxTokens"].as_u64();
-    value.session_id = options["sessionId"].as_str().map(str::to_owned);
-    value.headers = options["headers"].as_object().cloned();
-    value
 }
 
 /// `GoogleOptions` from a vector case's options.
@@ -110,7 +75,8 @@ fn google_request() {
             ovo_ai::api::google_generative_ai::build_request(&model, &transcript, &options)
         };
         let wired = built.and_then(|request| {
-            let params = patched_params(case, &request.params);
+            let params = apply_payload_patch(case, &request.params)
+                .unwrap_or_else(|| request.params.clone());
             ovo_ai::api::google_generative_ai::wire_request(
                 &request.url_base,
                 &Value::Object(params),
