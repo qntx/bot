@@ -5812,6 +5812,1365 @@
         }
       },
       "classes": []
+    },
+    {
+      "name": "pi-to-rust/branched-labelled",
+      "input": {
+        "fixture": "crates/ovo-session/tests/fixtures/interop/rust-appended/branched-labelled.jsonl",
+        "piSteps": [
+          {
+            "op": "create",
+            "as": "s",
+            "cwd": "$ROOT/project",
+            "sessionDir": "$ROOT/sessions",
+            "options": {
+              "id": "pi-branched-labelled"
+            },
+            "at": 1767323046678
+          },
+          {
+            "op": "appendMessage",
+            "on": "s",
+            "message": {
+              "role": "user",
+              "content": "root question",
+              "timestamp": 1
+            },
+            "ref": "u1",
+            "at": 1767323047678
+          },
+          {
+            "op": "appendMessage",
+            "on": "s",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "first answer"
+                }
+              ],
+              "api": "anthropic-messages",
+              "provider": "anthropic",
+              "model": "claude-test",
+              "usage": {
+                "input": 1,
+                "output": 1,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 2,
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "total": 0
+                }
+              },
+              "stopReason": "stop",
+              "timestamp": 2
+            },
+            "ref": "a1",
+            "at": 1767323048678
+          },
+          {
+            "op": "appendMessage",
+            "on": "s",
+            "message": {
+              "role": "user",
+              "content": "mainline follow-up",
+              "timestamp": 1
+            },
+            "ref": "u2",
+            "at": 1767323049678
+          },
+          {
+            "op": "appendMessage",
+            "on": "s",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "mainline answer"
+                }
+              ],
+              "api": "anthropic-messages",
+              "provider": "anthropic",
+              "model": "claude-test",
+              "usage": {
+                "input": 1,
+                "output": 1,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 2,
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "total": 0
+                }
+              },
+              "stopReason": "stop",
+              "timestamp": 2
+            },
+            "ref": "a2",
+            "at": 1767323050678
+          },
+          {
+            "op": "appendLabelChange",
+            "on": "s",
+            "targetId": {
+              "$ref": "u1"
+            },
+            "label": "root-label",
+            "at": 1767323051678
+          },
+          {
+            "op": "appendLabelChange",
+            "on": "s",
+            "targetId": {
+              "$ref": "a2"
+            },
+            "label": "main-leaf",
+            "at": 1767323052678
+          },
+          {
+            "op": "branch",
+            "on": "s",
+            "id": {
+              "$ref": "a1"
+            },
+            "at": 1767323053678
+          },
+          {
+            "op": "appendMessage",
+            "on": "s",
+            "message": {
+              "role": "user",
+              "content": "alt branch question",
+              "timestamp": 1
+            },
+            "ref": "u3",
+            "at": 1767323054678
+          },
+          {
+            "op": "appendMessage",
+            "on": "s",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "alt branch answer"
+                }
+              ],
+              "api": "anthropic-messages",
+              "provider": "anthropic",
+              "model": "claude-test",
+              "usage": {
+                "input": 1,
+                "output": 1,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 2,
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "total": 0
+                }
+              },
+              "stopReason": "stop",
+              "timestamp": 2
+            },
+            "ref": "a3",
+            "at": 1767323055678
+          },
+          {
+            "op": "appendLabelChange",
+            "on": "s",
+            "targetId": {
+              "$ref": "u3"
+            },
+            "label": "alt-branch",
+            "at": 1767323056678
+          },
+          {
+            "op": "appendSessionInfo",
+            "on": "s",
+            "name": "pi branched",
+            "at": 1767323057678
+          },
+          {
+            "op": "snapshot",
+            "on": "s",
+            "at": 1767323058678
+          }
+        ],
+        "rustSteps": [
+          {
+            "op": "appendMessage",
+            "on": "r",
+            "message": {
+              "role": "user",
+              "content": "ovo follow-up",
+              "timestamp": 400
+            },
+            "ref": "u4",
+            "at": 1767323046678
+          },
+          {
+            "op": "appendLabelChange",
+            "on": "r",
+            "targetId": {
+              "$ref": "u4"
+            },
+            "label": "ovo-follow",
+            "at": 1767323047678
+          },
+          {
+            "op": "branch",
+            "on": "r",
+            "id": "00000001",
+            "at": 1767323048678
+          },
+          {
+            "op": "appendMessage",
+            "on": "r",
+            "message": {
+              "role": "user",
+              "content": "third branch question",
+              "timestamp": 401
+            },
+            "at": 1767323049678
+          },
+          {
+            "op": "appendMessage",
+            "on": "r",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "third branch answer"
+                }
+              ],
+              "api": "anthropic-messages",
+              "provider": "anthropic",
+              "model": "claude-test",
+              "usage": {
+                "input": 1,
+                "output": 1,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 2,
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "total": 0
+                }
+              },
+              "stopReason": "stop",
+              "timestamp": 402
+            },
+            "ref": "a5",
+            "at": 1767323050678
+          },
+          {
+            "op": "appendLabelChange",
+            "on": "r",
+            "targetId": {
+              "$ref": "a5"
+            },
+            "label": "third-leaf",
+            "at": 1767323051678
+          },
+          {
+            "op": "appendSessionInfo",
+            "on": "r",
+            "name": "ovo resumed",
+            "at": 1767323052678
+          }
+        ]
+      },
+      "expected": {
+        "pi": {
+          "steps": [
+            {
+              "ok": null
+            },
+            {
+              "ok": "00000001"
+            },
+            {
+              "ok": "00000002"
+            },
+            {
+              "ok": "00000003"
+            },
+            {
+              "ok": "00000004"
+            },
+            {
+              "ok": "00000005"
+            },
+            {
+              "ok": "00000006"
+            },
+            {
+              "ok": null
+            },
+            {
+              "ok": "00000007"
+            },
+            {
+              "ok": "00000008"
+            },
+            {
+              "ok": "00000009"
+            },
+            {
+              "ok": "0000000a"
+            },
+            {
+              "ok": {
+                "sessionId": "pi-branched-labelled",
+                "cwd": "$ROOT/project",
+                "header": {
+                  "type": "session",
+                  "version": 3,
+                  "id": "pi-branched-labelled",
+                  "timestamp": "2026-01-02T03:04:06.678Z",
+                  "cwd": "$ROOT/project"
+                },
+                "isPersisted": true,
+                "sessionFile": "$ROOT/sessions/2026-01-02T03-04-06-678Z_pi-branched-labelled.jsonl",
+                "file": "{\"type\":\"session\",\"version\":3,\"id\":\"pi-branched-labelled\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"message\":{\"role\":\"user\",\"content\":\"root question\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"first answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"user\",\"content\":\"mainline follow-up\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"mainline answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"label\",\"id\":\"00000005\",\"parentId\":\"00000004\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"targetId\":\"00000001\",\"label\":\"root-label\"}\n{\"type\":\"label\",\"id\":\"00000006\",\"parentId\":\"00000005\",\"timestamp\":\"2026-01-02T03:04:12.678Z\",\"targetId\":\"00000004\",\"label\":\"main-leaf\"}\n{\"type\":\"message\",\"id\":\"00000007\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:14.678Z\",\"message\":{\"role\":\"user\",\"content\":\"alt branch question\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000008\",\"parentId\":\"00000007\",\"timestamp\":\"2026-01-02T03:04:15.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"alt branch answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"label\",\"id\":\"00000009\",\"parentId\":\"00000008\",\"timestamp\":\"2026-01-02T03:04:16.678Z\",\"targetId\":\"00000007\",\"label\":\"alt-branch\"}\n{\"type\":\"session_info\",\"id\":\"0000000a\",\"parentId\":\"00000009\",\"timestamp\":\"2026-01-02T03:04:17.678Z\",\"name\":\"pi branched\"}\n",
+                "leafId": "0000000a",
+                "entryCount": 10,
+                "entries": [
+                  {
+                    "type": "message",
+                    "id": "00000001",
+                    "parentId": null,
+                    "timestamp": "2026-01-02T03:04:07.678Z",
+                    "message": {
+                      "role": "user",
+                      "content": "root question",
+                      "timestamp": 1
+                    }
+                  },
+                  {
+                    "type": "message",
+                    "id": "00000002",
+                    "parentId": "00000001",
+                    "timestamp": "2026-01-02T03:04:08.678Z",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "first answer"
+                        }
+                      ],
+                      "api": "anthropic-messages",
+                      "provider": "anthropic",
+                      "model": "claude-test",
+                      "usage": {
+                        "input": 1,
+                        "output": 1,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 2,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 2
+                    }
+                  },
+                  {
+                    "type": "message",
+                    "id": "00000003",
+                    "parentId": "00000002",
+                    "timestamp": "2026-01-02T03:04:09.678Z",
+                    "message": {
+                      "role": "user",
+                      "content": "mainline follow-up",
+                      "timestamp": 1
+                    }
+                  },
+                  {
+                    "type": "message",
+                    "id": "00000004",
+                    "parentId": "00000003",
+                    "timestamp": "2026-01-02T03:04:10.678Z",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "mainline answer"
+                        }
+                      ],
+                      "api": "anthropic-messages",
+                      "provider": "anthropic",
+                      "model": "claude-test",
+                      "usage": {
+                        "input": 1,
+                        "output": 1,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 2,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 2
+                    }
+                  },
+                  {
+                    "type": "label",
+                    "id": "00000005",
+                    "parentId": "00000004",
+                    "timestamp": "2026-01-02T03:04:11.678Z",
+                    "targetId": "00000001",
+                    "label": "root-label"
+                  },
+                  {
+                    "type": "label",
+                    "id": "00000006",
+                    "parentId": "00000005",
+                    "timestamp": "2026-01-02T03:04:12.678Z",
+                    "targetId": "00000004",
+                    "label": "main-leaf"
+                  },
+                  {
+                    "type": "message",
+                    "id": "00000007",
+                    "parentId": "00000002",
+                    "timestamp": "2026-01-02T03:04:14.678Z",
+                    "message": {
+                      "role": "user",
+                      "content": "alt branch question",
+                      "timestamp": 1
+                    }
+                  },
+                  {
+                    "type": "message",
+                    "id": "00000008",
+                    "parentId": "00000007",
+                    "timestamp": "2026-01-02T03:04:15.678Z",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "alt branch answer"
+                        }
+                      ],
+                      "api": "anthropic-messages",
+                      "provider": "anthropic",
+                      "model": "claude-test",
+                      "usage": {
+                        "input": 1,
+                        "output": 1,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 2,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 2
+                    }
+                  },
+                  {
+                    "type": "label",
+                    "id": "00000009",
+                    "parentId": "00000008",
+                    "timestamp": "2026-01-02T03:04:16.678Z",
+                    "targetId": "00000007",
+                    "label": "alt-branch"
+                  },
+                  {
+                    "type": "session_info",
+                    "id": "0000000a",
+                    "parentId": "00000009",
+                    "timestamp": "2026-01-02T03:04:17.678Z",
+                    "name": "pi branched"
+                  }
+                ],
+                "tree": [
+                  {
+                    "id": "00000001",
+                    "children": [
+                      {
+                        "id": "00000002",
+                        "children": [
+                          {
+                            "id": "00000003",
+                            "children": [
+                              {
+                                "id": "00000004",
+                                "children": [
+                                  {
+                                    "id": "00000005",
+                                    "children": [
+                                      {
+                                        "id": "00000006",
+                                        "children": []
+                                      }
+                                    ]
+                                  }
+                                ],
+                                "label": "main-leaf",
+                                "labelTimestamp": "2026-01-02T03:04:12.678Z"
+                              }
+                            ]
+                          },
+                          {
+                            "id": "00000007",
+                            "children": [
+                              {
+                                "id": "00000008",
+                                "children": [
+                                  {
+                                    "id": "00000009",
+                                    "children": [
+                                      {
+                                        "id": "0000000a",
+                                        "children": []
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            ],
+                            "label": "alt-branch",
+                            "labelTimestamp": "2026-01-02T03:04:16.678Z"
+                          }
+                        ]
+                      }
+                    ],
+                    "label": "root-label",
+                    "labelTimestamp": "2026-01-02T03:04:11.678Z"
+                  }
+                ],
+                "labels": {
+                  "00000001": "root-label",
+                  "00000004": "main-leaf",
+                  "00000007": "alt-branch"
+                },
+                "children": {
+                  "00000001": [
+                    "00000002"
+                  ],
+                  "00000002": [
+                    "00000003",
+                    "00000007"
+                  ],
+                  "00000003": [
+                    "00000004"
+                  ],
+                  "00000004": [
+                    "00000005"
+                  ],
+                  "00000005": [
+                    "00000006"
+                  ],
+                  "00000006": [],
+                  "00000007": [
+                    "00000008"
+                  ],
+                  "00000008": [
+                    "00000009"
+                  ],
+                  "00000009": [
+                    "0000000a"
+                  ],
+                  "0000000a": []
+                },
+                "sessionName": "pi branched",
+                "branch": [
+                  "00000001",
+                  "00000002",
+                  "00000007",
+                  "00000008",
+                  "00000009",
+                  "0000000a"
+                ],
+                "contextEntries": [
+                  "00000001",
+                  "00000002",
+                  "00000007",
+                  "00000008",
+                  "00000009",
+                  "0000000a"
+                ],
+                "projection": [
+                  {
+                    "entry": "00000001",
+                    "messages": [
+                      {
+                        "role": "user",
+                        "content": "root question",
+                        "timestamp": 1
+                      }
+                    ]
+                  },
+                  {
+                    "entry": "00000002",
+                    "messages": [
+                      {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "first answer"
+                          }
+                        ],
+                        "api": "anthropic-messages",
+                        "provider": "anthropic",
+                        "model": "claude-test",
+                        "usage": {
+                          "input": 1,
+                          "output": 1,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "totalTokens": 2,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "stop",
+                        "timestamp": 2
+                      }
+                    ]
+                  },
+                  {
+                    "entry": "00000007",
+                    "messages": [
+                      {
+                        "role": "user",
+                        "content": "alt branch question",
+                        "timestamp": 1
+                      }
+                    ]
+                  },
+                  {
+                    "entry": "00000008",
+                    "messages": [
+                      {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "alt branch answer"
+                          }
+                        ],
+                        "api": "anthropic-messages",
+                        "provider": "anthropic",
+                        "model": "claude-test",
+                        "usage": {
+                          "input": 1,
+                          "output": 1,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "totalTokens": 2,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "stop",
+                        "timestamp": 2
+                      }
+                    ]
+                  },
+                  {
+                    "entry": "00000009",
+                    "messages": []
+                  },
+                  {
+                    "entry": "0000000a",
+                    "messages": []
+                  }
+                ],
+                "context": {
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": "root question",
+                      "timestamp": 1
+                    },
+                    {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "first answer"
+                        }
+                      ],
+                      "api": "anthropic-messages",
+                      "provider": "anthropic",
+                      "model": "claude-test",
+                      "usage": {
+                        "input": 1,
+                        "output": 1,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 2,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 2
+                    },
+                    {
+                      "role": "user",
+                      "content": "alt branch question",
+                      "timestamp": 1
+                    },
+                    {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "alt branch answer"
+                        }
+                      ],
+                      "api": "anthropic-messages",
+                      "provider": "anthropic",
+                      "model": "claude-test",
+                      "usage": {
+                        "input": 1,
+                        "output": 1,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 2,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 2
+                    }
+                  ],
+                  "thinkingLevel": "off",
+                  "model": {
+                    "provider": "anthropic",
+                    "modelId": "claude-test"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "piReadsRust": {
+          "input": {
+            "steps": [
+              {
+                "op": "writeFile",
+                "path": "$ROOT/sessions/branched-labelled.jsonl",
+                "content": "{\"type\":\"session\",\"version\":3,\"id\":\"pi-branched-labelled\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"message\":{\"role\":\"user\",\"content\":\"root question\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"first answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"user\",\"content\":\"mainline follow-up\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"mainline answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"label\",\"id\":\"00000005\",\"parentId\":\"00000004\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"targetId\":\"00000001\",\"label\":\"root-label\"}\n{\"type\":\"label\",\"id\":\"00000006\",\"parentId\":\"00000005\",\"timestamp\":\"2026-01-02T03:04:12.678Z\",\"targetId\":\"00000004\",\"label\":\"main-leaf\"}\n{\"type\":\"message\",\"id\":\"00000007\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:14.678Z\",\"message\":{\"role\":\"user\",\"content\":\"alt branch question\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000008\",\"parentId\":\"00000007\",\"timestamp\":\"2026-01-02T03:04:15.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"alt branch answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"label\",\"id\":\"00000009\",\"parentId\":\"00000008\",\"timestamp\":\"2026-01-02T03:04:16.678Z\",\"targetId\":\"00000007\",\"label\":\"alt-branch\"}\n{\"type\":\"session_info\",\"id\":\"0000000a\",\"parentId\":\"00000009\",\"timestamp\":\"2026-01-02T03:04:17.678Z\",\"name\":\"pi branched\"}\n{\"type\":\"message\",\"id\":\"0000000b\",\"parentId\":\"0000000a\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"message\":{\"role\":\"user\",\"content\":\"ovo follow-up\",\"timestamp\":400}}\n{\"type\":\"label\",\"id\":\"0000000c\",\"parentId\":\"0000000b\",\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"targetId\":\"0000000b\",\"label\":\"ovo-follow\"}\n{\"type\":\"message\",\"id\":\"0000000d\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"user\",\"content\":\"third branch question\",\"timestamp\":401}}\n{\"type\":\"message\",\"id\":\"0000000e\",\"parentId\":\"0000000d\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"third branch answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":402}}\n{\"type\":\"label\",\"id\":\"0000000f\",\"parentId\":\"0000000e\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"targetId\":\"0000000e\",\"label\":\"third-leaf\"}\n{\"type\":\"session_info\",\"id\":\"00000010\",\"parentId\":\"0000000f\",\"timestamp\":\"2026-01-02T03:04:12.678Z\",\"name\":\"ovo resumed\"}\n",
+                "at": 1767323046678
+              },
+              {
+                "op": "open",
+                "as": "s",
+                "path": "$ROOT/sessions/branched-labelled.jsonl",
+                "sessionDir": "$ROOT/sessions",
+                "at": 1767323047678
+              },
+              {
+                "op": "snapshot",
+                "on": "s",
+                "at": 1767323048678
+              }
+            ]
+          },
+          "expected": {
+            "steps": [
+              {
+                "ok": null
+              },
+              {
+                "ok": null
+              },
+              {
+                "ok": {
+                  "sessionId": "pi-branched-labelled",
+                  "cwd": "$ROOT/project",
+                  "header": {
+                    "type": "session",
+                    "version": 3,
+                    "id": "pi-branched-labelled",
+                    "timestamp": "2026-01-02T03:04:06.678Z",
+                    "cwd": "$ROOT/project"
+                  },
+                  "isPersisted": true,
+                  "sessionFile": "$ROOT/sessions/branched-labelled.jsonl",
+                  "file": "{\"type\":\"session\",\"version\":3,\"id\":\"pi-branched-labelled\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"message\":{\"role\":\"user\",\"content\":\"root question\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"first answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"user\",\"content\":\"mainline follow-up\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"mainline answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"label\",\"id\":\"00000005\",\"parentId\":\"00000004\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"targetId\":\"00000001\",\"label\":\"root-label\"}\n{\"type\":\"label\",\"id\":\"00000006\",\"parentId\":\"00000005\",\"timestamp\":\"2026-01-02T03:04:12.678Z\",\"targetId\":\"00000004\",\"label\":\"main-leaf\"}\n{\"type\":\"message\",\"id\":\"00000007\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:14.678Z\",\"message\":{\"role\":\"user\",\"content\":\"alt branch question\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000008\",\"parentId\":\"00000007\",\"timestamp\":\"2026-01-02T03:04:15.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"alt branch answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"label\",\"id\":\"00000009\",\"parentId\":\"00000008\",\"timestamp\":\"2026-01-02T03:04:16.678Z\",\"targetId\":\"00000007\",\"label\":\"alt-branch\"}\n{\"type\":\"session_info\",\"id\":\"0000000a\",\"parentId\":\"00000009\",\"timestamp\":\"2026-01-02T03:04:17.678Z\",\"name\":\"pi branched\"}\n{\"type\":\"message\",\"id\":\"0000000b\",\"parentId\":\"0000000a\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"message\":{\"role\":\"user\",\"content\":\"ovo follow-up\",\"timestamp\":400}}\n{\"type\":\"label\",\"id\":\"0000000c\",\"parentId\":\"0000000b\",\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"targetId\":\"0000000b\",\"label\":\"ovo-follow\"}\n{\"type\":\"message\",\"id\":\"0000000d\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"user\",\"content\":\"third branch question\",\"timestamp\":401}}\n{\"type\":\"message\",\"id\":\"0000000e\",\"parentId\":\"0000000d\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"third branch answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":402}}\n{\"type\":\"label\",\"id\":\"0000000f\",\"parentId\":\"0000000e\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"targetId\":\"0000000e\",\"label\":\"third-leaf\"}\n{\"type\":\"session_info\",\"id\":\"00000010\",\"parentId\":\"0000000f\",\"timestamp\":\"2026-01-02T03:04:12.678Z\",\"name\":\"ovo resumed\"}\n",
+                  "leafId": "00000010",
+                  "entryCount": 16,
+                  "entries": [
+                    {
+                      "type": "message",
+                      "id": "00000001",
+                      "parentId": null,
+                      "timestamp": "2026-01-02T03:04:07.678Z",
+                      "message": {
+                        "role": "user",
+                        "content": "root question",
+                        "timestamp": 1
+                      }
+                    },
+                    {
+                      "type": "message",
+                      "id": "00000002",
+                      "parentId": "00000001",
+                      "timestamp": "2026-01-02T03:04:08.678Z",
+                      "message": {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "first answer"
+                          }
+                        ],
+                        "api": "anthropic-messages",
+                        "provider": "anthropic",
+                        "model": "claude-test",
+                        "usage": {
+                          "input": 1,
+                          "output": 1,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "totalTokens": 2,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "stop",
+                        "timestamp": 2
+                      }
+                    },
+                    {
+                      "type": "message",
+                      "id": "00000003",
+                      "parentId": "00000002",
+                      "timestamp": "2026-01-02T03:04:09.678Z",
+                      "message": {
+                        "role": "user",
+                        "content": "mainline follow-up",
+                        "timestamp": 1
+                      }
+                    },
+                    {
+                      "type": "message",
+                      "id": "00000004",
+                      "parentId": "00000003",
+                      "timestamp": "2026-01-02T03:04:10.678Z",
+                      "message": {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "mainline answer"
+                          }
+                        ],
+                        "api": "anthropic-messages",
+                        "provider": "anthropic",
+                        "model": "claude-test",
+                        "usage": {
+                          "input": 1,
+                          "output": 1,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "totalTokens": 2,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "stop",
+                        "timestamp": 2
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "00000005",
+                      "parentId": "00000004",
+                      "timestamp": "2026-01-02T03:04:11.678Z",
+                      "targetId": "00000001",
+                      "label": "root-label"
+                    },
+                    {
+                      "type": "label",
+                      "id": "00000006",
+                      "parentId": "00000005",
+                      "timestamp": "2026-01-02T03:04:12.678Z",
+                      "targetId": "00000004",
+                      "label": "main-leaf"
+                    },
+                    {
+                      "type": "message",
+                      "id": "00000007",
+                      "parentId": "00000002",
+                      "timestamp": "2026-01-02T03:04:14.678Z",
+                      "message": {
+                        "role": "user",
+                        "content": "alt branch question",
+                        "timestamp": 1
+                      }
+                    },
+                    {
+                      "type": "message",
+                      "id": "00000008",
+                      "parentId": "00000007",
+                      "timestamp": "2026-01-02T03:04:15.678Z",
+                      "message": {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "alt branch answer"
+                          }
+                        ],
+                        "api": "anthropic-messages",
+                        "provider": "anthropic",
+                        "model": "claude-test",
+                        "usage": {
+                          "input": 1,
+                          "output": 1,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "totalTokens": 2,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "stop",
+                        "timestamp": 2
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "00000009",
+                      "parentId": "00000008",
+                      "timestamp": "2026-01-02T03:04:16.678Z",
+                      "targetId": "00000007",
+                      "label": "alt-branch"
+                    },
+                    {
+                      "type": "session_info",
+                      "id": "0000000a",
+                      "parentId": "00000009",
+                      "timestamp": "2026-01-02T03:04:17.678Z",
+                      "name": "pi branched"
+                    },
+                    {
+                      "type": "message",
+                      "id": "0000000b",
+                      "parentId": "0000000a",
+                      "timestamp": "2026-01-02T03:04:06.678Z",
+                      "message": {
+                        "role": "user",
+                        "content": "ovo follow-up",
+                        "timestamp": 400
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "0000000c",
+                      "parentId": "0000000b",
+                      "timestamp": "2026-01-02T03:04:07.678Z",
+                      "targetId": "0000000b",
+                      "label": "ovo-follow"
+                    },
+                    {
+                      "type": "message",
+                      "id": "0000000d",
+                      "parentId": "00000001",
+                      "timestamp": "2026-01-02T03:04:09.678Z",
+                      "message": {
+                        "role": "user",
+                        "content": "third branch question",
+                        "timestamp": 401
+                      }
+                    },
+                    {
+                      "type": "message",
+                      "id": "0000000e",
+                      "parentId": "0000000d",
+                      "timestamp": "2026-01-02T03:04:10.678Z",
+                      "message": {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "third branch answer"
+                          }
+                        ],
+                        "api": "anthropic-messages",
+                        "provider": "anthropic",
+                        "model": "claude-test",
+                        "usage": {
+                          "input": 1,
+                          "output": 1,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "totalTokens": 2,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "stop",
+                        "timestamp": 402
+                      }
+                    },
+                    {
+                      "type": "label",
+                      "id": "0000000f",
+                      "parentId": "0000000e",
+                      "timestamp": "2026-01-02T03:04:11.678Z",
+                      "targetId": "0000000e",
+                      "label": "third-leaf"
+                    },
+                    {
+                      "type": "session_info",
+                      "id": "00000010",
+                      "parentId": "0000000f",
+                      "timestamp": "2026-01-02T03:04:12.678Z",
+                      "name": "ovo resumed"
+                    }
+                  ],
+                  "tree": [
+                    {
+                      "id": "00000001",
+                      "children": [
+                        {
+                          "id": "00000002",
+                          "children": [
+                            {
+                              "id": "00000003",
+                              "children": [
+                                {
+                                  "id": "00000004",
+                                  "children": [
+                                    {
+                                      "id": "00000005",
+                                      "children": [
+                                        {
+                                          "id": "00000006",
+                                          "children": []
+                                        }
+                                      ]
+                                    }
+                                  ],
+                                  "label": "main-leaf",
+                                  "labelTimestamp": "2026-01-02T03:04:12.678Z"
+                                }
+                              ]
+                            },
+                            {
+                              "id": "00000007",
+                              "children": [
+                                {
+                                  "id": "00000008",
+                                  "children": [
+                                    {
+                                      "id": "00000009",
+                                      "children": [
+                                        {
+                                          "id": "0000000a",
+                                          "children": [
+                                            {
+                                              "id": "0000000b",
+                                              "children": [
+                                                {
+                                                  "id": "0000000c",
+                                                  "children": []
+                                                }
+                                              ],
+                                              "label": "ovo-follow",
+                                              "labelTimestamp": "2026-01-02T03:04:07.678Z"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ],
+                              "label": "alt-branch",
+                              "labelTimestamp": "2026-01-02T03:04:16.678Z"
+                            }
+                          ]
+                        },
+                        {
+                          "id": "0000000d",
+                          "children": [
+                            {
+                              "id": "0000000e",
+                              "children": [
+                                {
+                                  "id": "0000000f",
+                                  "children": [
+                                    {
+                                      "id": "00000010",
+                                      "children": []
+                                    }
+                                  ]
+                                }
+                              ],
+                              "label": "third-leaf",
+                              "labelTimestamp": "2026-01-02T03:04:11.678Z"
+                            }
+                          ]
+                        }
+                      ],
+                      "label": "root-label",
+                      "labelTimestamp": "2026-01-02T03:04:11.678Z"
+                    }
+                  ],
+                  "labels": {
+                    "00000001": "root-label",
+                    "00000004": "main-leaf",
+                    "00000007": "alt-branch",
+                    "0000000b": "ovo-follow",
+                    "0000000e": "third-leaf"
+                  },
+                  "children": {
+                    "00000001": [
+                      "00000002",
+                      "0000000d"
+                    ],
+                    "00000002": [
+                      "00000003",
+                      "00000007"
+                    ],
+                    "00000003": [
+                      "00000004"
+                    ],
+                    "00000004": [
+                      "00000005"
+                    ],
+                    "00000005": [
+                      "00000006"
+                    ],
+                    "00000006": [],
+                    "00000007": [
+                      "00000008"
+                    ],
+                    "00000008": [
+                      "00000009"
+                    ],
+                    "00000009": [
+                      "0000000a"
+                    ],
+                    "0000000a": [
+                      "0000000b"
+                    ],
+                    "0000000b": [
+                      "0000000c"
+                    ],
+                    "0000000c": [],
+                    "0000000d": [
+                      "0000000e"
+                    ],
+                    "0000000e": [
+                      "0000000f"
+                    ],
+                    "0000000f": [
+                      "00000010"
+                    ],
+                    "00000010": []
+                  },
+                  "sessionName": "ovo resumed",
+                  "branch": [
+                    "00000001",
+                    "0000000d",
+                    "0000000e",
+                    "0000000f",
+                    "00000010"
+                  ],
+                  "contextEntries": [
+                    "00000001",
+                    "0000000d",
+                    "0000000e",
+                    "0000000f",
+                    "00000010"
+                  ],
+                  "projection": [
+                    {
+                      "entry": "00000001",
+                      "messages": [
+                        {
+                          "role": "user",
+                          "content": "root question",
+                          "timestamp": 1
+                        }
+                      ]
+                    },
+                    {
+                      "entry": "0000000d",
+                      "messages": [
+                        {
+                          "role": "user",
+                          "content": "third branch question",
+                          "timestamp": 401
+                        }
+                      ]
+                    },
+                    {
+                      "entry": "0000000e",
+                      "messages": [
+                        {
+                          "role": "assistant",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "third branch answer"
+                            }
+                          ],
+                          "api": "anthropic-messages",
+                          "provider": "anthropic",
+                          "model": "claude-test",
+                          "usage": {
+                            "input": 1,
+                            "output": 1,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "totalTokens": 2,
+                            "cost": {
+                              "input": 0,
+                              "output": 0,
+                              "cacheRead": 0,
+                              "cacheWrite": 0,
+                              "total": 0
+                            }
+                          },
+                          "stopReason": "stop",
+                          "timestamp": 402
+                        }
+                      ]
+                    },
+                    {
+                      "entry": "0000000f",
+                      "messages": []
+                    },
+                    {
+                      "entry": "00000010",
+                      "messages": []
+                    }
+                  ],
+                  "context": {
+                    "messages": [
+                      {
+                        "role": "user",
+                        "content": "root question",
+                        "timestamp": 1
+                      },
+                      {
+                        "role": "user",
+                        "content": "third branch question",
+                        "timestamp": 401
+                      },
+                      {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "third branch answer"
+                          }
+                        ],
+                        "api": "anthropic-messages",
+                        "provider": "anthropic",
+                        "model": "claude-test",
+                        "usage": {
+                          "input": 1,
+                          "output": 1,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "totalTokens": 2,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "stop",
+                        "timestamp": 402
+                      }
+                    ],
+                    "thinkingLevel": "off",
+                    "model": {
+                      "provider": "anthropic",
+                      "modelId": "claude-test"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "classes": []
     }
   ]
 }

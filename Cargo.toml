@@ -31,6 +31,7 @@ url                    = "2"
 jsonschema             = { version = "=0.67.0", default-features = false }
 referencing            = "=0.67.0"
 ryu-js                 = "1"
+jiff                   = "=1.1.1"
 tokio                  = { version = "1.54", features = [] }
 tokio-util             = "0.7"
 tokio-tungstenite      = { version = "=0.30.0", default-features = false, features = ["handshake"] }
