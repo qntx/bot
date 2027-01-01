@@ -9,48 +9,6 @@ use ovo_config::{AgentDir, LegacyItem};
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Value, json};
 
-fn make_entry(path: &Path, content: &str) {
-    if path.as_os_str().to_string_lossy().ends_with('/') {
-        std::fs::create_dir_all(path).unwrap_or_else(|e| panic!("mkdir {}: {e}", path.display()));
-        return;
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .unwrap_or_else(|e| panic!("mkdir {}: {e}", parent.display()));
-    }
-    std::fs::write(path, content).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-}
-
-fn tree(dir: &Path) -> Value {
-    fn walk(base: &Path, current: &Path, out: &mut Vec<String>) {
-        let mut entries = std::fs::read_dir(current)
-            .unwrap_or_else(|e| panic!("read_dir {}: {e}", current.display()))
-            .flatten()
-            .collect::<Vec<_>>();
-        entries.sort_by_key(std::fs::DirEntry::file_name);
-        for entry in entries {
-            let path = entry.path();
-            let rel = path
-                .strip_prefix(base)
-                .unwrap_or(path.as_path())
-                .to_string_lossy()
-                .replace('\\', "/");
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                out.push(format!("{rel}/"));
-                walk(base, &path, out);
-            } else {
-                out.push(rel);
-            }
-        }
-    }
-    if !dir.exists() {
-        return Value::Null;
-    }
-    let mut out = Vec::new();
-    walk(dir, dir, &mut out);
-    Value::Array(out.into_iter().map(Value::String).collect())
-}
-
 fn slash(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
@@ -77,11 +35,11 @@ fn check_layout_case(case: &Value) {
         if let Some(entries) = input.as_object() {
             for (path, content) in entries {
                 let path = path.replace(".pi/", ".ovo/");
-                make_entry(&base.join(path), content.as_str().unwrap_or_default());
+                crate::make_entry(&base.join(path), content.as_str().unwrap_or_default());
             }
         }
     }
-    let before = json!({ "agent": tree(&agent_path), "project": tree(&cwd) });
+    let before = json!({ "agent": crate::tree(&agent_path), "project": crate::tree(&cwd) });
     let expected_before = &case["expected"]["before"];
     let expected_before = json!({
         "agent": expected_before["agent"].as_array().map(|entries| entries.iter().map(|entry| entry.as_str().unwrap_or_default().replace(".pi/", ".ovo/")).collect::<Vec<_>>()),
@@ -94,7 +52,7 @@ fn check_layout_case(case: &Value) {
 
     let agent = AgentDir::new(agent_path.clone());
     let result = agent.check_layout(&cwd);
-    let after = json!({ "agent": tree(&agent_path), "project": tree(&cwd) });
+    let after = json!({ "agent": crate::tree(&agent_path), "project": crate::tree(&cwd) });
     assert!(
         js_value_eq(&before, &after),
         "{name}: ovo changed the layout\nbefore: {before}\nafter: {after}"

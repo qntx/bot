@@ -66,8 +66,8 @@ pub(crate) fn try_js_string(value: &serde_json::Value) -> Result<String, &'stati
 }
 
 /// Render a JSON value like `String(value)` with the built-in object methods.
-#[cfg(feature = "http")]
-pub(crate) fn js_string(value: &serde_json::Value) -> String {
+#[must_use]
+pub fn js_string(value: &serde_json::Value) -> String {
     use serde_json::Value;
     match value {
         Value::String(text) => text.clone(),
@@ -90,7 +90,8 @@ pub(crate) fn js_string(value: &serde_json::Value) -> String {
 /// The entries of `map` in JavaScript property order (`Object.entries`,
 /// `Object.values`): canonical array-index keys ascending, then the other
 /// keys in insertion order.
-pub(crate) fn js_entries(
+#[must_use]
+pub fn js_entries(
     map: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<(&String, &serde_json::Value)> {
     let (mut entries, named): (Vec<_>, Vec<_>) =
@@ -315,5 +316,17 @@ mod tests {
             .map(|(key, _)| key.as_str())
             .collect();
         assert_eq!(keys, ["2", "10", "b", "a", "02"], "Object.keys order");
+    }
+
+    #[test]
+    fn js_string_matches_javascript_coercion() {
+        assert_eq!(
+            js_string(&serde_json::json!([null, {}, [1]])),
+            ",[object Object],1"
+        );
+        assert_eq!(js_string(&serde_json::json!(null)), "null");
+        assert_eq!(js_string(&serde_json::json!(true)), "true");
+        assert_eq!(js_string(&serde_json::json!(1.0)), "1");
+        assert_eq!(js_string(&serde_json::json!("hi")), "hi");
     }
 }

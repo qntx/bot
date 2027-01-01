@@ -269,11 +269,12 @@ impl SettingsManager {
     /// TUI mode.
     #[must_use]
     pub fn tui_mode(&self) -> TuiMode {
-        if self.settings().get("tuiMode").and_then(Value::as_str) == Some("regular") {
-            TuiMode::Regular
-        } else {
-            TuiMode::Fullscreen
-        }
+        enum_value(
+            self.settings(),
+            "tuiMode",
+            TuiMode::parse,
+            TuiMode::Fullscreen,
+        )
     }
 
     /// Sets TUI mode.
@@ -287,16 +288,12 @@ impl SettingsManager {
     /// Fullscreen exit output behavior.
     #[must_use]
     pub fn fullscreen_exit_output(&self) -> FullscreenExitOutput {
-        if self
-            .settings()
-            .get("fullscreenExitOutput")
-            .and_then(Value::as_str)
-            == Some("resume-hint")
-        {
-            FullscreenExitOutput::ResumeHint
-        } else {
-            FullscreenExitOutput::Transcript
-        }
+        enum_value(
+            self.settings(),
+            "fullscreenExitOutput",
+            FullscreenExitOutput::parse,
+            FullscreenExitOutput::Transcript,
+        )
     }
 
     /// Sets fullscreen exit output behavior.
@@ -585,11 +582,10 @@ impl SettingsManager {
     /// Mermaid rendering mode.
     #[must_use]
     pub fn mermaid_rendering_mode(&self) -> MermaidRenderingMode {
-        match nested(self.settings(), "markdown", "mermaid").and_then(Value::as_str) {
-            Some("off") => MermaidRenderingMode::Off,
-            Some("final") => MermaidRenderingMode::Final,
-            _ => MermaidRenderingMode::Streaming,
-        }
+        nested(self.settings(), "markdown", "mermaid")
+            .and_then(Value::as_str)
+            .and_then(MermaidRenderingMode::parse)
+            .unwrap_or(MermaidRenderingMode::Streaming)
     }
 
     /// Sets mermaid rendering mode.

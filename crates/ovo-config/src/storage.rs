@@ -283,7 +283,6 @@ pub(crate) enum RetryPolicy {
 
 #[derive(Clone, Debug)]
 pub(crate) struct LockOptions {
-    pub(crate) lock_path: Option<PathBuf>,
     pub(crate) realpath: bool,
     pub(crate) stale: Duration,
     pub(crate) retry: RetryPolicy,
@@ -291,21 +290,6 @@ pub(crate) struct LockOptions {
 
 pub(crate) const fn settings_lock_options() -> LockOptions {
     LockOptions {
-        lock_path: None,
-        realpath: false,
-        stale: Duration::from_secs(10),
-        retry: RetryPolicy::Fixed {
-            attempts: 10,
-            delay: Duration::from_millis(20),
-        },
-    }
-}
-
-pub(crate) fn trust_lock_options(file: &Path) -> LockOptions {
-    let mut lock = file.as_os_str().to_os_string();
-    lock.push(".lock");
-    LockOptions {
-        lock_path: Some(PathBuf::from(lock)),
         realpath: false,
         stale: Duration::from_secs(10),
         retry: RetryPolicy::Fixed {
@@ -317,7 +301,6 @@ pub(crate) fn trust_lock_options(file: &Path) -> LockOptions {
 
 pub(crate) const fn auth_lock_options() -> LockOptions {
     LockOptions {
-        lock_path: None,
         realpath: true,
         stale: Duration::from_secs(30),
         retry: RetryPolicy::Backoff {
@@ -366,7 +349,6 @@ fn lock_mtime(lock: &Path) -> io::Result<SystemTime> {
     fs::metadata(lock)?.modified()
 }
 
-#[cfg(test)]
 pub(crate) fn lock_path(file: &Path) -> PathBuf {
     let mut name = file.as_os_str().to_os_string();
     name.push(".lock");
@@ -444,28 +426,15 @@ impl FileLock {
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<Self, LockError> {
         let is_cancelled = || cancelled.is_some_and(|cancelled| cancelled());
-        let realpath = if options.realpath {
-            Some(fs::canonicalize(file))
+        let lock = if options.realpath {
+            let real = fs::canonicalize(file).map_err(|source| LockError::Io {
+                lock: lock_path(file),
+                source,
+            })?;
+            lock_path(&real)
         } else {
-            None
+            lock_path(file)
         };
-        let base = match realpath {
-            Some(Ok(real)) => real,
-            Some(Err(source)) => {
-                let mut name = file.as_os_str().to_os_string();
-                name.push(".lock");
-                return Err(LockError::Io {
-                    lock: PathBuf::from(name),
-                    source,
-                });
-            }
-            None => file.to_path_buf(),
-        };
-        let lock = options.lock_path.clone().unwrap_or_else(|| {
-            let mut name = base.as_os_str().to_os_string();
-            name.push(".lock");
-            PathBuf::from(name)
-        });
         let stale = options.stale.max(Duration::from_millis(2000));
         let started = Instant::now();
         let mut attempts = 0_u32;
@@ -513,10 +482,7 @@ impl FileLock {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by later trust and auth modules")
-    )]
+    #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
         &self.lock
     }
@@ -824,12 +790,15 @@ mod tests {
     }
 
     #[test]
-    fn trust_lock_uses_the_explicit_lock_path() {
+    fn settings_lock_uses_direct_lock_path() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("trust.json");
         fs::write(&file, "{}").unwrap();
-        let lock = FileLock::acquire(&file, &trust_lock_options(&file)).unwrap();
-        assert_eq!(lock.path(), &lock_path(&file));
+        let lock = FileLock::acquire(&file, &settings_lock_options()).unwrap();
+        assert_eq!(lock.path(), temp.path().join("trust.json.lock"));
+        let missing = temp.path().join("missing.json");
+        let missing_lock = FileLock::acquire(&missing, &settings_lock_options()).unwrap();
+        assert_eq!(missing_lock.path(), temp.path().join("missing.json.lock"));
     }
 
     #[cfg(unix)]
@@ -874,7 +843,7 @@ mod tests {
 
         let trust_path = agent_path.join("trust.json");
         fs::write(&trust_path, "{}").unwrap();
-        let trust_lock = FileLock::acquire(&trust_path, &trust_lock_options(&trust_path)).unwrap();
+        let trust_lock = FileLock::acquire(&trust_path, &settings_lock_options()).unwrap();
         let output = driver_json(
             "trust-set",
             json!({"agentDir": agent_path, "cwd": cwd, "decision": true}),
@@ -938,7 +907,7 @@ mod tests {
 
         let trust_path = agent_path.join("trust.json");
         fs::write(&trust_path, "{}").unwrap();
-        let trust_lock_path = PathBuf::from(format!("{}.lock", trust_path.display()));
+        let trust_lock_path = lock_path(&trust_path);
         let mut trust_child = hold_lock(&trust_path, false, Some(&trust_lock_path), 1000);
         let error = TrustStore::new(&agent).set(&cwd, Some(true)).unwrap_err();
         assert!(

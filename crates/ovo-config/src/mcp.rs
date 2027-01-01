@@ -492,20 +492,6 @@ fn namespace(name: &str) -> String {
     format!("mcp__{}", name.replace('-', "_"))
 }
 
-fn array_index(key: &str) -> Option<u32> {
-    key.parse::<u32>()
-        .ok()
-        .filter(|index| *index != u32::MAX && index.to_string() == key)
-}
-
-fn js_entries(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
-    let (mut indexed, named): (Vec<_>, Vec<_>) =
-        map.iter().partition(|(key, _)| array_index(key).is_some());
-    indexed.sort_by_key(|(key, _)| array_index(key));
-    indexed.extend(named);
-    indexed
-}
-
 fn resolve_alias(value: &mut Value) {
     if let Value::String(text) = value
         && text == "codemode-deferred"
@@ -525,24 +511,49 @@ fn resolve_exposure_aliases(raw: &mut Map<String, Value>) {
     }
 }
 
+// JavaScript's `.` excludes the four line terminators; the regex crate's
+// only excludes `\n`.
+const fn is_js_line_terminator(ch: char) -> bool {
+    matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
 fn wildcard_match(pattern: &str, name: &str) -> bool {
-    // JavaScript's `.` excludes the four line terminators; the regex crate's
-    // only excludes `\n`.
-    const JS_DOT: &str = "[^\\n\\r\\u{2028}\\u{2029}]";
-    let mut source = String::with_capacity(pattern.len() + 2);
-    source.push('^');
-    for (index, part) in pattern.split('*').enumerate() {
-        if index != 0 {
-            source.push_str(JS_DOT);
-            source.push('*');
+    let mut pat = pattern;
+    let mut text = name;
+    let mut star: Option<(&str, &str)> = None;
+
+    loop {
+        if let Some(rest_pat) = pat.strip_prefix('*') {
+            pat = rest_pat;
+            star = Some((pat, text));
+            continue;
         }
-        source.push_str(&regex::escape(part));
-    }
-    source.push('$');
-    let Ok(expression) = regex::Regex::new(&source) else {
+        let mut pat_chars = pat.chars();
+        let mut text_chars = text.chars();
+        if let (Some(pat_ch), Some(text_ch)) = (pat_chars.next(), text_chars.next())
+            && pat_ch == text_ch
+        {
+            pat = pat_chars.as_str();
+            text = text_chars.as_str();
+            continue;
+        }
+        if pat.is_empty() && text.is_empty() {
+            return true;
+        }
+        if let Some((saved_pat, saved_text)) = star {
+            let mut saved_chars = saved_text.chars();
+            if let Some(text_ch) = saved_chars.next()
+                && !is_js_line_terminator(text_ch)
+            {
+                let next_text = saved_chars.as_str();
+                star = Some((saved_pat, next_text));
+                pat = saved_pat;
+                text = next_text;
+                continue;
+            }
+        }
         return false;
-    };
-    expression.is_match(name)
+    }
 }
 
 struct BaseFields {
@@ -822,7 +833,7 @@ fn validate_exposures(
         None => Vec::new(),
         Some(Value::Object(entries)) => {
             let mut out = Vec::new();
-            for (tool, value) in js_entries(entries) {
+            for (tool, value) in ovo_ai::json::js_entries(entries) {
                 let Some(value) = value.as_str().and_then(exposure) else {
                     return Err(format!("toolExposure \"{tool}\" must be one of {values}"));
                 };
@@ -1125,7 +1136,7 @@ fn read_config_file(path: &Path, project: bool, state: &mut LoadState) {
     let Some(servers) = document.get("mcpServers").and_then(Value::as_object) else {
         return;
     };
-    for (name, value) in js_entries(servers) {
+    for (name, value) in ovo_ai::json::js_entries(servers) {
         if project
             && let Some(object) = value.as_object().filter(|object| is_override_entry(object))
         {
@@ -1658,8 +1669,42 @@ fn validate_edit_entry(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests unwrap fixture setup")]
 mod tests {
-    #[cfg(unix)]
     use super::*;
+
+    #[test]
+    fn wildcard_match_excludes_js_line_terminators() {
+        for sep in ['\n', '\r', '\u{2028}', '\u{2029}'] {
+            let mid = format!("a{sep}b");
+            let start = format!("{sep}b");
+            let end = format!("a{sep}");
+            let multi = format!("a{sep}bxc");
+            assert!(!wildcard_match("a*b", &mid), "{mid:?}");
+            assert!(!wildcard_match("*b", &start), "{start:?}");
+            assert!(!wildcard_match("a*", &end), "{end:?}");
+            assert!(!wildcard_match("a*b*c", &multi), "{multi:?}");
+        }
+
+        assert!(wildcard_match("a*b", "ab"));
+        assert!(wildcard_match("a*b", "axxxb"));
+        assert!(wildcard_match("a**b", "a-b"));
+        assert!(wildcard_match("a*b", "axbxb"));
+        assert!(wildcard_match("caf*é", "café-é"));
+        assert!(wildcard_match("a\nb*c", "a\nbxc"));
+        assert!(!wildcard_match("a\nb*c", "a\nb\rc"));
+
+        let mut server = McpServer::stdio("test", "cmd");
+        server.exposure = Exposure::Hidden;
+        server.tool_exposure = vec![("tool_*".to_owned(), Exposure::Direct)];
+        assert_eq!(server.exposure_for_tool("tool_ok"), Exposure::Direct);
+        assert_eq!(
+            server.exposure_for_tool("tool_\u{2028}no"),
+            Exposure::Hidden
+        );
+        assert_eq!(
+            server.exposure_for_tool("tool_\u{2029}no"),
+            Exposure::Hidden
+        );
+    }
 
     #[cfg(unix)]
     #[test]
