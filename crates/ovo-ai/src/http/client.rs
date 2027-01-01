@@ -907,6 +907,7 @@ fn classify_reqwest_error(error: reqwest::Error) -> SendError {
         SendError::Request(error)
     }
 }
+
 /// One send, cancelled by `token` and limited by `timeout` until the
 /// headers arrive. Timeouts and connect failures report no status so the
 /// retry decision treats them as retryable.
