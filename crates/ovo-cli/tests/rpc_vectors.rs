@@ -441,6 +441,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn model_listing_adds_the_pinned_codex_catalog_for_stored_oauth() {
+        let mut control = case("model-control");
+        let mut input = control["input"].take();
+        input["steps"].as_array_mut().expect("steps").truncate(1);
+        let baseline = &control["expected"]["stdout"][0]["data"]["models"];
+        let catalog = ovo_testkit::support::vector_cases("vectors/ai/catalog.json")
+            .into_iter()
+            .find(|case| case["provider"] == "openai-codex")
+            .expect("pi Codex catalog");
+        let marker = format!("oauth-{}", std::process::id());
+        for expires in [0, 4_102_444_800_000_u64] {
+            input["files"]["agent/auth.json"] = json!(
+                json!({"openai-codex": {
+                    "type":"oauth", "access":marker, "refresh":marker, "expires":expires
+                }})
+                .to_string()
+            );
+            let result = super::rpc::run_case(&input);
+            assert!(!result.to_string().contains(&marker));
+            let models = result["stdout"][0]["data"]["models"]
+                .as_array()
+                .expect("models");
+            let mut listed = models.iter();
+            for id in catalog["chat"].as_array().expect("chat") {
+                let model = listed.next().expect("missing Codex model");
+                assert_eq!(model["provider"], "openai-codex");
+                assert_eq!(&model["id"], id);
+            }
+            assert_eq!(listed.as_slice(), baseline.as_array().expect("faux models"));
+        }
+    }
+
     fn history_file(entries: &[Value]) -> Value {
         use std::fmt::Write as _;
         let mut text = String::new();

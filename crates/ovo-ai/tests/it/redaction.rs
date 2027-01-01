@@ -868,8 +868,9 @@ mod echoes {
         let files: Arc<dyn ovo_ai::auth::file_read::FileRead> =
             Arc::new(ovo_ai::auth::file_read::NoFileRead);
         let server = MockServer::start().await;
-        for provider in ovo_ai::providers::builtin_providers(&http, &env, &files)
-            .unwrap_or_else(|error| panic!("providers: {error}"))
+        for provider in
+            ovo_ai::providers::builtin_providers(&http, &env, &files, &ovo_ai::auth::system_clock())
+                .unwrap_or_else(|error| panic!("providers: {error}"))
         {
             let models = provider.get_models();
             let mut seen = std::collections::HashSet::new();

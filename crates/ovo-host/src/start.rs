@@ -443,7 +443,7 @@ impl HostSessionFactory {
             early,
         )
         .await?;
-        Ok(CreatedSession::new(session, diagnostics))
+        Ok(CreatedSession::new(session, diagnostics).with_credentials(runtime_credentials))
     }
 }
 

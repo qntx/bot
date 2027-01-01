@@ -316,7 +316,7 @@ fn config_auth_vectors() {
                                 .unwrap_or_else(|e| panic!("{name}: step {index} credential: {e}")),
                         )
                     };
-                    match store.modify(provider, |_| next.clone()) {
+                    match store.modify(provider, |_| Ok(next.clone())) {
                         Ok(v) => value = Some(v.map_or(Value::Null, |c| credential_json(&c))),
                         Err(e) => error = Some(e),
                     }
