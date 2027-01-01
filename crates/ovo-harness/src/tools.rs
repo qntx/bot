@@ -39,15 +39,6 @@ pub enum ToolListError {
     Message(String),
 }
 
-/// Tool selection failure.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum ToolsError {
-    /// The list syntax is invalid.
-    #[error("{0}")]
-    List(#[from] ToolListError),
-}
-
 /// Build a typed tools option from CLI-style entries. `None` means
 /// `--no-tools`; `None` entries mean the default.
 ///
@@ -123,11 +114,11 @@ pub fn create_tool_name_matcher(entries: &[String]) -> impl Fn(&str) -> bool + S
 /// against registered tools.
 ///
 /// # Errors
-/// Returns [`ToolsError`] for invalid lists.
+/// Returns [`ToolListError`] for invalid lists.
 pub fn selected_tool_names(
     option: &ToolsOption,
     settings_default: Option<&[String]>,
-) -> Result<Vec<String>, ToolsError> {
+) -> Result<Vec<String>, ToolListError> {
     let base: Vec<String> = settings_default.map_or_else(
         || {
             ovo_config::settings::DEFAULT_TOOL_NAMES
@@ -142,13 +133,13 @@ pub fn selected_tool_names(
         ToolsOption::None => Ok(Vec::new()),
         ToolsOption::Allow(entries) => {
             if let Some(error) = ovo_config::settings::tool_list_error(entries) {
-                return Err(ToolListError::Message(error).into());
+                return Err(ToolListError::Message(error));
             }
             Ok(entries.clone())
         }
         ToolsOption::Modify(entries) => {
             if let Some(error) = ovo_config::settings::tool_list_error(entries) {
-                return Err(ToolListError::Message(error).into());
+                return Err(ToolListError::Message(error));
             }
             Ok(ovo_config::settings::apply_tool_modifiers(&base, entries))
         }

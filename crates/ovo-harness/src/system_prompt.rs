@@ -100,6 +100,17 @@ fn build_rules(selected_tools: &[String], tool_guidelines: &[(String, Vec<String
     let has_grep = selected_tools.iter().any(|name| name == "grep");
     let has_find = selected_tools.iter().any(|name| name == "find");
     let has_ls = selected_tools.iter().any(|name| name == "ls");
+    // Upstream reads the guidelines object by key; one scan of the pairs
+    // gives the same first-occurrence lookup per selected tool.
+    let guidelines_by_name: std::collections::HashMap<&str, &[String]> = {
+        let mut by_name = std::collections::HashMap::new();
+        for (name, guidelines) in tool_guidelines {
+            by_name
+                .entry(name.as_str())
+                .or_insert(guidelines.as_slice());
+        }
+        by_name
+    };
 
     if (has_bash || has_powershell) && !has_grep && !has_find && !has_ls {
         if has_bash && has_powershell {
@@ -118,8 +129,8 @@ fn build_rules(selected_tools: &[String], tool_guidelines: &[(String, Vec<String
     }
 
     for name in selected_tools {
-        if let Some((_, guidelines)) = tool_guidelines.iter().find(|(tool, _)| tool == name) {
-            for rule in guidelines {
+        if let Some(guidelines) = guidelines_by_name.get(name.as_str()) {
+            for rule in *guidelines {
                 add_rule(&mut rules, rule);
             }
         }
@@ -178,15 +189,22 @@ pub fn build_system_prompt_sections(options: &SystemPromptOptions) -> Vec<(Strin
             "preamble".to_owned(),
             "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.".to_owned(),
         ));
-        let visible_tools: Vec<&str> = options
+        // One scan of the snippets: selected tools resolve their snippet
+        // through the name map, first occurrence winning like `find` did.
+        let snippet_by_name: std::collections::HashMap<&str, &str> = {
+            let mut by_name = std::collections::HashMap::new();
+            for (name, snippet) in &options.tool_snippets {
+                by_name.entry(name.as_str()).or_insert(snippet.as_str());
+            }
+            by_name
+        };
+        let visible_tools: Vec<(&str, &str)> = options
             .selected_tools
             .iter()
             .filter_map(|name| {
-                options
-                    .tool_snippets
-                    .iter()
-                    .find(|(tool, _)| tool == name)
-                    .map(|_| name.as_str())
+                snippet_by_name
+                    .get(name.as_str())
+                    .map(|snippet| (name.as_str(), *snippet))
             })
             .collect();
         let tools = if visible_tools.is_empty() {
@@ -194,14 +212,7 @@ pub fn build_system_prompt_sections(options: &SystemPromptOptions) -> Vec<(Strin
         } else {
             visible_tools
                 .iter()
-                .map(|name| {
-                    let snippet = options
-                        .tool_snippets
-                        .iter()
-                        .find(|(tool, _)| tool == name)
-                        .map_or("", |(_, snippet)| snippet.as_str());
-                    format!("- {name}: {snippet}")
-                })
+                .map(|(name, snippet)| format!("- {name}: {snippet}"))
                 .collect::<Vec<_>>()
                 .join("\n")
         };

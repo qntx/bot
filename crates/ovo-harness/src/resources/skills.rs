@@ -3,10 +3,8 @@
 //! rendering. Discovery and loading land with the filesystem step.
 
 use std::path::PathBuf;
-use std::sync::LazyLock;
 
 use ovo_ai::text::{js_len, js_trim};
-use regex::Regex;
 
 use super::source_info::{SourceInfo, SourceScope};
 
@@ -58,8 +56,6 @@ impl Skill {
     }
 }
 
-static NAME_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^[a-z0-9-]+$").ok());
-
 /// `validateName` per the Agent Skills spec: the validation error messages
 /// (empty when valid). Lengths count UTF-16 code units like upstream's
 /// `string.length`.
@@ -72,10 +68,13 @@ pub fn validate_name(name: &str) -> Vec<String> {
             js_len(name)
         ));
     }
-    if !NAME_PATTERN
-        .as_ref()
-        .is_some_and(|pattern| pattern.is_match(name))
-    {
+    // The spec's `^[a-z0-9-]+$` as a byte scan: every pattern character is
+    // ASCII, so the two are equivalent on UTF-8 input.
+    let valid_characters = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    if !valid_characters {
         errors.push(String::from(
             "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
         ));
@@ -171,7 +170,7 @@ pub fn format_skills_for_prompt(skills: &[Skill], read_tool: SkillReadTool) -> S
     lines.join("\n")
 }
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use ovo_config::paths::{resolve, resource_path_key};
@@ -261,29 +260,6 @@ pub(crate) fn prefix_ignore_pattern(line: &str, prefix: &str) -> Option<String> 
     })
 }
 
-/// One ignore file's patterns added to the shared list, capped at
-/// [`MAX_RESOURCE_BYTES`] like every resource read.
-pub(crate) fn add_ignore_rules(patterns: &mut Vec<String>, dir: &Path, root: &Path) {
-    let relative_dir = pathdiff(dir, root);
-    let prefix = if relative_dir.is_empty() {
-        String::new()
-    } else {
-        format!("{relative_dir}/")
-    };
-    for filename in IGNORE_FILE_NAMES {
-        let ignore_path = dir.join(filename);
-        let Ok(content) = read_resource(&ignore_path) else {
-            continue;
-        };
-        for line in content.split('\n') {
-            let line = line.trim_suffix('\r');
-            if let Some(pattern) = prefix_ignore_pattern(line, &prefix) {
-                patterns.push(pattern);
-            }
-        }
-    }
-}
-
 /// `relative` as a posix path, `""` for the root itself. The walks never
 /// escape the root, so no `..` handling is needed.
 pub(crate) fn pathdiff(path: &Path, root: &Path) -> String {
@@ -298,22 +274,78 @@ pub(crate) fn pathdiff(path: &Path, root: &Path) -> String {
     )
 }
 
-pub(crate) fn ignores(patterns: &[String], root: &Path, rel_path: &str) -> bool {
-    if patterns.is_empty() {
-        return false;
+/// The accumulating ignore patterns of one walk, upstream's mutable
+/// `ignore()` matcher: every ignore file encountered anywhere in the walk
+/// appends its prefixed patterns, and later queries test them all.
+///
+/// A fresh stack per walk root is what keeps one source's rules out of
+/// another source's walk (upstream constructs the matcher inside each
+/// `loadSkillsFromDir` call). The compiled `Gitignore` is cached between
+/// queries and rebuilt only when the pattern list has grown since the last
+/// query — appending is the only mutation, so the length identifies the
+/// exact pattern list — instead of compiling once per file entry.
+/// `compiled` is always the matcher for the first `compiled_len` patterns,
+/// `None` when that list is empty or failed to build.
+pub(crate) struct IgnoreStack {
+    root: PathBuf,
+    patterns: Vec<String>,
+    compiled_len: usize,
+    compiled: Option<ignore::gitignore::Gitignore>,
+}
+
+impl IgnoreStack {
+    /// An empty stack over one walk root.
+    pub(crate) fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            patterns: Vec::new(),
+            compiled_len: 0,
+            compiled: None,
+        }
     }
-    let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
-    for pattern in patterns {
-        builder.add_line(None, pattern).ok();
+
+    /// One directory's ignore files appended, capped at
+    /// [`MAX_RESOURCE_BYTES`] like every resource read.
+    pub(crate) fn add_dir(&mut self, dir: &Path) {
+        let relative_dir = pathdiff(dir, &self.root);
+        let prefix = if relative_dir.is_empty() {
+            String::new()
+        } else {
+            format!("{relative_dir}/")
+        };
+        for filename in IGNORE_FILE_NAMES {
+            let ignore_path = dir.join(filename);
+            let Ok(content) = read_resource(&ignore_path) else {
+                continue;
+            };
+            let prefixed = content
+                .split('\n')
+                .filter_map(|line| prefix_ignore_pattern(line.trim_suffix('\r'), &prefix));
+            self.patterns.extend(prefixed);
+        }
     }
-    let Ok(matcher) = builder.build() else {
-        return false;
-    };
-    let is_dir = rel_path.ends_with('/');
-    let path = Path::new(rel_path.trim_end_matches('/'));
-    matcher
-        .matched_path_or_any_parents(path, is_dir)
-        .is_ignore()
+
+    /// Whether `rel_path` (root-relative, `/`-suffixed for directories) is
+    /// ignored by the accumulated patterns. A failed build or an empty
+    /// list ignores nothing.
+    pub(crate) fn ignores(&mut self, rel_path: &str) -> bool {
+        if self.compiled_len != self.patterns.len() {
+            let mut builder = ignore::gitignore::GitignoreBuilder::new(&self.root);
+            for pattern in &self.patterns {
+                builder.add_line(None, pattern).ok();
+            }
+            self.compiled = builder.build().ok();
+            self.compiled_len = self.patterns.len();
+        }
+        let Some(matcher) = &self.compiled else {
+            return false;
+        };
+        let is_dir = rel_path.ends_with('/');
+        let path = Path::new(rel_path.trim_end_matches('/'));
+        matcher
+            .matched_path_or_any_parents(path, is_dir)
+            .is_ignore()
+    }
 }
 
 struct SkillFile {
@@ -407,8 +439,29 @@ fn load_skill_file(file_path: &Path, scope: SourceScope) -> SkillFile {
 }
 
 struct WalkState {
-    patterns: Vec<String>,
+    ignores: IgnoreStack,
     visited: HashSet<String>,
+}
+
+impl WalkState {
+    fn new(root: &Path) -> Self {
+        Self {
+            ignores: IgnoreStack::new(root),
+            visited: HashSet::new(),
+        }
+    }
+}
+
+/// The directory's entries sorted by file name, empty when the directory
+/// cannot be read (the stated deviation from upstream's `readdirSync`
+/// order, shared by every resource walk).
+pub(crate) fn sorted_entries(dir: &Path) -> Vec<std::fs::DirEntry> {
+    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries.flatten().collect(),
+        Err(_) => return Vec::new(),
+    };
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    entries
 }
 
 pub(crate) fn entry_kind(entry: &std::fs::DirEntry) -> Option<(bool, bool)> {
@@ -442,12 +495,8 @@ fn load_skills_from_dir_internal(
     if !state.visited.insert(canonical) {
         return result;
     }
-    add_ignore_rules(&mut state.patterns, dir, root);
-    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(dir) {
-        Ok(entries) => entries.flatten().collect(),
-        Err(_) => return result,
-    };
-    entries.sort_by_key(std::fs::DirEntry::file_name);
+    state.ignores.add_dir(dir);
+    let entries = sorted_entries(dir);
     for entry in &entries {
         if entry.file_name() != "SKILL.md" {
             continue;
@@ -457,7 +506,7 @@ fn load_skills_from_dir_internal(
             continue;
         };
         let rel_path = pathdiff(&full_path, root);
-        if !is_file || ignores(&state.patterns, root, &rel_path) {
+        if !is_file || state.ignores.ignores(&rel_path) {
             continue;
         }
         let loaded = load_skill_file(&full_path, scope);
@@ -481,7 +530,7 @@ fn load_skills_from_dir_internal(
         if is_directory {
             rel_path.push('/');
         }
-        if ignores(&state.patterns, root, &rel_path) {
+        if state.ignores.ignores(&rel_path) {
             continue;
         }
         if is_directory {
@@ -507,6 +556,7 @@ fn load_skills_from_dir_internal(
 #[derive(Default)]
 struct SkillCollection {
     skills: Vec<Skill>,
+    winners: HashMap<String, PathBuf>,
     real_paths: HashSet<String>,
     warnings: Vec<ResourceDiagnostic>,
     collisions: Vec<ResourceDiagnostic>,
@@ -520,21 +570,25 @@ impl SkillCollection {
             if self.real_paths.contains(&key) {
                 continue;
             }
-            if let Some(existing) = self.skills.iter().find(|known| known.name == skill.name) {
-                self.collisions.push(ResourceDiagnostic {
-                    kind: ResourceDiagnosticKind::Collision,
-                    message: format!("name \"{}\" collision", skill.name),
-                    path: skill.file_path.clone(),
-                    collision: Some(Collision {
-                        resource_type: crate::resources::ResourceType::Skill,
-                        name: skill.name.clone(),
-                        winner_path: existing.file_path.clone(),
-                        loser_path: skill.file_path.clone(),
-                    }),
-                });
-            } else {
-                self.real_paths.insert(key);
-                self.skills.push(skill);
+            match self.winners.entry(skill.name.clone()) {
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    self.collisions.push(ResourceDiagnostic {
+                        kind: ResourceDiagnosticKind::Collision,
+                        message: format!("name \"{}\" collision", skill.name),
+                        path: skill.file_path.clone(),
+                        collision: Some(Collision {
+                            resource_type: crate::resources::ResourceType::Skill,
+                            name: skill.name.clone(),
+                            winner_path: slot.get().clone(),
+                            loser_path: skill.file_path,
+                        }),
+                    });
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(skill.file_path.clone());
+                    self.real_paths.insert(key);
+                    self.skills.push(skill);
+                }
             }
         }
     }
@@ -552,27 +606,29 @@ pub fn load_skills(options: &LoadSkillsOptions<'_>) -> SkillsLoad {
     );
     let mut collected = SkillCollection::default();
     if options.include_defaults {
-        let mut state = WalkState {
-            patterns: Vec::new(),
-            visited: HashSet::new(),
-        };
+        // Each default location walks with its own ignore state (upstream
+        // constructs the matcher inside `loadSkillsFromDir`): user ignore
+        // rules must not filter the project tree. Cross-root file
+        // deduplication stays with `SkillCollection.real_paths`.
         let user_dir = resolved_agent.join("skills");
+        let mut user_state = WalkState::new(&user_dir);
         let user = load_skills_from_dir_internal(
             &user_dir,
             true,
             &user_dir,
-            &mut state,
+            &mut user_state,
             SourceScope::User,
         );
         collected.add(user);
         let project_dir = resolved_cwd
             .join(ovo_config::CONFIG_DIR_NAME)
             .join("skills");
+        let mut project_state = WalkState::new(&project_dir);
         let project = load_skills_from_dir_internal(
             &project_dir,
             true,
             &project_dir,
-            &mut state,
+            &mut project_state,
             SourceScope::Project,
         );
         collected.add(project);
@@ -594,10 +650,7 @@ pub fn load_skills(options: &LoadSkillsOptions<'_>) -> SkillsLoad {
             continue;
         };
         if metadata.is_dir() {
-            let mut state = WalkState {
-                patterns: Vec::new(),
-                visited: HashSet::new(),
-            };
+            let mut state = WalkState::new(&resolved);
             let result = load_skills_from_dir_internal(
                 &resolved,
                 true,
@@ -634,6 +687,8 @@ pub fn load_skills(options: &LoadSkillsOptions<'_>) -> SkillsLoad {
 mod tests {
     #![expect(clippy::indexing_slicing, reason = "unit tests use fixed trees")]
     use std::os::unix::fs::PermissionsExt;
+
+    use proptest::prelude::*;
 
     use super::*;
     use crate::resources::MAX_RESOURCE_BYTES;
@@ -691,6 +746,118 @@ mod tests {
         let loaded = load(root.path());
         assert_eq!(loaded.skills.len(), 1);
         assert_eq!(loaded.skills[0].name, "plain");
+    }
+
+    #[test]
+    fn user_gitignore_does_not_filter_project_skills() {
+        // Each default location is its own walk rooted at its own skills
+        // directory (upstream calls `loadSkillsFromDir` once per source,
+        // each with a fresh ignore matcher): a pattern in the user root
+        // applies inside the user walk and nowhere else.
+        let root = tempfile::tempdir().expect("tempdir");
+        write_tree(
+            root.path(),
+            &[
+                ("agent/skills/.gitignore", b"shared/\n"),
+                (
+                    "agent/skills/shared/SKILL.md",
+                    b"---\nname: hiddenuser\ndescription: H.\n---\nB\n",
+                ),
+                (
+                    "agent/skills/kept/SKILL.md",
+                    b"---\nname: userkept\ndescription: K.\n---\nB\n",
+                ),
+                (
+                    "work/.ovo/skills/shared/SKILL.md",
+                    b"---\nname: projectskill\ndescription: P.\n---\nB\n",
+                ),
+            ],
+        );
+        let loaded = load(root.path());
+        let names: Vec<&str> = loaded
+            .skills
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect();
+        assert_eq!(names, ["userkept", "projectskill"]);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 32,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn user_root_ignore_never_filters_project_skill_of_same_name(
+            ignore_file in prop_oneof![Just(".gitignore"), Just(".ignore"), Just(".fdignore")],
+            dir_name in "[a-z][a-z0-9]{0,12}",
+        ) {
+            let root = tempfile::tempdir().expect("tempdir");
+            let ignore_path = format!("agent/skills/{ignore_file}");
+            let ignore_line = format!("{dir_name}/\n");
+            let user_skill = format!("agent/skills/{dir_name}/SKILL.md");
+            let project_skill = format!("work/.ovo/skills/{dir_name}/SKILL.md");
+            let user_body = format!("---\nname: u-{dir_name}\ndescription: U.\n---\nB\n");
+            let project_body = format!("---\nname: p-{dir_name}\ndescription: P.\n---\nB\n");
+            write_tree(
+                root.path(),
+                &[
+                    (&ignore_path, ignore_line.as_bytes()),
+                    (&user_skill, user_body.as_bytes()),
+                    (&project_skill, project_body.as_bytes()),
+                ],
+            );
+            let loaded = load(root.path());
+            let names: Vec<&str> = loaded.skills.iter().map(|skill| skill.name.as_str()).collect();
+            prop_assert_eq!(
+                names,
+                vec![format!("p-{dir_name}")],
+                "user {} must not filter project skill {}",
+                ignore_file,
+                dir_name
+            );
+        }
+    }
+
+    #[test]
+    fn nested_ignore_rules_apply_after_the_walk_descends() {
+        // The matcher accumulates as the walk descends (upstream's shared
+        // mutable `ignore()`): a nested directory's rules must reach the
+        // entries queried after its ignore file was read, two levels deep,
+        // and never the entries of sibling trees.
+        let root = tempfile::tempdir().expect("tempdir");
+        write_tree(
+            root.path(),
+            &[
+                ("agent/skills/parent/.ignore", b"hidden/\n"),
+                (
+                    "agent/skills/parent/hidden/SKILL.md",
+                    b"---\nname: hidden\ndescription: H.\n---\nB\n",
+                ),
+                ("agent/skills/parent/deep/.gitignore", b"deepsecret/\n"),
+                (
+                    "agent/skills/parent/deep/deepsecret/SKILL.md",
+                    b"---\nname: deepsecret\ndescription: D.\n---\nB\n",
+                ),
+                (
+                    "agent/skills/parent/visible/SKILL.md",
+                    b"---\nname: visible\ndescription: V.\n---\nB\n",
+                ),
+                (
+                    "agent/skills/zsibling/hidden/SKILL.md",
+                    b"---\nname: sibling\ndescription: S.\n---\nB\n",
+                ),
+            ],
+        );
+        let loaded = load(root.path());
+        let names: Vec<&str> = loaded
+            .skills
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect();
+        assert_eq!(names, ["visible", "sibling"]);
     }
 
     #[test]
