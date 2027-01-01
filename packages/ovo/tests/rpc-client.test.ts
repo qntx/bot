@@ -932,11 +932,15 @@ describe("OvoRpcClient", () => {
   });
 
   /// parity: SDK-RPC-CLIENT
-  test.each(
-    [0, 1].flatMap((highWaterMark) => [0, 2].map((completed) => ({ highWaterMark, completed }))),
-  )(
+  test.each([
+    ...[0, 1].flatMap((highWaterMark) =>
+      [0, 2].map((completed) => ({ highWaterMark, completed, beforeFailure: 0, afterFailure: 0 })),
+    ),
+    { highWaterMark: 2, completed: 0, beforeFailure: 0, afterFailure: 250 },
+    { highWaterMark: 2, completed: 2, beforeFailure: 1000, afterFailure: 250 },
+  ])(
     "rejects a blocked write on sink failure at capacity $highWaterMark after $completed writes",
-    async ({ highWaterMark, completed }) => {
+    async ({ highWaterMark, completed, beforeFailure, afterFailure }) => {
       vi.useFakeTimers();
       let release = (): void => undefined;
       const gate = new Promise<void>((resolve) => {
@@ -964,10 +968,10 @@ describe("OvoRpcClient", () => {
         captureRejection(client.getState()),
         captureRejection(client.waitForIdle()),
       ]);
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(beforeFailure);
       expect(write).toHaveBeenCalledTimes(completed + 1);
       fail();
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(afterFailure);
       expect([readable.locked, writable.locked, vi.getTimerCount()]).toStrictEqual([
         false,
         false,
@@ -980,6 +984,34 @@ describe("OvoRpcClient", () => {
       await client.close();
     },
   );
+
+  test("stops the spare-capacity check on write completion and close", async () => {
+    vi.useFakeTimers();
+    const outbound = new TransformStream<Uint8Array, Uint8Array>(undefined, { highWaterMark: 2 });
+    const client = new OvoRpcClient(new ReadableStream(), outbound.writable);
+    const results = Promise.all([
+      captureRejection(client.abort()),
+      captureRejection(client.getState()),
+    ]);
+    await vi.advanceTimersByTimeAsync(1000);
+    // Two command deadlines, but only the dispatched write has a sink check.
+    expect(vi.getTimerCount()).toBe(3);
+    const reader = outbound.readable.getReader();
+    await reader.read();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(3);
+    await reader.read();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(2);
+    const pending = captureRejection(client.abort());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(4);
+    await client.close();
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(results).resolves.toStrictEqual(["RPC client closed", "RPC client closed"]);
+    await expect(pending).resolves.toBe("RPC client closed");
+    await reader.cancel();
+  });
 
   test.each(terminalCases)(
     "settles locally despite blocked I/O: $cause",

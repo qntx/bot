@@ -36,6 +36,7 @@ export type RpcEventListener = (event: JsonSessionEvent) => void;
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 const DEFAULT_WAIT_TIMEOUT_MS = 60_000;
+const WRITE_CHECK_MS = 100;
 const MAX_OUTSTANDING = 2048;
 const MAX_EVENTS = 10_000;
 const MAX_EVENT_BYTES = 64 * 1024 * 1024;
@@ -99,6 +100,7 @@ export class OvoRpcClient {
   #requestId = 0;
   #writing = false;
   #watchedReady: Promise<void> | undefined;
+  #writeCheck: ReturnType<typeof setTimeout> | undefined;
   #terminalError: Error | undefined;
 
   constructor(
@@ -568,6 +570,31 @@ export class OvoRpcClient {
     }
   }
 
+  #monitorWrite(): void {
+    // The sink can close the client synchronously from write().
+    if (this.#terminalError) {
+      return;
+    }
+    const { desiredSize } = this.#writer;
+    if (desiredSize !== null && desiredSize > 0) {
+      // With spare capacity, failure replaces an already fulfilled ready promise
+      // while write and closed can stay pending. Only sample during this write.
+      this.#writeCheck = setTimeout(() => this.#monitorWrite(), WRITE_CHECK_MS);
+      return;
+    }
+    // At zero capacity the same pending ready promise spans multiple writes.
+    const { ready } = this.#writer;
+    if (ready !== this.#watchedReady) {
+      this.#watchedReady = ready;
+      void this.#watchWriter(ready);
+    }
+  }
+
+  #stopWriteCheck(): void {
+    clearTimeout(this.#writeCheck);
+    this.#writeCheck = undefined;
+  }
+
   async #drain(): Promise<void> {
     this.#writing = true;
     try {
@@ -575,15 +602,10 @@ export class OvoRpcClient {
         this.#queued.delete(id);
         this.#dispatched.set(id, request);
         const write = this.#writer.write(bytes);
-        // An error can reject ready while write and closed are still blocked. At
-        // zero capacity the same pending ready promise spans multiple writes.
-        const { ready } = this.#writer;
-        if (ready !== this.#watchedReady) {
-          this.#watchedReady = ready;
-          void this.#watchWriter(ready);
-        }
+        this.#monitorWrite();
         // oxlint-disable-next-line no-await-in-loop -- only write completion advances the queue
         await write;
+        this.#stopWriteCheck();
       }
     } catch (error) {
       this.#terminate(transportError(error));
@@ -597,6 +619,7 @@ export class OvoRpcClient {
       return;
     }
     this.#terminalError = reason;
+    this.#stopWriteCheck();
     this.#eventListeners.length = 0;
     for (const { request } of this.#queued.values()) {
       request.reject(reason);
