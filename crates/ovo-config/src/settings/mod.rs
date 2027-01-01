@@ -724,26 +724,6 @@ pub(crate) fn number_value(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64)
 }
 
-pub(crate) fn js_string(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_owned(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(number) => {
-            ovo_ai::text::js_number_to_string(number.as_f64().unwrap_or(f64::NAN))
-        }
-        Value::String(text) => text.clone(),
-        Value::Array(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::Null => String::new(),
-                _ => js_string(item),
-            })
-            .collect::<Vec<_>>()
-            .join(","),
-        Value::Object(_) => "[object Object]".to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1053,7 +1033,7 @@ mod tests {
     #[test]
     fn js_string_uses_javascript_array_conversion() {
         assert_eq!(
-            js_string(&serde_json::json!([null, {}, [1]])),
+            ovo_ai::json::js_string(&serde_json::json!([null, {}, [1]])),
             ",[object Object],1"
         );
     }

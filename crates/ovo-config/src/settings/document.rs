@@ -164,7 +164,7 @@ impl SettingsValueError {
 
     pub(super) fn invalid(name: &str, value: &Value, suffix: &str) -> Self {
         let prefix = format!("Invalid {name} setting");
-        let message = format!("{prefix}: {}{suffix}", super::js_string(value));
+        let message = format!("{prefix}: {}{suffix}", ovo_ai::json::js_string(value));
         // Only fixed literals are public. Print mode requires the exact -1
         // diagnostic; other numbers can carry credentials just like strings.
         let public = match value {

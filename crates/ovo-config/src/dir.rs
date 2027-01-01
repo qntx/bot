@@ -202,16 +202,6 @@ fn settings_has_api_keys(path: &Path) -> bool {
         })
 }
 
-fn json_truthy(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Null => false,
-        serde_json::Value::Bool(value) => *value,
-        serde_json::Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
-        serde_json::Value::String(value) => !value.is_empty(),
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => true,
-    }
-}
-
 fn root_session_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -235,7 +225,7 @@ fn root_session_files(dir: &Path) -> Vec<PathBuf> {
             continue;
         };
         if object.get("type").and_then(|v| v.as_str()) == Some("session")
-            && object.get("cwd").is_some_and(json_truthy)
+            && object.get("cwd").is_some_and(ovo_ai::json::is_truthy)
         {
             files.push(path);
         }

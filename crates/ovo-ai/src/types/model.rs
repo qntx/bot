@@ -88,6 +88,35 @@ impl From<ThinkingLevel> for ModelThinkingLevel {
 }
 
 impl ModelThinkingLevel {
+    /// The wire name (`"off"` … `"max"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    /// Parses the wire name (`"off"` … `"max"`).
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "off" => Some(Self::Off),
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::Xhigh),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
     /// The level without `off`; `None` for [`ModelThinkingLevel::Off`].
     #[must_use]
     pub const fn thinking(self) -> Option<ThinkingLevel> {
@@ -627,5 +656,29 @@ impl<'de> Deserialize<'de> for AnyModel {
                 "unknown model type {other:?}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ModelThinkingLevel;
+
+    #[test]
+    fn model_thinking_level_round_trips_strings() {
+        for (level, name) in [
+            (ModelThinkingLevel::Off, "off"),
+            (ModelThinkingLevel::Minimal, "minimal"),
+            (ModelThinkingLevel::Low, "low"),
+            (ModelThinkingLevel::Medium, "medium"),
+            (ModelThinkingLevel::High, "high"),
+            (ModelThinkingLevel::Xhigh, "xhigh"),
+            (ModelThinkingLevel::Max, "max"),
+        ] {
+            assert_eq!(level.as_str(), name);
+            assert_eq!(ModelThinkingLevel::parse(name), Some(level));
+        }
+        assert_eq!(ModelThinkingLevel::parse(""), None);
+        assert_eq!(ModelThinkingLevel::parse("OFF"), None);
+        assert_eq!(ModelThinkingLevel::parse("unknown"), None);
     }
 }

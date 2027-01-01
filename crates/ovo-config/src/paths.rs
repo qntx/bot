@@ -121,50 +121,35 @@ pub fn normalize(input: &str, home: &Path) -> PathBuf {
     PathBuf::from(normalized)
 }
 
-fn push_component(path: &mut PathBuf, component: Component<'_>) {
-    match component {
-        Component::Prefix(prefix) => path.push(prefix.as_os_str()),
-        Component::RootDir => path.push(component.as_os_str()),
-        Component::CurDir => {}
-        Component::ParentDir => {
-            if path.as_os_str().is_empty() || !path.pop() {
-                path.push("..");
-            }
-        }
-        Component::Normal(part) => path.push(part),
-    }
-}
-
-fn lexical_normalize(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     let absolute = path.is_absolute();
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
             Component::ParentDir if !absolute => out.push(".."),
             Component::ParentDir => {
                 let before = out.clone();
                 if !out.pop() {
                     out = before;
                 }
-                if out.as_os_str().is_empty() && absolute {
+                if out.as_os_str().is_empty() {
                     out.push(Path::new("/"));
                 }
             }
-            _ => push_component(&mut out, component),
+            Component::Normal(part) => out.push(part),
         }
     }
     out
 }
 
-pub(crate) fn lexical(path: &Path) -> PathBuf {
-    lexical_normalize(path)
-}
-
 fn lexical_resolve_path(path: &Path, base: &Path) -> PathBuf {
     if path.is_absolute() {
-        lexical_normalize(path)
+        lexical(path)
     } else {
-        lexical_normalize(&base.join(path))
+        lexical(&base.join(path))
     }
 }
 
@@ -199,7 +184,7 @@ fn canonicalize_inner(input: &Path, hops: u8) -> Result<PathBuf, ()> {
     if hops >= 40 {
         return Err(());
     }
-    let lexical = lexical_normalize(input);
+    let lexical = lexical(input);
     let Some((root, parts)) = split_absolute(&lexical) else {
         return Err(());
     };
@@ -235,7 +220,7 @@ pub fn resource_path_key(path: &Path) -> String {
 }
 
 pub(crate) fn comparison_key(path: &Path) -> String {
-    let resolved = lexical_normalize(path).to_string_lossy().into_owned();
+    let resolved = lexical(path).to_string_lossy().into_owned();
     if cfg!(windows) {
         resolved.to_lowercase()
     } else {

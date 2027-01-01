@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use ovo_agent::AgentMessage;
 use ovo_ai::types::content::TextOrBlocksWithImages;
 use ovo_ai::types::message::UserMessage;
-use ovo_session::{CreateOptions, NewEntry, NewSessionOptions, Session, SessionStore, Sources};
+use ovo_session::{
+    CreateOptions, Entry, LeafSelector, NewEntry, NewSessionOptions, Session, SessionStore,
+    Sources, build_context_entries, build_session_projection,
+};
 use proptest::prelude::*;
 use serde_json::{Map, Value};
 
@@ -648,4 +651,173 @@ proptest! {
         }
         drop(first);
     }
+
+    #[test]
+    fn projection_preserves_leaf_selection(spec in prop::collection::vec(
+        (
+            prop::sample::select(&PROJECTION_IDS[..]),
+            prop_oneof![
+                2 => Just(None),
+                1 => Just(Some("")),
+                5 => prop::sample::select(&PROJECTION_IDS[..]).prop_map(Some),
+            ],
+            prop_oneof![
+                3 => Just(ProjKind::User),
+                2 => Just(ProjKind::Thinking),
+                2 => Just(ProjKind::Model),
+                2 => Just(ProjKind::Compaction),
+                1 => Just(ProjKind::Edit),
+            ],
+            0usize..PROJECTION_IDS.len(),
+        ),
+        0..12,
+    )) {
+        let entries = projection_entries(&spec);
+        let refs: Vec<_> = entries.iter().collect();
+        let position = |entry: &Entry| {
+            entries.iter().position(|e| std::ptr::eq(e, entry)).expect("input entry")
+        };
+        let latest = |id: &str| spec.iter().rposition(|row| row.0 == id);
+        let last = spec.len().checked_sub(1);
+        let by_id = PROJECTION_IDS.into_iter().chain(["missing"])
+            .map(|id| (LeafSelector::Id(id), latest(id).or(last)));
+        let selectors = [(LeafSelector::Root, None), (LeafSelector::Last, last)]
+            .into_iter().chain(by_id);
+        for (selector, start) in selectors {
+            let mut path = Vec::new();
+            for pos in std::iter::successors(start, |&i| spec[i].1.and_then(latest)).take(spec.len()) {
+                if path.contains(&pos) {
+                    break;
+                }
+                path.push(pos);
+            }
+            let most_recent = |kind| path.iter().find(|&&i| spec[i].2 == kind).map(|&i| spec[i].3);
+            let thinking = match most_recent(ProjKind::Thinking) {
+                None => "off",
+                Some(n) if n % 2 == 0 => "low",
+                Some(_) => "high",
+            };
+            let model = most_recent(ProjKind::Model).map(|n| (format!("p{n}"), format!("m{n}")));
+
+            // The leaf-first order puts omitted history after the cutoff.
+            if let Some(pos) = path.iter().position(|&i| spec[i].2 == ProjKind::Compaction) {
+                let summary = path.remove(pos);
+                let kept = PROJECTION_IDS[spec[summary].3];
+                let count = path[pos..].iter().position(|&i| spec[i].0 == kept).map_or(0, |i| i + 1);
+                path.truncate(pos + count);
+                path.push(summary);
+            }
+            path.reverse();
+            let projection = build_session_projection(&refs, selector);
+            let context = build_context_entries(&refs, selector);
+            let sources: Vec<_> = projection.entries.iter().map(|e| position(e.source)).collect();
+            prop_assert_eq!(&sources, &path);
+            prop_assert_eq!(context.into_iter().map(position).collect::<Vec<_>>(), path);
+            prop_assert_eq!(projection.thinking_level, thinking);
+            prop_assert_eq!(projection.model.map(|m| (m.provider, m.model_id)), model);
+        }
+    }
+}
+
+#[test]
+fn projection_preserves_leaf_selection_across_compaction() {
+    let entries = projection_entries(&[
+        ("t", None, ProjKind::Thinking, 1),
+        ("m", Some("t"), ProjKind::Model, 1),
+        ("e1", Some("m"), ProjKind::User, 0),
+        ("c", Some("e1"), ProjKind::Compaction, 1),
+    ]);
+    let refs: Vec<_> = entries.iter().collect();
+    for selector in [LeafSelector::Last, LeafSelector::Id("missing")] {
+        let projection = build_session_projection(&refs, selector);
+        assert_eq!(projection.entries.len(), 2);
+        assert!(std::ptr::eq(projection.entries[0].source, refs[3]));
+        assert!(std::ptr::eq(projection.entries[1].source, refs[2]));
+        assert_eq!(projection.thinking_level, "high");
+        let model = projection.model.expect("model preserved across compaction");
+        assert_eq!(
+            (model.provider.as_str(), model.model_id.as_str()),
+            ("p1", "m1")
+        );
+    }
+    let empty = build_session_projection(&[], LeafSelector::Id("missing"));
+    assert!(empty.entries.is_empty());
+    let root = build_session_projection(&refs, LeafSelector::Root);
+    assert!(root.entries.is_empty());
+    assert!(root.messages.is_empty());
+    assert_eq!(root.thinking_level, "off");
+    assert!(root.model.is_none());
+}
+
+#[test]
+fn projection_preserves_leaf_selection_with_duplicates() {
+    let entries = projection_entries(&[
+        ("e0", None, ProjKind::User, 0),
+        ("e0", None, ProjKind::User, 0),
+        ("child", Some("e0"), ProjKind::User, 0),
+    ]);
+    let refs: Vec<_> = entries.iter().collect();
+    for id in ["e0", "child"] {
+        let projection = build_session_projection(&refs, LeafSelector::Id(id));
+        assert!(std::ptr::eq(projection.entries[0].source, refs[1]));
+        assert_eq!(projection.messages[0].as_map()["content"], "u1");
+    }
+}
+
+#[test]
+fn projection_preserves_leaf_selection_in_cycles() {
+    let entries = projection_entries(&[
+        ("a", Some("b"), ProjKind::User, 0),
+        ("b", Some("a"), ProjKind::User, 0),
+        ("self", Some("self"), ProjKind::User, 0),
+    ]);
+    let refs: Vec<_> = entries.iter().collect();
+    let cycle = build_session_projection(&refs, LeafSelector::Id("a"));
+    assert_eq!(cycle.entries.len(), 2);
+    assert!(std::ptr::eq(cycle.entries[0].source, refs[1]));
+    assert!(std::ptr::eq(cycle.entries[1].source, refs[0]));
+    let single = build_session_projection(&refs, LeafSelector::Id("self"));
+    assert_eq!(single.entries.len(), 1);
+    assert!(std::ptr::eq(single.entries[0].source, refs[2]));
+}
+
+const PROJECTION_IDS: [&str; 6] = ["e0", "e1", "e2", "e3", "e4", "e5"];
+
+fn projection_entries(rows: &[(&str, Option<&str>, ProjKind, usize)]) -> Vec<Entry> {
+    use serde_json::json;
+
+    rows.iter().enumerate().map(|(i, &(id, parent, kind, n))| {
+        let fields = match kind {
+            ProjKind::User => json!({
+                "type": "message",
+                "message": {"role": "user", "content": format!("u{i}"), "timestamp": 0}
+            }),
+            ProjKind::Thinking => json!({
+                "type": "thinking_level_change", "thinkingLevel": if n % 2 == 0 { "low" } else { "high" }
+            }),
+            ProjKind::Model => json!({
+                "type": "model_change", "provider": format!("p{n}"), "modelId": format!("m{n}")
+            }),
+            ProjKind::Compaction => json!({
+                "type": "compaction", "summary": format!("s{i}"),
+                "firstKeptEntryId": PROJECTION_IDS[n], "tokensBefore": 10
+            }),
+            ProjKind::Edit => json!({
+                "type": "context_edit", "targetId": PROJECTION_IDS[n], "replacement": null
+            }),
+        };
+        let Value::Object(mut map) = fields else { panic!("entry object") };
+        map.insert("id".into(), json!(id));
+        map.insert("parentId".into(), json!(parent));
+        Entry::from_map(map)
+    }).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjKind {
+    User,
+    Thinking,
+    Model,
+    Compaction,
+    Edit,
 }

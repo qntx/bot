@@ -2,7 +2,7 @@
 
 // parity: CONFIG-INTEROP
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ovo_ai::auth::{ApiKeyCredential, Credential, OAuthCredential};
 use ovo_ai::json::to_string_pretty;
@@ -19,14 +19,8 @@ const SECRETS: [(&str, &str); 4] = [
     ("access-fixture", "<secret:ACCESS>"),
 ];
 
-fn canonical_root(root: &Path) -> PathBuf {
-    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
-}
-
 fn mask_text(text: &str, root: &Path) -> String {
-    let canonical = canonical_root(root).to_string_lossy().into_owned();
-    let raw = root.to_string_lossy().into_owned();
-    let mut out = text.replace(&canonical, "$ROOT").replace(&raw, "$ROOT");
+    let mut out = crate::mask_text(text, root);
     for (plain, marker) in SECRETS {
         out = out.replace(plain, marker);
     }
@@ -34,27 +28,7 @@ fn mask_text(text: &str, root: &Path) -> String {
 }
 
 fn mask_value(value: &Value, root: &Path) -> Value {
-    match value {
-        Value::String(text) => Value::String(mask_text(text, root)),
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|item| mask_value(item, root)).collect())
-        }
-        Value::Object(object) => Value::Object(
-            object
-                .iter()
-                .map(|(key, item)| (mask_text(key, root), mask_value(item, root)))
-                .collect(),
-        ),
-        _ => value.clone(),
-    }
-}
-
-fn write(path: &Path, text: &str) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .unwrap_or_else(|e| panic!("mkdir {}: {e}", parent.display()));
-    }
-    std::fs::write(path, text).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+    crate::mask_value_with(value, &|text| mask_text(text, root))
 }
 
 fn file_snapshot(path: &Path, mode: bool, root: &Path) -> Value {
@@ -106,7 +80,7 @@ fn pi_written(case: &Value) {
         .unwrap_or_else(|e| panic!("mkdir project config: {e}"));
     std::fs::create_dir_all(root.path().join("other"))
         .unwrap_or_else(|e| panic!("mkdir other: {e}"));
-    write(
+    crate::make_entry(
         &agent_path.join("settings.json"),
         &to_string_pretty(&json!({
             "futureTopLevel": { "nested": [1, 2, 3] },
@@ -114,7 +88,7 @@ fn pi_written(case: &Value) {
         }))
         .unwrap_or_default(),
     );
-    write(
+    crate::make_entry(
         &agent_path.join("auth.json"),
         &to_string_pretty(&json!({
             "zeta": { "type": "api_key", "key": "k", "futureField": 1 },
@@ -225,7 +199,7 @@ fn write_fixture_tree(root: &Path) -> [(&'static str, String); 4] {
     let cwd = root.join("project");
     std::fs::create_dir_all(cwd.join(".ovo"))
         .unwrap_or_else(|e| panic!("fixture mkdir project: {e}"));
-    write(
+    crate::make_entry(
         &agent_path.join("settings.json"),
         &to_string_pretty(&json!({
             "futureOvoKey": { "nested": [1, 2] },
@@ -294,7 +268,7 @@ fn write_fixture_tree(root: &Path) -> [(&'static str, String); 4] {
 fn install_masked_files(root: &Path, files: &Map<String, Value>, pi_project: bool) {
     for (name, content) in files {
         let text = content.as_str().unwrap_or_default();
-        let canonical = canonical_root(root).to_string_lossy().into_owned();
+        let canonical = crate::canonical_root(root).to_string_lossy().into_owned();
         let name = if pi_project {
             name.replace("project/.pi/", "project/.ovo/")
         } else {
@@ -306,7 +280,7 @@ fn install_masked_files(root: &Path, files: &Map<String, Value>, pi_project: boo
         } else {
             text.replace("$ROOT", &canonical)
         };
-        write(&root.join(name), &text);
+        crate::make_entry(&root.join(name), &text);
     }
 }
 
@@ -445,7 +419,7 @@ fn ovo_written_fixtures_are_current() {
     let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ovo-written");
     if std::env::var_os("OVO_UPDATE_FIXTURES").is_some() {
         for (name, text) in written {
-            write(&fixture_root.join(name), &text);
+            crate::make_entry(&fixture_root.join(name), &text);
         }
         return;
     }
