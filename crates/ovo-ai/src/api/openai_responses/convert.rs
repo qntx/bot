@@ -8,17 +8,15 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 
 use crate::api::constrained_sampling::{
-    GrammarFormat, grammar_tool_input, json_schema_tool_parameters,
-    resolve_grammar_constrained_sampling, resolve_json_schema_strict_sampling,
+    GrammarFormat, grammar_tool_input, resolve_grammar_constrained_sampling,
+    resolve_tool_parameters,
 };
 use crate::hash::short_hash;
 use crate::text::{
     get_system_message_text, js_len, js_slice, js_trim, render_system_message_update,
     replace_non_id_chars, sanitize_surrogates,
 };
-use crate::transcript::{
-    TranscriptContext, TranscriptToolSupport, resolve_transcript, resolve_transcript_tools,
-};
+use crate::transcript::{TranscriptContext, TranscriptToolSupport, resolve_transcript_tools};
 use crate::types::content::{
     AssistantContentBlock, TextContent, TextOrBlocksWithImages, ToolCall, UserContentBlock,
 };
@@ -92,23 +90,17 @@ pub(crate) const fn tool_support(
 /// string input, or a replayed reasoning item is not JSON.
 fn convert_messages(
     model: &Model,
-    context: &TranscriptContext,
+    messages: &[Message],
     allowed_tool_call_providers: &[&str],
     options: &ConvertOptions<'_>,
+    support: TranscriptToolSupport,
+    folded: usize,
 ) -> Result<(Vec<Value>, Option<String>), String> {
-    let normalized = resolve_transcript(context, Some(options.supports_mid_convo_system_messages));
     let keeps_item_ids = allowed_tool_call_providers.contains(&model.provider.as_str());
     let normalize = |id: &str, _: &Model, source: &AssistantMessage| {
         normalize_tool_call_id(id, model, source, keeps_item_ids)
     };
-    let transformed =
-        crate::transform::transform_messages(normalized.messages(), model, Some(&normalize));
-    let support = tool_support(
-        options.supports_mid_convo_system_messages,
-        options.supports_additional_tools,
-        options.supports_tool_search,
-    );
-    let folded = resolve_transcript_tools(normalized.messages(), support).folded_system_messages;
+    let transformed = crate::transform::transform_messages(messages, model, Some(&normalize));
     let developer_role = model
         .compat
         .as_ref()
@@ -625,13 +617,20 @@ pub(crate) fn prepare_responses_prompt(
         options.supports_additional_tools,
         options.supports_tool_search,
     );
-    let request_tools = resolve_transcript_tools(context.messages(), support).request_tools;
-    let (input, effort_baseline) =
-        convert_messages(model, context, allowed_tool_call_providers, options)?;
+    let messages = context.messages();
+    let resolved_tools = resolve_transcript_tools(messages, support);
+    let (input, effort_baseline) = convert_messages(
+        model,
+        messages,
+        allowed_tool_call_providers,
+        options,
+        support,
+        resolved_tools.folded_system_messages,
+    )?;
     Ok(PreparedResponsesPrompt {
         effort_baseline,
         input,
-        request_tools: convert_tools(&request_tools, options.tool_options, false)?,
+        request_tools: convert_tools(&resolved_tools.request_tools, options.tool_options, false)?,
     })
 }
 
@@ -670,20 +669,20 @@ pub(crate) fn convert_tools(
                 }
                 return Ok(Value::Object(converted));
             }
-            let strict =
-                resolve_json_schema_strict_sampling(tool, options.supports_strict_mode, None)
-                    .map_err(|error| error.to_string())?;
-            let parameters =
-                json_schema_tool_parameters(tool, strict).map_err(|error| error.to_string())?;
+            let resolved = resolve_tool_parameters(tool, options.supports_strict_mode, None)
+                .map_err(|error| error.to_string())?;
             converted.insert("type".into(), Value::from("function"));
             converted.insert("name".into(), Value::from(tool.name.clone()));
             converted.insert("description".into(), Value::from(tool.description.clone()));
-            converted.insert("parameters".into(), Value::Object(parameters));
+            converted.insert("parameters".into(), Value::Object(resolved.parameters));
             if tool_search_result {
                 converted.insert("defer_loading".into(), Value::Bool(true));
             }
             if options.supports_strict_mode {
-                converted.insert("strict".into(), Value::from(strict.or(options.default_strict)));
+                converted.insert(
+                    "strict".into(),
+                    Value::from(resolved.strict.or(options.default_strict)),
+                );
             }
             Ok(Value::Object(converted))
         })
