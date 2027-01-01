@@ -646,8 +646,10 @@ pub(super) async fn run_manual_compaction(
             });
         };
         let request = summarization_request(shared, agent, model, token.clone());
-        let mut callbacks =
-            summarization_retry_callbacks(shared, RetrySource::Compaction(CompactionReason::Manual));
+        let mut callbacks = summarization_retry_callbacks(
+            shared,
+            RetrySource::Compaction(CompactionReason::Manual),
+        );
         let result = crate::compaction::compact(
             &preparation,
             &request,

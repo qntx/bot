@@ -344,10 +344,9 @@ mod tests {
         assert_eq!(filtered.len(), 5);
 
         match &filtered[0] {
-            Message::User(u) => assert_eq!(
-                u.content,
-                TextOrBlocksWithImages::Text("plain".to_owned())
-            ),
+            Message::User(u) => {
+                assert_eq!(u.content, TextOrBlocksWithImages::Text("plain".to_owned()))
+            }
             _ => panic!("user"),
         }
         match &filtered[1] {

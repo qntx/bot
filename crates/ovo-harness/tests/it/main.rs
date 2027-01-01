@@ -319,7 +319,10 @@ async fn runtime_retries_retryable_error_and_omits_failed_attempt() {
             &records,
         ),
         recording_step(
-            faux_assistant_message_with(vec![faux_text("recovered")], &FauxMessageOptions::default()),
+            faux_assistant_message_with(
+                vec![faux_text("recovered")],
+                &FauxMessageOptions::default(),
+            ),
             &records,
         ),
     ]);
@@ -443,11 +446,17 @@ async fn summary_preserves_options_and_cut() {
                 Some(ovo_ai::options::CacheRetention::None)
             );
             assert!(call.base.session_id.is_some());
-            assert_ne!(call.base.session_id.as_deref(), Some(runtime.session_id().as_str()));
+            assert_ne!(
+                call.base.session_id.as_deref(),
+                Some(runtime.session_id().as_str())
+            );
         }
     }
     let already = runtime.compact(None).await.outcome().await;
-    assert!(matches!(already, Err(ovo_harness::CompactError::AlreadyCompacted)));
+    assert!(matches!(
+        already,
+        Err(ovo_harness::CompactError::AlreadyCompacted)
+    ));
     runtime.close().await;
 
     // Exercise threshold_exceeded and check_compaction borrowed branch_path(None) paths.
@@ -460,7 +469,8 @@ async fn summary_preserves_options_and_cut() {
         text_message("second"),
     ]);
     let compacting = compacting_runtime(temp2.path(), &faux2).await;
-    let mut run = support::prompt_run(&compacting, "trigger threshold".to_owned(), Vec::new()).await;
+    let mut run =
+        support::prompt_run(&compacting, "trigger threshold".to_owned(), Vec::new()).await;
     let events = collect(&mut run).await;
     assert!(events.iter().any(|event| matches!(
         event,
@@ -488,7 +498,10 @@ async fn plain_and_normalized_delivery() {
     let rec_pause = Arc::clone(&records);
     faux.set_responses(vec![
         recording_step(
-            faux_assistant_message_with(vec![faux_text("plain reply")], &FauxMessageOptions::default()),
+            faux_assistant_message_with(
+                vec![faux_text("plain reply")],
+                &FauxMessageOptions::default(),
+            ),
             &records,
         ),
         FauxResponseStep::Factory(Box::new(move |context, _options, _state, _model| {
@@ -508,11 +521,17 @@ async fn plain_and_normalized_delivery() {
             })
         })),
         recording_step(
-            faux_assistant_message_with(vec![faux_text("after follow-up")], &FauxMessageOptions::default()),
+            faux_assistant_message_with(
+                vec![faux_text("after follow-up")],
+                &FauxMessageOptions::default(),
+            ),
             &records,
         ),
         recording_step(
-            faux_assistant_message_with(vec![faux_text("final plain")], &FauxMessageOptions::default()),
+            faux_assistant_message_with(
+                vec![faux_text("final plain")],
+                &FauxMessageOptions::default(),
+            ),
             &records,
         ),
     ]);
@@ -558,10 +577,14 @@ async fn plain_and_normalized_delivery() {
     let third_request = {
         let calls = records.lock().expect("records");
         assert_eq!(calls.len(), 3);
-        serde_json::to_value(&calls[2]).expect("third request json").to_string()
+        serde_json::to_value(&calls[2])
+            .expect("third request json")
+            .to_string()
     };
     assert!(
-        third_request.contains("[Image omitted: could not be converted to a supported inline image format.]"),
+        third_request.contains(
+            "[Image omitted: could not be converted to a supported inline image format.]"
+        ),
         "normalized follow-up hint missing from request: {third_request}"
     );
     assert!(
@@ -580,7 +603,11 @@ async fn plain_and_normalized_delivery() {
             _ => None,
         })
         .expect("second AgentEnd");
-    assert!(second_end.contains("[Image omitted: could not be converted to a supported inline image format.]"));
+    assert!(
+        second_end.contains(
+            "[Image omitted: could not be converted to a supported inline image format.]"
+        )
+    );
     assert!(!second_end.contains("image/bmp"));
 
     // 3. Subsequent plain prompt confirms normalized_messages cleared.

@@ -319,12 +319,14 @@ async fn summary_retry_under_pressure() {
                 non_bash.push(event);
             }
         }
-        assert_eq!(chunks, 256, "navigate={navigate}: shell chunks before retirement");
+        assert_eq!(
+            chunks, 256,
+            "navigate={navigate}: shell chunks before retirement"
+        );
         assert!(
-            !non_bash.iter().any(|event| matches!(
-                event,
-                SessionEvent::SummarizationRetryAttemptStart { .. }
-            )),
+            !non_bash
+                .iter()
+                .any(|event| matches!(event, SessionEvent::SummarizationRetryAttemptStart { .. })),
             "navigate={navigate}: retry attempt must not start after cancel: {non_bash:?}"
         );
         if navigate {

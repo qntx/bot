@@ -833,7 +833,13 @@ impl Listener {
                 self.shared.retry_config(),
             );
             self.shared
-                .emit_output(SessionEvent::AgentEnd { messages, will_retry }, &token)
+                .emit_output(
+                    SessionEvent::AgentEnd {
+                        messages,
+                        will_retry,
+                    },
+                    &token,
+                )
                 .await;
         } else if let Some(mut forwarded) = SessionEvent::from_agent(event) {
             if let Some(message) = &substituted {
