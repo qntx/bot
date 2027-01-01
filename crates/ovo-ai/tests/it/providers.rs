@@ -1302,6 +1302,77 @@ async fn federation_cache_vectors_match_sdk() {
     }
 }
 
+/// parity: AI-AUTH-APIKEY
+#[tokio::test]
+async fn federation_late_renewal_keeps_workspace() {
+    for pending in [true, false] {
+        let (server, gate) = serve_controlled_anthropic_federation_series(
+            vec![("first", 1.0), ("other", 3600.0), ("renewed", 3600.0)],
+            &[0, 2],
+        )
+        .await;
+        let models = builtin_models(anthropic_federation_options("assertion"), &http())
+            .unwrap_or_else(|_| panic!("models"));
+        let model = anthropic_federation_model(&server.uri());
+        let ctx = anthropic_federation_context();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut a = anthropic_workspace_override("a");
+        let started = Arc::clone(&entered);
+        let resume = Arc::clone(&release);
+        a.on_payload = Some(Arc::new(move |_, _| {
+            started.notify_one();
+            let resume = Arc::clone(&resume);
+            Box::pin(async move {
+                resume.notified().await;
+                None
+            })
+        }));
+        let delayed = models.stream(&model, &ctx, Some(a));
+        tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
+            .await
+            .unwrap_or_else(|_| panic!("missing initial grant"));
+        let b = || models.stream(&model, &ctx, Some(anthropic_workspace_override("b")));
+        let first_b = b();
+        wait_for_exchange(&server, 2).await;
+        let waiting = if pending {
+            Some(first_b)
+        } else {
+            gate.release(1);
+            assert_eq!(first_b.result().await.stop_reason, StopReason::Stop);
+            None
+        };
+        advance_federation_time(2).await;
+        release.notify_one();
+        assert_eq!(
+            delayed.result().await.stop_reason,
+            StopReason::Stop,
+            "A renews independently"
+        );
+        let second_b = b();
+        if let Some(waiter) = waiting {
+            gate.release(1);
+            assert_eq!(waiter.result().await.stop_reason, StopReason::Stop);
+        }
+        let result = second_b.result().await;
+        assert_eq!(
+            *server.exchanges.borrow(),
+            3,
+            "A evicted B (pending={pending})"
+        );
+        assert_eq!(result.stop_reason, StopReason::Stop);
+        let requests = server.received_requests().await.unwrap_or_default();
+        let used = |grant: &str| {
+            requests
+                .iter()
+                .filter(|req| request_header(req, "authorization").as_deref() == Some(grant))
+                .count()
+        };
+        assert_eq!(used("Bearer other"), 2, "B callers must share their grant");
+        assert_eq!(used("Bearer renewed"), 1, "only A uses the renewal");
+    }
+}
+
 async fn late_old_federation_completion_does_not_replace_current() {
     let vectors = vector("vectors/ai/providers.json");
     let federation_vectors = &vectors["anthropicFederation"];
@@ -1680,6 +1751,51 @@ async fn federation_response_size_limit_is_exact() {
             );
             assert_eq!(inference_count, 0, "one byte over stops before inference");
         }
+    }
+}
+
+/// parity: AI-AUTH-APIKEY
+#[tokio::test]
+async fn federation_invalid_header_recovers() {
+    for invalid in ["bad\nvalue", "bad\rvalue", "bad\0value"] {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"access_token":invalid,"expires_in":3600})),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/oauth/token"))
+            .respond_with(token_series(vec![("recovered", 3600.0)]))
+            .mount(&server)
+            .await;
+        mount_anthropic_messages(&server).await;
+        let models = builtin_models(anthropic_federation_options("assertion"), &http())
+            .unwrap_or_else(|_| panic!("models"));
+        let model = anthropic_federation_model(&server.uri());
+        let call = || models.stream(&model, &anthropic_federation_context(), None);
+        let failed = call().result().await;
+        let recovered = call().result().await;
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|req| req.url.path())
+                .collect::<Vec<_>>(),
+            ["/v1/oauth/token", "/v1/oauth/token", "/v1/messages"],
+            "invalid grant must not be cached or dispatched"
+        );
+        assert_eq!(failed.stop_reason, StopReason::Error);
+        assert!(
+            failed
+                .error_message
+                .as_deref()
+                .is_some_and(|msg| msg.contains("invalid access_token"))
+        );
+        assert!(!format!("{failed:?}").contains("bad"));
+        assert_eq!(recovered.stop_reason, StopReason::Stop);
     }
 }
 
@@ -2361,12 +2477,22 @@ async fn federation_token_is_renewed_before_delayed_dispatch() {
     );
 }
 
+/// parity: AI-AUTH-APIKEY
+#[tokio::test]
+async fn federation_retry_refresh_window() {
+    check_federation_retry(29.9, "1").await;
+}
+
 async fn federation_token_is_renewed_after_retry_delay() {
+    check_federation_retry(1.0, "1200").await;
+}
+
+async fn check_federation_retry(lifetime: f64, delay: &'static str) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/oauth/token"))
         .respond_with(token_series(vec![
-            ("retry-token-1", 1.0),
+            ("retry-token-1", lifetime),
             ("retry-token-2", 3600.0),
         ]))
         .mount(&server)
@@ -2377,7 +2503,7 @@ async fn federation_token_is_renewed_after_retry_delay() {
         .and(path("/v1/messages"))
         .respond_with(move |_request: &wiremock::Request| {
             if respond_message_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                ResponseTemplate::new(429).insert_header("retry-after-ms", "1200")
+                ResponseTemplate::new(429).insert_header("retry-after-ms", delay)
             } else {
                 ResponseTemplate::new(200)
                     .insert_header("content-type", "text/event-stream")
@@ -2391,6 +2517,11 @@ async fn federation_token_is_renewed_after_retry_delay() {
     let model = anthropic_federation_model(&server.uri());
     let mut options = StreamOptions::default();
     options.max_retries = Some(1);
+    options.on_payload = Some(Arc::new(|payload, _| {
+        let mut next = payload.clone();
+        next["betas"] = json!(["hook-beta"]);
+        Box::pin(async move { Some(next) })
+    }));
     let message = models
         .stream(&model, &anthropic_federation_context(), Some(options))
         .result()
@@ -2401,19 +2532,39 @@ async fn federation_token_is_renewed_after_retry_delay() {
         message.error_message.unwrap_or_default()
     );
     let requests = server.received_requests().await.unwrap_or_default();
-    let bearers: Vec<Option<String>> = requests
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/oauth/token")
+            .count(),
+        2,
+        "one initial grant and one renewal"
+    );
+    let attempts: Vec<_> = requests
         .iter()
         .filter(|request| request.url.path() == "/v1/messages")
-        .map(|request| request_header(request, "authorization"))
         .collect();
-    assert_eq!(
-        bearers,
-        vec![
-            Some(String::from("Bearer retry-token-1")),
-            Some(String::from("Bearer retry-token-2")),
-        ],
-        "the retry attempt renews the credential after the backoff"
-    );
+    assert_eq!(attempts.len(), 2, "one inference and one retry");
+    for (request, expected) in attempts
+        .iter()
+        .zip(["Bearer retry-token-1", "Bearer retry-token-2"])
+    {
+        assert!(
+            request_header(request, "authorization").as_deref() == Some(expected),
+            "the retry must use the replacement grant"
+        );
+        assert_eq!(
+            request_header(request, "anthropic-beta").as_deref(),
+            Some("hook-beta,oauth-2025-04-20"),
+            "every attempt must retain the hook and federation betas"
+        );
+        assert!(
+            request
+                .body_json::<Value>()
+                .is_ok_and(|body| body.get("betas").is_none()),
+            "betas belong only in the header"
+        );
+    }
 }
 
 async fn federation_unauthorized_policy() {

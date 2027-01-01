@@ -32,7 +32,7 @@ use crate::api::stream_support::{
 };
 use crate::auth::env::Env;
 use crate::auth::federation::{
-    AccessToken, FederationConfig, FederationError, FederationTokens, OAUTH_API_BETA_HEADER,
+    AccessToken, FederationCache, FederationError, FederationTokens, OAUTH_API_BETA_HEADER,
     config_from_env,
 };
 use crate::auth::file_read::FileRead;
@@ -303,15 +303,14 @@ async fn apply_on_payload(
     Ok(())
 }
 
-struct FederatedAuth<'a> {
-    tokens: &'a FederationTokens,
-    config: FederationConfig,
-    base_url: &'a str,
+struct FederatedAuth {
+    cache: FederationCache,
+    dispatched: bool,
     access: AccessToken,
     prior_credentials: CredentialRedactor,
 }
 
-impl FederatedAuth<'_> {
+impl FederatedAuth {
     fn prepare_headers(&self, headers: &mut Map<String, Value>) {
         headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
         headers.insert(
@@ -337,30 +336,33 @@ impl FederatedAuth<'_> {
     }
 }
 
-struct FederatedPost<'a, 'b> {
+struct FederatedPost<'a> {
     http: &'a HttpClient,
-    auth: &'a mut FederatedAuth<'b>,
+    auth: &'a mut FederatedAuth,
     sender: &'a mut AssistantStreamSender,
     url: &'a str,
     headers: Map<String, Value>,
 }
 
-impl RenewableProviderPost for FederatedPost<'_, '_> {
+impl RenewableProviderPost for FederatedPost<'_> {
     fn prepare<'a>(
         &'a mut self,
         signal: &'a CancellationToken,
     ) -> futures::future::BoxFuture<'a, Result<PreparedPost, RenewablePostError>> {
         Box::pin(async move {
-            if !self.auth.access.is_current() {
-                self.auth.access = self
-                    .auth
-                    .tokens
-                    .token(self.auth.base_url, &self.auth.config, signal)
-                    .await
-                    .map_err(|error| match error {
-                        FederationError::Aborted => RenewablePostError::Cancelled,
-                        other => RenewablePostError::Setup(other.to_string()),
-                    })?;
+            // The first grant was acquired before the payload hook. Every
+            // resend, even a fresh thread or strict attempt, re-enters the
+            // cache so both SDK refresh windows apply.
+            if self.auth.dispatched || !self.auth.access.is_current() {
+                self.auth.access =
+                    self.auth
+                        .cache
+                        .token(signal)
+                        .await
+                        .map_err(|error| match error {
+                            FederationError::Aborted => RenewablePostError::Cancelled,
+                            other => RenewablePostError::Setup(other.to_string()),
+                        })?;
             }
             self.auth.prepare_headers(&mut self.headers);
             let post = self
@@ -375,6 +377,7 @@ impl RenewableProviderPost for FederatedPost<'_, '_> {
                 })?;
             self.sender.bind_provider(&post);
             self.auth.prior_credentials = post.credentials();
+            self.auth.dispatched = true;
             Ok(post)
         })
     }
@@ -384,9 +387,7 @@ impl RenewableProviderPost for FederatedPost<'_, '_> {
     }
 
     fn unauthorized(&mut self) {
-        self.auth
-            .tokens
-            .invalidate(self.auth.base_url, &self.auth.config, &self.auth.access);
+        self.auth.cache.invalidate(&self.auth.access);
     }
 }
 
@@ -405,7 +406,7 @@ struct SendContext<'a> {
 
 async fn post_once(
     ctx: &SendContext<'_>,
-    auth: Option<&mut FederatedAuth<'_>>,
+    auth: Option<&mut FederatedAuth>,
     body: Bytes,
     sender: &mut AssistantStreamSender,
     allow_thread_fallback: bool,
@@ -466,7 +467,7 @@ async fn post_once(
 
 async fn send_thread_request(
     ctx: &SendContext<'_>,
-    mut auth: Option<&mut FederatedAuth<'_>>,
+    mut auth: Option<&mut FederatedAuth>,
     thread: Option<ThreadRequest>,
     sender: &mut AssistantStreamSender,
 ) -> Result<Result<(reqwest::Response, Option<ThreadRequest>), TerminalDiagnostic>, ProviderFailure>
@@ -534,12 +535,12 @@ async fn send_thread_request(
     }
 }
 
-async fn resolve_federation<'a>(
-    runtime: Option<&'a FederationRuntime>,
-    model: &'a Model,
+async fn resolve_federation(
+    runtime: Option<&FederationRuntime>,
+    model: &Model,
     base: &StreamOptions,
     signal: &CancellationToken,
-) -> Result<Option<FederatedAuth<'a>>, String> {
+) -> Result<Option<FederatedAuth>, String> {
     match merged_request_auth(model, base) {
         MergedAuth::Owned => Ok(None),
         MergedAuth::SuppressedAuthorization => {
@@ -550,15 +551,17 @@ async fn resolve_federation<'a>(
                 && let Some(runtime) = runtime
                 && let Some(config) = config_from_env(base.env.as_ref(), runtime.env.as_ref())
             {
-                let access = runtime
-                    .tokens
-                    .token(&model.base_url, &config, signal)
+                if signal.is_cancelled() {
+                    return Err(FederationError::Aborted.to_string());
+                }
+                let cache = runtime.tokens.select(&model.base_url, config);
+                let access = cache
+                    .token(signal)
                     .await
                     .map_err(|error| error.to_string())?;
                 return Ok(Some(FederatedAuth {
-                    tokens: &runtime.tokens,
-                    config,
-                    base_url: &model.base_url,
+                    cache,
+                    dispatched: false,
                     access,
                     prior_credentials: CredentialRedactor::unconfigured(),
                 }));

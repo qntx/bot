@@ -160,6 +160,9 @@ pub(crate) enum FederationError {
     /// A successful response had no nonempty access token.
     #[error("Token endpoint response missing access_token")]
     TokenResponseMissingAccessToken,
+    /// The bearer cannot be represented as an HTTP header value.
+    #[error("Token endpoint response: invalid access_token")]
+    TokenResponseInvalidAccessToken,
     /// A successful response named a non-Bearer token type.
     #[error("Token endpoint response: unsupported token_type (want Bearer)")]
     TokenResponseUnsupportedType,
@@ -194,27 +197,11 @@ struct CacheKey {
     config: FederationConfig,
 }
 
-struct CurrentCache {
-    key: CacheKey,
+#[derive(Default)]
+struct CacheState {
     cached: Option<AccessToken>,
     pending: Option<Arc<PendingExchange>>,
     last_advisory_error: f64,
-}
-
-impl CurrentCache {
-    const fn new(key: CacheKey) -> Self {
-        Self {
-            key,
-            cached: None,
-            pending: None,
-            last_advisory_error: 0.0,
-        }
-    }
-}
-
-#[derive(Default)]
-struct CacheState {
-    current: Option<CurrentCache>,
 }
 
 type ExchangeResult = Result<AccessToken, FederationError>;
@@ -251,13 +238,12 @@ impl Drop for ExchangeWaiter {
         {
             return;
         }
-        if let Some(current) = state.current.as_mut()
-            && current
-                .pending
-                .as_ref()
-                .is_some_and(|pending| Arc::ptr_eq(pending, &self.pending))
+        if state
+            .pending
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, &self.pending))
         {
-            current.pending = None;
+            state.pending = None;
         }
         drop(state);
         self.pending.cancel.cancel();
@@ -270,6 +256,16 @@ impl Drop for ExchangeWaiter {
 /// cannot install or clear the state of its replacement.
 #[derive(Clone)]
 pub(crate) struct FederationTokens {
+    http: Arc<HttpClient>,
+    files: Arc<dyn FileRead>,
+    current: Arc<Mutex<Option<FederationCache>>>,
+}
+
+/// One configuration generation. Every attempt of a request uses the same
+/// handle, even if another request has since switched the adapter's cache.
+#[derive(Clone)]
+pub(crate) struct FederationCache {
+    key: CacheKey,
     http: Arc<HttpClient>,
     files: Arc<dyn FileRead>,
     state: Arc<Mutex<CacheState>>,
@@ -287,11 +283,35 @@ impl FederationTokens {
         Self {
             http,
             files,
-            state: Arc::new(Mutex::new(CacheState::default())),
+            current: Arc::default(),
         }
     }
 
-    /// The bearer token for `config`, refreshing or joining an exchange per
+    /// Only starting a request may change the current configuration.
+    pub(crate) fn select(&self, base_url: &str, config: FederationConfig) -> FederationCache {
+        let key = CacheKey {
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            config,
+        };
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cache) = &*current
+            && cache.key == key
+        {
+            return cache.clone();
+        }
+        current
+            .insert(FederationCache {
+                key,
+                http: Arc::clone(&self.http),
+                files: Arc::clone(&self.files),
+                state: Arc::default(),
+            })
+            .clone()
+    }
+}
+
+impl FederationCache {
+    /// The bearer token for this configuration, refreshing or joining an exchange per
     /// the SDK cache policy.
     ///
     /// # Errors
@@ -299,18 +319,12 @@ impl FederationTokens {
     /// stop the caller before inference.
     pub(crate) async fn token(
         &self,
-        base_url: &str,
-        config: &FederationConfig,
         signal: &CancellationToken,
     ) -> Result<AccessToken, FederationError> {
         if signal.is_cancelled() {
             return Err(FederationError::Aborted);
         }
-        let key = CacheKey {
-            base_url: base_url.trim_end_matches('/').to_owned(),
-            config: config.clone(),
-        };
-        let (shared, waiter) = match self.acquire_token(&key, now_seconds()) {
+        let (shared, waiter) = match self.acquire_token(now_seconds()) {
             TokenAcquisition::Cached(token) => return Ok(token),
             TokenAcquisition::Wait(shared, waiter) => (shared, waiter),
         };
@@ -329,58 +343,37 @@ impl FederationTokens {
 
     /// Choose a cached token or join/start the current exchange while the
     /// state lock is held. The lock never crosses the caller's wait.
-    fn acquire_token(&self, key: &CacheKey, now: f64) -> TokenAcquisition {
+    fn acquire_token(&self, now: f64) -> TokenAcquisition {
         let mut state = lock_cache(&self.state);
-        if state
-            .current
-            .as_ref()
-            .is_some_and(|current| current.key != *key)
-        {
-            state.current = None;
+        if let Some(token) = self.cached_or_start_advisory(&mut state, now) {
+            return TokenAcquisition::Cached(token);
         }
-        let current = state
-            .current
-            .get_or_insert_with(|| CurrentCache::new(key.clone()));
-        let acquisition = if let Some(token) = self.cached_or_start_advisory(current, now) {
-            TokenAcquisition::Cached(token)
-        } else {
-            let pending = current
+        let pending = Arc::clone(
+            state
                 .pending
-                .get_or_insert_with(|| self.start_exchange(&current.key, false));
-            pending.waiters.fetch_add(1, Ordering::AcqRel);
-            TokenAcquisition::Wait(
-                pending.shared.clone(),
-                ExchangeWaiter {
-                    state: Arc::clone(&self.state),
-                    pending: Arc::clone(pending),
-                },
-            )
-        };
+                .get_or_insert_with(|| self.start_exchange(false)),
+        );
+        pending.waiters.fetch_add(1, Ordering::AcqRel);
         drop(state);
-        acquisition
+        TokenAcquisition::Wait(
+            pending.shared.clone(),
+            ExchangeWaiter {
+                state: Arc::clone(&self.state),
+                pending,
+            },
+        )
     }
 
     /// Forget `rejected` after the endpoint refuses it, but only when it is
     /// still the cached credential for this exact configuration. A newer
     /// token won by a concurrent renewal must survive a late rejection of
     /// the old one.
-    pub(crate) fn invalidate(
-        &self,
-        base_url: &str,
-        config: &FederationConfig,
-        rejected: &AccessToken,
-    ) {
-        let key = CacheKey {
-            base_url: base_url.trim_end_matches('/').to_owned(),
-            config: config.clone(),
-        };
+    pub(crate) fn invalidate(&self, rejected: &AccessToken) {
         let mut state = lock_cache(&self.state);
         rejected.revoked.store(true, Ordering::Release);
-        if let Some(current) = state.current.as_mut()
-            && current.key == key
-            && let Some(cached) = current
-                .cached
-                .take_if(|cached| cached.token == rejected.token)
+        if let Some(cached) = state
+            .cached
+            .take_if(|cached| cached.token == rejected.token)
         {
             cached.revoked.store(true, Ordering::Release);
         }
@@ -388,11 +381,7 @@ impl FederationTokens {
 
     /// The cache-hit half of the SDK renewal policy. Advisory renewal starts
     /// in the background and the caller keeps the stale-but-valid token.
-    fn cached_or_start_advisory(
-        &self,
-        current: &mut CurrentCache,
-        now: f64,
-    ) -> Option<AccessToken> {
+    fn cached_or_start_advisory(&self, current: &mut CacheState, now: f64) -> Option<AccessToken> {
         let cached = current.cached.as_ref()?;
         let remaining = cached.remaining(now);
         if remaining > ADVISORY_REFRESH_THRESHOLD_SECONDS {
@@ -404,19 +393,19 @@ impl FederationTokens {
         if current.pending.is_none()
             && now - current.last_advisory_error >= ADVISORY_REFRESH_BACKOFF_SECONDS
         {
-            current.pending = Some(self.start_exchange(&current.key, true));
+            current.pending = Some(self.start_exchange(true));
         }
         Some(cached.clone())
     }
 
     /// The caller holds the publication lock until the pending entry is installed.
-    fn start_exchange(&self, key: &CacheKey, advisory: bool) -> Arc<PendingExchange> {
+    fn start_exchange(&self, advisory: bool) -> Arc<PendingExchange> {
         let cancel = Arc::new(CancellationToken::new());
         let exchange_cancel = Arc::clone(&cancel);
         let http = Arc::clone(&self.http);
         let files = Arc::clone(&self.files);
         let state = Arc::clone(&self.state);
-        let run_key = key.clone();
+        let run_key = self.key.clone();
         let join = tokio::spawn(async move {
             let exchange = exchange_token(
                 &http,
@@ -459,21 +448,15 @@ fn finish_exchange(
     now: f64,
 ) {
     let mut state = lock_cache(state);
-    let Some(current) = state.current.as_mut().filter(|current| {
-        current
-            .pending
-            .as_ref()
-            .is_some_and(|pending| Arc::ptr_eq(&pending.cancel, cancel))
-    }) else {
+    let Some(pending) = state
+        .pending
+        .take_if(|entry| Arc::ptr_eq(&entry.cancel, cancel))
+    else {
         return;
     };
-    let advisory = current
-        .pending
-        .take()
-        .is_some_and(|pending| !pending.cancel_with_waiters);
     match result {
-        Ok(token) => current.cached = Some(token.clone()),
-        Err(_) if advisory => current.last_advisory_error = now,
+        Ok(token) => state.cached = Some(token.clone()),
+        Err(_) if !pending.cancel_with_waiters => state.last_advisory_error = now,
         Err(_) => {}
     }
     drop(state);
@@ -685,6 +668,8 @@ fn parse_token_response(bytes: &[u8], now: f64, status: u16) -> ExchangeResult {
         .and_then(Value::as_str)
         .filter(|token| !token.is_empty())
         .ok_or(FederationError::TokenResponseMissingAccessToken)?;
+    reqwest::header::HeaderValue::from_bytes(access_token.as_bytes())
+        .map_err(|_| FederationError::TokenResponseInvalidAccessToken)?;
     if let Some(token_type) = data.get("token_type").filter(|value| !value.is_null()) {
         let valid = token_type
             .as_str()
@@ -774,9 +759,10 @@ mod tests {
         let cache = FederationTokens::new(
             Arc::new(HttpClient::new(HttpClientConfig::default())),
             Arc::new(NoFileRead),
-        );
+        )
+        .select(&key.base_url, key.config);
         let acquire = || {
-            let TokenAcquisition::Wait(_, waiter) = cache.acquire_token(&key, 0.0) else {
+            let TokenAcquisition::Wait(_, waiter) = cache.acquire_token(0.0) else {
                 return Err("unexpected cache hit");
             };
             Ok(waiter)
@@ -817,7 +803,7 @@ mod tests {
         if retire_first {
             complete(&old, "retired");
         }
-        let TokenAcquisition::Cached(token) = cache.acquire_token(&key, 0.0) else {
+        let TokenAcquisition::Cached(token) = cache.acquire_token(0.0) else {
             return Err("current result was lost");
         };
         if token.token != "current" {
@@ -849,17 +835,17 @@ mod tests {
         let cache = FederationTokens::new(
             Arc::new(HttpClient::new(HttpClientConfig::default())),
             Arc::new(files),
-        );
+        )
+        .select(&key.base_url, key.config);
         let signal = CancellationToken::new();
-        let _initial = cache.token(&key.base_url, &key.config, &signal).await?;
-        let mut renewal = Box::pin(cache.token(&key.base_url, &key.config, &signal));
+        let _initial = cache.token(&signal).await?;
+        let mut renewal = Box::pin(cache.token(&signal));
         if futures::poll!(&mut renewal).is_ready() {
             return Err("mandatory renewal did not wait".into());
         }
         let published = lock_cache(&cache.state)
-            .current
+            .pending
             .as_ref()
-            .and_then(|current| current.pending.as_ref())
             .ok_or("missing exchange")?
             .shared
             .clone();
