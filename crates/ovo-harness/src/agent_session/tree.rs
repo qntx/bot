@@ -329,6 +329,7 @@ struct NavigationContext {
     editor_text: Option<String>,
     entries: Vec<Entry>,
     options: NavigateTreeOptions,
+    summary_model: Option<ovo_ai::types::model::Model>,
     token: CancellationToken,
 }
 
@@ -347,16 +348,18 @@ enum NavigationSummary {
 async fn summarize_navigation(
     context: &NavigationContext,
 ) -> Result<NavigationSummary, NavigateTreeError> {
-    if !context.options.summarize || context.entries.is_empty() {
+    let Some(model) = context.summary_model.clone() else {
+        return Ok(NavigationSummary::None);
+    };
+    if context.entries.is_empty() {
         return Ok(NavigationSummary::None);
     }
-    let Some(request) = super::compaction::summarization_request(
+    let request = super::compaction::summarization_request(
         &context.shared,
         &context.agent,
+        model,
         context.token.clone(),
-    ) else {
-        return Err(NavigateTreeError::Persist(WriteError::Closed));
-    };
+    );
     let mut options = BranchSummaryOptions::new(request);
     options
         .custom_instructions
@@ -601,9 +604,14 @@ impl AgentSession {
                 summary_entry: None,
             }));
         }
-        if options.summarize && self.model().is_none() {
-            return NavigationRun::finished(Err(NavigateTreeError::NoModel));
-        }
+        let summary_model = if options.summarize {
+            let Some(model) = self.model() else {
+                return NavigationRun::finished(Err(NavigateTreeError::NoModel));
+            };
+            Some(model)
+        } else {
+            None
+        };
 
         let leaf_for_entries = new_leaf.clone();
         let old_for_entries = old_leaf.clone();
@@ -634,6 +642,7 @@ impl AgentSession {
             editor_text,
             entries,
             options,
+            summary_model,
             token,
         };
         run.guard = Some(super::RunGuard::new(self, settled));

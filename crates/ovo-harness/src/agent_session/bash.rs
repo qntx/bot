@@ -270,17 +270,10 @@ mod tests {
                 .set(session.session_file().expect("path").to_path_buf())
                 .expect("arm path");
             let writer = Arc::new(SessionWriter::spawn(session).expect("writer"));
-            let shared = Arc::new(Shared {
-                writer,
-                state: Arc::default(),
-                agent: OnceLock::new(),
-                settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
-                    serde_json::Map::new(),
-                ))),
-                stream_fn: Mutex::new(None),
-                base_stream_options: Mutex::new(None),
-                sources,
-            });
+            let settings = Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
+                serde_json::Map::new(),
+            )));
+            let shared = crate::agent_session::test_shared(writer, settings, sources);
             shared
                 .lock()
                 .pending_bash_messages

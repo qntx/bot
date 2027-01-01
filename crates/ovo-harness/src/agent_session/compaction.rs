@@ -116,22 +116,6 @@ pub(crate) fn threshold_decision(
     should_compact(context_tokens, context_window, settings)
 }
 
-pub(super) fn stream_parts(
-    shared: &Shared,
-) -> Option<(Arc<dyn ovo_agent::StreamFn>, SimpleStreamOptions)> {
-    let stream_fn = shared
-        .stream_fn
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()?;
-    let options = shared
-        .base_stream_options
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()?;
-    Some((stream_fn, options))
-}
-
 pub(super) fn current_model(shared: &Shared) -> Option<Model> {
     shared.agent()?.selected_model()
 }
@@ -139,10 +123,13 @@ pub(super) fn current_model(shared: &Shared) -> Option<Model> {
 pub(super) fn summarization_request(
     shared: &Arc<Shared>,
     agent: &Arc<ovo_agent::Agent>,
+    fallback_model: Model,
     token: CancellationToken,
-) -> Option<SummarizationRequest> {
-    let (stream_fn, options) = stream_parts(shared)?;
-    let (model, thinking_level) = shared.model_selection(agent);
+) -> SummarizationRequest {
+    let stream_fn = Arc::clone(&shared.stream_fn);
+    let options = shared.base_stream_options.clone();
+    let (selected, thinking_level) = shared.model_selection(agent);
+    let model = selected.unwrap_or(fallback_model);
     // Preparation needs a context budget, but split summaries and retries
     // can span a selection change. Route each attempt like a normal turn.
     let session = Arc::clone(shared);
@@ -156,16 +143,16 @@ pub(super) fn summarization_request(
             stream_fn.stream(&selected, context, attempt)
         },
     );
-    Some(SummarizationRequest {
+    SummarizationRequest {
         stream_fn,
-        model: model?,
+        model,
         options,
         thinking_level,
         session_id: None,
         retry: Some(shared.summarization_retry()),
         sources: Arc::clone(&shared.sources),
         signal: token,
-    })
+    }
 }
 
 fn retry_callbacks(
@@ -411,10 +398,7 @@ pub(crate) async fn run_auto_compaction(
         );
         token
     };
-    let Some(request) = summarization_request(shared, &agent, token.clone()) else {
-        shared.lock().compaction_token = None;
-        return Ok(false);
-    };
+    let request = summarization_request(shared, &agent, model, token.clone());
     let result =
         execute_auto_compaction(shared, &preparation, &request, &token, &agent, reason).await;
     Ok(finish_auto_compaction(
@@ -711,9 +695,7 @@ pub(super) async fn run_manual_compaction(
                 CompactError::NothingToCompact
             });
         };
-        let Some(request) = summarization_request(shared, agent, token.clone()) else {
-            return Err(CompactError::Cancelled);
-        };
+        let request = summarization_request(shared, agent, model, token.clone());
         let result = summarize_with_retry_events(
             &preparation,
             &request,

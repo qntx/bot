@@ -445,8 +445,8 @@ pub(crate) struct Shared {
     /// Published effective settings. Runtime readers and the stream closure
     /// share this snapshot, not the lock used for storage and reload.
     settings: Arc<Mutex<ovo_config::SettingsManager>>,
-    stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
-    base_stream_options: Mutex<Option<SimpleStreamOptions>>,
+    stream_fn: Arc<dyn ovo_agent::StreamFn>,
+    base_stream_options: SimpleStreamOptions,
     sources: Arc<dyn Sources>,
 }
 
@@ -1558,11 +1558,11 @@ fn stream_retry_values(
 /// Capture the live settings, writer status and models, never `Shared`:
 /// `Shared` stores the closure itself.
 fn build_stream_fn(
-    shared: &Arc<Shared>,
+    settings: &Arc<Mutex<ovo_config::SettingsManager>>,
+    poison: tokio::sync::watch::Receiver<Option<crate::writer::WriteError>>,
     models: &Arc<ovo_ai::models::Models>,
 ) -> Arc<dyn ovo_agent::StreamFn> {
-    let settings = Arc::clone(&shared.settings);
-    let poison = shared.writer.poison.clone();
+    let settings = Arc::clone(settings);
     let models = Arc::clone(models);
     Arc::new(
         move |model: &Model,
@@ -1605,6 +1605,22 @@ fn build_stream_fn(
     )
 }
 
+fn build_base_stream_options(
+    options: &AgentSessionOptions,
+    snapshot: &SessionSnapshot,
+    settings: &Mutex<ovo_config::SettingsManager>,
+) -> SimpleStreamOptions {
+    let mut stream_options = SimpleStreamOptions::default();
+    stream_options.base.identity.clone_from(&options.identity);
+    stream_options.thinking_budgets = settings
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .thinking_budgets()
+        .and_then(|budgets| thinking_budgets_from_raw(&budgets.raw));
+    stream_options.base.session_id = Some(snapshot.session_id.clone());
+    stream_options
+}
+
 /// Construct the agent with the stream function, initial state, hooks, and
 /// listener wired to the shared runtime state.
 fn build_agent(
@@ -1620,36 +1636,19 @@ fn build_agent(
         .iter()
         .filter_map(|message| message.to_agent_message().ok())
         .collect::<Vec<_>>();
-    let mut stream_options = SimpleStreamOptions::default();
-    stream_options.base.identity.clone_from(&options.identity);
-    {
-        let settings = shared.settings();
-        stream_options.thinking_budgets = settings
-            .thinking_budgets()
-            .and_then(|budgets| thinking_budgets_from_raw(&budgets.raw));
-    }
-    stream_options.base.session_id = Some(snapshot.session_id.clone());
-    let stream_fn = build_stream_fn(shared, &options.models);
-    *shared
-        .stream_fn
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&stream_fn));
-    *shared
-        .base_stream_options
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stream_options.clone());
     // sdk.js L287: the agent carries the `maxRetryDelayMs` of its creation on
     // every loop config, so an ordinary request keeps this cap no matter what
     // a reload changes; the `??` fallback inside the stream closure only ever
     // fires for summary requests, which are built off `base_stream_options`
-    // stored above and therefore read the current cap.
+    // (where `max_retry_delay_ms` stays `None`) and therefore read the current cap.
+    let mut stream_options = shared.base_stream_options.clone();
     stream_options.base.max_retry_delay_ms = Some(
         shared
             .settings()
             .provider_retry_settings()
             .max_retry_delay_ms,
     );
-    let mut agent_options = AgentOptions::new(stream_fn);
+    let mut agent_options = AgentOptions::new(Arc::clone(&shared.stream_fn));
     agent_options.initial_state.system_prompt = None;
     agent_options.initial_state.model = selected_model;
     agent_options.initial_state.thinking_level = Some(thinking);
@@ -1741,13 +1740,16 @@ impl AgentSession {
         let (registry, active_tools_vec, active_names, shell_environment) =
             build_tool_loadout(&options, &snapshot)?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
+        let settings = Arc::new(Mutex::new(effective_settings(&options.settings)));
+        let base_stream_options = build_base_stream_options(&options, &snapshot, &settings);
+        let stream_fn = build_stream_fn(&settings, writer.poison.clone(), &options.models);
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
             state,
             agent: OnceLock::new(),
-            settings: Arc::new(Mutex::new(effective_settings(&options.settings))),
-            stream_fn: Mutex::new(None),
-            base_stream_options: Mutex::new(None),
+            settings,
+            stream_fn,
+            base_stream_options,
             sources: Arc::clone(&options.sources),
         });
         let agent = build_agent(&options, &snapshot, thinking, model, &shared);
@@ -2835,12 +2837,31 @@ async fn release_unstarted_run(shared: &Arc<Shared>) {
 }
 
 #[cfg(test)]
+pub(super) fn test_shared(
+    writer: Arc<SessionWriter>,
+    settings: Arc<Mutex<ovo_config::SettingsManager>>,
+    sources: Arc<dyn Sources>,
+) -> Arc<Shared> {
+    let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
+    let stream_fn = build_stream_fn(&settings, writer.poison.clone(), &models);
+    Arc::new(Shared {
+        writer,
+        state: Arc::default(),
+        agent: OnceLock::new(),
+        settings,
+        stream_fn,
+        base_stream_options: SimpleStreamOptions::default(),
+        sources,
+    })
+}
+
+#[cfg(test)]
 #[expect(
     clippy::excessive_nesting,
     reason = "integration-style protocol tests nest a runtime, spawns and guards"
 )]
 mod release_unstarted_run_tests {
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex};
 
     use ovo_session::{BashExecutionMessage, SessionMessage};
 
@@ -2859,17 +2880,10 @@ mod release_unstarted_run_tests {
             )
             .expect("session");
         let writer = Arc::new(SessionWriter::spawn(session).expect("writer"));
-        let shared = Arc::new(Shared {
-            writer,
-            state: Arc::default(),
-            agent: OnceLock::new(),
-            settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
-                serde_json::Map::new(),
-            ))),
-            stream_fn: Mutex::new(None),
-            base_stream_options: Mutex::new(None),
-            sources,
-        });
+        let settings = Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
+            serde_json::Map::new(),
+        )));
+        let shared = super::test_shared(writer, settings, sources);
         (temp, shared)
     }
 
@@ -3185,7 +3199,7 @@ mod graph_release_tests {
 
 #[cfg(test)]
 mod stream_closure_retention {
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::sync::{Arc, Mutex};
 
     use super::{Shared, build_stream_fn};
     use crate::writer::SessionWriter;
@@ -3202,15 +3216,7 @@ mod stream_closure_retention {
             )
             .expect("session");
         let writer = Arc::new(SessionWriter::spawn(session).expect("writer"));
-        Arc::new(Shared {
-            writer,
-            state: Arc::default(),
-            agent: OnceLock::new(),
-            settings: Arc::clone(settings),
-            stream_fn: Mutex::new(None),
-            base_stream_options: Mutex::new(None),
-            sources,
-        })
+        super::test_shared(writer, Arc::clone(settings), sources)
     }
 
     /// The stream closure must capture the settings handle and nothing of the
@@ -3222,10 +3228,11 @@ mod stream_closure_retention {
             serde_json::Map::new(),
         )));
         let shared = test_shared(&settings);
+        let weak_shared = Arc::downgrade(&shared);
         let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
         let shared_before = Arc::strong_count(&shared);
         let settings_before = Arc::strong_count(&settings);
-        let closure = build_stream_fn(&shared, &models);
+        let closure = build_stream_fn(&settings, shared.writer.poison.clone(), &models);
         assert_eq!(
             Arc::strong_count(&settings),
             settings_before + 1,
@@ -3237,6 +3244,12 @@ mod stream_closure_retention {
             "the closure must not hold a strong reference to Shared"
         );
         drop(closure);
+        drop(shared);
+        assert_eq!(
+            weak_shared.strong_count(),
+            0,
+            "Shared drops cleanly with no self-referential cycle"
+        );
     }
 }
 
