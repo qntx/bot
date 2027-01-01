@@ -259,10 +259,7 @@ impl Models {
     ) -> Result<(), ModelsError> {
         // Upstream races the *whole* operation against the linked
         // signal — a cancel resolves `Ok(())` and cleanup always runs.
-        let body = async {
-            self.refresh_operation_body(provider, allow_network, force, generation, signal)
-                .await
-        };
+        let body = self.refresh_operation_body(provider, allow_network, force, generation, signal);
         tokio::select! {
             result = body => result,
             () = signal.cancelled() => Ok(()),
@@ -323,8 +320,8 @@ impl Models {
         )
         .await
     }
-    /// `runProviderRefreshPhase` raced against the linked signal
-    /// (`raceWithAbortSignal`).
+    /// `runProviderRefreshPhase`. Cancellation is owned by
+    /// `refresh_operation`'s outer `tokio::select!`.
     pub(super) async fn refresh_phase(
         &self,
         provider: &Arc<dyn Provider>,
@@ -342,7 +339,7 @@ impl Models {
         let Some(hook) = provider.refresh_models() else {
             return Ok(());
         };
-        let run = hook.refresh(RefreshModelsContext {
+        hook.refresh(RefreshModelsContext {
             credential,
             stored,
             publish,
@@ -350,11 +347,8 @@ impl Models {
             force: if allow_network { force } else { None },
             signal: signal.clone(),
             base_url: provider.base_url().map(str::to_owned),
-        });
-        tokio::select! {
-            result = run => result,
-            () = signal.cancelled() => Ok(()),
-        }
+        })
+        .await
     }
     /// `resolveRefreshCredential` (models.ts:626-652): an unexpired
     /// stored OAuth credential is used as-is; a truly expired one

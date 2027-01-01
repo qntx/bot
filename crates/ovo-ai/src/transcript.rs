@@ -103,27 +103,33 @@ pub const fn without_initial_system_message(messages: &[Message]) -> &[Message] 
 /// delta in order.
 #[must_use]
 pub fn get_current_tools(messages: &[Message]) -> Vec<Tool> {
-    let mut tools: BTreeMap<String, Tool> = BTreeMap::new();
+    current_tools_from_system(messages.iter().filter_map(|message| match message {
+        Message::System(message) => Some(message),
+        _ => None,
+    }))
+}
+
+fn current_tools_from_system<'a>(
+    messages: impl IntoIterator<Item = &'a SystemMessage>,
+) -> Vec<Tool> {
+    let mut tools: BTreeMap<&'a str, &'a Tool> = BTreeMap::new();
     // Insertion order is first-declaration order, like upstream's Map.
-    let mut order = Vec::new();
+    let mut order: Vec<&'a str> = Vec::new();
     for message in messages {
-        let Message::System(message) = message else {
-            continue;
-        };
         for tool in message.tools_removed.iter().flatten() {
-            if tools.remove(&tool.name).is_some() {
-                order.retain(|name: &String| name != &tool.name);
+            if tools.remove(tool.name.as_str()).is_some() {
+                order.retain(|&name| name != tool.name);
             }
         }
         for tool in message.tools_added.iter().flatten() {
-            if tools.insert(tool.name.clone(), tool.clone()).is_none() {
-                order.push(tool.name.clone());
+            if tools.insert(tool.name.as_str(), tool).is_none() {
+                order.push(tool.name.as_str());
             }
         }
     }
     order
         .into_iter()
-        .filter_map(|name| tools.get(&name).cloned())
+        .filter_map(|name| tools.get(name).copied().cloned())
         .collect()
 }
 
@@ -287,15 +293,17 @@ pub fn get_current_system_prompt(messages: &[Message]) -> String {
 #[must_use]
 pub fn collapse_system_messages(context: &TranscriptContext) -> TranscriptContext {
     let head = get_current_system_message(context.messages());
-    let mut messages: Vec<Message> = context
-        .messages()
-        .iter()
-        .filter(|message| !matches!(message, Message::System(_)))
-        .cloned()
-        .collect();
+    let mut messages = Vec::with_capacity(context.messages().len() + usize::from(head.is_some()));
     if let Some(head) = head {
-        messages.insert(0, Message::System(head));
+        messages.push(Message::System(head));
     }
+    messages.extend(
+        context
+            .messages()
+            .iter()
+            .filter(|message| !matches!(message, Message::System(_)))
+            .cloned(),
+    );
     TranscriptContext { messages }
 }
 
@@ -324,15 +332,22 @@ pub fn to_tool_declaration(tool: &Tool) -> Tool {
 }
 
 /// `declarationsEqual`: whether two tools declare the same interface to the
-/// model. Both sides go through [`to_tool_declaration`] first; comparing the
-/// serialized declarations is exact (same key order).
+/// model.
+///
+/// Compares the fields directly and `parameters` through `ovo_ai::json` to
+/// preserve exact JS key-order and number semantics without cloning either tool.
 #[must_use]
 pub fn declarations_equal(left: &Tool, right: &Tool) -> bool {
-    matches!(
-        (crate::json::to_string(&to_tool_declaration(left)),
-         crate::json::to_string(&to_tool_declaration(right))),
-        (Ok(left), Ok(right)) if left == right
-    )
+    left.name == right.name
+        && left.description == right.description
+        && left.constrained_sampling == right.constrained_sampling
+        && matches!(
+            (
+                crate::json::to_vec(&left.parameters),
+                crate::json::to_vec(&right.parameters),
+            ),
+            (Ok(left_bytes), Ok(right_bytes)) if left_bytes == right_bytes
+        )
 }
 
 /// `getToolStateChanges`: the difference of two complete tool states. A
@@ -384,21 +399,21 @@ pub fn get_tool_state_changes(previous: &[Tool], current: &[Tool]) -> ToolStateC
 /// state, in first-declaration order.
 #[must_use]
 pub fn get_declared_tools(messages: &[Message]) -> Vec<Tool> {
-    let mut order = Vec::new();
-    let mut declared: BTreeMap<String, Tool> = BTreeMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    let mut declared: BTreeMap<&str, &Tool> = BTreeMap::new();
     for message in messages {
         let Message::System(message) = message else {
             continue;
         };
         for tool in message.tools_added.iter().flatten() {
-            if declared.insert(tool.name.clone(), tool.clone()).is_none() {
-                order.push(tool.name.clone());
+            if declared.insert(tool.name.as_str(), tool).is_none() {
+                order.push(tool.name.as_str());
             }
         }
     }
     order
         .into_iter()
-        .filter_map(|name| declared.get(&name).cloned())
+        .filter_map(|name| declared.get(name).copied().cloned())
         .collect()
 }
 
@@ -406,24 +421,22 @@ pub fn get_declared_tools(messages: &[Message]) -> Vec<Tool> {
 /// same-name redeclaration that an addition-only transport cannot replay.
 #[must_use]
 pub fn has_non_additive_tool_changes(messages: &[Message]) -> bool {
-    let system: Vec<&SystemMessage> = messages
-        .iter()
-        .filter_map(|message| match message {
-            Message::System(message) => Some(message),
-            _ => None,
-        })
-        .collect();
-    last_non_additive_tool_change(&system) >= 0
+    last_non_additive_tool_change(messages.iter().filter_map(|message| match message {
+        Message::System(message) => Some(message),
+        _ => None,
+    })) >= 0
 }
 
 /// Index of the last system message with a removal or same-name
 /// redeclaration, or -1. A name declared before counts as a redeclaration
 /// even after its removal (Kimi K3 ignores a removed tool that a later tool
 /// message declares again).
-fn last_non_additive_tool_change(system_messages: &[&SystemMessage]) -> isize {
+fn last_non_additive_tool_change<'a>(
+    system_messages: impl IntoIterator<Item = &'a SystemMessage>,
+) -> isize {
     let mut declared = std::collections::BTreeSet::new();
     let mut last = -1isize;
-    for (index, message) in system_messages.iter().enumerate() {
+    for (index, message) in system_messages.into_iter().enumerate() {
         if message
             .tools_removed
             .as_ref()
@@ -432,7 +445,7 @@ fn last_non_additive_tool_change(system_messages: &[&SystemMessage]) -> isize {
             last = isize::try_from(index).unwrap_or(isize::MAX);
         }
         for tool in message.tools_added.iter().flatten() {
-            if !declared.insert(tool.name.clone()) {
+            if !declared.insert(tool.name.as_str()) {
                 last = isize::try_from(index).unwrap_or(isize::MAX);
             }
         }
@@ -471,35 +484,106 @@ pub fn resolve_transcript_tools(
     messages: &[Message],
     support: TranscriptToolSupport,
 ) -> TranscriptTools {
-    let system_messages: Vec<&SystemMessage> = messages
-        .iter()
-        .filter_map(|message| match message {
+    let system_iter = || {
+        messages.iter().filter_map(|message| match message {
             Message::System(message) => Some(message),
             _ => None,
         })
-        .collect();
+    };
     match support {
-        TranscriptToolSupport::None => TranscriptTools {
-            request_tools: get_current_tools(messages),
-            folded_system_messages: system_messages.len(),
-        },
+        TranscriptToolSupport::None => {
+            let mut folded_system_messages = 0usize;
+            let request_tools = current_tools_from_system(system_iter().inspect(|_| {
+                folded_system_messages += 1;
+            }));
+            TranscriptTools {
+                request_tools,
+                folded_system_messages,
+            }
+        }
         TranscriptToolSupport::Changes => TranscriptTools {
             request_tools: Vec::new(),
             folded_system_messages: 0,
         },
         TranscriptToolSupport::Additions => {
+            let system_messages: Vec<&SystemMessage> = system_iter().collect();
             let initial_fold = usize::from(get_initial_system_message(messages).is_some());
-            let last = last_non_additive_tool_change(&system_messages);
+            let last = last_non_additive_tool_change(system_messages.iter().copied());
             let folded = initial_fold.max(usize::try_from(last + 1).unwrap_or(0));
-            let prefix: Vec<Message> = system_messages
-                .iter()
-                .take(folded)
-                .map(|message| Message::System((*message).clone()))
-                .collect();
             TranscriptTools {
-                request_tools: get_current_tools(&prefix),
+                request_tools: current_tools_from_system(system_messages.into_iter().take(folded)),
                 folded_system_messages: folded,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::tool::{ConstrainedSampling, ConstrainedSamplingConfig, StrictMode};
+
+    fn tool(name: &str, description: &str, parameters: Map<String, Value>) -> Tool {
+        Tool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            parameters,
+            constrained_sampling: None,
+        }
+    }
+
+    #[test]
+    fn declarations_equal_checks_fields_and_js_parameters() {
+        let mut params_a = Map::new();
+        params_a.insert(String::from("b"), Value::from(1));
+        params_a.insert(String::from("1"), Value::from(1.0));
+
+        let mut params_b = Map::new();
+        params_b.insert(String::from("1"), Value::from(1));
+        params_b.insert(String::from("b"), Value::from(1.0));
+
+        assert!(
+            declarations_equal(&tool("t", "d", params_a.clone()), &tool("t", "d", params_b)),
+            "array-index key ordering and JS numeric equality must match"
+        );
+
+        let mut params_order = Map::new();
+        params_order.insert(String::from("a"), Value::from(1));
+        params_order.insert(String::from("b"), Value::from(2));
+        let mut params_order_swapped = Map::new();
+        params_order_swapped.insert(String::from("b"), Value::from(2));
+        params_order_swapped.insert(String::from("a"), Value::from(1));
+        assert!(
+            !declarations_equal(
+                &tool("t", "d", params_order),
+                &tool("t", "d", params_order_swapped),
+            ),
+            "non-index parameter key order must matter"
+        );
+
+        assert!(
+            !declarations_equal(
+                &tool("t", "d", params_a.clone()),
+                &tool("t2", "d", params_a.clone())
+            ),
+            "name mismatch"
+        );
+        assert!(
+            !declarations_equal(
+                &tool("t", "d", params_a.clone()),
+                &tool("t", "d2", params_a.clone())
+            ),
+            "description mismatch"
+        );
+        let mut constrained = tool("t", "d", params_a.clone());
+        constrained.constrained_sampling = Some(ConstrainedSampling::Config(
+            ConstrainedSamplingConfig::JsonSchema {
+                strict: StrictMode::Require,
+            },
+        ));
+        assert!(
+            !declarations_equal(&tool("t", "d", params_a), &constrained),
+            "constrained_sampling mismatch"
+        );
     }
 }

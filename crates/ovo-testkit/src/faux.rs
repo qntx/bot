@@ -1359,8 +1359,6 @@ pub fn faux_provider_with_auth(
         images: BTreeMap::new(),
         classifiers: BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     };
     let built = create_provider(spec)?;
     let chat_models = built.get_models().to_vec();

@@ -255,20 +255,6 @@ pub enum CacheRetention {
     Long,
 }
 
-/// Cost in USD per million tokens.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelCostRates {
-    /// Input cost.
-    pub input: f64,
-    /// Output cost.
-    pub output: f64,
-    /// Cache-read cost.
-    pub cache_read: f64,
-    /// Cache-write cost.
-    pub cache_write: f64,
-}
-
 /// A request-wide pricing tier; the highest matching threshold applies.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
