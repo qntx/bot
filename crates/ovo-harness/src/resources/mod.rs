@@ -517,14 +517,19 @@ fn resolve_kind(
         &mut target,
     );
     // Auto-discovery. The override matching uses the whole settings entry
-    // list of the owning scope, not only the pattern entries.
+    // list of the owning scope, not only the pattern entries; the override
+    // globs compile once per batch rather than once per collected file.
     let mut add_auto = |collected: Vec<PathBuf>,
                         rank: u8,
                         scope: source_info::SourceScope,
                         overrides: &[String],
                         base: &Path| {
+        if collected.is_empty() {
+            return;
+        }
+        let overrides = patterns::Overrides::compile(overrides);
         for path in collected {
-            let enabled = patterns::is_enabled_by_overrides(&path, overrides, base);
+            let enabled = overrides.is_enabled(&path, base);
             target.add(
                 path,
                 enabled,
@@ -731,31 +736,37 @@ fn discover_prompt_file(options: &ResourceOptions, name: &str) -> Option<PathBuf
 }
 
 /// `dedupePrompts`: the first occurrence of a name survives; later
-/// duplicates report a collision after every load diagnostic.
+/// duplicates report a collision after every load diagnostic. The winner
+/// is always the first pushed template of the name, so a name map of the
+/// winners' paths answers the collision instead of rescanning the output.
 fn dedupe_prompts(
     load: templates::TemplatesLoad,
 ) -> (Vec<PromptTemplate>, Vec<ResourceDiagnostic>) {
-    let mut seen_names = std::collections::HashSet::new();
+    let mut winners = std::collections::HashMap::new();
     let mut templates_out: Vec<PromptTemplate> = Vec::new();
     let mut diagnostics = load.diagnostics;
     for template in load.templates {
-        if seen_names.insert(template.name.clone()) {
-            templates_out.push(template);
-        } else if let Some(winner) = templates_out
-            .iter()
-            .find(|known: &&PromptTemplate| known.name == template.name)
-        {
-            diagnostics.push(ResourceDiagnostic {
-                kind: ResourceDiagnosticKind::Collision,
-                message: format!("name \"/{}\" collision", template.name),
-                path: template.file_path.clone(),
-                collision: Some(Collision {
-                    resource_type: ResourceType::Prompt,
-                    name: template.name.clone(),
-                    winner_path: winner.file_path.clone(),
-                    loser_path: template.file_path.clone(),
-                }),
-            });
+        match winners.entry(template.name.clone()) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(template.file_path.clone());
+                templates_out.push(template);
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                // The losing template is dropped here; its file path moves
+                // into the collision record after the clone the diagnostic
+                // itself needs.
+                diagnostics.push(ResourceDiagnostic {
+                    kind: ResourceDiagnosticKind::Collision,
+                    message: format!("name \"/{}\" collision", template.name),
+                    path: template.file_path.clone(),
+                    collision: Some(Collision {
+                        resource_type: ResourceType::Prompt,
+                        name: template.name.clone(),
+                        winner_path: slot.get().clone(),
+                        loser_path: template.file_path,
+                    }),
+                });
+            }
         }
     }
     (templates_out, diagnostics)
@@ -953,6 +964,61 @@ mod tests {
         assert_eq!(
             read_resource(&link),
             Err(String::from("not a regular file"))
+        );
+    }
+
+    #[test]
+    fn prompt_name_collision_keeps_the_first_template() {
+        // `dedupePrompts` at the orchestration boundary: the first loaded
+        // template of a name survives, the later one reports a collision
+        // naming both paths, and unrelated templates load either side.
+        let root = tempfile::tempdir().expect("tempdir");
+        for (path, body) in [
+            ("agent/prompts/aaa.md", "A body"),
+            ("agent/prompts/dup.md", "User body"),
+            ("work/.ovo/prompts/dup.md", "Project body"),
+            ("work/.ovo/prompts/zzz.md", "Z body"),
+        ] {
+            let target = root.path().join(path);
+            std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&target, body).expect("write");
+        }
+        let options = ResourceOptions::new(
+            &root.path().join("work"),
+            &root.path().join("agent"),
+            root.path(),
+            true,
+        );
+        let resources = load_resources(&options);
+        let names: Vec<&str> = resources
+            .templates
+            .iter()
+            .map(|template| template.name.as_str())
+            .collect();
+        assert_eq!(names, ["dup", "zzz", "aaa"]);
+        assert_eq!(
+            resources
+                .templates
+                .first()
+                .map(|template| template.content.as_str()),
+            Some("Project body")
+        );
+        assert_eq!(resources.prompt_diagnostics.len(), 1);
+        let collision = resources
+            .prompt_diagnostics
+            .first()
+            .and_then(|diagnostic| diagnostic.collision.as_ref())
+            .expect("collision record");
+        assert_eq!(collision.name, "dup");
+        assert!(
+            collision.winner_path.ends_with("work/.ovo/prompts/dup.md"),
+            "{}",
+            collision.winner_path.display()
+        );
+        assert!(
+            collision.loser_path.ends_with("agent/prompts/dup.md"),
+            "{}",
+            collision.loser_path.display()
         );
     }
 

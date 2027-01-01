@@ -19,7 +19,7 @@ pub mod tree;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context as TaskContext, Poll};
 
 pub use bash::BashExecutionOptions;
@@ -185,7 +185,7 @@ pub enum CreateError {
     ToolContext(#[from] ovo_tools::ToolContextError),
     /// Tool selection failed.
     #[error("{0}")]
-    Tools(#[from] crate::tools::ToolsError),
+    Tools(#[from] crate::tools::ToolListError),
     /// Writer thread creation failed.
     #[error("failed to spawn session writer: {0}")]
     WriterSpawn(#[source] std::io::Error),
@@ -321,6 +321,7 @@ pub(crate) struct MutableState {
     /// Deferred bash records (`_pendingBashMessages`).
     pending_bash_messages: Vec<AgentMessage>,
     bash_recording_failures: u64,
+    writer_poison_noted: bool,
     /// Cancellation of each running user shell execution
     /// (`_bashAbortControllers`), keyed by a sequence number because
     /// tokens carry no identity.
@@ -403,13 +404,15 @@ impl Drop for PromptStartup<'_> {
             return;
         };
         let shared = Arc::clone(&self.session.shared);
-        shared.lock().request_cancel(&self.session.agent);
+        let agent = Arc::clone(&self.session.agent);
+        shared.lock().request_cancel(&agent);
         let pending = self.pending.take();
         self.session.spawner.spawn(Box::pin(async move {
             if let Some(work) = pending {
                 work.await;
             }
             release_unstarted_run(&shared).await;
+            drop(agent);
             drop(settled);
         }));
     }
@@ -447,7 +450,7 @@ impl Drop for RunGuard {
 pub(crate) struct Shared {
     writer: Arc<SessionWriter>,
     state: Arc<Mutex<MutableState>>,
-    agent: Mutex<Option<Arc<Agent>>>,
+    agent: OnceLock<Weak<Agent>>,
     /// Published effective settings. Runtime readers and the stream closure
     /// share this snapshot, not the lock used for storage and reload.
     settings: Arc<Mutex<ovo_config::SettingsManager>>,
@@ -460,6 +463,14 @@ pub(crate) struct Shared {
 impl MutableState {
     const fn closing(&self) -> bool {
         !matches!(self.admission, Admission::Open)
+    }
+
+    fn note_writer_poison(&mut self) {
+        if !self.writer_poison_noted {
+            self.writer_poison_noted = true;
+            let pending = u64::try_from(self.pending_bash_messages.len()).unwrap_or(u64::MAX);
+            self.bash_recording_failures = self.bash_recording_failures.saturating_add(pending);
+        }
     }
 
     fn check_prompt(
@@ -533,6 +544,10 @@ impl Shared {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn agent(&self) -> Option<Arc<Agent>> {
+        self.agent.get().and_then(Weak::upgrade)
     }
 
     fn model_selection(&self, agent: &Agent) -> (Option<Model>, ModelThinkingLevel) {
@@ -622,6 +637,7 @@ impl Shared {
     ) -> impl Future<Output = Result<E::Receipt, crate::writer::WriteError>> {
         self.writer.append(entry).inspect_err(move |error| {
             let mut state = self.lock();
+            state.note_writer_poison();
             // A poisoned writer can lose both a turn and every deferred shell.
             // Attribute each failed append before settlement drains the batch.
             match source {
@@ -632,7 +648,7 @@ impl Shared {
                 AppendSource::Session => {}
             }
             drop(state);
-            if let Some(agent) = compaction::agent(self) {
+            if let Some(agent) = self.agent() {
                 agent.abort();
             }
         })
@@ -682,29 +698,19 @@ fn substitute_event_message(event: &mut SessionEvent, replacement: &AgentMessage
 
 impl Listener {
     fn complete_retry(&self, assistant: &AssistantMessage) -> Option<u32> {
-        let mut state = self.shared.lock();
-        let retry_success = if assistant.stop_reason != StopReason::Error
-            && state.retry_attempt > 0
-            && self.shared.writer.persist_error().is_none()
+        if matches!(
+            assistant.stop_reason,
+            StopReason::Error | StopReason::Aborted
+        ) || self.shared.writer.persist_error().is_some()
         {
-            let attempt = state.retry_attempt;
-            state.retry_attempt = 0;
-            Some(attempt)
-        } else {
-            None
-        };
-        drop(state);
-        retry_success
+            return None;
+        }
+        let attempt = std::mem::take(&mut self.shared.lock().retry_attempt);
+        (attempt > 0).then_some(attempt)
     }
 
     fn replace_in_agent_transcript(&self, original: &AgentMessage, normalized: &AgentMessage) {
-        let agent = self
-            .shared
-            .agent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(agent) = agent {
+        if let Some(agent) = self.shared.agent() {
             let messages =
                 transcript_with_replacement(&agent.state().messages, original, normalized);
             agent.replace_messages(messages);
@@ -724,7 +730,7 @@ impl Listener {
             let mut state = self.shared.lock();
             // Equal content and timestamps do not identify a delivery. Only
             // a prefix already taken by the driver can have started.
-            let (steering, follow_up) = compaction::agent(&self.shared)?.pending_queue_counts();
+            let (steering, follow_up) = self.shared.agent()?.pending_queue_counts();
             if state.steering_messages.len() > steering
                 && state.steering_messages.front() == Some(user)
             {
@@ -1060,6 +1066,7 @@ pub struct AgentSession {
     run_prompt_override: Mutex<Option<RunPromptOverride>>,
     resource_loader: Mutex<crate::resources::ResourceLoader>,
     resource_reads: tokio_util::task::TaskTracker,
+    bash_tasks: tokio_util::task::TaskTracker,
     tools_option: ToolsOption,
     session_id: String,
     session_file: Option<PathBuf>,
@@ -1093,20 +1100,6 @@ impl RunPromptOverride {
                 options.extra_sections.push((name.clone(), body.clone()));
             }
         }
-    }
-}
-
-struct BashTokenGuard<'a> {
-    shared: &'a Shared,
-    token_id: u64,
-}
-
-impl Drop for BashTokenGuard<'_> {
-    fn drop(&mut self) {
-        self.shared
-            .lock()
-            .bash_tokens
-            .retain(|(running, _)| *running != self.token_id);
     }
 }
 
@@ -1759,20 +1752,22 @@ fn build_agent(
 }
 
 /// Build the base `SystemPromptOptions` from the working directory, package
-/// directory, and the active tool registry's snippets and guidelines.
+/// directory, the active tool registry's snippets and guidelines, and the
+/// loaded resources — the one builder shared by construction and reload.
 fn build_system_prompt_base(
-    options: &AgentSessionOptions,
-    registry: &Arc<ToolRegistry>,
+    cwd: &std::path::Path,
+    package_dir: &std::path::Path,
+    registry: &ToolRegistry,
     active_names: Vec<String>,
+    resources: &crate::resources::Resources,
 ) -> SystemPromptOptions {
     let mut prompt_options = SystemPromptOptions::new(
-        options.cwd.to_string_lossy().into_owned(),
-        options.package_dir.clone(),
+        cwd.to_string_lossy().into_owned(),
+        package_dir.to_path_buf(),
     );
     prompt_options.selected_tools = active_names;
     prompt_options.tool_snippets = registry.snippets().to_vec();
     prompt_options.tool_guidelines = registry.guidelines().to_vec();
-    let resources = options.resource_loader.resources();
     prompt_options
         .custom_prompt
         .clone_from(&resources.custom_prompt);
@@ -1838,7 +1833,7 @@ impl AgentSession {
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
             state,
-            agent: Mutex::new(None),
+            agent: OnceLock::new(),
             settings: Arc::new(Mutex::new(effective_settings(&options.settings))),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
@@ -1846,13 +1841,16 @@ impl AgentSession {
             extensions: Arc::clone(&options.extensions),
         });
         let agent = build_agent(&options, &snapshot, thinking, model, &shared);
-        *shared
-            .agent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&agent));
+        drop(shared.agent.set(Arc::downgrade(&agent)));
         agent.set_tools(active_tools_vec);
 
-        let prompt_options = build_system_prompt_base(&options, &registry, active_names);
+        let prompt_options = build_system_prompt_base(
+            &options.cwd,
+            &options.package_dir,
+            &registry,
+            active_names,
+            options.resource_loader.resources(),
+        );
 
         Ok(Self {
             agent,
@@ -1863,6 +1861,7 @@ impl AgentSession {
             exclude_tools: options.exclude_tools.clone(),
             resource_loader: Mutex::new(options.resource_loader),
             resource_reads: tokio_util::task::TaskTracker::new(),
+            bash_tasks: tokio_util::task::TaskTracker::new(),
             tools_option: options.tools.clone(),
             models: options.models,
             spawner: options.spawner,
@@ -2346,9 +2345,11 @@ impl AgentSession {
         startup.record_thinking_selection(startup_thinking).await;
         // agent-session.ts L2019: bash output recorded while idle or while
         // an earlier run streamed lands ahead of this run's messages.
-        startup
-            .complete(|shared| async move { bash::flush_pending_bash_messages(&shared).await })
-            .await;
+        drop(
+            startup
+                .complete(|shared| async move { bash::flush_pending_bash_messages(&shared).await })
+                .await,
+        );
         if let Some(on_started) = options.on_started {
             on_started.await?;
         }
@@ -2603,8 +2604,14 @@ impl AgentSession {
         command: String,
         options: BashExecutionOptions,
     ) -> Result<ovo_tools::UserBashResult, ovo_tools::UserBashError> {
-        self.execute_bash_with_callback(command, options, |_| {})
+        let (mut guard, result_rx) = self.spawn_bash(command, options, None)?;
+        let result = result_rx
             .await
+            .unwrap_or(Err(ovo_tools::UserBashError::Exec(
+                ovo_tools::ExecError::Aborted,
+            )));
+        guard.disarm();
+        result
     }
 
     /// `executeBash` with its streaming output callback. The callback runs
@@ -2623,28 +2630,39 @@ impl AgentSession {
     where
         OnChunk: FnMut(&str),
     {
+        let (chunks_tx, mut chunks_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mut guard, mut result_rx) = self.spawn_bash(command, options, Some(chunks_tx))?;
+        let result = drain_bash_chunks(&mut chunks_rx, &mut result_rx, &mut on_chunk).await;
+        guard.disarm();
+        result
+    }
+
+    fn spawn_bash(
+        &self,
+        command: String,
+        options: BashExecutionOptions,
+        chunks_tx: Option<BashChunkSender>,
+    ) -> Result<(BashRegistration, oneshot::Receiver<BashResult>), ovo_tools::UserBashError> {
         let token = CancellationToken::new();
-        let token_id = {
+        let (id, track) = {
             let mut state = self.shared.lock();
+            if matches!(state.admission, Admission::Closed) {
+                return Err(ovo_tools::UserBashError::Exec(
+                    ovo_tools::ExecError::Aborted,
+                ));
+            }
             state.bash_token_seq += 1;
             let id = state.bash_token_seq;
             state.bash_tokens.push((id, token.clone()));
-            id
+            let track = self.bash_tasks.token();
+            drop(state);
+            (id, track)
         };
-
-        let _token_guard = BashTokenGuard {
-            shared: &self.shared,
-            token_id,
+        let guard = BashRegistration {
+            shared: Arc::clone(&self.shared),
+            id,
+            token: Some(token.clone()),
         };
-
-        let decision = self
-            .extensions
-            .user_bash(&ovo_ext::UserBashEvent {
-                command: command.clone(),
-                exclude_from_context: options.exclude_from_context.unwrap_or(false),
-                cwd: self.cwd.clone(),
-            })
-            .await;
         let (prefix, shell_path) = {
             let settings = self.shared.settings();
             (
@@ -2655,76 +2673,36 @@ impl AgentSession {
                     .map(PathBuf::from),
             )
         };
-        // JavaScript's `if (shellCommandPrefix)` treats the empty string as absent.
         let resolved = prefix
             .filter(|prefix| !prefix.is_empty())
             .map_or_else(|| command.clone(), |prefix| format!("{prefix}\n{command}"));
-        let synthetic_output = match decision {
-            Err(_) => {
-                return Err(ovo_tools::UserBashError::Exec(
-                    ovo_tools::ExecError::Backend("user_bash rejected by extension".to_owned()),
-                ));
-            }
-            Ok(ovo_ext::BashDecision::Result(out)) => Some(out),
-            Ok(ovo_ext::BashDecision::Operations(ops)) => {
-                let exec = ops.exec(ovo_ext::ShellDispatch {
-                    command: resolved.clone(),
-                    cwd: self.cwd.clone(),
-                });
-                let output = tokio::select! {
-                    biased;
-                    () = token.cancelled() => ovo_ext::ShellOutput {
-                        output: String::new(),
-                        exit_code: None,
-                        cancelled: true,
-                        truncated: false,
-                    },
-                    res = exec => res.map_err(|_| {
-                        ovo_tools::UserBashError::Exec(ovo_tools::ExecError::Backend(
-                            "user_bash operations failed".to_owned(),
-                        ))
-                    })?,
-                };
-                Some(output)
-            }
-            Ok(ovo_ext::BashDecision::Continue) => None,
+        let request = bash::bash_request(
+            resolved.clone(),
+            shell_path,
+            self.cwd.clone(),
+            self.bash_exec_env(),
+            self.shell_environment().temp_dir,
+            token.clone(),
+        );
+        let task = BashTask {
+            shared: Arc::clone(&self.shared),
+            extensions: Arc::clone(&self.extensions),
+            executor: Arc::clone(self.session_executor()),
+            request,
+            command,
+            resolved,
+            options,
+            token,
+            worker_guard: BashWorkerGuard {
+                shared: Arc::clone(&self.shared),
+                _agent: Arc::clone(&self.agent),
+                id,
+                _track: track,
+            },
         };
-        let mut emit = |chunk: String| {
-            on_chunk(&chunk);
-            self.shared.emit_output(
-                SessionEvent::BashExecutionUpdate {
-                    id: options.id.clone(),
-                    delta: chunk,
-                },
-                &token,
-            )
-        };
-        let result = if let Some(out) = synthetic_output {
-            let request = bash::bash_request(
-                resolved,
-                None,
-                self.cwd.clone(),
-                self.bash_exec_env(),
-                self.shell_environment().temp_dir,
-                token.clone(),
-            );
-            bash::execute_synthetic_output(out, request, emit).await
-        } else {
-            let request = bash::bash_request(
-                resolved,
-                shell_path,
-                self.cwd.clone(),
-                self.bash_exec_env(),
-                self.shell_environment().temp_dir,
-                token.clone(),
-            );
-            ovo_tools::execute_user_bash(self.session_executor().as_ref(), request, &mut emit).await
-        };
-        if let Ok(result) = &result {
-            bash::record_bash_result(&self.shared, &command, result, options.exclude_from_context)
-                .await;
-        }
-        result
+        let (result_tx, result_rx) = oneshot::channel();
+        self.spawner.spawn(Box::pin(task.run(chunks_tx, result_tx)));
+        Ok((guard, result_rx))
     }
 
     /// Record one externally produced shell result (`recordBashResult`,
@@ -2800,19 +2778,20 @@ impl AgentSession {
             drop(outcome.send(Err(error)));
             return run;
         }
-        let shared = Arc::clone(&self.shared);
-        let package_dir = self.package_dir.clone();
-        self.spawner.spawn(Box::pin(async move {
-            compaction::run_manual_compaction(
-                shared,
-                package_dir,
+        let occupancy = CompactionOccupancy {
+            shared: Arc::clone(&self.shared),
+            agent: Arc::clone(&self.agent),
+            _settled: settled_sender,
+            end: None,
+        };
+        self.spawner
+            .spawn(Box::pin(compaction::run_manual_compaction(
+                occupancy,
+                self.package_dir.clone(),
                 custom_instructions,
                 token,
                 outcome,
-                settled_sender,
-            )
-            .await;
-        }));
+            )));
         run
     }
 
@@ -2867,15 +2846,233 @@ impl AgentSession {
         let settled = {
             let mut state = self.shared.lock();
             state.admission = Admission::Closed;
+            for (_, token) in &state.bash_tokens {
+                token.cancel();
+            }
             state.abort(&self.agent)
         };
-        self.abort_bash();
         if let Some(settled) = settled {
             settled.wait().await;
         }
+        self.bash_tasks.close();
+        self.bash_tasks.wait().await;
         self.resource_reads.close();
         self.resource_reads.wait().await;
         self.shared.writer.close().await
+    }
+}
+
+struct BashRegistration {
+    shared: Arc<Shared>,
+    id: u64,
+    token: Option<CancellationToken>,
+}
+
+impl BashRegistration {
+    fn disarm(&mut self) {
+        self.token = None;
+    }
+}
+
+impl Drop for BashRegistration {
+    fn drop(&mut self) {
+        let Some(token) = self.token.take() else {
+            return;
+        };
+        token.cancel();
+        self.shared
+            .lock()
+            .bash_tokens
+            .retain(|(running, _)| *running != self.id);
+    }
+}
+
+type BashResult = Result<ovo_tools::UserBashResult, ovo_tools::UserBashError>;
+type BashChunkSender = tokio::sync::mpsc::UnboundedSender<(String, oneshot::Sender<()>)>;
+type BashChunkReceiver = tokio::sync::mpsc::UnboundedReceiver<(String, oneshot::Sender<()>)>;
+
+struct BashTask {
+    shared: Arc<Shared>,
+    extensions: Arc<ovo_ext::Runner>,
+    executor: Arc<dyn Executor>,
+    request: ovo_tools::ExecRequest,
+    command: String,
+    resolved: String,
+    options: BashExecutionOptions,
+    token: CancellationToken,
+    worker_guard: BashWorkerGuard,
+}
+
+impl BashTask {
+    async fn resolve_user_bash(
+        &self,
+    ) -> Result<Option<ovo_ext::ShellOutput>, ovo_tools::UserBashError> {
+        let event = ovo_ext::UserBashEvent {
+            command: self.command.clone(),
+            exclude_from_context: self.options.exclude_from_context.unwrap_or(false),
+            cwd: self.request.policy.cwd.clone(),
+        };
+        let decision = tokio::select! {
+            biased;
+            () = self.token.cancelled() => {
+                return Err(ovo_tools::UserBashError::Exec(ovo_tools::ExecError::Aborted));
+            }
+            decision = self.extensions.user_bash(&event) => decision,
+        };
+        match decision {
+            Err(_) => Err(ovo_tools::UserBashError::Exec(
+                ovo_tools::ExecError::Backend("user_bash rejected by extension".to_owned()),
+            )),
+            Ok(ovo_ext::BashDecision::Result(out)) => Ok(Some(out)),
+            Ok(ovo_ext::BashDecision::Operations(ops)) => {
+                let exec = ops.exec(ovo_ext::ShellDispatch {
+                    command: self.resolved.clone(),
+                    cwd: self.request.policy.cwd.clone(),
+                });
+                let output = tokio::select! {
+                    biased;
+                    () = self.token.cancelled() => ovo_ext::ShellOutput {
+                        output: String::new(),
+                        exit_code: None,
+                        cancelled: true,
+                        truncated: false,
+                    },
+                    res = exec => res.map_err(|_| {
+                        ovo_tools::UserBashError::Exec(ovo_tools::ExecError::Backend(
+                            "user_bash operations failed".to_owned(),
+                        ))
+                    })?,
+                };
+                Ok(Some(output))
+            }
+            Ok(ovo_ext::BashDecision::Continue) => Ok(None),
+        }
+    }
+
+    async fn run(self, chunks_tx: Option<BashChunkSender>, result_tx: oneshot::Sender<BashResult>) {
+        let result = match self.resolve_user_bash().await {
+            Err(error) => Err(error),
+            Ok(synthetic) => {
+                let shared = &self.shared;
+                let token = &self.token;
+                let id = &self.options.id;
+                let chunks = chunks_tx.as_ref();
+                let emit =
+                    |chunk: String| forward_bash_chunk(chunks, shared, token, id.clone(), chunk);
+                if let Some(out) = synthetic {
+                    bash::execute_synthetic_output(out, self.request, emit).await
+                } else {
+                    ovo_tools::execute_user_bash(self.executor.as_ref(), self.request, emit).await
+                }
+            }
+        };
+        if let Ok(result) = &result {
+            bash::record_bash_result(
+                &self.shared,
+                &self.command,
+                result,
+                self.options.exclude_from_context,
+            )
+            .await;
+        }
+        drop(self.worker_guard);
+        drop(chunks_tx);
+        drop(result_tx.send(result));
+    }
+}
+
+async fn forward_bash_chunk(
+    chunks_tx: Option<&BashChunkSender>,
+    shared: &Shared,
+    token: &CancellationToken,
+    id: Option<String>,
+    delta: String,
+) {
+    if let Some(chunks_tx) = chunks_tx
+        && !token.is_cancelled()
+    {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if chunks_tx.send((delta.clone(), ack_tx)).is_ok() {
+            tokio::select! {
+                biased;
+                _ = ack_rx => {}
+                () = token.cancelled() => {}
+            }
+        }
+    }
+    shared
+        .emit_output(SessionEvent::BashExecutionUpdate { id, delta }, token)
+        .await;
+}
+
+async fn drain_bash_chunks<OnChunk>(
+    chunks_rx: &mut BashChunkReceiver,
+    result_rx: &mut oneshot::Receiver<BashResult>,
+    on_chunk: &mut OnChunk,
+) -> BashResult
+where
+    OnChunk: FnMut(&str),
+{
+    loop {
+        tokio::select! {
+            biased;
+            chunk = chunks_rx.recv() => match chunk {
+                Some((delta, ack)) => {
+                    on_chunk(&delta);
+                    ack.send(()).unwrap_or_default();
+                }
+                None => break,
+            },
+            result = &mut *result_rx => {
+                return result.unwrap_or(Err(ovo_tools::UserBashError::Exec(
+                    ovo_tools::ExecError::Aborted,
+                )));
+            }
+        }
+    }
+    result_rx
+        .await
+        .unwrap_or(Err(ovo_tools::UserBashError::Exec(
+            ovo_tools::ExecError::Aborted,
+        )))
+}
+
+// Removes the registration and releases the close waiter even if the spawner
+// drops the shell task before polling it.
+struct BashWorkerGuard {
+    shared: Arc<Shared>,
+    _agent: Arc<Agent>,
+    id: u64,
+    _track: tokio_util::task::task_tracker::TaskTrackerToken,
+}
+
+impl Drop for BashWorkerGuard {
+    fn drop(&mut self) {
+        self.shared
+            .lock()
+            .bash_tokens
+            .retain(|(running, _)| *running != self.id);
+    }
+}
+
+// The slot belongs to the task even before its first poll. Dropping the
+// sender wakes abort and competing claims only after the slot is clear.
+struct CompactionOccupancy {
+    shared: Arc<Shared>,
+    agent: Arc<Agent>,
+    _settled: oneshot::Sender<()>,
+    end: Option<SessionEvent>,
+}
+
+impl Drop for CompactionOccupancy {
+    fn drop(&mut self) {
+        let mut state = self.shared.lock();
+        state.compaction_token = None;
+        if let Some(end) = &self.end {
+            state.push(end, std::iter::empty());
+        }
+        state.manual_compaction_sender = None;
+        state.settled = None;
     }
 }
 
@@ -2921,9 +3118,9 @@ fn last_assistant(messages: &[AgentMessage]) -> Option<AssistantMessage> {
 /// or takes the direct path in `record_bash_result`, never strands in between.
 async fn release_unstarted_run(shared: &Arc<Shared>) {
     loop {
-        bash::flush_pending_bash_messages(shared).await;
+        let failed = bash::flush_pending_bash_messages(shared).await.is_err();
         let mut state = shared.lock();
-        if state.pending_bash_messages.is_empty() {
+        if failed || state.pending_bash_messages.is_empty() {
             state.active = false;
             state.active_sender = None;
             state.settled = None;
@@ -2939,7 +3136,7 @@ async fn release_unstarted_run(shared: &Arc<Shared>) {
     reason = "integration-style protocol tests nest a runtime, spawns and guards"
 )]
 mod release_unstarted_run_tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use ovo_session::{BashExecutionMessage, SessionMessage};
 
@@ -2961,7 +3158,7 @@ mod release_unstarted_run_tests {
         let shared = Arc::new(Shared {
             writer,
             state: Arc::default(),
-            agent: Mutex::new(None),
+            agent: OnceLock::new(),
             settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
                 serde_json::Map::new(),
             ))),
@@ -3002,7 +3199,9 @@ mod release_unstarted_run_tests {
     async fn push_during_flush(shared: &Arc<Shared>, index: usize) {
         let command = format!("cmd-{index}");
         if !push_if_active(shared, &command) {
-            bash::flush_bash_messages(shared, vec![bash_message(&command)]).await;
+            bash::flush_bash_messages(shared, vec![bash_message(&command)])
+                .await
+                .expect("flush");
         }
     }
 
@@ -3073,8 +3272,217 @@ mod release_unstarted_run_tests {
 }
 
 #[cfg(test)]
-mod stream_closure_retention {
+mod graph_release_tests {
     use std::sync::{Arc, Mutex};
+
+    use futures::future::BoxFuture;
+    use ovo_agent::{AgentMessage, Spawn};
+    use ovo_ai::types::content::TextOrBlocksWithImages;
+    use ovo_ai::types::message::UserMessage;
+    use ovo_session::{NewEntry, Sources};
+    use ovo_testkit::faux::{
+        FauxMessageOptions, FauxOptions, FauxResponseStep, faux_assistant_message_with,
+        faux_provider, faux_text,
+    };
+    use serde_json::Map;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{AgentSession, AgentSessionOptions};
+    use crate::{
+        AgentSessionRuntime, CreatedSession, FactoryError, SessionFactory, SessionRequest,
+    };
+
+    struct Factory;
+
+    impl Spawn for Factory {
+        fn spawn(&self, task: BoxFuture<'static, ()>) {
+            tokio::spawn(task);
+        }
+    }
+
+    impl SessionFactory for Factory {
+        fn create(
+            &self,
+            request: SessionRequest,
+        ) -> BoxFuture<'_, Result<CreatedSession, FactoryError>> {
+            Box::pin(async move {
+                let options = AgentSessionOptions::new(
+                    request.cwd.clone(),
+                    ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default()),
+                    ovo_config::SettingsManager::in_memory(Map::new()),
+                    Arc::new(ovo_tools::LocalExecutor::new()),
+                    Arc::new(Self),
+                    Arc::new(ovo_session::SystemSources),
+                    request.cwd,
+                );
+                let session = AgentSession::new(options, request.manager).await?;
+                Ok(CreatedSession::new(session, Vec::new()))
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct TrackedSpawn(Mutex<Vec<tokio::task::JoinHandle<()>>>);
+
+    impl TrackedSpawn {
+        async fn join(&self) {
+            let handles = std::mem::take(
+                &mut *self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            for handle in handles {
+                handle.await.expect("worker");
+            }
+        }
+    }
+
+    impl Spawn for TrackedSpawn {
+        fn spawn(&self, task: BoxFuture<'static, ()>) {
+            let handle = tokio::spawn(task);
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(handle);
+        }
+    }
+
+    fn graph_probe(session: &AgentSession) -> impl Fn() -> [usize; 3] + use<> {
+        let shared = Arc::downgrade(&session.shared);
+        let agent = Arc::downgrade(&session.agent);
+        let writer = Arc::downgrade(&session.shared.writer);
+        move || {
+            [
+                shared.strong_count(),
+                agent.strong_count(),
+                writer.strong_count(),
+            ]
+        }
+    }
+
+    #[tokio::test]
+    async fn real_session_releases_graph() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cwd = temp.path();
+        runtime_releases_graph(cwd, false).await;
+        runtime_releases_graph(cwd, true).await;
+        compaction_releases_graph(cwd).await;
+    }
+
+    async fn runtime_releases_graph(cwd: &std::path::Path, close: bool) {
+        let store =
+            ovo_session::SessionStore::new(cwd.join("agent"), Arc::new(ovo_session::SystemSources));
+        let manager = store
+            .create(
+                &cwd.to_string_lossy(),
+                ovo_session::CreateOptions::default(),
+            )
+            .expect("manager");
+        let request = SessionRequest::new(cwd.to_path_buf(), manager);
+        let mut runtime = AgentSessionRuntime::start(store, Arc::new(Factory), request)
+            .await
+            .expect("runtime");
+        let old = graph_probe(runtime.session());
+        runtime.new_session(None).await.expect("replace");
+        assert_eq!(old(), [0; 3], "replaced session");
+        let idle = graph_probe(runtime.session());
+        if close {
+            runtime.session().close().await;
+        }
+        drop(runtime);
+        assert_eq!(idle(), [0; 3], "idle session, close={close}");
+    }
+
+    async fn compaction_releases_graph(cwd: &std::path::Path) {
+        let faux = faux_provider(FauxOptions::default()).expect("faux");
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = CancellationToken::new();
+        let ready = Arc::clone(&entered);
+        let resume = release.clone();
+        faux.set_responses(vec![
+            FauxResponseStep::Factory(Box::new(move |_, _, _, _| {
+                let ready = Arc::clone(&ready);
+                let resume = resume.clone();
+                Box::pin(async move {
+                    ready.notify_one();
+                    resume.cancelled().await;
+                    Ok(faux_assistant_message_with(
+                        vec![faux_text("summary")],
+                        &FauxMessageOptions::default(),
+                    ))
+                })
+            })),
+            FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+                vec![faux_text("prefix")],
+                &FauxMessageOptions::default(),
+            ))),
+        ]);
+        let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
+        models.set_provider(Arc::clone(&faux.provider));
+        let sources: Arc<dyn Sources> = Arc::new(ovo_session::SystemSources);
+        let store = ovo_session::SessionStore::new(cwd.join("compact-agent"), Arc::clone(&sources));
+        let mut manager = store
+            .create(
+                &cwd.to_string_lossy(),
+                ovo_session::CreateOptions::default(),
+            )
+            .expect("manager");
+        for index in 0..4_i64 {
+            let at = 1_700_000_000_000 + index * 20;
+            manager
+                .append(NewEntry::Message(AgentMessage::User(UserMessage {
+                    content: TextOrBlocksWithImages::Text(format!(
+                        "user {index} {}",
+                        "x".repeat(160)
+                    )),
+                    timestamp: at,
+                })))
+                .expect("user");
+            manager
+                .append(NewEntry::Message(AgentMessage::Assistant(Box::new(
+                    faux_assistant_message_with(
+                        vec![faux_text(&format!("assistant {index} {}", "y".repeat(160)))],
+                        &FauxMessageOptions {
+                            timestamp: Some(at + 1),
+                            ..FauxMessageOptions::default()
+                        },
+                    ),
+                ))))
+                .expect("assistant");
+        }
+        let spawner = Arc::new(TrackedSpawn::default());
+        let settings = serde_json::json!({"compaction":{"keepRecentTokens":1}})
+            .as_object()
+            .expect("settings")
+            .clone();
+        let worker_spawner = Arc::clone(&spawner);
+        let options = AgentSessionOptions::new(
+            cwd.to_path_buf(),
+            models,
+            ovo_config::SettingsManager::in_memory(settings),
+            Arc::new(ovo_tools::LocalExecutor::new()),
+            worker_spawner,
+            sources,
+            cwd.to_path_buf(),
+        );
+        let session = AgentSession::new(options, manager).await.expect("session");
+        let active = graph_probe(&session);
+        let run = session.compact(None).await;
+        entered.notified().await;
+        drop(session);
+        release.cancel();
+        run.outcome()
+            .await
+            .expect("compaction completes after AgentSession drop");
+        spawner.join().await;
+        assert_eq!(active(), [0; 3], "compaction session released after finish");
+    }
+}
+
+#[cfg(test)]
+mod stream_closure_retention {
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use super::{Shared, build_stream_fn};
     use crate::writer::SessionWriter;
@@ -3094,7 +3502,7 @@ mod stream_closure_retention {
         Arc::new(Shared {
             writer,
             state: Arc::default(),
-            agent: Mutex::new(None),
+            agent: OnceLock::new(),
             settings: Arc::clone(settings),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),

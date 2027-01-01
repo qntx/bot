@@ -791,23 +791,66 @@ async fn compact_without_any_model_is_no_model() {
     runtime.close().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn abort_during_retry_backoff_cancels_the_retry() {
-    use ovo_ai::types::content::StopReason;
+fn overloaded() -> FauxResponseStep {
+    FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+        Vec::new(),
+        &FauxMessageOptions {
+            stop_reason: Some(ovo_ai::types::content::StopReason::Error),
+            error_message: Some("529 overloaded_error: Overloaded".to_owned()),
+            ..FauxMessageOptions::default()
+        },
+    )))
+}
 
+#[tokio::test(start_paused = true)]
+async fn abort_inside_retried_request_is_not_success() {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
+    let entered = Arc::new(tokio::sync::Notify::new());
     faux.set_responses(vec![
-        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
-            Vec::new(),
-            &FauxMessageOptions {
-                stop_reason: Some(StopReason::Error),
-                error_message: Some("529 overloaded_error: Overloaded".to_owned()),
-                ..FauxMessageOptions::default()
-            },
-        ))),
-        text_message("retried"),
+        overloaded(),
+        waiting_step(
+            faux_assistant_message_with(Vec::new(), &FauxMessageOptions::default()),
+            entered.clone(),
+        ),
     ]);
+    let session = runtime(temp.path(), &faux).await;
+    let mut run = support::prompt_run(&session, "retry".into(), Vec::new()).await;
+    entered.notified().await;
+    session.abort().await;
+    let events = collect(&mut run).await;
+    assert!(events.iter().any(|event| matches!(event,
+        SessionEvent::MessageEnd { message: ovo_agent::AgentMessage::Assistant(answer) }
+            if answer.stop_reason == ovo_ai::types::content::StopReason::Aborted
+    )));
+    let terminal: Vec<_> = events
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                SessionEvent::AutoRetryEnd { .. } | SessionEvent::AgentSettled { .. }
+            )
+        })
+        .collect();
+    assert_eq!(
+        terminal,
+        [
+            SessionEvent::AutoRetryEnd {
+                success: false,
+                attempt: 1,
+                final_error: Some("Retry cancelled".into()),
+            },
+            SessionEvent::AgentSettled { aborted: true },
+        ]
+    );
+    session.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn abort_during_retry_backoff_cancels_the_retry() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![overloaded(), text_message("retried")]);
     let runtime = runtime(temp.path(), &faux).await;
     let mut run = support::prompt_run(&runtime, "try".to_owned(), Vec::new()).await;
 

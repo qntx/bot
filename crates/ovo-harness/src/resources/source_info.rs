@@ -4,7 +4,7 @@
 //! limited to the file-backed shapes the ovo loader produces (no package
 //! or extension sources, which arrive with M5).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `SourceScope`: where the resource root lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,17 +133,4 @@ impl SourceInfo {
 #[must_use]
 pub(crate) fn is_under_path(target: &Path, root: &Path) -> bool {
     target.starts_with(root)
-}
-
-/// The parent directory of a file path, or the directory itself when it
-/// is one — the explicit-path baseDir rule
-/// (`statSync(resolvedPath).isDirectory() ? resolvedPath : dirname(resolvedPath)`).
-#[must_use]
-pub(crate) fn explicit_base_dir(path: &Path) -> PathBuf {
-    if path.is_dir() {
-        path.to_path_buf()
-    } else {
-        path.parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-    }
 }

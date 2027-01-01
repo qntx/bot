@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use ovo_ai::text::is_js_whitespace;
 use regex::Regex;
 
-use super::source_info::{SourceInfo, SourceScope, explicit_base_dir, is_under_path};
+use super::source_info::{SourceInfo, SourceScope, is_under_path};
 
 /// A prompt template: a markdown file's body plus its frontmatter reads.
 #[derive(Debug, Clone)]
@@ -335,8 +335,10 @@ struct TemplateRoots<'a> {
 /// `getSourceInfo` (prompt-templates.ts L268-L289): the prompts-root
 /// path analysis — under the user root scope `user` with the root as the
 /// base directory, under the project root scope `project` likewise, and
-/// everything else scope `temporary` with the file's parent (or itself
-/// when a directory, which no template path ever is).
+/// everything else scope `temporary` with the file's parent. Upstream's
+/// stat-backed `isDirectory()` alternative never fires: only regular
+/// files load as templates, so probing the filesystem again would stat
+/// what the walk already knows.
 fn template_source_info(file_path: &Path, roots: &TemplateRoots<'_>) -> SourceInfo {
     if is_under_path(file_path, roots.global_prompts) {
         return SourceInfo::local(file_path, SourceScope::User, Some(roots.global_prompts));
@@ -344,11 +346,10 @@ fn template_source_info(file_path: &Path, roots: &TemplateRoots<'_>) -> SourceIn
     if is_under_path(file_path, roots.project_prompts) {
         return SourceInfo::local(file_path, SourceScope::Project, Some(roots.project_prompts));
     }
-    SourceInfo::local(
-        file_path,
-        SourceScope::Temporary,
-        Some(&explicit_base_dir(file_path)),
-    )
+    let base_dir = file_path
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    SourceInfo::local(file_path, SourceScope::Temporary, Some(&base_dir))
 }
 
 /// `loadTemplatesFromDir`: direct `.md` children only, symlinks followed,
@@ -359,19 +360,9 @@ fn load_templates_from_dir(dir: &Path, roots: &TemplateRoots<'_>) -> TemplatesLo
     if !dir.try_exists().unwrap_or(false) {
         return result;
     }
-    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(dir) {
-        Ok(entries) => entries.flatten().collect(),
-        Err(_) => return result,
-    };
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    for entry in entries {
-        let Ok(file_type) = entry.file_type() else {
+    for entry in super::skills::sorted_entries(dir) {
+        let Some((_, is_file)) = super::skills::entry_kind(&entry) else {
             continue;
-        };
-        let is_file = if file_type.is_symlink() {
-            std::fs::metadata(entry.path()).is_ok_and(|metadata| metadata.is_file())
-        } else {
-            file_type.is_file()
         };
         let name = entry.file_name();
         if !is_file || !name.to_string_lossy().ends_with(".md") {

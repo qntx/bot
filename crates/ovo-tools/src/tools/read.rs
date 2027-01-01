@@ -13,7 +13,7 @@ use crate::context::ToolContext;
 use crate::image::{ProcessedImage, detect_supported_image_mime_type_from_file, process_image};
 use crate::node_error;
 use crate::path::resolve_read_path;
-use crate::text::{push_format, split_lf, utf8_len};
+use crate::text::{push_format, utf8_len};
 use crate::truncate::{
     DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, TruncationOptions, TruncationResult, format_size,
     truncate_head,
@@ -91,7 +91,7 @@ struct StreamSelection {
     selected_bytes: usize,
     first_line_bytes: usize,
     last_line_empty: bool,
-    pieces: Option<Vec<String>>,
+    current_line: Option<String>,
     line_bytes: usize,
     line_has_text: bool,
 }
@@ -109,7 +109,7 @@ impl StreamSelection {
             selected_bytes: 0,
             first_line_bytes: 0,
             last_line_empty: true,
-            pieces: Some(Vec::new()),
+            current_line: Some(String::new()),
             line_bytes: 0,
             line_has_text: false,
         }
@@ -117,19 +117,19 @@ impl StreamSelection {
 
     fn append_to_line(&mut self, text: &str, start: usize, end: usize) {
         self.line_has_text = true;
-        let Some(pieces) = &mut self.pieces else {
+        let Some(current_line) = &mut self.current_line else {
             return;
         };
         // A line over the byte cap is never shown, and a first line over it
         // is only measured: never store all of an arbitrarily large line.
         if self.line_bytes <= DEFAULT_MAX_BYTES {
-            pieces.push(text.get(start..end).unwrap_or_default().to_owned());
+            current_line.push_str(text.get(start..end).unwrap_or_default());
         }
         self.line_bytes += end.saturating_sub(start);
     }
 
     fn finish_line(&mut self) {
-        if let Some(pieces) = self.pieces.take() {
+        if let Some(text) = self.current_line.take() {
             if self.selected_lines == 0 {
                 self.first_line_bytes = self.line_bytes;
             }
@@ -140,17 +140,12 @@ impl StreamSelection {
             {
                 self.stored_past_caps = true;
             }
-            let text = pieces.join("");
             self.stored_bytes += utf8_len(&text) + usize::from(!self.stored_lines.is_empty());
             self.stored_lines.push(text);
         }
         self.selected_lines += 1;
         self.last_line_empty = !self.line_has_text;
-        self.pieces = if self.stored_past_caps {
-            None
-        } else {
-            Some(Vec::new())
-        };
+        self.current_line = (!self.stored_past_caps).then(String::new);
         self.line_bytes = 0;
         self.line_has_text = false;
     }
@@ -274,10 +269,6 @@ async fn select_lines_from_stream(
     Ok(selection.finish())
 }
 
-fn decode_lossy(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -301,21 +292,16 @@ fn array_index(index: f64, len: usize) -> usize {
     }
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "line indexes are clamped to the split-line vector before slicing"
-)]
 fn select_lines_from_buffer(bytes: &[u8], start_line: f64, limit: Option<f64>) -> SelectedLines {
-    let all_lines = split_lf(&decode_lossy(bytes));
+    let text = String::from_utf8_lossy(bytes);
+    let all_lines = text.split('\n').collect::<Vec<_>>();
     let len = all_lines.len();
     let end = limit.map_or(len as f64, |limit| (start_line + limit).min(len as f64));
     let start_index = array_index(start_line, len);
     let end_index = array_index(end, len);
-    let selected = if start_index <= end_index {
-        all_lines[start_index..end_index].join("\n")
-    } else {
-        String::new()
-    };
+    let selected = all_lines
+        .get(start_index..end_index)
+        .map_or_else(String::new, |slice| slice.join("\n"));
     let truncation = truncate_head(
         &selected,
         TruncationOptions {
@@ -324,8 +310,7 @@ fn select_lines_from_buffer(bytes: &[u8], start_line: f64, limit: Option<f64>) -
         },
     );
     let first_line_bytes = if truncation.first_line_exceeds_limit {
-        let index = array_index(start_line, len);
-        all_lines.get(index).map_or(0, |line| utf8_len(line))
+        all_lines.get(start_index).map_or(0, |line| utf8_len(line))
     } else {
         0
     };
@@ -344,8 +329,13 @@ fn map_read_error(error: &io::Error, path: &str) -> String {
     }
 }
 
-fn structured_text(text: &str) -> Value {
-    Value::String(text.to_owned())
+enum ReadPayload {
+    Text(String),
+    Image {
+        note: String,
+        data: String,
+        mime_type: String,
+    },
 }
 
 fn image_structured(data: &str, mime: &str, note: &str) -> Value {
@@ -370,10 +360,6 @@ impl AgentTool for ReadTool {
         "read"
     }
 
-    #[expect(
-        clippy::match_same_arms,
-        reason = "tool execution keeps upstream's nested validation, cancellation, filesystem, and result branches in one operation"
-    )]
     #[expect(
         clippy::excessive_nesting,
         clippy::too_many_lines,
@@ -414,8 +400,7 @@ impl AgentTool for ReadTool {
                 }
                 let mime = detect_supported_image_mime_type_from_file(&absolute).await;
                 let mut details = None;
-                let mut content = Vec::new();
-                if let Some(mime) = mime {
+                let payload = if let Some(mime) = mime {
                     let bytes = tokio::fs::read(&absolute).await.map_err(|error| {
                         node_error::fs_error_with_path(&error, "read", &absolute)
                     })?;
@@ -430,14 +415,10 @@ impl AgentTool for ReadTool {
                         process_image(&bytes, &mime, context.images.auto_resize, resize);
                     match processed {
                         ProcessedImage::Failed { message } => {
-                            content.push(super::text_block(format!(
-                                "Read image file [{mime}]\n{message}"
-                            )));
+                            ReadPayload::Text(format!("Read image file [{mime}]\n{message}"))
                         }
                         ProcessedImage::Pass { data, mime_type } => {
                             let note = format!("Read image file [{mime_type}]");
-                            content.push(super::text_block(note));
-                            content.push(super::image_block(data, mime_type));
                             if let Some(model) = model
                                 && !model.input.contains(&ModelInputModality::Image)
                             {
@@ -447,6 +428,11 @@ impl AgentTool for ReadTool {
                                     Value::String(model.id),
                                 );
                                 details = Some(Value::Object(object));
+                            }
+                            ReadPayload::Image {
+                                note,
+                                data,
+                                mime_type,
                             }
                         }
                     }
@@ -490,8 +476,9 @@ impl AgentTool for ReadTool {
                         let end_line_display =
                             start_line_display + selected.truncation.output_lines as f64 - 1.0;
                         let next_offset = end_line_display + 1.0;
+                        let truncated_by = selected.truncation.truncated_by;
                         let mut text = selected.truncation.content.clone();
-                        if selected.truncation.truncated_by == Some(crate::TruncatedBy::Lines) {
+                        if truncated_by == Some(crate::TruncatedBy::Lines) {
                             push_format(
                                 &mut text,
                                 format_args!(
@@ -523,42 +510,45 @@ impl AgentTool for ReadTool {
                         let lines = user_limited_lines.unwrap_or(0.0);
                         let remaining = selected.total_file_lines as f64 - (start_line + lines);
                         let next_offset = start_line + lines + 1.0;
-                        format!(
-                            "{}\n\n[{} more lines in file. Use offset={} to continue.]",
-                            selected.truncation.content,
-                            js_number_to_string(remaining),
-                            js_number_to_string(next_offset)
-                        )
+                        let mut text = selected.truncation.content;
+                        push_format(
+                            &mut text,
+                            format_args!(
+                                "\n\n[{} more lines in file. Use offset={} to continue.]",
+                                js_number_to_string(remaining),
+                                js_number_to_string(next_offset)
+                            ),
+                        );
+                        text
                     } else {
                         selected.truncation.content
                     };
-                    content.push(super::text_block(output_text));
-                }
+                    ReadPayload::Text(output_text)
+                };
                 if call.signal.is_cancelled() {
                     return Err(String::from("Operation aborted"));
                 }
+                let (content, structured_content) = match payload {
+                    ReadPayload::Text(text) => {
+                        let structured = Value::String(text.clone());
+                        (vec![super::text_block(text)], structured)
+                    }
+                    ReadPayload::Image {
+                        note,
+                        data,
+                        mime_type,
+                    } => {
+                        let structured = image_structured(&data, &mime_type, &note);
+                        (
+                            vec![super::text_block(note), super::image_block(data, mime_type)],
+                            structured,
+                        )
+                    }
+                };
                 let mut result = AgentToolResult::default();
-                result.content.clone_from(&content);
+                result.content = content;
                 result.details = details;
-                let text = content
-                    .iter()
-                    .find_map(|block| match block {
-                        ovo_ai::types::content::UserContentBlock::Text(text) => {
-                            Some(text.text.clone())
-                        }
-                        ovo_ai::types::content::UserContentBlock::Image(_) => None,
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                let image = content.iter().find_map(|block| match block {
-                    ovo_ai::types::content::UserContentBlock::Image(image) => Some(image),
-                    ovo_ai::types::content::UserContentBlock::Text(_) => None,
-                    _ => None,
-                });
-                result.structured_content = Some(image.map_or_else(
-                    || structured_text(&text),
-                    |image| image_structured(&image.data, &image.mime_type, &text),
-                ));
+                result.structured_content = Some(structured_content);
                 Ok(result)
             };
             // Like upstream's abort listener, cancellation rejects

@@ -334,7 +334,10 @@ fn advance(
         }
         *decision = Err(PromptError::Agent);
     }
-    if !state.pending_bash_messages.is_empty() {
+    if shared.writer.persist_error().is_none()
+        && !matches!(decision, Err(PromptError::Persist(_)))
+        && !state.pending_bash_messages.is_empty()
+    {
         return Next::Append(std::mem::take(&mut state.pending_bash_messages));
     }
     match projection {
@@ -343,6 +346,7 @@ fn advance(
         BashProjection::Unchanged => {}
     }
     if let Some(error) = shared.writer.persist_error() {
+        state.note_writer_poison();
         *decision = Err(PromptError::Persist(error));
     }
     // A write failure or abort can win even after the backoff has elapsed.
@@ -386,7 +390,10 @@ pub(super) async fn post_run_loop(
                     continue 'runs;
                 }
                 Next::Append(batch) => {
-                    bash::append_bash_messages(&shared, batch).await;
+                    decision = bash::append_bash_messages(&shared, batch)
+                        .await
+                        .map_err(PromptError::Persist)
+                        .and(decision);
                     projection = BashProjection::NeedsRead;
                 }
                 Next::Refresh => {
@@ -671,7 +678,7 @@ async fn omit_recovery_attempt(
         shared.emit(&SessionEvent::EntryAppended { entry });
     }
     if let Some(projected) = shared.writer.projection_messages().await
-        && let Some(agent) = compaction::agent(shared)
+        && let Some(agent) = shared.agent()
     {
         agent.replace_messages(projected);
     }
@@ -691,7 +698,7 @@ pub(crate) async fn check_compaction(
     let Some(model) = model else {
         return Ok(false);
     };
-    let Some(agent) = compaction::agent(shared) else {
+    let Some(agent) = shared.agent() else {
         return Ok(false);
     };
     let agent_messages = agent.state().messages;

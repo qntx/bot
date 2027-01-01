@@ -6,10 +6,7 @@ use ovo_ai::types::tool::Tool;
 use serde_json::{Map, Value, json};
 
 use crate::context::ToolContext;
-use crate::edit_diff::{
-    Edit, apply_edits_to_normalized_content, apply_replacements_to_original, generate_edit_diff,
-    normalize_to_lf,
-};
+use crate::edit_diff::{Edit, apply_edits_with_diff};
 use crate::node_error;
 use crate::path::resolve_to_cwd;
 
@@ -189,27 +186,15 @@ impl AgentTool for EditTool {
                             return Err(String::from("Operation aborted"));
                         }
                         let (bom, content) = split_bom(&raw);
-                        let normalized = normalize_to_lf(content);
-                        let applied =
-                            apply_edits_to_normalized_content(&normalized, &edits, &path)?;
-                        let edit_diff = generate_edit_diff(
-                            &path,
-                            &applied.base_content,
-                            &applied.new_content,
-                            &applied.replacements,
-                        );
+                        let applied = apply_edits_with_diff(&path, content, &edits)?;
                         if call.signal.is_cancelled() {
                             return Err(String::from("Operation aborted"));
                         }
-                        let final_content = format!(
-                            "{}{}",
-                            bom,
-                            if content == normalized {
-                                applied.new_content.clone()
-                            } else {
-                                apply_replacements_to_original(content, &applied.replacements)
-                            }
-                        );
+                        let final_content = if bom.is_empty() {
+                            applied.new_content
+                        } else {
+                            format!("{bom}{}", applied.new_content)
+                        };
                         if let Err(error) =
                             tokio::fs::write(&absolute, final_content.as_bytes()).await
                         {
@@ -219,9 +204,9 @@ impl AgentTool for EditTool {
                             return Err(String::from("Operation aborted"));
                         }
                         let mut details = Map::new();
-                        details.insert(String::from("diff"), Value::String(edit_diff.diff));
-                        details.insert(String::from("patch"), Value::String(edit_diff.patch));
-                        if let Some(line) = edit_diff.first_changed_line {
+                        details.insert(String::from("diff"), Value::String(applied.diff.diff));
+                        details.insert(String::from("patch"), Value::String(applied.diff.patch));
+                        if let Some(line) = applied.diff.first_changed_line {
                             details.insert(String::from("firstChangedLine"), json!(line));
                         }
                         let mut result = AgentToolResult::text(format!(
