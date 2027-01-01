@@ -19,27 +19,6 @@ fn base_from(message: &Value) -> AssistantMessage {
     base
 }
 
-fn _unused() -> AssistantMessage {
-    serde_json::from_value(serde_json::json!({
-        "role": "assistant",
-        "content": [],
-        "api": "anthropic-messages",
-        "provider": "anthropic",
-        "model": "m",
-        "usage": {
-            "input": 0,
-            "output": 0,
-            "cacheRead": 0,
-            "cacheWrite": 0,
-            "totalTokens": 0,
-            "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 },
-        },
-        "stopReason": "stop",
-        "timestamp": 0,
-    }))
-    .unwrap_or_else(|error| panic!("base message: {error}"))
-}
-
 fn decode_ops(ops: &[Value]) -> Vec<(String, Value)> {
     ops.iter()
         .map(|op| (op["op"].as_str().unwrap_or_default().to_owned(), op.clone()))

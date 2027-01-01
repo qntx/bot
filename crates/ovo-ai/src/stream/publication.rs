@@ -383,10 +383,14 @@ impl CredentialPublication {
     }
 
     fn error(&self, text: &mut String, class: &mut Option<ErrorClassification>) {
+        if class.is_some() {
+            self.matcher.redact_field(text);
+            return;
+        }
         let original = text.clone();
         self.matcher.redact_field(text);
         if *text != original {
-            class.get_or_insert_with(|| classify(&original));
+            *class = Some(classify(&original));
         }
     }
 

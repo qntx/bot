@@ -63,31 +63,42 @@ impl FileExists for MapFileExists {
 pub struct ProcessFileExists;
 
 #[cfg(feature = "host")]
+fn resolve_tilde(path: &str) -> std::borrow::Cow<'_, str> {
+    if path.starts_with('~') {
+        std::env::home_dir().map_or(std::borrow::Cow::Borrowed(path), |home| {
+            std::borrow::Cow::Owned(expand_tilde(path, &home.to_string_lossy()))
+        })
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    }
+}
+
+#[cfg(feature = "host")]
 impl FileExists for ProcessFileExists {
     fn file_exists(&self, path: &str) -> bool {
-        let resolved = if path.starts_with('~') {
-            std::env::home_dir().map_or_else(
-                || path.to_owned(),
-                |home| expand_tilde(path, &home.to_string_lossy()),
-            )
-        } else {
-            path.to_owned()
-        };
-        std::fs::exists(resolved).unwrap_or(false)
+        std::fs::exists(resolve_tilde(path).as_ref()).unwrap_or(false)
     }
 }
 
 #[cfg(feature = "host")]
 impl crate::auth::file_read::FileRead for ProcessFileExists {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-        let resolved = if path.starts_with('~') {
-            std::env::home_dir().map_or_else(
-                || path.to_owned(),
-                |home| expand_tilde(path, &home.to_string_lossy()),
-            )
-        } else {
-            path.to_owned()
-        };
-        std::fs::read(resolved)
+        std::fs::read(resolve_tilde(path).as_ref())
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "host")]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::resolve_tilde;
+
+    #[test]
+    fn resolve_tilde_borrows_paths_without_tilde() {
+        assert!(
+            matches!(resolve_tilde("/tmp/example"), Cow::Borrowed("/tmp/example")),
+            "paths without a leading tilde should not allocate"
+        );
     }
 }
