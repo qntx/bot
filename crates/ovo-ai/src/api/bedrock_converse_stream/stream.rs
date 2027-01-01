@@ -24,7 +24,7 @@ use crate::api::stream_support::{
     DeltaEvent, DeltaQueue, Field, Fragment, STREAM_CAPACITY, Settlement, closed, finish,
     header_pairs, initial_message, publish_response, request_policy, send,
 };
-use crate::auth::bedrock::{Auth, AwsCredentialChain, Endpoint, Profiles};
+use crate::auth::bedrock::{Auth, AwsCredentialChain, Endpoint, Profiles, ResolvedEndpoint};
 use crate::auth::env::{Env, env_value};
 use crate::auth::redact::CredentialRedactor;
 use crate::cost::calculate_cost;
@@ -153,13 +153,15 @@ impl BedrockConverseStreamApi {
         let base = &options.base;
         let env = self.env.as_ref();
         let profiles = Profiles::new(base, options.profile.as_deref(), env);
-        let endpoint = wait(
+        let choice = Auth::select(base, options.bearer_token.as_ref(), env);
+        let resolved = wait(
             signal,
             Endpoint::resolve(
                 model,
                 super::configured_region(options, env).as_deref(),
                 &profiles,
                 self.chain.as_deref(),
+                choice,
             ),
         )
         .await?
@@ -169,19 +171,24 @@ impl BedrockConverseStreamApi {
             .transpose()
             .map_err(|_| BedrockStreamError::plain("Invalid AWS_MAX_ATTEMPTS"))?
             .unwrap_or(3);
-        let auth = wait(
-            signal,
-            Auth::resolve(
-                base,
-                options.bearer_token.as_ref(),
-                &profiles,
-                env,
-                self.chain.as_deref(),
-                &endpoint.region,
+        let (endpoint_base, auth) = match resolved {
+            ResolvedEndpoint::Bearer {
+                base: endpoint_base,
+                token,
+            } => (endpoint_base, Auth::Bearer(token)),
+            ResolvedEndpoint::SigV4 {
+                base: endpoint_base,
+                region,
+            } => (
+                endpoint_base,
+                wait(
+                    signal,
+                    Auth::resolve_sigv4(base, &profiles, env, self.chain.as_deref(), region),
+                )
+                .await?
+                .map_err(|e| BedrockStreamError::plain(e.to_string()))?,
             ),
-        )
-        .await?
-        .map_err(|e| BedrockStreamError::plain(e.to_string()))?;
+        };
         let headers = request_headers(base);
         sender.set_request_headers(&headers);
         let mut signing = CredentialRedactor::unconfigured();
@@ -194,7 +201,7 @@ impl BedrockConverseStreamApi {
             model,
             base,
             signal,
-            endpoint,
+            endpoint_base,
             auth,
             signing,
             headers,
@@ -461,7 +468,7 @@ struct Dispatch<'a> {
     model: &'a Model,
     base: &'a StreamOptions,
     signal: &'a CancellationToken,
-    endpoint: Endpoint,
+    endpoint_base: String,
     auth: Auth,
     signing: CredentialRedactor,
     headers: Map<String, Value>,
@@ -478,7 +485,7 @@ impl Dispatch<'_> {
         payload: BedrockPayload,
         sender: &mut AssistantStreamSender,
     ) -> Result<Submission, Exit> {
-        let url = format!("{}{}", self.endpoint.base, payload.path);
+        let url = format!("{}{}", self.endpoint_base, payload.path);
         let body = bytes::Bytes::from(payload.body);
         let mut attempt = 1;
         loop {
@@ -486,7 +493,6 @@ impl Dispatch<'_> {
             let sent_at = (self.now)();
             self.auth
                 .authorize(
-                    &self.endpoint.region,
                     &url,
                     &body,
                     &mut headers,
@@ -555,7 +561,7 @@ impl Dispatch<'_> {
         let status = response.status().as_u16();
         let error = ServiceError::parse(&response, &error_body);
         let received = (self.now)();
-        let corrected = matches!(self.auth, Auth::SigV4(_))
+        let corrected = matches!(self.auth, Auth::SigV4 { .. })
             && update_clock(
                 &mut self.clock_offset_ms,
                 error.server_time,
@@ -1709,13 +1715,21 @@ impl DeltaEvent for BedrockEvent {
             } => {
                 let key = *content_block_index as u64;
                 match delta {
-                    WireDelta::Text(text) => Fragment::Piece(Field::Text(key), text),
+                    WireDelta::Text(text) => Fragment::Piece {
+                        field: Field::Text(key),
+                        text,
+                        replaces_block: false,
+                    },
                     WireDelta::ReasoningContent(WireUnion::Known(Reasoning::Text(text))) => {
-                        Fragment::Piece(Field::Thinking(key), text)
+                        Fragment::Piece {
+                            field: Field::Thinking(key),
+                            text,
+                            replaces_block: false,
+                        }
                     }
-                    WireDelta::ToolUse {
-                        input: Some(input), ..
-                    } => Fragment::Argument(key, input),
+                    WireDelta::ToolUse { input, .. } => {
+                        Fragment::Argument(key, input.as_deref().unwrap_or_default())
+                    }
                     _ => Fragment::Other,
                 }
             }
@@ -2459,10 +2473,7 @@ mod tests {
             model: &model,
             base: &base,
             signal: &CancellationToken::new(),
-            endpoint: Endpoint {
-                base: server.uri(),
-                region: "us-east-1".into(),
-            },
+            endpoint_base: server.uri(),
             auth: Auth::Bearer("test-marker".into()),
             signing: CredentialRedactor::unconfigured(),
             headers: Map::new(),

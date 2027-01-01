@@ -492,12 +492,16 @@ impl DeltaEvent for Value {
         };
         // Match the fold's envelope and kind together. A malformed delta
         // tagged as a start must not release the real field's prefix.
+        let replaces_block = field == "content_block";
         let (name, channel) = match (field, part.get("type").and_then(Self::as_str)) {
             ("content_block", Some("text")) | ("delta", Some("text_delta")) => {
                 ("text", Field::Text(key))
             }
             ("content_block", Some("thinking")) | ("delta", Some("thinking_delta")) => {
                 ("thinking", Field::Thinking(key))
+            }
+            ("content_block", Some("redacted_thinking")) => {
+                return Fragment::ReplaceBlock(key);
             }
             ("content_block", Some("tool_use")) => {
                 return Fragment::Tool {
@@ -518,7 +522,12 @@ impl DeltaEvent for Value {
             _ => return Fragment::Other,
         };
         match part.get_mut(name) {
-            Some(Self::String(text)) => Fragment::Piece(channel, text),
+            Some(Self::String(text)) => Fragment::Piece {
+                field: channel,
+                text,
+                replaces_block,
+            },
+            _ if replaces_block => Fragment::ReplaceBlock(key),
             _ => Fragment::Other,
         }
     }

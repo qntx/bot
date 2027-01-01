@@ -3,17 +3,20 @@
 //! message, the request policy, the `onResponse` call and the terminal
 //! event.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures::{Stream, StreamExt, TryStreamExt};
 use serde_json::{Map, Value};
 
+use crate::auth::redact::CredentialRedactor;
 use crate::http::client::{
     ErrorResponseObserver, HttpClient, PostHeaders, PreparedPost, ProviderPostOutcome,
     ProviderPostRequest, ProviderProtocol, RequestPolicy, ResponseCallback, SendError,
 };
 use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
+use crate::json::streaming::{JsonChange, PathSegment, ToolCallArgumentsStream};
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
 use crate::stream::publication::{CredentialPublication, ProviderFailure};
@@ -32,8 +35,21 @@ pub(super) enum Field {
     Thinking(u64),
 }
 
+impl Field {
+    const fn index(self) -> u64 {
+        match self {
+            Self::Text(index) | Self::Thinking(index) => index,
+        }
+    }
+}
+
 pub(super) enum Fragment<'a> {
-    Piece(Field, &'a mut String),
+    Piece {
+        field: Field,
+        text: &'a mut String,
+        replaces_block: bool,
+    },
+    ReplaceBlock(u64),
     Tool {
         index: u64,
         id: &'a str,
@@ -55,10 +71,92 @@ enum Hold {
     Ready,
     // Offset of the first byte that a continuation could complete.
     Prefix(usize),
+    // Monotonic open tool instance ID, never a reusable wire block index.
     Tool(u64),
 }
 
 const UNSAFE_TOOL: &str = "Provider tool call withheld: credential echo";
+const MAX_PREFIX_RECORDS: usize = 1024;
+const RECORD_OVERHEAD_BYTES: usize = 256;
+
+const fn record_charge<E>(bytes: usize) -> usize {
+    let overhead = size_of::<Held<E>>();
+    let floor = if overhead > RECORD_OVERHEAD_BYTES {
+        overhead
+    } else {
+        RECORD_OVERHEAD_BYTES
+    };
+    bytes.saturating_add(floor)
+}
+
+const fn tool_overhead() -> usize {
+    let size = size_of::<OpenTool>();
+    if size > RECORD_OVERHEAD_BYTES {
+        size
+    } else {
+        RECORD_OVERHEAD_BYTES
+    }
+}
+
+fn resolve_path<'a>(target: &'a Value, path: &[PathSegment]) -> Option<&'a Value> {
+    let mut value = target;
+    for segment in path {
+        value = match segment {
+            PathSegment::Key(key) => value.as_object()?.get(key)?,
+            PathSegment::Index(index) => value.as_array()?.get(*index)?,
+        };
+    }
+    Some(value)
+}
+
+struct OpenTool {
+    id: u64,
+    input: ToolCallArgumentsStream,
+    partial: Value,
+    bytes: usize,
+}
+
+impl OpenTool {
+    fn new(id: u64, overhead: usize) -> Self {
+        Self {
+            id,
+            input: ToolCallArgumentsStream::new(),
+            partial: Value::Object(Map::new()),
+            bytes: overhead,
+        }
+    }
+
+    // Track the live document incrementally so a later duplicate key cannot
+    // hide a credential value that was visible in an earlier partial.
+    fn append(&mut self, piece: &str, matcher: &CredentialRedactor) -> Result<(), String> {
+        for change in self.input.append(piece) {
+            if let JsonChange::Set { path, value } = &change
+                && (!matcher.safe_json(value)
+                    || resolve_path(&self.partial, path)
+                        .is_some_and(|previous| !matcher.safe_json(previous)))
+            {
+                return Err(UNSAFE_TOOL.into());
+            }
+            change.apply(&mut self.partial);
+        }
+        Ok(())
+    }
+
+    // Tool arguments are executable. Check the intact wire and decoded
+    // document before releasing even the start, never edit an argument.
+    fn finish(self, matcher: &CredentialRedactor) -> Result<(), String> {
+        if self.input.text().is_empty() {
+            return Ok(());
+        }
+        if !matcher.safe_to_replay(self.input.text())
+            || !matcher.safe_json(&self.partial)
+            || !matcher.safe_json(&Value::Object(self.input.finish().arguments))
+        {
+            return Err(UNSAFE_TOOL.into());
+        }
+        Ok(())
+    }
+}
 
 pub(super) trait DeltaEvent {
     fn fragment(&mut self) -> Fragment<'_>;
@@ -68,19 +166,45 @@ struct Held<E> {
     event: E,
     bytes: usize,
     hold: Hold,
+    is_tool: bool,
 }
 
 pub(super) struct DeltaQueue<E> {
     held: std::collections::VecDeque<Held<E>>,
-    bytes: usize,
+    held_bytes: usize,
+    tool_bytes: usize,
+    non_tool_held: usize,
+    next_tool_id: u64,
+    open_tools: HashMap<u64, OpenTool>,
 }
 
 impl<E: DeltaEvent> DeltaQueue<E> {
-    pub(super) const fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             held: std::collections::VecDeque::new(),
-            bytes: 0,
+            held_bytes: 0,
+            tool_bytes: 0,
+            non_tool_held: 0,
+            next_tool_id: 0,
+            open_tools: HashMap::new(),
         }
+    }
+
+    fn ensure_memory(&self, additional: usize) -> Result<(), String> {
+        let used = self.held_bytes.saturating_add(self.tool_bytes);
+        if additional > MAX_RESPONSE_BYTES.saturating_sub(used) {
+            return Err("Provider delta lookahead limit exceeded".into());
+        }
+        Ok(())
+    }
+
+    fn ensure_non_tool(&self, record_bytes: usize) -> Result<(), String> {
+        // A hostile stream can leave one prefix unresolved and keep sending
+        // unrelated (even empty) records. Bound non-tool lookahead count too.
+        if self.non_tool_held >= MAX_PREFIX_RECORDS {
+            return Err("Provider delta lookahead limit exceeded".into());
+        }
+        self.ensure_memory(record_bytes)
     }
 
     pub(super) fn push(
@@ -89,18 +213,35 @@ impl<E: DeltaEvent> DeltaQueue<E> {
         bytes: usize,
         sender: &AssistantStreamSender,
     ) -> Result<(), String> {
-        // A hostile stream can leave one prefix unresolved and keep sending
-        // unrelated (even empty) records. Bound both payload and overhead.
-        if self.held.len() >= 1024 || bytes > MAX_RESPONSE_BYTES - self.bytes {
-            return Err("Provider delta lookahead limit exceeded".into());
-        }
-        let hold = match event.fragment() {
-            Fragment::Other => Hold::Ready,
+        let record_bytes = record_charge::<E>(bytes);
+        let (hold, is_tool) = match event.fragment() {
+            Fragment::Other => {
+                self.ensure_non_tool(record_bytes)?;
+                (Hold::Ready, false)
+            }
             Fragment::End(index) => {
                 self.end_block(index, sender)?;
-                Hold::Ready
+                self.ensure_non_tool(record_bytes)?;
+                (Hold::Ready, false)
             }
-            Fragment::Piece(key, piece) => self.project(key, piece, sender),
+            Fragment::Piece {
+                field,
+                text,
+                replaces_block,
+            } => {
+                self.ensure_non_tool(record_bytes)?;
+                if replaces_block && let Some(tool) = self.open_tools.remove(&field.index()) {
+                    self.release_tool(tool, sender)?;
+                }
+                (self.project(field, text, sender), false)
+            }
+            Fragment::ReplaceBlock(index) => {
+                self.ensure_non_tool(record_bytes)?;
+                if let Some(tool) = self.open_tools.remove(&index) {
+                    self.release_tool(tool, sender)?;
+                }
+                (Hold::Ready, false)
+            }
             Fragment::Tool {
                 index,
                 id,
@@ -114,49 +255,80 @@ impl<E: DeltaEvent> DeltaQueue<E> {
                 {
                     return Err(UNSAFE_TOOL.into());
                 }
-                Hold::Tool(index)
+                let overhead = tool_overhead();
+                let previous = self.open_tools.remove(&index);
+                if let Some(tool) = previous {
+                    self.release_tool(tool, sender)?;
+                }
+                if self.open_tools.len() >= MAX_PREFIX_RECORDS {
+                    return Err("Provider delta lookahead limit exceeded".into());
+                }
+                self.ensure_memory(record_bytes.saturating_add(overhead))?;
+                let tool_id = self.next_tool_id;
+                self.next_tool_id = self.next_tool_id.wrapping_add(1);
+                self.open_tools
+                    .insert(index, OpenTool::new(tool_id, overhead));
+                self.tool_bytes = self.tool_bytes.saturating_add(overhead);
+                (Hold::Tool(tool_id), true)
             }
-            Fragment::Argument(index, _) => Hold::Tool(index),
+            Fragment::Argument(index, piece) => {
+                if !self.open_tools.contains_key(&index) {
+                    // Match both folds: orphan argument deltas never open or
+                    // feed a tool call, so discard them before publication.
+                    return Ok(());
+                }
+                let delta_bytes = piece.len().saturating_mul(2);
+                self.ensure_memory(record_bytes.saturating_add(delta_bytes))?;
+                let Some(open) = self.open_tools.get_mut(&index) else {
+                    return Ok(());
+                };
+                open.append(piece, sender.redactor())?;
+                open.bytes = open.bytes.saturating_add(delta_bytes);
+                self.tool_bytes = self.tool_bytes.saturating_add(delta_bytes);
+                (Hold::Tool(open.id), true)
+            }
         };
-        self.bytes += bytes;
-        self.held.push_back(Held { event, bytes, hold });
+        self.held_bytes = self.held_bytes.saturating_add(record_bytes);
+        if !is_tool {
+            self.non_tool_held += 1;
+        }
+        self.held.push_back(Held {
+            event,
+            bytes: record_bytes,
+            hold,
+            is_tool,
+        });
         Ok(())
     }
 
-    // Tool arguments are executable. Check the intact wire and decoded
-    // document before releasing even the start, never edit an argument.
-    fn end_block(&mut self, index: u64, sender: &AssistantStreamSender) -> Result<(), String> {
-        use crate::json::streaming::{JsonChange, ToolCallArgumentsStream};
-        let matcher = sender.redactor();
-        let mut input = ToolCallArgumentsStream::new();
+    fn release_tool(
+        &mut self,
+        tool: OpenTool,
+        sender: &AssistantStreamSender,
+    ) -> Result<(), String> {
+        let id = tool.id;
+        let bytes = tool.bytes;
+        tool.finish(sender.redactor())?;
+        self.tool_bytes = self.tool_bytes.saturating_sub(bytes);
         for item in &mut self.held {
-            // Use the accumulator's parser: a later duplicate key can hide
-            // a decoded number that was visible in an earlier partial.
-            if matches!(item.hold, Hold::Tool(key) if key == index)
-                && let Fragment::Argument(_, piece) = item.event.fragment()
-                && input.append(piece).iter().any(|change| {
-                    matches!(change, JsonChange::Set { value, .. } if !matcher.safe_json(value))
-                })
-            {
-                return Err(UNSAFE_TOOL.into());
+            if matches!(item.hold, Hold::Tool(tool_id) if tool_id == id) {
+                item.hold = Hold::Ready;
             }
         }
-        if !input.text().is_empty()
-            && (!matcher.safe_to_replay(input.text())
-                || !matcher.safe_json(&Value::Object(input.finish().arguments)))
-        {
-            return Err(UNSAFE_TOOL.into());
+        Ok(())
+    }
+
+    fn end_block(&mut self, index: u64, sender: &AssistantStreamSender) -> Result<(), String> {
+        if let Some(tool) = self.open_tools.remove(&index) {
+            self.release_tool(tool, sender)?;
         }
         for item in &mut self.held {
-            let key = match item.hold {
-                Hold::Ready => continue,
-                Hold::Tool(key) => key,
-                Hold::Prefix(_) => match item.event.fragment() {
-                    Fragment::Piece(Field::Text(key) | Field::Thinking(key), _) => key,
-                    _ => continue,
-                },
-            };
-            if key == index {
+            if matches!(item.hold, Hold::Prefix(_))
+                && matches!(
+                    item.event.fragment(),
+                    Fragment::Piece { field, .. } if field.index() == index
+                )
+            {
                 item.hold = Hold::Ready;
             }
         }
@@ -168,7 +340,7 @@ impl<E: DeltaEvent> DeltaQueue<E> {
             .iter_mut()
             .filter(|item| matches!(item.hold, Hold::Prefix(_)))
             .filter_map(move |item| match item.event.fragment() {
-                Fragment::Piece(field, text) if field == key => Some((text, &mut item.hold)),
+                Fragment::Piece { field, text, .. } if field == key => Some((text, &mut item.hold)),
                 _ => None,
             })
     }
@@ -206,7 +378,10 @@ impl<E: DeltaEvent> DeltaQueue<E> {
             .take_while(|item| matches!(item.hold, Hold::Ready))
             .count();
         self.held.drain(..count).map(|item| {
-            self.bytes -= item.bytes;
+            self.held_bytes = self.held_bytes.saturating_sub(item.bytes);
+            if !item.is_tool {
+                self.non_tool_held -= 1;
+            }
             item.event
         })
     }
@@ -219,11 +394,9 @@ impl<E: DeltaEvent> DeltaQueue<E> {
         // A final message may have omitted individual block stops. Verify
         // those tools too; a broken transport cannot vouch for any open call.
         if matches!(end, Settlement::Complete) {
-            while let Some(index) = self.held.iter().find_map(|item| match item.hold {
-                Hold::Tool(index) => Some(index),
-                _ => None,
-            }) {
-                self.end_block(index, sender)?;
+            let pending: Vec<_> = std::mem::take(&mut self.open_tools).into_values().collect();
+            for tool in pending {
+                self.release_tool(tool, sender)?;
             }
         }
         Ok(self.held.into_iter().filter_map(move |mut item| {
@@ -232,7 +405,7 @@ impl<E: DeltaEvent> DeltaQueue<E> {
             }
             if matches!(end, Settlement::Truncated)
                 && let Hold::Prefix(safe) = item.hold
-                && let Fragment::Piece(_, text) = item.event.fragment()
+                && let Fragment::Piece { text, .. } = item.event.fragment()
             {
                 text.truncate(safe);
                 text.push_str("<redacted>");
@@ -616,5 +789,90 @@ pub(super) async fn publish_provider_event(
 pub(super) async fn on_provider_stream_event(base: &StreamOptions, event: &Value, model: &Model) {
     if let Some(hook) = &base.on_provider_stream_event {
         hook(event, model).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::AssistantStream;
+    use crate::types::model::Model;
+
+    enum TestEvent {
+        Text(u64, String),
+        Tool(u64),
+        Arg(u64, String),
+        Other,
+    }
+
+    impl DeltaEvent for TestEvent {
+        fn fragment(&mut self) -> Fragment<'_> {
+            match self {
+                Self::Text(index, text) => Fragment::Piece {
+                    field: Field::Text(*index),
+                    text,
+                    replaces_block: false,
+                },
+                Self::Tool(index) => Fragment::Tool {
+                    index: *index,
+                    id: "c",
+                    name: "read",
+                    input: None,
+                },
+                Self::Arg(index, piece) => Fragment::Argument(*index, piece),
+                Self::Other => Fragment::Other,
+            }
+        }
+    }
+
+    fn test_sender(
+        secret: &str,
+    ) -> Result<(AssistantStream, AssistantStreamSender), serde_json::Error> {
+        let model: Model = serde_json::from_value(serde_json::json!({
+            "id": "m",
+            "name": "m",
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "baseUrl": "https://example.invalid",
+            "reasoning": false,
+            "input": ["text"],
+            "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+            "contextWindow": 1000,
+            "maxTokens": 100
+        }))?;
+        let (mut sender, stream) = AssistantStream::channel(initial_message(&model), 4);
+        sender.set_request_headers(&Map::from_iter([("x-api-key".into(), Value::from(secret))]));
+        Ok((stream, sender))
+    }
+
+    #[test]
+    fn empty_tool_fragments_hit_memory_bound() -> Result<(), String> {
+        let (_stream, sender) = test_sender("secret-marker").map_err(|e| e.to_string())?;
+        let mut queue = DeltaQueue::new();
+        queue.push(TestEvent::Tool(0), 0, &sender)?;
+        let charge = record_charge::<TestEvent>(0);
+        let limit = (MAX_RESPONSE_BYTES - tool_overhead()) / charge;
+        let pushed =
+            (0..=limit).try_for_each(|_| queue.push(TestEvent::Arg(0, String::new()), 0, &sender));
+        match pushed {
+            Err(err) if err == "Provider delta lookahead limit exceeded" => Ok(()),
+            Err(err) => Err(format!("unexpected error: {err}")),
+            Ok(()) => Err("unbounded empty tool deltas must hit memory cap".into()),
+        }
+    }
+
+    #[test]
+    fn non_tool_prefix_records_remain_bounded() -> Result<(), String> {
+        let (_stream, sender) = test_sender("secret-marker").map_err(|e| e.to_string())?;
+        let mut queue = DeltaQueue::new();
+        queue.push(TestEvent::Text(0, "sec".into()), 3, &sender)?;
+        for _ in 1..MAX_PREFIX_RECORDS {
+            queue.push(TestEvent::Other, 0, &sender)?;
+        }
+        match queue.push(TestEvent::Other, 0, &sender) {
+            Err(err) if err == "Provider delta lookahead limit exceeded" => Ok(()),
+            Err(err) => Err(format!("unexpected error: {err}")),
+            Ok(()) => Err("expected non-tool prefix record cap".into()),
+        }
     }
 }

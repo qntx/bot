@@ -656,3 +656,90 @@ pub(super) fn assert_offset(
 
     Ok(())
 }
+
+/// parity: AI-API-BEDROCK
+#[tokio::test]
+async fn bedrock_custom_bearer_ignores_ambient_profile() -> Result<(), Box<dyn std::error::Error>> {
+    use base64::Engine as _;
+
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let simple = vectors["cases"]
+        .as_array()
+        .ok_or("cases")?
+        .iter()
+        .find(|c| c["name"] == "simple")
+        .ok_or("simple")?;
+    let mut frames = Vec::new();
+    for chunk in simple["chunks"].as_array().ok_or("chunks")? {
+        frames.extend(
+            base64::engine::general_purpose::STANDARD.decode(chunk.as_str().ok_or("chunk")?)?,
+        );
+    }
+
+    for ambient in [vec![("AWS_PROFILE".into(), "west".into())], vec![]] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes(frames.clone())
+                    .insert_header("content-type", "application/vnd.amazon.eventstream"),
+            )
+            .mount(&server)
+            .await;
+        let (model, context) = model_and_context(server.uri());
+        let api = BedrockConverseStreamApi::new(
+            Arc::new(HttpClient::default()),
+            Arc::new(MapEnv::new(ambient)),
+        );
+        let mut options = BedrockOptions::default();
+        options.bearer_token = Some("synthetic-bearer".into());
+        let result = api
+            .stream_with(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        assert_eq!(
+            result.stop_reason,
+            StopReason::Stop,
+            "custom bearer failed: {:?}",
+            result.error_message
+        );
+        let requests = server.received_requests().await.ok_or("capture")?;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            header(&requests[0], "authorization"),
+            "Bearer synthetic-bearer"
+        );
+    }
+
+    let server = MockServer::start().await;
+    let (model, context) = model_and_context(server.uri());
+    let api = BedrockConverseStreamApi::new(
+        Arc::new(HttpClient::default()),
+        Arc::new(MapEnv::new([
+            ("AWS_PROFILE".into(), "west".into()),
+            ("AWS_ACCESS_KEY_ID".into(), "access-marker".into()),
+            ("AWS_SECRET_ACCESS_KEY".into(), "secret-marker".into()),
+        ])),
+    );
+    let result = api
+        .stream_with(
+            &model,
+            normalize_context(&context),
+            BedrockOptions::default(),
+        )
+        .result()
+        .await;
+    assert_eq!(result.stop_reason, StopReason::Error);
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Invalid Bedrock endpoint or region")
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .ok_or("capture")?
+            .is_empty()
+    );
+    Ok(())
+}

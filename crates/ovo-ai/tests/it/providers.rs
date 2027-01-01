@@ -1423,11 +1423,44 @@ async fn bedrock_auth_precedence() {
     model.headers = Some(
         serde_json::from_value(json!({"X-Api-Key":marker})).unwrap_or_else(|_| panic!("headers")),
     );
-    // Built-ins have no implicit profile reader. Even bearer requests must
-    // not guess the destination when the ambient profile selects a region.
-    let missing = models.stream(&model, &context, None).result().await;
+    // Custom endpoints with bearer auth do not use a signing region, so an
+    // ambient profile must not block them. Derived endpoints and SigV4 still
+    // fail closed without a region or profile reader.
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    let custom_bearer = models.stream(&model, &context, None).result().await;
+    assert_eq!(custom_bearer.stop_reason, StopReason::Error);
+    let initial = server.received_requests().await.unwrap_or_default();
+    assert_eq!(initial.len(), 1);
+    assert!(initial[0].headers["authorization"] == format!("Bearer {marker}"));
+
+    let mut standard_model = model.clone();
+    standard_model.base_url = "https://bedrock-runtime.us-east-1.amazonaws.com".into();
+    let missing_standard = models
+        .stream(&standard_model, &context, None)
+        .result()
+        .await;
     assert!(
-        missing
+        missing_standard
+            .error_message
+            .as_deref()
+            .is_some_and(|s| s.contains("region"))
+    );
+
+    let mut sigv4_create = CreateModelsOptions::default();
+    sigv4_create.env = Some(Arc::new(MapEnv::new([
+        ("AWS_PROFILE".into(), "profile".into()),
+        ("AWS_ACCESS_KEY_ID".into(), "ambient-id".into()),
+        ("AWS_SECRET_ACCESS_KEY".into(), "ambient-secret".into()),
+    ])));
+    let sigv4_models =
+        builtin_models(sigv4_create, &http()).unwrap_or_else(|_| panic!("providers"));
+    server.reset().await;
+    let missing_sigv4 = sigv4_models.stream(&model, &context, None).result().await;
+    assert!(
+        missing_sigv4
             .error_message
             .as_deref()
             .is_some_and(|s| s.contains("region"))

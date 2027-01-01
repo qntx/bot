@@ -1899,6 +1899,224 @@ async fn bedrock_tool_privacy() {
     assert!(violations.is_empty(), "unsafe calls: {violations:?}");
 }
 
+fn orphan_and_tool_body(anthropic: bool, orphan: &str, input: &str) -> Vec<u8> {
+    if anthropic {
+        return sse(&[
+            json!({"type":"message_start","message":{}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":orphan}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"c","name":"read","input":{}}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+            json!({"type":"message_stop"}),
+        ]);
+    }
+    [
+        message_start_frame(),
+        event_frame(
+            "contentBlockDelta",
+            &json!({"contentBlockIndex":0,"delta":{"toolUse":{"input":orphan}}}).to_string(),
+        ),
+        event_frame(
+            "contentBlockStart",
+            &json!({"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"c","name":"read"}}})
+                .to_string(),
+        ),
+        event_frame(
+            "contentBlockDelta",
+            &json!({"contentBlockIndex":0,"delta":{"toolUse":{"input":input}}}).to_string(),
+        ),
+        event_frame("contentBlockStop", r#"{"contentBlockIndex":0}"#),
+        event_frame("messageStop", r#"{"stopReason":"tool_use"}"#),
+    ]
+    .concat()
+}
+
+fn orphan_only_body(anthropic: bool, input: &str) -> Vec<u8> {
+    if anthropic {
+        return sse(&[
+            json!({"type":"message_start","message":{}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input}}),
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+            json!({"type":"message_stop"}),
+        ]);
+    }
+    [
+        message_start_frame(),
+        event_frame(
+            "contentBlockDelta",
+            &json!({"contentBlockIndex":0,"delta":{"toolUse":{"input":input}}}).to_string(),
+        ),
+        event_frame("messageStop", r#"{"stopReason":"end_turn"}"#),
+    ]
+    .concat()
+}
+
+/// parity: AI-API-BEDROCK
+#[tokio::test]
+async fn bedrock_tool_orphan_delta_privacy() {
+    let secret = "314159";
+    for anthropic in [false, true] {
+        let (message, output) = published(
+            anthropic,
+            orphan_and_tool_body(anthropic, "{}", r#"{"path":3.14159e5}"#),
+            secret,
+        )
+        .await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Error,
+            "anthropic={anthropic}: orphan delta masked secret"
+        );
+        assert!(
+            message.content.is_empty(),
+            "anthropic={anthropic}: contaminated tool content leaked"
+        );
+        for forbidden in [
+            secret,
+            "ToolcallDelta",
+            "ToolcallEnd",
+            "partial_json",
+            "toolUseId",
+        ] {
+            assert!(
+                !output.contains(forbidden),
+                "anthropic={anthropic}: leaked {forbidden}"
+            );
+        }
+
+        let (clean, _) = published(
+            anthropic,
+            orphan_and_tool_body(anthropic, "{}", r#"{"path":"clean"}"#),
+            secret,
+        )
+        .await;
+        assert_eq!(
+            clean.stop_reason,
+            StopReason::ToolUse,
+            "anthropic={anthropic}: clean call after orphan delta failed: {:?}",
+            clean.error_message
+        );
+        assert_eq!(json!(clean)["content"][0]["arguments"]["path"], "clean");
+
+        let (overwritten, overwritten_output) = published(
+            anthropic,
+            tool_body(
+                anthropic,
+                "c",
+                "read",
+                &[r#"{"path":"probe-\u0033"#, r#"14159","path":"clean"}"#],
+            ),
+            "probe-314159",
+        )
+        .await;
+        assert_eq!(
+            overwritten.stop_reason,
+            StopReason::Error,
+            "anthropic={anthropic}: overwritten split escape bypassed validation"
+        );
+        assert_eq!(overwritten.content, []);
+        assert!(!overwritten_output.contains("probe-314159"));
+
+        let (orphan_msg, orphan_out) = published(
+            anthropic,
+            orphan_only_body(anthropic, r#"{"path":3.14159e5}"#),
+            secret,
+        )
+        .await;
+        assert_eq!(orphan_msg.stop_reason, StopReason::Stop);
+        assert!(!orphan_out.contains(secret));
+        assert!(!orphan_out.contains("partial_json"));
+    }
+
+    let replaced_body = sse(&[
+        json!({"type":"message_start","message":{}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"a","name":"read","input":{}}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"b","name":"read","input":{}}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":r#"{"path":3.14159e5}"#}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+        json!({"type":"message_stop"}),
+    ]);
+    let (replaced, replaced_out) = published(true, replaced_body, secret).await;
+    assert_eq!(
+        replaced.stop_reason,
+        StopReason::Error,
+        "replaced open tool bypassed validation"
+    );
+    assert!(
+        replaced.content.iter().all(|block| matches!(
+            block,
+            AssistantContentBlock::ToolCall(call) if call.id == "a" && call.arguments.is_empty()
+        )),
+        "contaminated replaced tool leaked: {:?}",
+        replaced.content
+    );
+    assert!(!replaced_out.contains(secret));
+    assert!(!replaced_out.contains(r#""id":"b""#));
+}
+
+/// parity: AI-API-BEDROCK
+#[tokio::test]
+async fn bedrock_tool_chunking_boundaries() {
+    let unrelated = "probe-314159";
+    for anthropic in [false, true] {
+        for count in [510_usize, 1021, 2046] {
+            let expected = "a".repeat(count);
+            let whole = format!(r#"{{"path":"{expected}"}}"#);
+            let (baseline, _) = published(
+                anthropic,
+                tool_body(anthropic, "c", "read", &[&whole]),
+                unrelated,
+            )
+            .await;
+            assert_eq!(baseline.stop_reason, StopReason::ToolUse);
+
+            let mut pieces = Vec::with_capacity(count + 2);
+            pieces.push(r#"{"path":""#);
+            pieces.extend(std::iter::repeat_n("a", count));
+            pieces.push(r#""}"#);
+            let (chunked, output) = published(
+                anthropic,
+                tool_body(anthropic, "c", "read", &pieces),
+                unrelated,
+            )
+            .await;
+            assert_eq!(
+                chunked.stop_reason,
+                StopReason::ToolUse,
+                "anthropic={anthropic}, count={count}: {:?}",
+                chunked.error_message
+            );
+            assert_eq!(
+                json!(chunked)["content"][0]["arguments"]["path"],
+                json!(baseline)["content"][0]["arguments"]["path"]
+            );
+            assert!(output.contains("ToolcallDelta"));
+        }
+
+        let mut tainted = Vec::with_capacity(1026);
+        tainted.push(r#"{"path":""#);
+        tainted.extend(std::iter::repeat_n("a", 1024));
+        tainted.push(r#"probe-314159"}"#);
+        let (rejected, output) = published(
+            anthropic,
+            tool_body(anthropic, "c", "read", &tainted),
+            unrelated,
+        )
+        .await;
+        assert_eq!(
+            rejected.stop_reason,
+            StopReason::Error,
+            "anthropic={anthropic}: secret past 1024 fragments must be rejected"
+        );
+        assert_eq!(rejected.content, []);
+        assert!(!output.contains(unrelated));
+        assert!(!output.contains("ToolcallDelta"));
+    }
+}
+
 /// parity: AI-API-BEDROCK
 #[tokio::test]
 async fn bedrock_mixed_fields() {

@@ -145,30 +145,34 @@ impl<'a> Profiles<'a> {
     }
 }
 
+pub(crate) enum AuthChoice {
+    Bearer(SecretString),
+    SigV4,
+}
+
+pub(crate) enum ResolvedEndpoint {
+    Bearer { base: String, token: SecretString },
+    SigV4 { base: String, region: String },
+}
+
 pub(crate) enum Auth {
     Bearer(SecretString),
-    SigV4(Credentials),
+    SigV4 {
+        credentials: Credentials,
+        region: String,
+    },
 }
 
 impl Auth {
-    pub(crate) async fn resolve(
+    pub(crate) fn select(
         base: &StreamOptions,
         bearer: Option<&SecretString>,
-        profiles: &Profiles<'_>,
         ambient: &dyn Env,
-        chain: Option<&dyn AwsCredentialChain>,
-        region: &str,
-    ) -> Result<Self, AuthError> {
+    ) -> AuthChoice {
         let scoped = base.env.as_ref();
         let get = |name| env_value(name, scoped, ambient);
         if get("AWS_BEDROCK_SKIP_AUTH").as_deref() == Some("1") {
-            return Ok(Self::SigV4(Credentials::new(
-                "dummy-access-key",
-                "dummy-secret-key",
-                None,
-                None,
-                "skip-auth",
-            )));
+            return AuthChoice::SigV4;
         }
         if let Some(token) = bearer
             .into_iter()
@@ -177,35 +181,67 @@ impl Auth {
             .cloned()
             .or_else(|| get("AWS_BEARER_TOKEN_BEDROCK").map(SecretString::from))
         {
-            return Ok(Self::Bearer(token));
+            return AuthChoice::Bearer(token);
+        }
+        AuthChoice::SigV4
+    }
+
+    pub(crate) async fn resolve_sigv4(
+        base: &StreamOptions,
+        profiles: &Profiles<'_>,
+        ambient: &dyn Env,
+        chain: Option<&dyn AwsCredentialChain>,
+        region: String,
+    ) -> Result<Self, AuthError> {
+        let scoped = base.env.as_ref();
+        let get = |name| env_value(name, scoped, ambient);
+        if get("AWS_BEDROCK_SKIP_AUTH").as_deref() == Some("1") {
+            return Ok(Self::SigV4 {
+                credentials: Credentials::new(
+                    "dummy-access-key",
+                    "dummy-secret-key",
+                    None,
+                    None,
+                    "skip-auth",
+                ),
+                region,
+            });
         }
         if profiles.explicit.is_none()
             && let (Some(id), Some(secret)) =
                 (get("AWS_ACCESS_KEY_ID"), get("AWS_SECRET_ACCESS_KEY"))
         {
-            return Ok(Self::SigV4(Credentials::new(
-                id,
-                secret,
-                get("AWS_SESSION_TOKEN"),
-                None,
-                "environment",
-            )));
+            return Ok(Self::SigV4 {
+                credentials: Credentials::new(
+                    id,
+                    secret,
+                    get("AWS_SESSION_TOKEN"),
+                    None,
+                    "environment",
+                ),
+                region,
+            });
         }
         let chain = chain.ok_or(AwsCredentialError)?;
         let credentials = tokio::time::timeout(
             std::time::Duration::from_secs(15),
-            chain.credentials(profiles.selected(), region),
+            chain.credentials(profiles.selected(), &region),
         )
         .await
         .map_err(|_| AuthError::Timeout)??;
-        Ok(Self::SigV4(credentials))
+        Ok(Self::SigV4 {
+            credentials,
+            region,
+        })
     }
 
     pub(crate) fn bind(&self, redactor: &mut CredentialRedactor) {
         match self {
             Self::Bearer(token) => redactor
                 .extend_headers([("authorization", format!("Bearer {}", token.expose_secret()))]),
-            Self::SigV4(keys) => redactor.extend_confidential_headers([
+            Self::SigV4 {
+                credentials: keys, ..
+            } => redactor.extend_confidential_headers([
                 ("access", keys.access_key_id()),
                 ("secret", keys.secret_access_key()),
                 ("session", keys.session_token().unwrap_or_default()),
@@ -215,20 +251,22 @@ impl Auth {
 
     pub(crate) fn authorize(
         &self,
-        region: &str,
         url: &str,
         body: &[u8],
         headers: &mut Map<String, Value>,
         time: SystemTime,
         redactor: &mut CredentialRedactor,
     ) -> Result<(), AuthError> {
-        let keys = match self {
+        let (keys, region) = match self {
             Self::Bearer(token) => {
                 let value = format!("Bearer {}", token.expose_secret());
                 headers.insert("authorization".into(), Value::from(value));
                 return Ok(());
             }
-            Self::SigV4(keys) => keys,
+            Self::SigV4 {
+                credentials,
+                region,
+            } => (credentials, region.as_str()),
         };
         let identity = keys.clone().into();
         let mut settings = SigningSettings::default();
@@ -297,10 +335,7 @@ impl Auth {
     }
 }
 
-pub(crate) struct Endpoint {
-    pub(crate) base: String,
-    pub(crate) region: String,
-}
+pub(crate) struct Endpoint;
 
 fn region_label(s: &str) -> bool {
     !s.is_empty()
@@ -354,7 +389,8 @@ impl Endpoint {
         configured: Option<&str>,
         profiles: &Profiles<'_>,
         chain: Option<&dyn AwsCredentialChain>,
-    ) -> Result<Self, AuthError> {
+        choice: AuthChoice,
+    ) -> Result<ResolvedEndpoint, AuthError> {
         let endpoint = url::Url::parse(&model.base_url).map_err(|_| AuthError::Endpoint)?;
         if !matches!(endpoint.scheme(), "http" | "https")
             || endpoint.query().is_some()
@@ -366,6 +402,12 @@ impl Endpoint {
         }
         let standard = standard_region(endpoint.host_str().ok_or(AuthError::Endpoint)?);
         let derive = standard.is_some() && (configured.is_some() || profiles.ambient.is_some());
+        if !derive && let AuthChoice::Bearer(token) = choice {
+            return Ok(ResolvedEndpoint::Bearer {
+                base: endpoint.as_str().trim_end_matches('/').to_owned(),
+                token,
+            });
+        }
         let region = if let Some(region) = arn_region(&model.id).or(configured) {
             region.to_owned()
         } else if let Some(ambient) = profiles.ambient.as_deref() {
@@ -388,7 +430,10 @@ impl Endpoint {
         } else {
             endpoint.as_str().trim_end_matches('/').to_owned()
         };
-        Ok(Self { base, region })
+        Ok(match choice {
+            AuthChoice::Bearer(token) => ResolvedEndpoint::Bearer { base, token },
+            AuthChoice::SigV4 => ResolvedEndpoint::SigV4 { base, region },
+        })
     }
 }
 
@@ -433,35 +478,109 @@ mod tests {
         let base = StreamOptions::default();
         let ambient = Profiles::new(&base, None, &MapEnv::default());
         model.base_url = "https://bedrock-runtime-fips.cn-north-1.amazonaws.com.cn/prefix/".into();
-        let pinned = Endpoint::resolve(&model, None, &ambient, None).await?;
-        assert_eq!(pinned.region, "cn-north-1");
-        assert_eq!(pinned.base, model.base_url.trim_end_matches('/'));
+        let ResolvedEndpoint::SigV4 {
+            base: pinned_base,
+            region: pinned_region,
+        } = Endpoint::resolve(&model, None, &ambient, None, AuthChoice::SigV4).await?
+        else {
+            return Err("expected SigV4".into());
+        };
+        assert_eq!(pinned_region, "cn-north-1");
+        assert_eq!(pinned_base, model.base_url.trim_end_matches('/'));
         let profile = MapEnv::new([("AWS_PROFILE".into(), "ambient".into())]);
         let selected = Profiles::new(&base, None, &profile);
-        assert!(
-            matches!(
-                Endpoint::resolve(&model, None, &selected, None).await,
-                Err(AuthError::Endpoint)
-            ),
-            "never guess a profile's region"
-        );
+        for choice in [AuthChoice::SigV4, AuthChoice::Bearer("tok".into())] {
+            assert!(
+                matches!(
+                    Endpoint::resolve(&model, None, &selected, None, choice).await,
+                    Err(AuthError::Endpoint)
+                ),
+                "never guess a profile's region for standard endpoints"
+            );
+        }
         let west = Profiles::new(&base, Some("west"), &profile);
-        let resolved = Endpoint::resolve(&model, None, &west, Some(&WestProfile)).await?;
+        let ResolvedEndpoint::SigV4 {
+            base: resolved_base,
+            region: resolved_region,
+        } = Endpoint::resolve(&model, None, &west, Some(&WestProfile), AuthChoice::SigV4).await?
+        else {
+            return Err("expected SigV4".into());
+        };
         assert_eq!(
-            resolved.base,
+            resolved_base,
             "https://bedrock-runtime.eu-west-1.amazonaws.com"
         );
-        assert_eq!(resolved.region, "eu-west-1");
-        let choice = Endpoint::resolve(&model, Some("cn-northwest-1"), &selected, None).await?;
+        assert_eq!(resolved_region, "eu-west-1");
+        let ResolvedEndpoint::SigV4 {
+            base: choice_base, ..
+        } = Endpoint::resolve(
+            &model,
+            Some("cn-northwest-1"),
+            &selected,
+            None,
+            AuthChoice::SigV4,
+        )
+        .await?
+        else {
+            return Err("expected SigV4".into());
+        };
         assert_eq!(
-            choice.base,
+            choice_base,
             "https://bedrock-runtime.cn-northwest-1.amazonaws.com.cn"
         );
         model.id = "arn:aws-us-gov:bedrock:us-gov-west-1:123:inference-profile/name".into();
         model.base_url = "https://vpce.private.test/gateway".into();
-        let custom = Endpoint::resolve(&model, Some("us-west-1"), &selected, None).await?;
-        assert_eq!(custom.base, model.base_url);
-        assert_eq!(custom.region, "us-gov-west-1");
+        let ResolvedEndpoint::SigV4 {
+            base: custom_base,
+            region: custom_region,
+        } = Endpoint::resolve(
+            &model,
+            Some("us-west-1"),
+            &selected,
+            None,
+            AuthChoice::SigV4,
+        )
+        .await?
+        else {
+            return Err("expected SigV4".into());
+        };
+        assert_eq!(custom_base, model.base_url);
+        assert_eq!(custom_region, "us-gov-west-1");
+
+        model.id = "anthropic.claude-sonnet".into();
+        assert!(
+            matches!(
+                Endpoint::resolve(&model, None, &selected, None, AuthChoice::SigV4).await,
+                Err(AuthError::Endpoint)
+            ),
+            "custom SigV4 still requires profile region"
+        );
+        let ResolvedEndpoint::Bearer {
+            base: bearer_base, ..
+        } = Endpoint::resolve(
+            &model,
+            None,
+            &selected,
+            None,
+            AuthChoice::Bearer("tok".into()),
+        )
+        .await?
+        else {
+            return Err("expected Bearer".into());
+        };
+        assert_eq!(bearer_base, model.base_url);
+        model.base_url = "https://vpce.private.test/gateway?bad=1".into();
+        assert!(matches!(
+            Endpoint::resolve(
+                &model,
+                None,
+                &selected,
+                None,
+                AuthChoice::Bearer("tok".into()),
+            )
+            .await,
+            Err(AuthError::Endpoint)
+        ));
         Ok(())
     }
 
@@ -485,7 +604,10 @@ mod tests {
             let id = format!("marker-id-{i}");
             let secret = format!("marker-signing-{i}");
             let token = (i % 2 == 1).then(|| format!("marker+session/{i}="));
-            let auth = Auth::SigV4(Credentials::new(&id, &secret, token.clone(), None, "test"));
+            let auth = Auth::SigV4 {
+                credentials: Credentials::new(&id, &secret, token.clone(), None, "test"),
+                region: "eu-west-2".into(),
+            };
             let url = format!(
                 "https://example.test:9443/private/model/arn%3Aaws%2Ftest%20{i}/converse-stream"
             );
@@ -501,7 +623,6 @@ mod tests {
                 json!({"accessKeyId":id,"secretAccessKey":secret,"sessionToken":token});
             let mut expected = headers.clone();
             auth.authorize(
-                region,
                 &url,
                 body.as_bytes(),
                 &mut expected,
