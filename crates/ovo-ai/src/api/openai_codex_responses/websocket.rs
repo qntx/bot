@@ -58,8 +58,8 @@ pub(super) struct Connection {
     pub continuation: Option<Continuation>,
 }
 
-/// Pending means a clean, empty socket with a read waker installed. During
-/// handoff, the same probe drains any frames that raced the idle task.
+/// Pending permits only an empty socket or a keepalive split across reads.
+/// Handoff uses the same probe to drain frames that raced the idle task.
 pub(super) fn poll_idle<T: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<Inbound<T>>,
     controls: &mut usize,
@@ -67,17 +67,21 @@ pub(super) fn poll_idle<T: AsyncRead + AsyncWrite + Unpin>(
 ) -> Poll<()> {
     loop {
         match socket.poll_next_unpin(cx) {
-            Poll::Pending if socket.get_ref().at_boundary() => return Poll::Pending,
+            Poll::Pending if socket.get_ref().idle_safe() => break,
             Poll::Ready(Some(Ok(message))) if message.is_ping() || message.is_pong() => {
                 *controls += 1;
-                if *controls > MAX_IDLE_CONTROL_FRAMES
-                    || !matches!(socket.poll_flush_unpin(cx), Poll::Ready(Ok(())))
-                {
+                if *controls > MAX_IDLE_CONTROL_FRAMES {
                     return Poll::Ready(());
                 }
             }
             _ => return Poll::Ready(()),
         }
+    }
+    // A blocked automatic Pong retains its write waker and stays queued
+    // ahead of any subsequent request. Only a failed flush poisons it.
+    match socket.poll_flush_unpin(cx) {
+        Poll::Ready(Err(_)) => Poll::Ready(()),
+        Poll::Ready(Ok(())) | Poll::Pending => Poll::Pending,
     }
 }
 
@@ -552,12 +556,73 @@ pub(crate) fn response_create_frame(body: &Value) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    use futures::executor::block_on;
+    use futures::{FutureExt, StreamExt};
     use serde_json::json;
+    use tokio::io::AsyncWriteExt;
+    use tokio_tungstenite::tungstenite::{Message, protocol::Role};
     use tokio_websockets::ClientBuilder;
 
     use super::{
         Closed, Inbound, TaskContext, WsError, close_message, poll_idle, response_create_frame,
     };
+
+    #[test]
+    fn idle_keepalives_survive_every_tcp_split() {
+        for (opcode, len) in [(0x89, 1u8), (0x89, 125), (0x8a, 125), (0x89, 0), (0x8a, 0)] {
+            let data = vec![42; usize::from(len)];
+            let mut frame = vec![opcode, len];
+            frame.extend_from_slice(&data);
+            for split in (1..frame.len()).rev() {
+                let (client, server) = tokio::io::duplex(512);
+                let mut socket = ClientBuilder::new().take_over(Inbound::new(client));
+                let mut peer = block_on(tokio_tungstenite::WebSocketStream::from_raw_socket(
+                    server,
+                    Role::Server,
+                    None,
+                ));
+                let mut controls = 0;
+                let cx = &mut TaskContext::from_waker(std::task::Waker::noop());
+                let (head, tail) = frame.split_at(split);
+                block_on(peer.get_mut().write_all(head)).unwrap();
+                assert!(
+                    poll_idle(&mut socket, &mut controls, cx).is_pending(),
+                    "evicted at byte {split}"
+                );
+                block_on(peer.get_mut().write_all(tail)).unwrap();
+                assert!(
+                    poll_idle(&mut socket, &mut controls, cx).is_pending(),
+                    "not reusable after control"
+                );
+                assert_eq!(controls, 1);
+                let reply = peer.next().now_or_never();
+                assert!(match reply {
+                    Some(Some(Ok(Message::Pong(payload)))) => opcode == 0x89 && payload == data,
+                    None => opcode == 0x8a,
+                    _ => false,
+                });
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_pong_resumes_after_a_partial_write() {
+        // Enough space for the Ping but not the masked Pong.
+        let (client, server) = tokio::io::duplex(4);
+        let mut socket = ClientBuilder::new().take_over(Inbound::new(client));
+        let mut peer =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        peer.get_mut().write_all(&[0x89, 1, 42]).await.unwrap();
+        let mut controls = 0;
+        let cx = &mut TaskContext::from_waker(std::task::Waker::noop());
+        assert!(poll_idle(&mut socket, &mut controls, cx).is_pending());
+        assert!(peer.next().now_or_never().is_none());
+        assert!(poll_idle(&mut socket, &mut controls, cx).is_pending());
+        assert!(
+            matches!(peer.next().now_or_never(), Some(Some(Ok(Message::Pong(data)))) if data.as_ref() == [42])
+        );
+        assert_eq!(controls, 1);
+    }
 
     #[test]
     fn idle_stream_rejects_eof() {

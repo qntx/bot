@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use ovo_ai::api::openai_codex_responses::OpenAiCodexResponsesApi;
+use ovo_ai::api::openai_codex_responses::{OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::{CacheRetention, StreamOptions, Transport};
 use ovo_ai::provider::ChatApi;
@@ -12,7 +12,7 @@ use ovo_ai::stream::AssistantStream;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
-use ovo_ai::types::model::Model;
+use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_testkit::support::vector;
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -462,6 +462,69 @@ async fn codex_original_session_and_adapter_scope() {
     api.reset_websocket_debug_stats(Some(""));
     assert_eq!(api.websocket_debug_stats(&first), None);
     repeat(&api, &server, &model, a, None).await;
+}
+
+#[tokio::test]
+async fn codex_effort_is_redacted_before_start() {
+    let vectors = vector("vectors/ai/codex-request.json");
+    let mut case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "simple-max")
+        .unwrap()
+        .clone();
+    let context: Context = serde_json::from_value(case["context"].clone()).unwrap();
+    let server = Loopback::start(vec![script(0)], vec![]).await;
+    let api = new_api();
+    let original = uuid::Uuid::now_v7().to_string();
+    let current = uuid::Uuid::now_v7().to_string();
+    let clean = uuid::Uuid::now_v7().to_string();
+    for (header, effort, expected) in [
+        (&original, &original, "<redacted>"),
+        (&current, &original, "<redacted>"),
+        (&current, &current, "<redacted>"),
+        (&current, &clean, clean.as_str()),
+    ] {
+        case["model"]["thinkingLevelMap"]["max"] = json!(effort);
+        let model = model(&case, &server);
+        let mut full = OpenAiCodexResponsesOptions::default();
+        full.reasoning_effort = Some(ModelThinkingLevel::Max);
+        full.base = options("account", SESSION);
+        full.base.headers = Some(serde_json::from_value(json!({"x-api-key":header})).unwrap());
+        let mut stream = api.stream_with(&model, normalize_context(&context), full);
+        let first = tokio::time::timeout(LIMIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(json!(first)["type"], "start");
+        assert!(
+            stream.partial().provider_thinking_level.as_deref() == Some(expected),
+            "wrong effort at start"
+        );
+        let result = tokio::time::timeout(LIMIT, stream.result()).await.unwrap();
+        assert_eq!(result.stop_reason, StopReason::Stop);
+        assert!(
+            json!(result)["providerThinkingLevel"] == expected,
+            "wrong effort at completion"
+        );
+        let published = format!("{result:?} {}", json!(result));
+        assert!(!published.contains(&original) && !published.contains(&current));
+    }
+    let recording = server.recording();
+    assert_eq!(recording.upgrades.len(), 1);
+    assert!(
+        recording.upgrades[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k == "x-api-key" && v == &original)
+    );
+    assert_eq!(
+        api.websocket_debug_stats(SESSION)
+            .unwrap()
+            .connections_reused,
+        3
+    );
 }
 
 #[tokio::test]

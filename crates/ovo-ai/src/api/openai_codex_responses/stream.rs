@@ -168,21 +168,28 @@ impl OpenAiCodexResponsesApi {
                 .sessions
                 .acquire(&options.base, &ws.account, &request.url)
         {
+            // Publication starts with effort, before any attempt. Keep the
+            // fresh upgrade's headers separate from the turn-wide union.
+            let mut handshake = CredentialRedactor::unconfigured();
+            let ws_headers = bind_headers(&ws.headers, &mut handshake);
+            sender.redactor_mut().merge(handshake.clone());
+            if let Some(connection) = &lease.connection {
+                sender.redactor_mut().merge(connection.handshake.clone());
+            }
+            publish_effort(sender, effort.take()).await?;
             let owner = std::sync::Arc::clone(&lease.owner);
             let mut turn = WsTurn {
                 remaining: MAX_RESPONSE_BYTES,
                 model,
                 options,
                 request: &request,
-                ws_headers: &ws.headers,
+                ws_headers,
+                handshake,
                 body: ws.body,
                 signal,
                 owner: &owner,
             };
-            if let Some(reason) = self
-                .run_websocket(&mut turn, sender, &mut lease, effort.take())
-                .await?
-            {
+            if let Some(reason) = self.run_websocket(&mut turn, sender, &mut lease).await? {
                 return Ok(reason);
             }
         }
@@ -236,13 +243,11 @@ impl OpenAiCodexResponsesApi {
         turn: &mut WsTurn<'_>,
         sender: &mut AssistantStreamSender,
         lease: &mut Lease<'_>,
-        effort: Option<String>,
     ) -> Result<Option<DoneReason>, String> {
         let mut retried_connection_limit = false;
         let mut retried_missing = false;
         let owner = turn.owner;
         let signal = turn.signal;
-        publish_effort(sender, effort).await?;
         loop {
             let mut started = false;
             let outcome = tokio::select! {
@@ -296,20 +301,16 @@ impl OpenAiCodexResponsesApi {
         started: &mut bool,
         lease: &mut Lease<'_>,
     ) -> Result<DoneReason, WsError> {
-        // Publication spans every attempt and SSE, but a socket carries only
-        // the credentials of its own upgrade (including the selected proxy).
-        let mut handshake = CredentialRedactor::unconfigured();
-        let headers = bind_headers(turn.ws_headers, &mut handshake);
         let reused = lease.connection.is_some();
         let mut connection = if let Some(connection) = lease.connection.take() {
-            sender.redactor_mut().merge(connection.handshake.clone());
-            sender.redactor_mut().merge(handshake);
             connection
         } else {
+            // Each dial may add its selected proxy to the upgrade credentials.
+            let mut handshake = turn.handshake.clone();
             let socket = websocket::connect(
                 &self.http,
                 &turn.request.url,
-                &headers,
+                &turn.ws_headers,
                 &mut handshake,
                 turn.signal,
                 turn.options.base.websocket_connect_timeout_ms,
@@ -443,7 +444,8 @@ struct WsTurn<'a> {
     model: &'a Model,
     options: &'a OpenAiCodexResponsesOptions,
     request: &'a super::CodexRequest,
-    ws_headers: &'a Map<String, Value>,
+    ws_headers: Vec<(&'a str, Vec<u8>)>,
+    handshake: CredentialRedactor,
     body: Value,
     signal: &'a CancellationToken,
     owner: &'a CancellationToken,

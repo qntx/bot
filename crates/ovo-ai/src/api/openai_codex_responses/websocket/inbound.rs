@@ -10,7 +10,24 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 pub(crate) struct Inbound<T> {
     io: T,
     position: Position,
-    fragmented: bool,
+    message: MessageState,
+}
+
+enum MessageState {
+    Final,
+    Fragmented,
+    Keepalive,
+}
+
+impl MessageState {
+    const fn begin_frame(&mut self, first: u8) {
+        *self = match first {
+            0x89 | 0x8a if matches!(self, Self::Fragmented) => return,
+            0x89 | 0x8a => Self::Keepalive,
+            _ if first & 0x80 == 0 => Self::Fragmented,
+            _ => Self::Final,
+        };
+    }
 }
 
 enum Position {
@@ -25,12 +42,18 @@ impl<T> Inbound<T> {
         Self {
             io,
             position: Position::Start,
-            fragmented: false,
+            message: MessageState::Final,
         }
     }
 
-    pub(super) const fn at_boundary(&self) -> bool {
-        matches!(self.position, Position::Start) && !self.fragmented
+    /// A partial Ping or Pong cannot turn into a data message. It is safe
+    /// to finish reading it unless it interrupts an unfinished message.
+    pub(super) const fn idle_safe(&self) -> bool {
+        match self.message {
+            MessageState::Final => matches!(self.position, Position::Start),
+            MessageState::Fragmented => false,
+            MessageState::Keepalive => true,
+        }
     }
 
     // RFC 6455 §5.2: server frames are unmasked. Skip payloads without
@@ -38,9 +61,8 @@ impl<T> Inbound<T> {
     fn observe(&mut self, mut input: &[u8]) {
         while let Some((&byte, rest)) = input.split_first() {
             self.position = match self.position {
-                Position::Start if byte & 0x08 != 0 => Position::Length,
                 Position::Start => {
-                    self.fragmented = byte & 0x80 == 0;
+                    self.message.begin_frame(byte);
                     Position::Length
                 }
                 Position::Length => match byte {
@@ -152,7 +174,7 @@ mod tests {
             reader.observe(bytes);
             consumed += bytes.len();
             assert_eq!(
-                reader.at_boundary(),
+                reader.idle_safe(),
                 consumed == wire.len(),
                 "byte {consumed}"
             );
