@@ -181,17 +181,31 @@ fn explicit_tool_choice_still_validates_late_strict_tools() {
         .into_iter()
         .find(|case| case["name"] == "tools-strict-gemini3")
         .unwrap_or_else(|| panic!("missing strict Gemini vector"));
-    let invalid = vector_cases("vectors/ai/constrained-sampling.json")
-        .into_iter()
-        .find(|case| case["name"] == "resolve-require-unsupported-supported")
-        .unwrap_or_else(|| panic!("missing unsupported schema vector"));
+    let invalid_tool = serde_json::json!({
+        "name": "probe",
+        "description": "probe",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "r": { "$ref": "#/$defs/x" }
+            },
+            "$defs": {
+                "x": { "type": "string" }
+            }
+        },
+        "constrainedSampling": {
+            "type": "json_schema",
+            "strict": "require"
+        }
+    });
+    let expected_error = "Tool \"probe\" requires JSON-schema constrained sampling, but $defs schemas are unsupported.";
     let model =
         serde_json::from_value(google["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
     let mut context: ovo_ai::types::context::Context =
         serde_json::from_value(google["context"].clone())
             .unwrap_or_else(|e| panic!("context: {e}"));
     let update = serde_json::json!({
-        "role": "system", "content": "", "timestamp": 1, "toolsAdded": [invalid["tool"]]
+        "role": "system", "content": "", "timestamp": 1, "toolsAdded": [invalid_tool]
     });
     context
         .messages
@@ -208,7 +222,7 @@ fn explicit_tool_choice_still_validates_late_strict_tools() {
         let Err(error) = result else {
             panic!("{choice} bypassed strict tool validation");
         };
-        assert_eq!(error, invalid["error"], "{choice}");
+        assert_eq!(error, expected_error, "{choice}");
     }
 }
 
