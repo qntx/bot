@@ -13,38 +13,12 @@ use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Map, Value, json};
 use url::Url;
 
-fn canonical_root(root: &Path) -> PathBuf {
-    fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
-}
-
 fn mask_text(text: &str, root: &Path) -> String {
-    let canonical = canonical_root(root).to_string_lossy().into_owned();
-    let raw = root.to_string_lossy().into_owned();
-    text.replace(&canonical, "$ROOT")
-        .replace(&raw, "$ROOT")
-        .replace("$ROOT/project/.ovo", "$ROOT/project/.pi")
+    crate::mask_text(text, root).replace("$ROOT/project/.ovo", "$ROOT/project/.pi")
 }
 
 fn mask_value(value: &Value, root: &Path) -> Value {
-    match value {
-        Value::String(text) => Value::String(mask_text(text, root)),
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|item| mask_value(item, root)).collect())
-        }
-        Value::Object(object) => Value::Object(
-            object
-                .iter()
-                .map(|(key, item)| (mask_text(key, root), mask_value(item, root)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
-fn write_file(path: &Path, content: &str) {
-    fs::create_dir_all(path.parent().unwrap_or_else(|| panic!("missing parent")))
-        .unwrap_or_else(|error| panic!("mkdir {}: {error}", path.display()));
-    fs::write(path, content).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
+    crate::mask_value_with(value, &|text| mask_text(text, root))
 }
 
 fn file_snapshot(path: &Path) -> Value {
@@ -370,7 +344,7 @@ fn config_mcp_vectors() {
             items.iter().filter_map(Value::as_str).collect()
         });
         let root = tempfile::tempdir().unwrap_or_else(|error| panic!("{name}: tempdir: {error}"));
-        let canonical = canonical_root(root.path());
+        let canonical = crate::canonical_root(root.path());
         let (global, project, target) = paths(root.path());
         if let Some(files) = case["input"]["files"].as_object() {
             for (scope, path) in [
@@ -379,7 +353,7 @@ fn config_mcp_vectors() {
                 ("target", &target),
             ] {
                 if let Some(content) = files.get(scope).and_then(Value::as_str) {
-                    write_file(
+                    crate::make_entry(
                         path,
                         &content.replace("$ROOT", canonical.to_string_lossy().as_ref()),
                     );
@@ -438,7 +412,7 @@ fn config_mcp_vectors() {
                         _ => &target,
                     };
                     let content = step["content"].as_str().unwrap_or_default();
-                    write_file(
+                    crate::make_entry(
                         path,
                         &content.replace("$ROOT", canonical.to_string_lossy().as_ref()),
                     );

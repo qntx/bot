@@ -6,6 +6,192 @@
   },
   "cases": [
     {
+      "id": "amazon-bedrock",
+      "name": "Amazon Bedrock",
+      "baseUrl": null,
+      "headers": null,
+      "apiKeyAuth": "AWS credentials or bearer token",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "AWS_BEARER_TOKEN_BEDROCK": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "AWS_BEARER_TOKEN_BEDROCK": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {},
+            "source": "AWS_BEARER_TOKEN_BEDROCK"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "AWS_BEARER_TOKEN_BEDROCK": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "AWS_BEARER_TOKEN_BEDROCK": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {},
+            "source": "AWS_BEARER_TOKEN_BEDROCK"
+          }
+        },
+        {
+          "name": "bearer-before-profile",
+          "env": {
+            "AWS_BEARER_TOKEN_BEDROCK": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "env": {
+              "AWS_PROFILE": "chosen"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {},
+            "source": "AWS_BEARER_TOKEN_BEDROCK"
+          }
+        },
+        {
+          "name": "stored-profile",
+          "env": {
+            "AWS_PROFILE": "other"
+          },
+          "credential": {
+            "type": "api_key",
+            "env": {
+              "AWS_PROFILE": "chosen"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {},
+            "env": {
+              "AWS_PROFILE": "chosen"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "profile-before-keys",
+          "env": {
+            "AWS_PROFILE": "ambient",
+            "AWS_ACCESS_KEY_ID": "id",
+            "AWS_SECRET_ACCESS_KEY": "marker"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {},
+            "source": "AWS_PROFILE"
+          }
+        },
+        {
+          "name": "keys",
+          "env": {
+            "AWS_ACCESS_KEY_ID": "id",
+            "AWS_SECRET_ACCESS_KEY": "marker",
+            "AWS_SESSION_TOKEN": "session"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {},
+            "source": "AWS access keys"
+          }
+        },
+        {
+          "name": "incomplete",
+          "env": {
+            "AWS_ACCESS_KEY_ID": "id"
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "relative",
+          "env": {
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/task"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {},
+            "source": "ECS task role"
+          }
+        },
+        {
+          "name": "full",
+          "env": {
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI": "https://example.invalid/task"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {},
+            "source": "ECS task role"
+          }
+        },
+        {
+          "name": "web-identity",
+          "env": {
+            "AWS_WEB_IDENTITY_TOKEN_FILE": "token"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {},
+            "source": "web identity token"
+          }
+        }
+      ],
+      "apiRequests": null
+    },
+    {
       "id": "ant-ling",
       "name": "Ant Ling",
       "baseUrl": "https://api.ant-ling.com/v1",

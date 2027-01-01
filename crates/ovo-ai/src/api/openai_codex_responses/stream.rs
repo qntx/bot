@@ -34,7 +34,6 @@ use crate::stream::accumulator::wall_ms;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::text::js_trim;
 use crate::transcript::TranscriptContext;
-use crate::types::content::StopReason;
 use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticErrorInfo};
 use crate::types::model::Model;
 
@@ -224,7 +223,7 @@ impl OpenAiCodexResponsesApi {
         if signal.is_cancelled() {
             return Err(String::from(ABORTED));
         }
-        finish_turn(state.stop_reason, state.error_message)
+        state.finish_turn()
     }
 
     /// The WebSocket phase of the turn.
@@ -420,7 +419,7 @@ impl OpenAiCodexResponsesApi {
         if signal.is_cancelled() {
             return Err(WsError::Aborted);
         }
-        finish_turn(state.stop_reason, state.error_message).map_err(WsError::Transport)
+        state.finish_turn().map_err(WsError::Transport)
     }
 }
 
@@ -557,23 +556,6 @@ async fn ensure_started(
     }
     *started = true;
     Ok(())
-}
-
-/// pi's terminal mapping shared by both transports: a response that ended
-/// without a stop reason, errored, length or finished.
-fn finish_turn(
-    stop_reason: StopReason,
-    error_message: Option<String>,
-) -> Result<DoneReason, String> {
-    match stop_reason {
-        StopReason::Pending => Err(String::from("Codex stream ended without a stop reason")),
-        StopReason::Aborted | StopReason::Error => {
-            Err(error_message.unwrap_or_else(|| String::from("An unknown error occurred")))
-        }
-        StopReason::Length => Ok(DoneReason::Length),
-        StopReason::ToolUse => Ok(DoneReason::ToolUse),
-        StopReason::Stop | StopReason::Deferred => Ok(DoneReason::Stop),
-    }
 }
 
 /// `createAssistantMessageDiagnostic("provider_transport_failure", …)` in

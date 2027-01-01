@@ -3,7 +3,7 @@
 //! through a local server and the emitted events and final message are
 //! compared with the mock-fetch capture.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -27,6 +27,8 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::support::capture_hooks;
 
 fn fixture(url: String) -> (PiMessagesApi, Model, Context, StreamOptions) {
     let vectors = vector("vectors/ai/pi-messages-stream.json");
@@ -53,36 +55,6 @@ async fn serve(response: ResponseTemplate) -> MockServer {
         .mount(&server)
         .await;
     server
-}
-
-fn capture_hooks(options: &mut StreamOptions) -> Arc<Mutex<Vec<Value>>> {
-    let hooks = Arc::new(Mutex::new(Vec::new()));
-    let payloads = Arc::clone(&hooks);
-    options.on_payload = Some(Arc::new(move |payload, _| {
-        payloads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(payload.clone());
-        Box::pin(async { None })
-    }));
-    let responses = Arc::clone(&hooks);
-    options.on_response = Some(Arc::new(move |response, _| {
-        let seen = Arc::clone(&responses);
-        let record = json!([response.status, response.headers["x-trace"]]);
-        Box::pin(async move {
-            seen.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(record);
-        })
-    }));
-    let seen = Arc::clone(&hooks);
-    options.on_provider_stream_event = Some(Arc::new(move |event, _| {
-        seen.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(event.clone());
-        Box::pin(async {})
-    }));
-    hooks
 }
 
 pub(super) fn scrub_diagnostic_times(message: &mut Value) {
@@ -270,20 +242,6 @@ async fn pi_messages_stream_replays_upstream_events() {
         let mut expected_message = expected_message(case, &server.uri(), status);
         scrub_diagnostic_times(&mut message);
         scrub_diagnostic_times(&mut expected_message);
-        if let Some(object) = expected_message
-            .get_mut("diagnostics")
-            .and_then(Value::as_array_mut)
-        {
-            for diagnostic in object {
-                if let Some(error) = diagnostic
-                    .as_object_mut()
-                    .and_then(|diagnostic| diagnostic.get_mut("error"))
-                    .and_then(Value::as_object_mut)
-                {
-                    error.shift_remove("stack");
-                }
-            }
-        }
         if engine_error_text(expected_message.get("errorMessage").unwrap_or(&Value::Null)) {
             assert!(
                 message["errorMessage"]
@@ -1658,8 +1616,6 @@ async fn pi_messages_create_provider_dispatch_streams() {
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     };
     let provider = create_provider(spec).unwrap_or_else(|error| panic!("spec: {error}"));
     assert_eq!(

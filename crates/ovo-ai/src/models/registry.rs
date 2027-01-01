@@ -136,17 +136,13 @@ pub fn merge_headers(
         return None;
     }
     let mut merged = base.cloned().unwrap_or_default();
-    for (name, value) in override_headers.cloned().unwrap_or_default() {
-        let lower = name.to_lowercase();
-        let existing: Vec<String> = merged
-            .keys()
-            .filter(|k| k.to_lowercase() == lower)
-            .cloned()
-            .collect();
-        for key in existing {
-            merged.shift_remove(&key);
+    if let Some(overrides) = override_headers {
+        for (name, value) in overrides {
+            // `serde_json` uses `preserve_order` (`IndexMap::retain`), keeping
+            // relative insertion order for the remaining headers.
+            merged.retain(|key, _| !key.eq_ignore_ascii_case(name));
+            merged.insert(name.clone(), value.clone());
         }
-        merged.insert(name, value);
     }
     Some(merged)
 }
@@ -186,6 +182,11 @@ pub struct CreateModelsOptions {
     pub file_read: Option<Arc<dyn FileRead>>,
     /// `identity` — the default identity for every request.
     pub identity: Option<ClientIdentity>,
+    /// `Date.now()` for OAuth expiry decisions: milliseconds since the
+    /// Unix epoch. Defaults to the wall clock; tests inject exact
+    /// instants so the five-minute refresh-window boundary is
+    /// reproducible.
+    pub clock: Option<crate::auth::resolve::AuthClock>,
 }
 impl std::fmt::Debug for CreateModelsOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -215,6 +216,8 @@ pub(super) struct Registry {
     pub(super) refresh_controllers: Mutex<HashMap<String, CancellationToken>>,
     /// Per-provider publication serialization chain.
     pub(super) publication_chains: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// `Date.now()` for OAuth expiry decisions.
+    pub(super) clock: crate::auth::resolve::AuthClock,
 }
 /// `Models` — a handle over a shared `Registry` plus this handle's
 /// default `identity`. Mutations through any handle are visible to
@@ -256,6 +259,9 @@ pub fn create_models(options: CreateModelsOptions) -> Arc<Models> {
             refresh_generations: Mutex::new(HashMap::new()),
             refresh_controllers: Mutex::new(HashMap::new()),
             publication_chains: Mutex::new(HashMap::new()),
+            clock: options
+                .clock
+                .unwrap_or_else(crate::auth::resolve::system_clock),
         }),
         identity: options.identity,
     })
@@ -306,6 +312,12 @@ impl Models {
     #[cfg(feature = "http")]
     pub(crate) fn auth_env(&self) -> &Arc<dyn Env> {
         &self.registry.env
+    }
+
+    /// Built-in exchanges timestamp replies with the same clock used to check expiry.
+    #[cfg(feature = "http")]
+    pub(crate) fn auth_clock(&self) -> &crate::auth::resolve::AuthClock {
+        &self.registry.clock
     }
 
     /// The registry's credential-file reader, for built-in providers whose
@@ -400,10 +412,11 @@ impl Models {
         // the throwing analogue of a sync method is a panic.
         provider.map_or_else(
             || {
-                self.get_providers()
-                    .into_iter()
-                    .flat_map(|p| p.get_models().iter().cloned().collect::<Vec<_>>())
-                    .collect()
+                let mut models = Vec::new();
+                for entry in self.get_providers() {
+                    models.extend_from_slice(&entry.get_models());
+                }
+                models
             },
             |id| {
                 self.get_provider(id)
@@ -416,10 +429,11 @@ impl Models {
     pub fn get_all_models(&self, provider: Option<&str>) -> Vec<AnyModel> {
         provider.map_or_else(
             || {
-                self.get_providers()
-                    .into_iter()
-                    .flat_map(|p| p.get_all_models().iter().cloned().collect::<Vec<_>>())
-                    .collect()
+                let mut models = Vec::new();
+                for entry in self.get_providers() {
+                    models.extend_from_slice(&entry.get_all_models());
+                }
+                models
             },
             |id| {
                 self.get_provider(id)
@@ -463,12 +477,12 @@ impl Models {
     /// `requireProvider` — `ModelsError("provider")` on miss.
     pub(super) fn require_provider(
         &self,
-        model: &AnyModel,
+        provider_id: &str,
     ) -> Result<Arc<dyn Provider>, ModelsError> {
-        self.get_provider(model_ids(model).0).ok_or_else(|| {
+        self.get_provider(provider_id).ok_or_else(|| {
             ModelsError::new(
                 ModelsErrorCode::Provider,
-                format!("Unknown provider: {}", model_ids(model).0),
+                format!("Unknown provider: {provider_id}"),
             )
         })
     }

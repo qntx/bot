@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
+use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore, RuntimeCredentials};
 use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_ai::types::content::StopReason;
 use ovo_config::SettingsManager;
@@ -47,16 +48,23 @@ fn sleep_tool_call(seconds: u64) -> FauxResponseStep {
 
 struct TestFactory {
     models: Arc<ovo_ai::models::Models>,
+    credentials: Arc<RuntimeCredentials>,
     package_dir: PathBuf,
     diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
 }
 
 impl TestFactory {
     fn plain(faux: &FauxProvider, package_dir: &Path) -> Arc<Self> {
-        let models = create_models(CreateModelsOptions::default());
+        let credentials = Arc::new(RuntimeCredentials::new(Box::new(
+            InMemoryCredentialStore::new(),
+        )));
+        let mut options = CreateModelsOptions::default();
+        options.credentials = Some(credentials.clone());
+        let models = create_models(options);
         models.set_provider(Arc::clone(&faux.provider));
         Arc::new(Self {
             models,
+            credentials,
             package_dir: package_dir.to_path_buf(),
             diagnostics: Arc::new(Mutex::new(Vec::new())),
         })
@@ -80,7 +88,8 @@ impl SessionFactory for TestFactory {
             );
             let diagnostics = self.diagnostics.lock().expect("diagnostics").clone();
             match AgentSession::new(options, request.manager).await {
-                Ok(session) => Ok(CreatedSession::new(session, diagnostics)),
+                Ok(session) => Ok(CreatedSession::new(session, diagnostics)
+                    .with_credentials(Arc::clone(&self.credentials))),
                 Err(error) => {
                     let boxed: FactoryError = Box::new(error);
                     Err(boxed)
@@ -103,6 +112,42 @@ async fn start_runtime(
     )
     .await
     .expect("runtime start")
+}
+
+/// parity: AI-AUTH-OAUTH
+#[tokio::test]
+async fn oauth_dispose_drains_after_the_writer_closes() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path();
+    let factory = TestFactory::plain(&provider(), cwd);
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let runtime = start_runtime(store, Arc::clone(&factory), manager, cwd).await;
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let mut mutation = factory.credentials.modify(
+        "faux",
+        Box::new(move |_| {
+            Box::pin(async move {
+                gate.await.expect("release");
+                Ok(None)
+            })
+        }),
+    );
+    assert!(futures::poll!(&mut mutation).is_pending());
+    // Remove the writer as a source of pending work: only the credential
+    // mutation can keep disposal from completing now.
+    runtime.session().close().await;
+    let dispose = runtime.dispose();
+    tokio::pin!(dispose);
+    assert!(
+        futures::poll!(&mut dispose).is_pending(),
+        "exit abandoned a pending credential mutation"
+    );
+    release.send(()).expect("release mutation");
+    mutation.await.expect("modified");
+    dispose.await;
 }
 
 fn message_roles(manager: &SessionManager) -> Vec<String> {
@@ -1215,6 +1260,190 @@ async fn stats_without_model_has_no_context_usage() {
             .expect("object")
             .contains_key("contextUsage"),
         "contextUsage key is absent without a model"
+    );
+    runtime.dispose().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn execute_bash_runs_during_live_import() {
+    use futures::FutureExt as _;
+    use ovo_harness::{BashExecutionOptions, PromptError, PromptOptions, WriteError};
+    use ovo_tools::{ExecError, ExecEvent, ExecExit, ExecRequest, ExecRun, Executor};
+
+    struct EchoOk;
+
+    impl Executor for EchoOk {
+        fn open_stdio(
+            &self,
+            _: ExecRequest,
+        ) -> BoxFuture<'static, Result<ovo_tools::StdioRun, ExecError>> {
+            panic!("unexpected stdio launch")
+        }
+
+        fn exec(&self, request: ExecRequest) -> ExecRun {
+            if request.signal.is_cancelled() {
+                return Box::pin(futures::stream::once(async {
+                    ExecEvent::Exit(Err(ExecError::Aborted))
+                }));
+            }
+            Box::pin(futures::stream::iter([
+                ExecEvent::Output("ok".into()),
+                ExecEvent::Exit(Ok(ExecExit::new(Some(0)))),
+            ]))
+        }
+    }
+
+    struct LiveImportFactory {
+        models: Arc<ovo_ai::models::Models>,
+        package_dir: PathBuf,
+        workers: Arc<dyn ovo_agent::Spawn>,
+    }
+
+    impl SessionFactory for LiveImportFactory {
+        fn create(
+            &self,
+            request: SessionRequest,
+        ) -> BoxFuture<'_, Result<CreatedSession, FactoryError>> {
+            Box::pin(async move {
+                let options = AgentSessionOptions::new(
+                    request.cwd.clone(),
+                    Arc::clone(&self.models),
+                    SettingsManager::in_memory(Map::new()),
+                    Arc::new(EchoOk),
+                    Arc::clone(&self.workers),
+                    Arc::new(SystemSources),
+                    self.package_dir.clone(),
+                );
+                match AgentSession::new(options, request.manager).await {
+                    Ok(session) => Ok(CreatedSession::new(session, Vec::new())),
+                    Err(error) => {
+                        let boxed: FactoryError = Box::new(error);
+                        Err(boxed)
+                    }
+                }
+            })
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    let target_cwd = temp.path().join("target");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    std::fs::create_dir_all(&target_cwd).expect("target cwd");
+    let external = temp.path().join("external.jsonl");
+    let seed_store = SessionStore::new(temp.path().join("seed"), sources());
+    let seed = seed_store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("seed");
+    std::fs::write(
+        &external,
+        seed.session().to_jsonl().expect("external jsonl"),
+    )
+    .expect("write external");
+
+    let faux = provider();
+    faux.set_responses(vec![text_message("done")]);
+    let models = create_models(CreateModelsOptions::default());
+    models.set_provider(Arc::clone(&faux.provider));
+    let workers = Arc::new(super::support::Workers::default());
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("manager");
+    let factory_workers = Arc::clone(&workers);
+    let factory = Arc::new(LiveImportFactory {
+        models,
+        package_dir: cwd.clone(),
+        workers: factory_workers,
+    });
+    let mut runtime =
+        AgentSessionRuntime::start(store, factory, SessionRequest::new(cwd.clone(), manager))
+            .await
+            .expect("runtime start");
+    runtime
+        .switch_session(&external, Some(&cwd))
+        .await
+        .expect("switch to external");
+
+    let session = Arc::clone(runtime.session());
+    let post_run = workers.hold_after(1);
+    let run = super::support::prompt_run(&session, "start".into(), Vec::new()).await;
+    workers.join_driver().await;
+
+    let mut import = Box::pin(runtime.import_from_jsonl(&external, Some(&target_cwd)));
+    for _ in 0..4096 {
+        assert!(
+            import.as_mut().now_or_never().is_none(),
+            "import finished before abort settled"
+        );
+        if matches!(
+            session
+                .prompt("blocked".into(), PromptOptions::default())
+                .await,
+            Err(PromptError::Persist(WriteError::Closed))
+        ) {
+            break;
+        }
+        super::support::step(&session).await;
+    }
+    assert!(
+        matches!(
+            session
+                .prompt("blocked".into(), PromptOptions::default())
+                .await,
+            Err(PromptError::Persist(WriteError::Closed))
+        ),
+        "live import must enter Admission::Importing"
+    );
+    std::fs::remove_dir(&target_cwd).expect("remove target cwd");
+
+    let bash = session
+        .execute_bash("printf ok".into(), BashExecutionOptions::default())
+        .await
+        .expect("bash during import");
+    assert!(!bash.cancelled, "live import must not cancel execute_bash");
+    assert_eq!(bash.output, "ok");
+
+    post_run.release();
+    assert!(matches!(
+        import.await,
+        Err(RuntimeError::MissingSessionCwd(_))
+    ));
+    run.outcome().await.expect("settled");
+    workers.join().await;
+    assert!(matches!(session.take_history_failures(), (None, 0)));
+    let recorded = session
+        .read_session(|manager| {
+            manager
+                .session()
+                .entries()
+                .filter_map(|entry| {
+                    let message = entry.as_map().get("message")?;
+                    (message.get("role").and_then(Value::as_str) == Some("bashExecution")).then(
+                        || {
+                            (
+                                message
+                                    .get("command")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                message
+                                    .get("output")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                message.get("cancelled").and_then(Value::as_bool),
+                            )
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .expect("read session");
+    assert_eq!(
+        recorded,
+        vec![("printf ok".to_owned(), "ok".to_owned(), Some(false))]
     );
     runtime.dispose().await;
 }

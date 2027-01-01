@@ -34,6 +34,7 @@ pub enum ThinkingLevel {
 
 /// Thinking level including `"off"` (`MODEL_THINKING_LEVELS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[non_exhaustive]
 pub enum ModelThinkingLevel {
     /// Thinking disabled.
@@ -88,6 +89,35 @@ impl From<ThinkingLevel> for ModelThinkingLevel {
 }
 
 impl ModelThinkingLevel {
+    /// The wire name (`"off"` … `"max"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    /// Parses the wire name (`"off"` … `"max"`).
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "off" => Some(Self::Off),
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::Xhigh),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
     /// The level without `off`; `None` for [`ModelThinkingLevel::Off`].
     #[must_use]
     pub const fn thinking(self) -> Option<ThinkingLevel> {
@@ -105,6 +135,7 @@ impl ModelThinkingLevel {
 
 /// Provider value for a thinking level; `null` marks it unsupported.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(untagged)]
 #[non_exhaustive]
 pub enum ThinkingLevelMapValue {
@@ -119,6 +150,7 @@ pub enum ThinkingLevelMapValue {
 /// Each key is tri-state: absent means the provider default, `null` marks the
 /// level unsupported, a string is the provider-native value.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ThinkingLevelMap {
     /// Mapping for the `off` level.
     #[serde(
@@ -126,6 +158,7 @@ pub struct ThinkingLevelMap {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_some"
     )]
+    #[cfg_attr(feature = "specta", specta(type = Option<ThinkingLevelMapValue>))]
     pub off: Option<ThinkingLevelMapValue>,
     /// Mapping for the `minimal` level.
     #[serde(
@@ -133,6 +166,7 @@ pub struct ThinkingLevelMap {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_some"
     )]
+    #[cfg_attr(feature = "specta", specta(type = Option<ThinkingLevelMapValue>))]
     pub minimal: Option<ThinkingLevelMapValue>,
     /// Mapping for the `low` level.
     #[serde(
@@ -140,6 +174,7 @@ pub struct ThinkingLevelMap {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_some"
     )]
+    #[cfg_attr(feature = "specta", specta(type = Option<ThinkingLevelMapValue>))]
     pub low: Option<ThinkingLevelMapValue>,
     /// Mapping for the `medium` level.
     #[serde(
@@ -147,6 +182,7 @@ pub struct ThinkingLevelMap {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_some"
     )]
+    #[cfg_attr(feature = "specta", specta(type = Option<ThinkingLevelMapValue>))]
     pub medium: Option<ThinkingLevelMapValue>,
     /// Mapping for the `high` level.
     #[serde(
@@ -154,6 +190,7 @@ pub struct ThinkingLevelMap {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_some"
     )]
+    #[cfg_attr(feature = "specta", specta(type = Option<ThinkingLevelMapValue>))]
     pub high: Option<ThinkingLevelMapValue>,
     /// Mapping for the `xhigh` level.
     #[serde(
@@ -161,6 +198,7 @@ pub struct ThinkingLevelMap {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_some"
     )]
+    #[cfg_attr(feature = "specta", specta(type = Option<ThinkingLevelMapValue>))]
     pub xhigh: Option<ThinkingLevelMapValue>,
     /// Mapping for the `max` level.
     #[serde(
@@ -168,6 +206,7 @@ pub struct ThinkingLevelMap {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_some"
     )]
+    #[cfg_attr(feature = "specta", specta(type = Option<ThinkingLevelMapValue>))]
     pub max: Option<ThinkingLevelMapValue>,
 }
 
@@ -201,6 +240,7 @@ where
 
 /// Input modality of a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[non_exhaustive]
 pub enum ModelInputModality {
     /// Text input.
@@ -226,22 +266,9 @@ pub enum CacheRetention {
     Long,
 }
 
-/// Cost in USD per million tokens.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelCostRates {
-    /// Input cost.
-    pub input: f64,
-    /// Output cost.
-    pub output: f64,
-    /// Cache-read cost.
-    pub cache_read: f64,
-    /// Cache-write cost.
-    pub cache_write: f64,
-}
-
 /// A request-wide pricing tier; the highest matching threshold applies.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCostTier {
     /// Applies when total request input exceeds this token count.
@@ -258,6 +285,7 @@ pub struct ModelCostTier {
 
 /// Catalog cost of a model.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCost {
     /// Input cost.
@@ -283,6 +311,7 @@ pub struct ModelCost {
 
 /// Prompt cache lifetimes in seconds per retention tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ModelPromptCache {
     /// Lifetime of short-retention entries.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -294,6 +323,7 @@ pub struct ModelPromptCache {
 
 /// Cache-safe image resize profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelImageResizeOptions {
     /// Maximum image width in pixels.
@@ -312,6 +342,7 @@ pub struct ModelImageResizeOptions {
 
 /// Image input limits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelImageInputLimits {
     /// Cache-safe resize profile applied before a new image enters history.
@@ -327,6 +358,7 @@ pub struct ModelImageInputLimits {
 
 /// Provider input limits and cache-safe preprocessing metadata.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInputLimits {
     /// Maximum serialized provider request size in bytes.
@@ -339,6 +371,7 @@ pub struct ModelInputLimits {
 
 /// The literal `"chat"` type tag (present or absent).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[non_exhaustive]
 pub enum ChatType {
     /// Chat model.
@@ -349,6 +382,7 @@ pub enum ChatType {
 /// Chat model: usable with `stream()` and friends. `type` is optional —
 /// absent means chat.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct Model {
     /// Model identifier.
@@ -627,5 +661,29 @@ impl<'de> Deserialize<'de> for AnyModel {
                 "unknown model type {other:?}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ModelThinkingLevel;
+
+    #[test]
+    fn model_thinking_level_round_trips_strings() {
+        for (level, name) in [
+            (ModelThinkingLevel::Off, "off"),
+            (ModelThinkingLevel::Minimal, "minimal"),
+            (ModelThinkingLevel::Low, "low"),
+            (ModelThinkingLevel::Medium, "medium"),
+            (ModelThinkingLevel::High, "high"),
+            (ModelThinkingLevel::Xhigh, "xhigh"),
+            (ModelThinkingLevel::Max, "max"),
+        ] {
+            assert_eq!(level.as_str(), name);
+            assert_eq!(ModelThinkingLevel::parse(name), Some(level));
+        }
+        assert_eq!(ModelThinkingLevel::parse(""), None);
+        assert_eq!(ModelThinkingLevel::parse("OFF"), None);
+        assert_eq!(ModelThinkingLevel::parse("unknown"), None);
     }
 }

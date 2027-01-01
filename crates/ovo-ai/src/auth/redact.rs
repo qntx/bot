@@ -278,14 +278,22 @@ impl CredentialRedactor {
     /// A transport EOF can split a literal, a form escape or one of the
     /// JSON escape levels that `checked_text` would otherwise decode.
     pub(crate) fn has_partial_suffix(&self, text: &str) -> bool {
+        self.delta_boundary(text) != text.len()
+    }
+
+    /// Keep only the unfinished credential prefix across provider deltas.
+    /// Map decoded offsets back to the original bytes before splitting.
+    pub(crate) fn delta_boundary(&self, text: &str) -> usize {
         let mut level = std::borrow::Cow::Borrowed(text);
-        for _ in 0..=8 {
-            if self
+        let mut boundary = text.len();
+        for depth in 0..=8 {
+            if let Some(start) = self
                 .forms()
                 .iter()
-                .any(|(form, _)| partial_suffix(&level, form.expose_secret()))
+                .filter_map(|(form, _)| partial_suffix(&level, form.expose_secret()))
+                .min()
             {
-                return true;
+                boundary = boundary.min(original_offset(text, depth, start));
             }
             if !level.contains('\\') {
                 break;
@@ -296,7 +304,7 @@ impl CredentialRedactor {
             }
             level = decoded.into();
         }
-        false
+        boundary
     }
 
     // Masking before and after rendering must agree. Otherwise a match
@@ -397,6 +405,13 @@ impl CredentialRedactor {
         (unescape_json_level(&original) == original).then_some(masked)
     }
 
+    /// Executable provider data must survive projection without any edits.
+    pub(crate) fn safe_json(&self, value: &Value) -> bool {
+        let mut projected = value.clone();
+        self.redact_json(&mut projected);
+        projected == *value
+    }
+
     pub(crate) fn redact_json(&self, value: &mut Value) {
         self.redact_strings(value, Self::redact_field);
     }
@@ -456,7 +471,7 @@ impl CredentialRedactor {
 /// Linear suffix/prefix matching, even for a repeated-byte credential. The
 /// last scalar may itself be partway through a JSON UTF-16 escape pair.
 #[cfg(feature = "http")]
-fn partial_suffix(text: &str, form: &str) -> bool {
+fn partial_suffix(text: &str, form: &str) -> Option<usize> {
     let pattern = form.as_bytes();
     let advance = |links: &[usize], matched: usize, byte: u8| {
         prefixes(links, matched)
@@ -475,15 +490,17 @@ fn partial_suffix(text: &str, form: &str) -> bool {
         if byte == b'\\'
             && text.len() - offset < 12
             && let Some(tail) = text.get(offset..)
-            && prefixes(&links, matched)
-                .filter_map(|n| form.get(n..)?.chars().next())
-                .any(|c| cuts_escape(tail, c))
+            && let Some(n) = prefixes(&links, matched).find(|&n| {
+                form.get(n..)
+                    .and_then(|s| s.chars().next())
+                    .is_some_and(|c| cuts_escape(tail, c))
+            })
         {
-            return true;
+            return Some(offset - n);
         }
         matched = advance(&links, matched, byte);
     }
-    matched > 0 && matched < pattern.len()
+    (matched > 0 && matched < pattern.len()).then_some(text.len() - matched)
 }
 
 #[cfg(feature = "http")]
@@ -513,11 +530,35 @@ fn quoted_payload(quoted: &str) -> Option<&str> {
 /// pass, so nested encodings peel one level at a time.
 #[cfg(feature = "http")]
 fn unescape_json_level(text: &str) -> String {
+    decode_level(text, |_, _| {})
+}
+
+#[cfg(feature = "http")]
+fn original_offset(text: &str, depth: usize, offset: usize) -> usize {
+    if depth == 0 {
+        return offset;
+    }
+    let decoded = unescape_json_level(text);
+    let target = original_offset(&decoded, depth - 1, offset);
+    let mut original = 0;
+    decode_level(text, |input, output| {
+        if output == target {
+            original = input;
+        }
+    });
+    original
+}
+
+#[cfg(feature = "http")]
+fn decode_level(text: &str, mut position: impl FnMut(usize, usize)) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut index = 0;
+    let mut input = 0;
     while let Some(&current) = chars.get(index) {
+        position(input, out.len());
         if current != '\\' {
+            input += current.len_utf8();
             out.push(current);
             index += 1;
             continue;
@@ -525,8 +566,10 @@ fn unescape_json_level(text: &str) -> String {
         if let Some((decoded, consumed)) = decode_json_escape(&chars, index) {
             out.push(decoded);
             index += consumed;
+            input += consumed;
             continue;
         }
+        input += 1;
         out.push('\\');
         index += 1;
     }

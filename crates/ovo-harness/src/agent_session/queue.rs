@@ -4,7 +4,9 @@
 
 /// Where a prompt submitted mid-run goes (`streamingBehavior`,
 /// agent-session.ts L2229-L2234).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum StreamingBehavior {
     /// Interrupt after the current turn's tool calls, before the next

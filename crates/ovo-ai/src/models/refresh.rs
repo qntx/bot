@@ -259,10 +259,7 @@ impl Models {
     ) -> Result<(), ModelsError> {
         // Upstream races the *whole* operation against the linked
         // signal — a cancel resolves `Ok(())` and cleanup always runs.
-        let body = async {
-            self.refresh_operation_body(provider, allow_network, force, generation, signal)
-                .await
-        };
+        let body = self.refresh_operation_body(provider, allow_network, force, generation, signal);
         tokio::select! {
             result = body => result,
             () = signal.cancelled() => Ok(()),
@@ -323,8 +320,8 @@ impl Models {
         )
         .await
     }
-    /// `runProviderRefreshPhase` raced against the linked signal
-    /// (`raceWithAbortSignal`).
+    /// `runProviderRefreshPhase`. Cancellation is owned by
+    /// `refresh_operation`'s outer `tokio::select!`.
     pub(super) async fn refresh_phase(
         &self,
         provider: &Arc<dyn Provider>,
@@ -342,7 +339,7 @@ impl Models {
         let Some(hook) = provider.refresh_models() else {
             return Ok(());
         };
-        let run = hook.refresh(RefreshModelsContext {
+        hook.refresh(RefreshModelsContext {
             credential,
             stored,
             publish,
@@ -350,30 +347,50 @@ impl Models {
             force: if allow_network { force } else { None },
             signal: signal.clone(),
             base_url: provider.base_url().map(str::to_owned),
-        });
-        tokio::select! {
-            result = run => result,
-            () = signal.cancelled() => Ok(()),
-        }
+        })
+        .await
     }
     /// `resolveRefreshCredential` (models.ts:626-652): an unexpired
-    /// stored OAuth credential is used as-is; OAuth refresh flows are
-    /// M5 so an expired one skips the provider. Otherwise the apiKey
-    /// handler resolves the effective credential.
+    /// stored OAuth credential is used as-is; a truly expired one
+    /// refreshes under the store lock — the catalog path's window is
+    /// expiry itself, not the request path's five minutes. Otherwise
+    /// the apiKey handler resolves the effective credential.
     pub(super) async fn resolve_refresh_credential(
         &self,
         provider: &dyn Provider,
         stored: Option<&Credential>,
         signal: &CancellationToken,
     ) -> Result<Option<Credential>, ModelsError> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_millis() as f64);
         if let Some(Credential::OAuth(credential)) = stored {
-            if provider.auth().oauth.is_none() || now >= credential.expires {
+            let Some(oauth) = provider.auth().oauth.as_ref() else {
+                return Ok(None);
+            };
+            if (self.registry.clock)() < credential.expires {
+                return Ok(stored.cloned());
+            }
+            if signal.is_cancelled() {
                 return Ok(None);
             }
-            return Ok(stored.cloned());
+            let clock = Arc::clone(&self.registry.clock);
+            let needs_refresh: Arc<
+                dyn Fn(&crate::auth::types::OAuthCredential) -> bool + Send + Sync,
+            > = Arc::new(move |current: &crate::auth::types::OAuthCredential| {
+                clock() >= current.expires
+            });
+            // A refresh that has started survives cancellation or a
+            // superseding model refresh, so a rotated refresh token is
+            // always persisted. A newer refresh then sees the fresh
+            // credential.
+            let post = crate::auth::resolve::refresh_stored_oauth_credential(
+                Arc::clone(&self.registry.credentials),
+                provider.id(),
+                oauth,
+                needs_refresh,
+                signal,
+            )
+            .await
+            .map_err(Self::auth_wrap)?;
+            return Ok(post.map(Credential::OAuth));
         }
         let Some(api_key) = &provider.auth().api_key else {
             return Ok(None);

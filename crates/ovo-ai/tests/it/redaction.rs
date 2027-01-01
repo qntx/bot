@@ -799,6 +799,10 @@ mod echoes {
             api,
             stream: &|opts| provider.stream(model, normalize_context(&context), opts),
         };
+        #[cfg(feature = "bedrock")]
+        if api == "bedrock-converse-stream" {
+            return bedrock_route(marker, &route).await;
+        }
         let http = |text: &str| {
             ResponseTemplate::new(400)
                 .set_body_json(json!({"error":{"message":format!("echo|{text}|{text}")}}))
@@ -864,8 +868,9 @@ mod echoes {
         let files: Arc<dyn ovo_ai::auth::file_read::FileRead> =
             Arc::new(ovo_ai::auth::file_read::NoFileRead);
         let server = MockServer::start().await;
-        for provider in ovo_ai::providers::builtin_providers(&http, &env, &files)
-            .unwrap_or_else(|error| panic!("providers: {error}"))
+        for provider in
+            ovo_ai::providers::builtin_providers(&http, &env, &files, &ovo_ai::auth::system_clock())
+                .unwrap_or_else(|error| panic!("providers: {error}"))
         {
             let models = provider.get_models();
             let mut seen = std::collections::HashSet::new();
@@ -1082,6 +1087,11 @@ mod echoes {
             api: model.api.as_str(),
             stream: &|opts| api.stream(&model, normalize_context(&context), opts),
         };
+        bedrock_route(marker, &route).await;
+    }
+
+    #[cfg(feature = "bedrock")]
+    async fn bedrock_route(marker: &str, route: &Route<'_>) {
         let prefix = format!("😀{}", "a".repeat(3992));
         let cut =
             |text: &str| ResponseTemplate::new(403).set_body_string(format!("{prefix}{text}tail"));

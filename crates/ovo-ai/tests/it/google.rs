@@ -7,29 +7,7 @@ use ovo_ai::api::google_shared::{GoogleApiThinkingLevel, GoogleThinking};
 use ovo_testkit::support::vector_cases;
 use serde_json::Value;
 
-/// Apply the case's `payloadPatch` to pi's params the way the generator's
-/// `onPayload` does: delete keys, then assign the set keys (existing keys
-/// keep their position, new keys append — `Object.assign` order).
-fn patched_params(
-    case: &Value,
-    params: &serde_json::Map<String, Value>,
-) -> serde_json::Map<String, Value> {
-    let mut params = params.clone();
-    if case["payloadUndefined"].as_bool() == Some(true) {
-        return params;
-    }
-    if let Some(keys) = case["payloadPatch"]["delete"].as_array() {
-        for key in keys {
-            params.shift_remove(key.as_str().unwrap_or_default());
-        }
-    }
-    if let Some(set) = case["payloadPatch"]["set"].as_object() {
-        for (key, value) in set {
-            params.insert(key.clone(), value.clone());
-        }
-    }
-    params
-}
+use super::support::{apply_payload_patch, stream_options};
 
 fn thinking_level(level: &str) -> GoogleApiThinkingLevel {
     match level {
@@ -41,19 +19,6 @@ fn thinking_level(level: &str) -> GoogleApiThinkingLevel {
         "XHIGH" => GoogleApiThinkingLevel::Xhigh,
         other => panic!("unknown thinking level {other}"),
     }
-}
-
-/// The stream option fields the vectors set.
-fn stream_options(options: &Value) -> ovo_ai::options::StreamOptions {
-    let mut value = ovo_ai::options::StreamOptions::default();
-    value.api_key = options["apiKey"]
-        .as_str()
-        .map(|k| secrecy::SecretString::from(k.to_owned()));
-    value.temperature = options["temperature"].as_f64();
-    value.max_tokens = options["maxTokens"].as_u64();
-    value.session_id = options["sessionId"].as_str().map(str::to_owned);
-    value.headers = options["headers"].as_object().cloned();
-    value
 }
 
 /// `GoogleOptions` from a vector case's options.
@@ -110,7 +75,8 @@ fn google_request() {
             ovo_ai::api::google_generative_ai::build_request(&model, &transcript, &options)
         };
         let wired = built.and_then(|request| {
-            let params = patched_params(case, &request.params);
+            let params = apply_payload_patch(case, &request.params)
+                .unwrap_or_else(|| request.params.clone());
             ovo_ai::api::google_generative_ai::wire_request(
                 &request.url_base,
                 &Value::Object(params),
@@ -206,5 +172,111 @@ fn disabled_thinking_mapping_error_is_not_swallowed() {
     assert!(
         error.contains("Unsupported Google thinking level mapping"),
         "{error}"
+    );
+}
+
+#[test]
+fn explicit_tool_choice_still_validates_late_strict_tools() {
+    let google = vector_cases("vectors/ai/google-request.json")
+        .into_iter()
+        .find(|case| case["name"] == "tools-strict-gemini3")
+        .unwrap_or_else(|| panic!("missing strict Gemini vector"));
+    let invalid_tool = serde_json::json!({
+        "name": "probe",
+        "description": "probe",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "r": { "$ref": "#/$defs/x" }
+            },
+            "$defs": {
+                "x": { "type": "string" }
+            }
+        },
+        "constrainedSampling": {
+            "type": "json_schema",
+            "strict": "require"
+        }
+    });
+    let expected_error = "Tool \"probe\" requires JSON-schema constrained sampling, but $defs schemas are unsupported.";
+    let model =
+        serde_json::from_value(google["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    let mut context: ovo_ai::types::context::Context =
+        serde_json::from_value(google["context"].clone())
+            .unwrap_or_else(|e| panic!("context: {e}"));
+    let update = serde_json::json!({
+        "role": "system", "content": "", "timestamp": 1, "toolsAdded": [invalid_tool]
+    });
+    context
+        .messages
+        .push(serde_json::from_value(update).unwrap_or_else(|e| panic!("update: {e}")));
+    let transcript = ovo_ai::transcript::normalize_context(&context);
+    for choice in ["none", "any"] {
+        let result = ovo_ai::api::google_shared::build_params(
+            &model,
+            &transcript,
+            &ovo_ai::options::StreamOptions::default(),
+            Some(choice),
+            None,
+        );
+        let Err(error) = result else {
+            panic!("{choice} bypassed strict tool validation");
+        };
+        assert_eq!(error, expected_error, "{choice}");
+    }
+}
+
+/// Direct `google_shared::build_params` calls collapse mid-conversation system
+/// messages before reading the initial system instruction and tools.
+#[test]
+fn build_params_collapses_mid_convo_system_messages_directly() {
+    let case = &vector_cases("vectors/ai/google-request.json")[0];
+    let model: ovo_ai::types::model::Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    let options = ovo_ai::options::StreamOptions::default();
+
+    let with_initial: ovo_ai::types::context::Context = serde_json::from_value(serde_json::json!({
+        "systemPrompt": "Base prompt",
+        "messages": [
+            { "role": "user", "content": "hi", "timestamp": 0 },
+            { "role": "system", "content": "Mid-convo update", "timestamp": 1 },
+            { "role": "user", "content": "follow-up", "timestamp": 2 }
+        ]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = ovo_ai::transcript::normalize_context(&with_initial);
+    let direct =
+        ovo_ai::api::google_shared::build_params(&model, &transcript, &options, None, None)
+            .unwrap_or_else(|e| panic!("direct build_params: {e}"));
+    let collapsed = ovo_ai::transcript::collapse_system_messages(&transcript);
+    let expected =
+        ovo_ai::api::google_shared::build_params(&model, &collapsed, &options, None, None)
+            .unwrap_or_else(|e| panic!("collapsed build_params: {e}"));
+    assert_eq!(
+        direct["config"]["systemInstruction"],
+        serde_json::json!("Base prompt\n\nMid-convo update"),
+        "direct build_params should merge mid-convo system updates into systemInstruction"
+    );
+    assert_eq!(
+        direct, expected,
+        "direct build_params should match pre-collapsed build_params"
+    );
+
+    let mid_only: ovo_ai::types::context::Context = serde_json::from_value(serde_json::json!({
+        "messages": [
+            { "role": "user", "content": "hi", "timestamp": 0 },
+            { "role": "system", "content": "Late instruction", "timestamp": 1 },
+            { "role": "user", "content": "next", "timestamp": 2 }
+        ]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let mid_transcript = ovo_ai::transcript::normalize_context(&mid_only);
+    let mid_direct =
+        ovo_ai::api::google_shared::build_params(&model, &mid_transcript, &options, None, None)
+            .unwrap_or_else(|e| panic!("mid-only build_params: {e}"));
+    assert_eq!(
+        mid_direct["config"]["systemInstruction"],
+        serde_json::json!("Late instruction"),
+        "direct build_params should promote mid-convo system message when no leading prompt exists"
     );
 }

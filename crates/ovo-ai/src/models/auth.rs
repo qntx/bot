@@ -4,18 +4,18 @@
 
 use std::sync::Arc;
 
-use secrecy::ExposeSecret;
+use futures::TryStreamExt as _;
 use tokio_util::sync::CancellationToken;
 
 use super::dispatch::model_base_url;
 use super::registry::{Models, merge_headers};
-use crate::auth::env::Env;
-use crate::auth::resolve::AuthResolutionOverrides;
+use crate::auth::env::OverlayEnv;
+use crate::auth::resolve::{ApiKeyResolveInput, AuthResolutionOverrides};
 use crate::auth::types::{ApiKeyCredential, AuthResult, Credential};
 use crate::http::headers::ProviderHeaders;
 use crate::identity::{ClientIdentity, merge_client_identity};
 use crate::models_error::{ModelsError, ModelsErrorCode};
-use crate::options::RequestOptions;
+use crate::options::{ProviderEnv, RequestOptions};
 use crate::provider::{Provider, model_ids};
 use crate::types::model::AnyModel;
 use crate::types::model::Model;
@@ -85,11 +85,8 @@ fn overrides_for(options: Option<&RequestOptions>) -> AuthResolutionOverrides {
         api_key: options.and_then(|o| o.api_key.clone()),
         env: options.and_then(|o| o.env.clone()),
         signal: options.and_then(|o| o.signal.clone()),
+        min_oauth_validity_ms: None,
     }
-}
-
-fn oauth_is_fresh(expires: f64, now_ms: f64) -> bool {
-    expires.is_finite() && expires > now_ms + 300_000.0
 }
 
 impl Models {
@@ -115,7 +112,7 @@ impl Models {
     /// resolved auth headers for model inputs.
     ///
     /// # Errors
-    /// [`ModelsError`] for store/resolution failures, including stale OAuth credentials.
+    /// [`ModelsError`] for store, OAuth refresh or auth derivation failures.
     pub async fn get_auth(
         &self,
         provider_or_model: ProviderOrModel<'_>,
@@ -142,14 +139,11 @@ impl Models {
         let signal = overrides.signal.as_ref().unwrap_or(&fresh);
         let result = self
             .resolve_provider_auth(provider, overrides, signal)
-            .await
-            .map_err(Self::auth_wrap)?;
+            .await?;
         // `model.headers` merges over the resolved auth headers for
         // any model that carries them (Chat/Image/Classifier).
         let model_headers = match provider_or_model {
-            ProviderOrModel::Model(AnyModel::Chat(m)) => m.headers.as_ref(),
-            ProviderOrModel::Model(AnyModel::Image(m)) => m.headers.as_ref(),
-            ProviderOrModel::Model(AnyModel::Classifier(m)) => m.headers.as_ref(),
+            ProviderOrModel::Model(model) => model.headers(),
             ProviderOrModel::Id(_) => None,
         };
         Ok(match (result, model_headers) {
@@ -161,109 +155,95 @@ impl Models {
         })
     }
     /// `resolveProviderAuth` — explicit `apiKey` → stored credential →
-    /// ambient `auth.apiKey.resolve`. Stored OAuth resolves via
-    /// `auth.oauth.to_auth` (refresh is M5 — an expired stored token
-    /// surfaces `ModelsErrorCode::Oauth`).
-    #[expect(
-        clippy::option_if_let_else,
-        reason = "the overlay env is assigned to a local inside the branch — `map_or_else` cannot borrow it"
-    )]
-    pub(super) async fn resolve_provider_auth(
+    /// ambient `auth.apiKey.resolve`. Stored OAuth resolves through
+    /// [`crate::auth::resolve::resolve_stored_oauth`]: a token inside
+    /// the refresh window rotates under the store lock before `to_auth`
+    /// derives request auth. The whole resolution races the caller's
+    /// signal like upstream's `raceWithAbortSignal`.
+    async fn resolve_provider_auth(
         &self,
         provider: &dyn Provider,
         overrides: &AuthResolutionOverrides,
         signal: &CancellationToken,
-    ) -> Result<Option<AuthResult>, crate::auth::types::AuthError> {
-        let auth = provider.auth();
-        let overlay_env;
-        let ambient_env: &dyn Env = match overrides.env.as_ref() {
-            Some(overlay) => {
-                overlay_env =
-                    crate::auth::env::OverlayEnv::new(overlay, self.registry.env.as_ref());
-                &overlay_env
+    ) -> Result<Option<AuthResult>, ModelsError> {
+        let inner = async {
+            let mut credential = if let Some(key) = &overrides.api_key
+                && provider.auth().api_key.is_some()
+            {
+                Some(Credential::ApiKey(ApiKeyCredential {
+                    key: Some(key.clone()),
+                    env: None,
+                }))
+            } else {
+                self.read_credential(provider).await?
+            };
+            if let Some(Credential::ApiKey(key)) = &mut credential
+                && let Some(env) = &overrides.env
+            {
+                key.env.get_or_insert_default().extend(env.clone());
             }
-            None => self.registry.env.as_ref(),
-        };
-
-        if let Some(api_key) = overrides.api_key.as_ref()
-            && let Some(api_key_auth) = &auth.api_key
-        {
-            // Upstream `apiKey.resolve` may throw — `getAuth` wraps it
-            // into `ModelsError("auth")`.
-            return (api_key_auth.resolve)(crate::auth::resolve::ApiKeyResolveInput {
-                credential: Some(&ApiKeyCredential {
-                    key: Some(secrecy::SecretString::from(api_key.clone())),
-                    env: overrides.env.clone(),
-                }),
-                env: ambient_env,
-                file_exists: self.registry.file_exists.as_ref(),
+            self.resolve_with_stored(
+                provider,
+                credential.as_ref(),
+                overrides.env.as_ref(),
+                overrides.min_oauth_validity_ms,
                 signal,
-            })
+            )
             .await
-            .map_err(|e| crate::auth::types::AuthError::models(ModelsErrorCode::Auth, e));
+        };
+        tokio::select! {
+            biased;
+            () = signal.cancelled() => Err(ModelsError::new(
+                ModelsErrorCode::Auth,
+                "This operation was aborted",
+            )),
+            result = inner => result,
         }
-
-        let stored = self.read_credential(provider).await?;
-        match stored {
-            Some(Credential::ApiKey(credential)) => {
-                let merged = match overrides.env.as_ref() {
-                    Some(env) => {
-                        let mut e = credential.env.clone().unwrap_or_default();
-                        e.extend(env.clone());
-                        ApiKeyCredential {
-                            key: credential.key,
-                            env: Some(e),
-                        }
-                    }
-                    None => credential,
-                };
-                match &auth.api_key {
-                    Some(a) => (a.resolve)(crate::auth::resolve::ApiKeyResolveInput {
-                        credential: Some(&merged),
-                        env: ambient_env,
-                        file_exists: self.registry.file_exists.as_ref(),
-                        signal,
-                    })
-                    .await
-                    .map_err(|e| crate::auth::types::AuthError::models(ModelsErrorCode::Auth, e)),
-                    None => Ok(None),
-                }
-            }
+    }
+    /// Resolve the selected credential without re-reading the store. A missing
+    /// credential permits ambient lookup; an unsupported stored kind does not.
+    async fn resolve_with_stored(
+        &self,
+        provider: &dyn Provider,
+        stored: Option<&Credential>,
+        overrides: Option<&ProviderEnv>,
+        min_oauth_validity_ms: Option<u64>,
+        signal: &CancellationToken,
+    ) -> Result<Option<AuthResult>, ModelsError> {
+        let auth = provider.auth();
+        let credential = match stored {
+            Some(Credential::ApiKey(key)) => Some(key),
+            None => None,
             Some(Credential::OAuth(credential)) => {
                 let Some(oauth) = &auth.oauth else {
                     return Ok(None);
                 };
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|_| {
-                        ModelsError::new(ModelsErrorCode::Oauth, "System clock precedes Unix epoch")
-                    })?;
-                if credential.access.expose_secret().is_empty()
-                    || !oauth_is_fresh(credential.expires, (now.as_secs_f64() * 1000.0).floor())
-                {
-                    return Err(crate::auth::types::AuthError::models(
-                        ModelsErrorCode::Oauth,
-                        format!("OAuth refresh failed for {}", provider.id()),
-                    ));
-                }
-                Ok(Some(AuthResult {
-                    auth: (oauth.to_auth)(&credential).await,
-                    env: None,
-                    source: Some("OAuth".into()),
-                }))
-            }
-            None => match &auth.api_key {
-                Some(a) => (a.resolve)(crate::auth::resolve::ApiKeyResolveInput {
-                    credential: None,
-                    env: ambient_env,
-                    file_exists: self.registry.file_exists.as_ref(),
+                return crate::auth::resolve::resolve_stored_oauth(
+                    Arc::clone(&self.registry.credentials),
+                    provider.id(),
+                    oauth,
+                    credential,
                     signal,
-                })
+                    min_oauth_validity_ms,
+                    &self.registry.clock,
+                )
                 .await
-                .map_err(|e| crate::auth::types::AuthError::models(ModelsErrorCode::Auth, e)),
-                None => Ok(None),
-            },
-        }
+                .map_err(Self::auth_wrap);
+            }
+        };
+        let Some(api_key) = &auth.api_key else {
+            return Ok(None);
+        };
+        let ambient = self.registry.env.as_ref();
+        let overlay = overrides.map(|env| OverlayEnv::new(env, ambient));
+        (api_key.resolve)(ApiKeyResolveInput {
+            credential,
+            env: overlay.as_ref().map_or(ambient, |env| env),
+            file_exists: self.registry.file_exists.as_ref(),
+            signal,
+        })
+        .await
+        .map_err(|e| ModelsError::new(ModelsErrorCode::Auth, e))
     }
     /// `applyAuth` — resolve auth, then merge per-field:
     /// explicit keys for API-key providers only, `auth.baseUrl` onto the model,
@@ -283,16 +263,6 @@ impl Models {
         options: Option<&RequestOptions>,
     ) -> Result<(AnyModel, RequestParts), ModelsError> {
         let provider_id = provider.id();
-        let fresh = CancellationToken::new();
-        let signal = options.and_then(|o| o.signal.as_ref()).unwrap_or(&fresh);
-        // `signal.throwIfAborted()` — an aborted signal fails the setup before
-        // any provider call, with the signal's default reason (models.ts getAuth).
-        if signal.is_cancelled() {
-            return Err(ModelsError::new(
-                ModelsErrorCode::Auth,
-                "This operation was aborted",
-            ));
-        }
         let resolution = self
             .auth_for(
                 provider,
@@ -310,14 +280,14 @@ impl Models {
             .filter(|_| provider.auth().api_key.is_some())
             .and_then(|o| o.api_key.clone())
             .or(resolution.auth.api_key);
-        let session_id = options.and_then(|o| o.session_id.clone());
-        let session_headers = session_id
+        let session_headers = options
+            .and_then(|o| o.session_id.as_deref())
             .and_then(|id| {
                 let target = crate::identity::ClientIdentityTarget {
                     provider: model_ids(model).0.to_owned(),
                     base_url: model_base_url(model),
                 };
-                crate::identity::get_opencode_session_headers(&target, Some(id.as_str()))
+                crate::identity::get_opencode_session_headers(&target, Some(id))
             })
             .map(|pairs| {
                 pairs
@@ -338,7 +308,7 @@ impl Models {
             }
             None => headers,
         };
-        let env = match (resolution.env.clone(), options.and_then(|o| o.env.clone())) {
+        let env = match (resolution.env, options.and_then(|o| o.env.clone())) {
             (Some(a), Some(b)) => Some({
                 let mut a = a;
                 a.extend(b);
@@ -351,7 +321,7 @@ impl Models {
             options.and_then(|o| o.identity.as_ref()),
         ]);
         // `requestModel` — `auth.baseUrl` overrides the catalog URL.
-        let request_model = match (model.clone(), resolution.auth.base_url.clone()) {
+        let request_model = match (model.clone(), resolution.auth.base_url) {
             (AnyModel::Chat(mut m), Some(base_url)) => {
                 m.base_url = base_url;
                 AnyModel::Chat(m)
@@ -385,14 +355,12 @@ impl Models {
             e => ModelsError::new(ModelsErrorCode::Auth, e.to_string()),
         }
     }
-    /// `login` — store an OAuth credential (M5 flows; upstream
-    /// `login` dispatches `provider.auth.oauth.login`). Returns the
-    /// upstream error for providers without OAuth auth.
+    /// Store a credential for a provider with OAuth support. The caller
+    /// supplies the result of login; this does not start an interactive flow.
     ///
     /// # Errors
     /// [`ModelsErrorCode::Provider`] when the provider has no OAuth auth
-    /// or is unknown; `ModelsError::Oauth` for the stored-credential
-    /// path until M5.
+    /// or is unknown; [`ModelsErrorCode::Auth`] for storage failures.
     pub async fn login(
         &self,
         provider_id: &str,
@@ -414,10 +382,10 @@ impl Models {
             .credentials
             .modify(
                 provider_id,
-                Box::new(move |_existing| Box::pin(async move { Some(credential.clone()) })),
+                Box::new(move |_existing| Box::pin(async move { Ok(Some(credential)) })),
             )
             .await
-            .map_err(Self::auth_wrap)?;
+            .map_err(|_| ModelsError::credential_write_failed(provider_id))?;
         Ok(())
     }
     /// `logout` — remove the provider's credential.
@@ -429,9 +397,9 @@ impl Models {
             .credentials
             .delete(provider_id)
             .await
-            .map_err(Self::auth_wrap)
+            .map_err(|_| ModelsError::credential_write_failed(provider_id))
     }
-    /// `checkAuth` — provider configured without refreshing OAuth.
+    /// `checkAuth` — check one credential snapshot without refreshing OAuth.
     ///
     /// # Errors
     /// [`ModelsError`] on store failures.
@@ -443,7 +411,8 @@ impl Models {
         self.check_provider_auth(provider.as_ref(), credential.as_ref())
             .await
     }
-    /// `getAvailable(providerId?)` — models of configured providers.
+    /// `getAvailable(providerId?)` — models of configured providers. Each
+    /// provider's check and model filter use the same credential snapshot.
     ///
     /// # Errors
     /// [`ModelsError`] on store failures.
@@ -457,7 +426,7 @@ impl Models {
             .flat_map(|(p, credential)| p.filter_models(&p.get_models(), credential.as_ref()))
             .collect())
     }
-    /// `getAllAvailable(providerId?)`.
+    /// `getAllAvailable(providerId?)` — like [`Self::get_available`] for all model kinds.
     ///
     /// # Errors
     /// [`ModelsError`] on store failures.
@@ -481,26 +450,23 @@ impl Models {
             || self.get_providers(),
             |id| self.get_provider(id).into_iter().collect(),
         );
-        // Credential read + auth check run concurrently per
-        // provider; `join_all` keeps provider order (upstream
-        // `getAuthenticatedProviders`).
-        let checks = providers.into_iter().map(|provider| async move {
-            let credential = self.read_credential(provider.as_ref()).await?;
-            let check = self
-                .check_provider_auth(provider.as_ref(), credential.as_ref())
-                .await?;
-            Ok::<_, ModelsError>((provider, check.is_some().then_some(credential)))
-        });
-        let mut out = Vec::new();
-        for result in futures::future::join_all(checks).await {
-            let (provider, credential) = result?;
-            if let Some(credential) = credential {
-                out.push((provider, credential));
-            }
-        }
-        Ok(out)
+        // Like pi's Promise.all, preserve registry order on success but report a
+        // failed read immediately rather than waiting out every queued lock deadline.
+        let mut available = vec![None; providers.len()];
+        let probes = providers.into_iter().zip(&mut available).map(Ok);
+        futures::stream::iter(probes)
+            .try_for_each_concurrent(None, |(provider, slot)| async move {
+                let credential = self.read_credential(provider.as_ref()).await?;
+                let check = self
+                    .check_provider_auth(provider.as_ref(), credential.as_ref())
+                    .await?;
+                *slot = check.map(|_| (provider, credential));
+                Ok::<_, ModelsError>(())
+            })
+            .await?;
+        Ok(available.into_iter().flatten().collect())
     }
-    pub(super) async fn check_provider_auth(
+    async fn check_provider_auth(
         &self,
         provider: &dyn Provider,
         credential: Option<&Credential>,
@@ -520,17 +486,14 @@ impl Models {
             _ => None,
         };
         let signal = CancellationToken::new();
+        let input = ApiKeyResolveInput {
+            credential: api_credential,
+            env: self.registry.env.as_ref(),
+            file_exists: self.registry.file_exists.as_ref(),
+            signal: &signal,
+        };
         if let Some(check) = api_key.check.as_ref() {
-            // models.ts checkProviderAuth: a composed `check` probes —
-            // its errors propagate as "API key auth check failed".
-            let source = (check)(crate::auth::resolve::ApiKeyResolveInput {
-                credential: api_credential,
-                env: self.registry.env.as_ref(),
-                file_exists: self.registry.file_exists.as_ref(),
-                signal: &signal,
-            })
-            .await
-            .map_err(|e| {
+            let source = (check)(input).await.map_err(|e| {
                 ModelsError::new(
                     ModelsErrorCode::Auth,
                     format!(
@@ -544,27 +507,14 @@ impl Models {
                 kind: AuthType::ApiKey,
             }));
         }
-        // Upstream's fallback resolves; resolution errors propagate.
-        let resolution = self
-            .resolve_provider_auth(provider, &AuthResolutionOverrides::default(), &signal)
+        // Resolve only this API-key snapshot. Re-reading the store here
+        // could rotate an intervening OAuth login during a status check.
+        let resolution = (api_key.resolve)(input)
             .await
-            .map_err(Self::auth_wrap)?;
+            .map_err(|message| ModelsError::new(ModelsErrorCode::Auth, message))?;
         Ok(resolution.map(|r| AuthCheck {
             source: r.source,
             kind: AuthType::ApiKey,
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::oauth_is_fresh;
-
-    #[test]
-    fn codex_refresh_boundary() {
-        let now = 1_800_000_000_000.0;
-        assert!(!oauth_is_fresh(now + 299_999.0, now));
-        assert!(!oauth_is_fresh(now + 300_000.0, now));
-        assert!(oauth_is_fresh(now + 300_001.0, now));
     }
 }

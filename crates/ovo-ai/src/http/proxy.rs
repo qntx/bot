@@ -19,11 +19,9 @@ fn default_port(protocol: &str) -> u16 {
 /// `getProxyEnv`: lowercase then uppercase key in the injected map
 /// (the caller's map already folds `process.env` in).
 fn get_proxy_env<'m>(key: &str, env: &'m Map<String, Value>) -> Option<&'m str> {
-    let lower = key.to_lowercase();
-    let upper = key.to_uppercase();
-    env.get(&lower)
+    env.get(key)
         .and_then(Value::as_str)
-        .or_else(|| env.get(&upper).and_then(Value::as_str))
+        .or_else(|| env.get(&key.to_ascii_uppercase()).and_then(Value::as_str))
 }
 
 fn strip_brackets(host: &str) -> &str {
@@ -32,30 +30,27 @@ fn strip_brackets(host: &str) -> &str {
         .unwrap_or(host)
 }
 
-fn parse_no_proxy_entry(entry: &str) -> Option<(String, u16)> {
-    let trimmed = entry.trim().to_lowercase();
+fn parse_no_proxy_entry(entry: &str) -> Option<(&str, u16)> {
+    let trimmed = entry.trim();
     if trimmed.is_empty() {
         return None;
     }
     if let Some(rest) = trimmed.strip_prefix('[')
-        && let Some(close) = rest.find(']')
+        && let Some((host, tail)) = rest.split_once(']')
     {
-        let host = &rest[..close];
-        let tail = &rest[close + 1..];
-        if let Some(port_str) = tail.strip_prefix(':') {
-            let port = port_str.parse::<u16>().unwrap_or(0);
-            return Some((host.to_owned(), port));
-        }
-        return Some((host.to_owned(), 0));
+        let port = tail
+            .strip_prefix(':')
+            .and_then(|port_str| port_str.parse::<u16>().ok())
+            .unwrap_or(0);
+        return Some((host, port));
     }
     if trimmed.matches(':').count() > 1 {
         return Some((trimmed, 0));
     }
-    if let Some(colon) = trimmed.rfind(':')
-        && trimmed[..colon].find(':').is_none()
-        && let Ok(port) = trimmed[colon + 1..].parse::<u16>()
+    if let Some((host, port_str)) = trimmed.rsplit_once(':')
+        && let Ok(port) = port_str.parse::<u16>()
     {
-        return Some((trimmed[..colon].to_owned(), port));
+        return Some((host, port));
     }
     Some((trimmed, 0))
 }
@@ -82,22 +77,21 @@ fn should_proxy_hostname(hostname: &str, port: u16, env: &Map<String, Value>) ->
         if parsed_port != 0 && parsed_port != port {
             return true;
         }
-        let mut domain = strip_brackets(&raw_host).to_owned();
-        if let Some(rest) = domain.strip_prefix("*.") {
-            domain = rest.to_owned();
-        } else if domain.starts_with('.') || domain.starts_with('*') {
-            domain = domain[1..].to_owned();
-        }
+        let domain = strip_brackets(raw_host);
+        let domain = domain
+            .strip_prefix("*.")
+            .or_else(|| domain.strip_prefix('.'))
+            .or_else(|| domain.strip_prefix('*'))
+            .unwrap_or(domain);
         if domain.is_empty() {
             return true;
         }
         if target == domain {
             return false;
         }
-        if target.ends_with(&format!(".{domain}")) {
-            return false;
-        }
-        true
+        target
+            .strip_suffix(domain)
+            .is_none_or(|prefix| !prefix.ends_with('.'))
     })
 }
 
@@ -124,13 +118,13 @@ pub fn proxy_for_url(target_url: &str, env: &Map<String, Value>) -> String {
     let Ok(parsed) = url::Url::parse(target_url) else {
         return String::new();
     };
-    if parsed.host_str().is_none_or(str::is_empty) {
+    let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
         return String::new();
-    }
+    };
     let protocol = parsed.scheme();
-    let hostname = strip_brackets(parsed.host_str().unwrap_or_default()).to_owned();
+    let hostname = strip_brackets(host);
     let port = parsed.port().unwrap_or_else(|| default_port(protocol));
-    if !should_proxy_hostname(&hostname, port, env) {
+    if !should_proxy_hostname(hostname, port, env) {
         return String::new();
     }
     let mut proxy = get_proxy_env(&format!("{protocol}_proxy"), env)

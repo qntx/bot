@@ -61,6 +61,7 @@ crates/ovo-ai/src/api/pi_messages/stream.rs	packages/ai/src/api/pi-messages.ts
 crates/ovo-ai/src/api/stream_support.rs	packages/ai/src/utils/headers.ts
 crates/ovo-ai/src/auth/config_value.rs	packages/coding-agent/src/core/resolve-config-value.ts
 crates/ovo-ai/src/auth/env.rs	packages/ai/src/auth/resolve.ts
+crates/ovo-ai/src/auth/oauth.rs	packages/ai/src/auth/oauth/openai-codex.ts
 crates/ovo-ai/src/auth/resolve.rs	packages/ai/src/auth/helpers.ts
 crates/ovo-ai/src/auth/resolve.rs	packages/ai/src/auth/resolve.ts
 crates/ovo-ai/src/auth/resolve.rs	packages/ai/src/auth/types.ts
@@ -77,7 +78,6 @@ crates/ovo-ai/src/cost.rs	packages/ai/src/utils/openrouter-cost.ts
 crates/ovo-ai/src/estimate.rs	packages/ai/src/utils/estimate.ts
 crates/ovo-ai/src/hash.rs	packages/ai/src/utils/hash.ts
 crates/ovo-ai/src/http/client.rs	packages/ai/src/utils/provider-retry.ts
-crates/ovo-ai/src/http/env.rs	packages/ai/src/utils/provider-env.ts
 crates/ovo-ai/src/http/error_body.rs	packages/ai/src/utils/error-body.ts
 crates/ovo-ai/src/http/headers.rs	packages/ai/src/utils/headers.ts
 crates/ovo-ai/src/http/proxy.rs	packages/ai/src/utils/node-http-proxy.ts
@@ -100,6 +100,7 @@ crates/ovo-ai/src/options.rs	packages/ai/src/types.ts
 crates/ovo-ai/src/overflow.rs	packages/ai/src/utils/overflow.ts
 crates/ovo-ai/src/provider.rs	packages/ai/src/models.ts
 crates/ovo-ai/src/providers.rs	packages/ai/src/providers/all.ts
+crates/ovo-ai/src/providers.rs	packages/ai/src/providers/amazon-bedrock.ts
 crates/ovo-ai/src/providers.rs	packages/ai/src/providers/ant-ling.ts
 crates/ovo-ai/src/providers.rs	packages/ai/src/providers/anthropic.ts
 crates/ovo-ai/src/providers.rs	packages/ai/src/providers/azure.ts
@@ -376,6 +377,7 @@ crates/ovo-tools/tests/it/exec.rs	packages/coding-agent/test/suite/regressions/5
 crates/ovo-tools/tests/it/exec.rs	packages/coding-agent/test/tools.test.ts
 crates/ovo-tools/tests/it/queue.rs	packages/coding-agent/test/file-mutation-queue.test.ts
 packages/ovo/src/jsonl.ts	packages/coding-agent/src/modes/rpc/jsonl.ts
+packages/ovo/src/rpc-client.ts	packages/coding-agent/src/modes/rpc/rpc-client.ts
 packages/ovo/tests/jsonl.test.ts	packages/coding-agent/test/rpc-jsonl.test.ts
 scripts/parity/generate-agent.ts	packages/agent/test/agent-loop.test.ts
 scripts/parity/generate-agent.ts	packages/agent/test/agent.test.ts

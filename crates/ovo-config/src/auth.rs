@@ -7,16 +7,17 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use ovo_ai::auth::{
-    ApiKeyCredential, Credential, CredentialInfo, Env, OAuthCredential, OverlayEnv, TemplatePart,
-    env_get, is_command_config_value, parse_config_value_template,
+    ApiKeyCredential, Credential, CredentialInfo, Env, GrantReservation, OAuthCredential,
+    OverlayEnv, TemplatePart, env_get, is_command_config_value, parse_config_value_template,
 };
-use ovo_ai::json::{from_str, to_string_pretty};
+use ovo_ai::json::to_string_pretty_exact;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Map, Value};
+use sha2::{Digest as _, Sha256};
 
 use crate::storage::{
-    Create, FileLock, LockError, LockOptions, auth_lock_options, create_file_if_missing,
-    read_text_strict, write_atomic,
+    Create, FileLock, LockError, LockOptions, auth_lock_options, check_writable,
+    create_file_if_missing, read_text_strict, write_atomic,
 };
 
 /// OAuth usability for a point in time.
@@ -67,7 +68,7 @@ pub enum AuthStoreError {
         path: PathBuf,
         /// Parse error.
         #[source]
-        source: ovo_ai::json::JsonError,
+        source: serde_json::Error,
     },
     /// One entry is not a valid credential.
     #[error("Invalid auth.json credential for provider \"{provider}\"")]
@@ -98,9 +99,11 @@ pub enum AuthStoreError {
 /// Blocking `auth.json` store. Values are returned unresolved.
 /// First access creates a private file without replacing an existing entry.
 /// Invalid UTF-8 is rejected before any credential is read or rewritten.
+#[derive(Clone)]
 pub struct AuthStore {
     path: PathBuf,
     lock_options: LockOptions,
+    writes: Create,
 }
 
 impl std::fmt::Debug for AuthStore {
@@ -171,7 +174,8 @@ pub(crate) fn parse_document(
     if text.is_empty() {
         return Ok(Map::new());
     }
-    let value = from_str::<Value>(text).map_err(|source| AuthStoreError::Parse {
+    // Repairing lone surrogates could merge distinct provider keys on rewrite.
+    let value = serde_json::from_str::<Value>(text).map_err(|source| AuthStoreError::Parse {
         path: path.to_path_buf(),
         source,
     })?;
@@ -221,7 +225,7 @@ pub(crate) fn insert_credential(
 pub(crate) fn serialize_document(
     document: &Map<String, Value>,
 ) -> Result<String, ovo_ai::json::JsonError> {
-    to_string_pretty(document)
+    to_string_pretty_exact(document)
 }
 
 impl AuthStore {
@@ -231,14 +235,21 @@ impl AuthStore {
         Self {
             path: path.to_path_buf(),
             lock_options: auth_lock_options(),
+            writes: Create::Private,
         }
+    }
+
+    /// Restrict replacements to the owner before writing runtime secrets.
+    /// The default config editor preserves existing file modes like pi.
+    pub const fn restrict_writes_to_owner(&mut self) {
+        self.writes = Create::OwnerOnly;
     }
 
     #[cfg(test)]
     pub(crate) fn with_lock_options(path: &Path, lock_options: LockOptions) -> Self {
         Self {
-            path: path.to_path_buf(),
             lock_options,
+            ..Self::new(path)
         }
     }
 
@@ -265,6 +276,13 @@ impl AuthStore {
         Ok((document, lock))
     }
 
+    fn verify_lock(&self, lock: &FileLock) -> Result<(), AuthStoreError> {
+        lock.verify().map_err(|source| AuthStoreError::Lock {
+            path: self.path.clone(),
+            source,
+        })
+    }
+
     fn write_document(
         &self,
         document: &Map<String, Value>,
@@ -273,11 +291,8 @@ impl AuthStore {
         let text = serialize_document(document).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
-        lock.verify().map_err(|source| AuthStoreError::Lock {
-            path: self.path.clone(),
-            source,
-        })?;
-        write_atomic(&self.path, &text, Create::Private).map_err(|source| self.io(source))
+        self.verify_lock(lock)?;
+        write_atomic(&self.path, &text, self.writes).map_err(|source| self.io(source))
     }
 
     /// Reads one unresolved credential.
@@ -306,24 +321,103 @@ impl AuthStore {
         Ok(self.read(provider)?.is_some())
     }
 
-    /// Modifies one credential. `None` from `f` writes nothing.
+    /// Modifies one credential under the file lock. `f` runs with the
+    /// lock held, so it is the only write serialization point shared
+    /// with every process using this file. `None` writes nothing and
+    /// resolves with the unchanged credential. An error from `f`
+    /// propagates and nothing is written.
     ///
     /// # Errors
-    /// Returns an error when the file or credential is invalid or cannot be accessed.
+    /// Returns an error when the file or credential is invalid or
+    /// cannot be accessed, or when `f` rejects.
     pub fn modify(
         &self,
         provider: &str,
-        f: impl FnOnce(Option<Credential>) -> Option<Credential>,
+        f: impl FnOnce(Option<Credential>) -> Result<Option<Credential>, AuthStoreError>,
+    ) -> Result<Option<Credential>, AuthStoreError> {
+        self.transaction(provider, |current, _| f(current))
+    }
+
+    fn reserve_grant(
+        &self,
+        lock: &FileLock,
+        path: &Path,
+        grant: &OAuthCredential,
+    ) -> Result<GrantReservation, AuthStoreError> {
+        use std::io::Read as _;
+
+        self.verify_lock(lock)?;
+        let generation = Sha256::digest(grant.refresh.expose_secret());
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                let mut record = Vec::new();
+                // Read one byte past the hex digest so trailing data fails closed.
+                file.take(65)
+                    .read_to_end(&mut record)
+                    .map_err(|source| self.io(source))?;
+                let mut previous = [0; 32];
+                hex::decode_to_slice(record, &mut previous)
+                    .map_err(|_| self.io(std::io::ErrorKind::InvalidData.into()))?;
+                if previous == generation.as_slice() {
+                    return Ok(GrantReservation::Pending);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(self.io(error)),
+        }
+        write_atomic(path, &hex::encode(generation), Create::OwnerOnly)
+            .map_err(|source| self.io(source))?;
+        self.verify_lock(lock)?;
+        Ok(GrantReservation::Acquired)
+    }
+
+    /// Run a modification with a durable dispatch barrier.
+    ///
+    /// Reserve a single-use grant immediately before spending it. Until the
+    /// replacement commits, failure or interruption leaves `auth.json`
+    /// unchanged and the reserved grant blocked. A new login with a different
+    /// grant can proceed without replaying the previous attempt.
+    ///
+    /// # Errors
+    /// Returns a store error on refusal to read, reserve or commit, or callback rejection.
+    pub fn transaction(
+        &self,
+        provider: &str,
+        f: impl FnOnce(
+            Option<Credential>,
+            &mut dyn FnMut(&OAuthCredential) -> Result<GrantReservation, AuthStoreError>,
+        ) -> Result<Option<Credential>, AuthStoreError>,
     ) -> Result<Option<Credential>, AuthStoreError> {
         let (mut document, lock) = self.load_locked()?;
         let current = read_credential(&document, provider)?;
-        let Some(next) = f(current.clone()) else {
+        // A runtime callback may spend the only refresh grant.
+        if self.writes == Create::OwnerOnly {
+            check_writable(&self.path).map_err(|source| self.io(source))?;
+        }
+        let mut pending = None;
+        let mut reserve = |grant: &OAuthCredential| {
+            // The canonical lock path also unifies symlink aliases. Keep one
+            // private fingerprint per provider, never the raw grant or ID.
+            let path = lock
+                .path()
+                .with_extension(format!("pending-{}", hex::encode(Sha256::digest(provider))));
+            let reservation = self.reserve_grant(&lock, &path, grant)?;
+            if reservation == GrantReservation::Acquired {
+                pending = Some(path);
+            }
+            Ok(reservation)
+        };
+        let Some(next) = f(current.clone(), &mut reserve)? else {
             return Ok(current);
         };
         insert_credential(&mut document, provider, &next).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
         self.write_document(&document, &lock)?;
+        if let Some(path) = pending {
+            self.verify_lock(&lock)?;
+            std::fs::remove_file(path).map_err(|source| self.io(source))?;
+        }
         Ok(Some(next))
     }
 
@@ -332,7 +426,7 @@ impl AuthStore {
     /// # Errors
     /// Returns an error when the file cannot be written.
     pub fn set(&self, provider: &str, credential: Credential) -> Result<(), AuthStoreError> {
-        self.modify(provider, |_| Some(credential))?;
+        self.modify(provider, |_| Ok(Some(credential)))?;
         Ok(())
     }
 
@@ -838,7 +932,7 @@ mod tests {
             },
             KeyResolution::Missing,
         ];
-        let parse = from_str::<Value>("{").unwrap_err();
+        let parse = serde_json::from_str::<Value>("{").unwrap_err();
         let errors = [
             AuthStoreError::NotAnObject { path: path.clone() },
             AuthStoreError::Parse {
@@ -954,6 +1048,60 @@ mod tests {
         );
     }
 
+    #[test]
+    fn oauth_write_preserves_unrelated_data_and_rejects_invalid_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let store = AuthStore::new(&path);
+        let marker = format!("private-{}", std::process::id());
+        let mut invalid = format!(r#"{{"other":{{"type":"api_key","key":"{marker}"#).into_bytes();
+        invalid.extend_from_slice(b"\xff\"}}");
+        let invalid = invalid.as_slice();
+        std::fs::write(&path, invalid).unwrap();
+        let before = std::fs::metadata(&path).unwrap().permissions();
+        for error in [
+            store.read("other").unwrap_err(),
+            store.set("p", Credential::OAuth(oauth(42.0))).unwrap_err(),
+        ] {
+            let bytes = format!("{:?}", marker.as_bytes());
+            let mut cause: Option<&dyn std::error::Error> = Some(&error);
+            while let Some(source) = cause {
+                let diagnostic = format!("{source} {source:?}");
+                assert!(!diagnostic.contains(&marker));
+                assert!(!diagnostic.contains(&bytes[1..bytes.len() - 1]));
+                cause = source.source();
+            }
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), invalid);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions(), before);
+
+        let other = serde_json::json!({
+            "type": "oauth", "access": "a", "refresh": "r", "expires": 42,
+            "fields": [i64::MIN, 9_007_199_254_740_993_u64, u64::MAX],
+        });
+        std::fs::write(&path, format!(r#"{{"other":{other}}}"#)).unwrap();
+        store.set("p", Credential::OAuth(oauth(42.0))).unwrap();
+        let updated: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(updated.get("other"), Some(&other));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oauth_replacement_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut store = AuthStore::new(&path);
+        store.restrict_writes_to_owner();
+        store.set("p", Credential::OAuth(oauth(42.0))).unwrap();
+        assert_eq!(
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn restrictive_umask_keeps_private_auth_writable() {
@@ -1015,7 +1163,7 @@ mod tests {
         std::fs::write(&path, format!("\u{feff}{input}")).unwrap();
         store.remove("p").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        let saved = from_str::<Value>(&text).unwrap();
+        let saved = serde_json::from_str::<Value>(&text).unwrap();
         assert_eq!(saved, serde_json::json!({"other": other}));
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -1067,7 +1215,7 @@ mod tests {
         let path = temp.path().join("auth.json");
         let store_a = AuthStore::new(&path);
         let store_b = AuthStore::new(&path);
-        let expected = to_string_pretty(&serde_json::json!({
+        let expected = ovo_ai::json::to_string_pretty(&serde_json::json!({
             "second": {"type": "api_key", "key": "$SECOND"}
         }))
         .unwrap();
@@ -1078,7 +1226,7 @@ mod tests {
             let publish = move |_| {
                 ready_tx.send(()).unwrap();
                 release_rx.recv_timeout(WAIT).unwrap();
-                Some(api_key("$SECOND"))
+                Ok(Some(api_key("$SECOND")))
             };
             let writer = scope.spawn(move || store.modify("second", publish));
             if let Err(error) = ready_rx.recv_timeout(WAIT) {
@@ -1099,7 +1247,7 @@ mod tests {
                 ResumeOrder::BeforeBRelease => paused = Some(pause_b(store_b, lock)),
             }
             snapshot = std::fs::read(&path).unwrap();
-            Some(api_key("$FIRST"))
+            Ok(Some(api_key("$FIRST")))
         });
 
         assert_eq!(

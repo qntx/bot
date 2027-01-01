@@ -6,20 +6,25 @@
 //! `scripts/sync-catalog.ts` copies the files and `scripts/check-catalog.ts`
 //! keeps them byte-identical to the package; [`PIN`] names its version.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use serde_json::{Map, Value};
 
 use crate::json::array_index;
 use crate::models_error::{ModelsError, ModelsErrorCode};
-use crate::provider::{ModelType, model_ids, model_type};
+use crate::provider::{ModelType, model_type};
 use crate::types::model::AnyModel;
 
 /// The `@earendil-works/pi-ai` version the catalog comes from.
 pub const PIN: &str = include_str!("../catalog/PIN").trim_ascii();
 
 /// The embedded catalog files, by provider id.
-const CATALOGS: [(&str, &str); 40] = [
+const CATALOGS: [(&str, &str); 41] = [
+    (
+        "amazon-bedrock",
+        include_str!("../catalog/amazon-bedrock.json"),
+    ),
     ("ant-ling", include_str!("../catalog/ant-ling.json")),
     ("anthropic", include_str!("../catalog/anthropic.json")),
     ("azure", include_str!("../catalog/azure.json")),
@@ -177,19 +182,27 @@ fn parsed(provider: &str) -> Result<&'static Flattened, ModelsError> {
 fn parse(text: &str) -> Result<Flattened, String> {
     let groups: Map<String, Value> =
         crate::json::from_str(text).map_err(|error| error.to_string())?;
-    let mut models: Vec<AnyModel> = Vec::new();
-    for group in groups.values() {
-        let Some(group) = group.as_object() else {
+    let mut chat = Vec::new();
+    let mut image = Vec::new();
+    let mut classifier = Vec::new();
+    for (_, group) in groups {
+        let Value::Object(group) = group else {
             return Err(String::from("an API group is not an object"));
         };
-        for model in group.values() {
-            models.push(serde_json::from_value(model.clone()).map_err(|error| error.to_string())?);
+        for (_, model) in group {
+            let model: AnyModel =
+                serde_json::from_value(model).map_err(|error| error.to_string())?;
+            match model_type(&model) {
+                ModelType::Chat => chat.push(model),
+                ModelType::Image => image.push(model),
+                ModelType::Classifier => classifier.push(model),
+            }
         }
     }
     Ok(Flattened {
-        chat: flatten(&models, ModelType::Chat),
-        image: flatten(&models, ModelType::Image),
-        classifier: flatten(&models, ModelType::Classifier),
+        chat: flatten(chat),
+        image: flatten(image),
+        classifier: flatten(classifier),
     })
 }
 
@@ -197,23 +210,36 @@ fn parse(text: &str) -> Result<Flattened, String> {
 /// keyed by id like `Object.fromEntries` (a repeated id keeps its first
 /// position and takes the last value), in JavaScript property order:
 /// canonical array-index ids first, ascending, then the rest in order.
-fn flatten(models: &[AnyModel], kind: ModelType) -> Vec<AnyModel> {
-    let mut by_id: Vec<(&str, &AnyModel)> = Vec::new();
-    for model in models.iter().filter(|model| model_type(model) == kind) {
-        let id = model_ids(model).1;
-        match by_id.iter_mut().find(|(other, _)| *other == id) {
-            Some(slot) => slot.1 = model,
-            None => by_id.push((id, model)),
+fn flatten(models: Vec<AnyModel>) -> Vec<AnyModel> {
+    let mut positions: HashMap<String, usize> = HashMap::with_capacity(models.len());
+    let mut by_id: Vec<AnyModel> = Vec::with_capacity(models.len());
+    for model in models {
+        let id = model.id();
+        if let Some(&slot) = positions.get(id) {
+            if let Some(existing) = by_id.get_mut(slot) {
+                *existing = model;
+            }
+        } else {
+            let slot = by_id.len();
+            positions.insert(id.to_owned(), slot);
+            by_id.push(model);
         }
     }
-    let (mut indexed, named): (Vec<_>, Vec<_>) = by_id
-        .into_iter()
-        .map(|(id, model)| (array_index(id), model))
-        .partition(|(index, _)| index.is_some());
-    indexed.sort_by_key(|(index, _)| *index);
-    indexed
-        .into_iter()
-        .chain(named)
-        .map(|(_, model)| model.clone())
-        .collect()
+    let mut indexed = Vec::new();
+    let mut named = Vec::with_capacity(by_id.len());
+    for model in by_id {
+        if let Some(index) = array_index(model.id()) {
+            indexed.push((index, model));
+        } else {
+            named.push(model);
+        }
+    }
+    if indexed.is_empty() {
+        return named;
+    }
+    indexed.sort_unstable_by_key(|(index, _)| *index);
+    let mut ordered = Vec::with_capacity(indexed.len() + named.len());
+    ordered.extend(indexed.into_iter().map(|(_, model)| model));
+    ordered.extend(named);
+    ordered
 }

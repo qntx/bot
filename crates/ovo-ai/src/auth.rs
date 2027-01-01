@@ -6,11 +6,17 @@
 //! and separate [`file_exists`] and [`file_read`] capabilities for
 //! credential paths.
 
+#[cfg(feature = "bedrock")]
+pub(crate) mod bedrock;
+#[cfg(feature = "bedrock")]
+pub use bedrock::{AwsCredentialChain, AwsCredentialError, SdkAwsCredentialChain};
 pub mod config_value;
 pub mod env;
 pub mod file_exists;
 pub mod file_read;
 pub mod gcp;
+#[cfg(feature = "http")]
+pub mod oauth;
 pub(crate) mod redact;
 #[cfg(feature = "runtime")]
 pub mod resolve;

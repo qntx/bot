@@ -39,36 +39,6 @@ pub(super) fn enum_value<T>(
         .unwrap_or(default)
 }
 
-fn thinking(text: &str) -> Option<ModelThinkingLevel> {
-    match text {
-        "off" => Some(ModelThinkingLevel::Off),
-        "minimal" => Some(ModelThinkingLevel::Minimal),
-        "low" => Some(ModelThinkingLevel::Low),
-        "medium" => Some(ModelThinkingLevel::Medium),
-        "high" => Some(ModelThinkingLevel::High),
-        "xhigh" => Some(ModelThinkingLevel::Xhigh),
-        "max" => Some(ModelThinkingLevel::Max),
-        _ => None,
-    }
-}
-
-#[expect(
-    clippy::match_same_arms,
-    reason = "future non-exhaustive levels use the disabled fallback"
-)]
-const fn thinking_name(level: ModelThinkingLevel) -> &'static str {
-    match level {
-        ModelThinkingLevel::Off => "off",
-        ModelThinkingLevel::Minimal => "minimal",
-        ModelThinkingLevel::Low => "low",
-        ModelThinkingLevel::Medium => "medium",
-        ModelThinkingLevel::High => "high",
-        ModelThinkingLevel::Xhigh => "xhigh",
-        ModelThinkingLevel::Max => "max",
-        _ => "off",
-    }
-}
-
 pub(super) fn number(value: Option<&Value>, default: f64) -> f64 {
     number_value(value).unwrap_or(default)
 }
@@ -378,7 +348,7 @@ impl SettingsManager {
         self.settings()
             .get("defaultThinkingLevel")
             .and_then(Value::as_str)
-            .and_then(thinking)
+            .and_then(ModelThinkingLevel::parse)
     }
 
     /// Sets the default thinking level.
@@ -391,7 +361,7 @@ impl SettingsManager {
     ) -> Result<(), SettingsWriteError> {
         self.set_global_value(
             "defaultThinkingLevel",
-            Some(Value::String(thinking_name(level).to_owned())),
+            Some(Value::String(level.as_str().to_owned())),
         )
     }
 
@@ -401,7 +371,7 @@ impl SettingsManager {
         let key = format!("{provider}/{model}");
         nested(self.settings(), "modelThinkingLevels", &key)
             .and_then(Value::as_str)
-            .and_then(thinking)
+            .and_then(ModelThinkingLevel::parse)
     }
 
     /// All model thinking levels in document order.
@@ -413,7 +383,7 @@ impl SettingsManager {
                 .filter_map(|(key, value)| {
                     value
                         .as_str()
-                        .and_then(thinking)
+                        .and_then(ModelThinkingLevel::parse)
                         .map(|level| (key.clone(), level))
                 })
                 .collect()
@@ -433,7 +403,7 @@ impl SettingsManager {
         self.set_global_nested(
             "modelThinkingLevels",
             &format!("{provider}/{model}"),
-            Value::String(thinking_name(level).to_owned()),
+            Value::String(level.as_str().to_owned()),
         )
     }
 
@@ -491,15 +461,12 @@ impl SettingsManager {
     /// Session share destination; only explicit gist/radius override auto.
     #[must_use]
     pub fn session_share_destination(&self) -> SessionShareDestination {
-        match self
-            .settings()
-            .get("sessionShareDestination")
-            .and_then(Value::as_str)
-        {
-            Some("gist") => SessionShareDestination::Gist,
-            Some("radius") => SessionShareDestination::Radius,
-            _ => SessionShareDestination::Auto,
-        }
+        enum_value(
+            self.settings(),
+            "sessionShareDestination",
+            SessionShareDestination::parse,
+            SessionShareDestination::Auto,
+        )
     }
 
     /// Sets the session share destination.
@@ -779,15 +746,12 @@ impl SettingsManager {
     /// Default project trust, global-only.
     #[must_use]
     pub fn default_project_trust(&self) -> DefaultProjectTrust {
-        match self
-            .global_settings()
-            .get("defaultProjectTrust")
-            .and_then(Value::as_str)
-        {
-            Some("always") => DefaultProjectTrust::Always,
-            Some("never") => DefaultProjectTrust::Never,
-            _ => DefaultProjectTrust::Ask,
-        }
+        enum_value(
+            self.global_settings(),
+            "defaultProjectTrust",
+            DefaultProjectTrust::parse,
+            DefaultProjectTrust::Ask,
+        )
     }
 
     /// Sets default project trust.

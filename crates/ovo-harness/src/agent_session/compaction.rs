@@ -133,7 +133,7 @@ pub(super) fn stream_parts(
 }
 
 pub(super) fn current_model(shared: &Shared) -> Option<Model> {
-    agent(shared)?.selected_model()
+    shared.agent()?.selected_model()
 }
 
 pub(super) fn summarization_request(
@@ -290,14 +290,6 @@ async fn projection_after_append(shared: &Arc<Shared>) -> Option<(Vec<AgentMessa
         .await
 }
 
-pub(super) fn agent(shared: &Shared) -> Option<Arc<ovo_agent::Agent>> {
-    shared
-        .agent
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
-
 async fn persist_compaction_result(
     shared: &Arc<Shared>,
     agent: &Arc<ovo_agent::Agent>,
@@ -402,7 +394,7 @@ pub(crate) async fn run_auto_compaction(
     let Some(preparation) = prepare_from_writer(shared, settings).await else {
         return Ok(false);
     };
-    let Some(agent) = agent(shared) else {
+    let Some(agent) = shared.agent() else {
         return Ok(false);
     };
 
@@ -521,7 +513,7 @@ impl AgentHooks for Hooks {
                 .map(|messages| AgentContext::new(messages, request.context.tools.clone()));
             // The loop's initial config outlives model switches during tools,
             // steering and follow-ups. Bind each turn at request preparation.
-            let agent = agent(&self.shared)?;
+            let agent = self.shared.agent()?;
             let (model, level) = self.shared.model_selection(&agent);
             update.model = model;
             update.thinking_level = Some(level);
@@ -562,7 +554,9 @@ impl AgentHooks for Hooks {
 
 /// The last assistant in agent state, used by post-run compaction dispatch.
 pub(crate) fn run_last_assistant(shared: &Shared) -> Option<AssistantMessage> {
-    agent(shared).and_then(|agent| last_assistant(&agent.state().messages))
+    shared
+        .agent()
+        .and_then(|agent| last_assistant(&agent.messages()))
 }
 
 /// Manual compaction failure. `compaction_end` adds the `Compaction failed: `
@@ -679,14 +673,15 @@ async fn manual_preparation(
 
 /// Manual `AgentSession::compact`: no automatic continuation, but otherwise
 /// the same preparation, generation, persistence, and event sequence.
-pub(crate) async fn run_manual_compaction(
-    shared: Arc<Shared>,
+pub(super) async fn run_manual_compaction(
+    mut occupancy: super::CompactionOccupancy,
     package_dir: PathBuf,
     custom_instructions: Option<String>,
     token: CancellationToken,
     outcome: oneshot::Sender<Result<CompactionResult, CompactError>>,
-    settled: oneshot::Sender<()>,
 ) {
+    let shared = &occupancy.shared;
+    let agent = &occupancy.agent;
     shared.emit(&SessionEvent::CompactionStart {
         reason: CompactionReason::Manual,
     });
@@ -695,11 +690,11 @@ pub(crate) async fn run_manual_compaction(
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }
-        let Some(model) = current_model(&shared) else {
+        let Some(model) = agent.selected_model() else {
             return Err(CompactError::NoModel { package_dir });
         };
         let settings = shared.compaction_settings(Some(&model))?;
-        let Some((preparation, already_compacted)) = manual_preparation(&shared, settings).await
+        let Some((preparation, already_compacted)) = manual_preparation(shared, settings).await
         else {
             return Err(CompactError::Persist(crate::writer::WriteError::Closed));
         };
@@ -716,17 +711,14 @@ pub(crate) async fn run_manual_compaction(
                 CompactError::NothingToCompact
             });
         };
-        let Some(agent) = agent(&shared) else {
-            return Err(CompactError::Cancelled);
-        };
-        let Some(request) = summarization_request(&shared, &agent, token.clone()) else {
+        let Some(request) = summarization_request(shared, agent, token.clone()) else {
             return Err(CompactError::Cancelled);
         };
         let result = summarize_with_retry_events(
             &preparation,
             &request,
             custom_instructions.as_deref(),
-            &shared,
+            shared,
             CompactionReason::Manual,
         )
         .await;
@@ -736,7 +728,7 @@ pub(crate) async fn run_manual_compaction(
         if token.is_cancelled() || matches!(result, Err(SummarizationError::Cancelled)) {
             return Err(CompactError::Cancelled);
         }
-        persist_compaction_result(&shared, &agent, &token, result?, AppendSource::Session)
+        persist_compaction_result(shared, agent, &token, result?, AppendSource::Session)
             .await?
             .ok_or(CompactError::Cancelled)
     }
@@ -754,35 +746,15 @@ pub(crate) async fn run_manual_compaction(
             )
         }
     };
-    // Upstream clears the manual-compaction gate before `compaction_end`:
-    // listeners may immediately submit the next prompt.
-    {
-        let mut state = shared.lock();
-        state.compaction_token = None;
-        state.push(
-            &SessionEvent::CompactionEnd {
-                reason: CompactionReason::Manual,
-                result: end_result,
-                aborted,
-                will_retry: false,
-                error_message,
-            },
-            std::iter::empty(),
-        );
-        state.manual_compaction_sender = None;
-        state.settled = None;
-    }
-
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the compaction stream may be dropped before outcome() is awaited"
-    )]
-    let _ = outcome.send(result);
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "dropping the runtime may remove every abort waiter before manual compaction settles"
-    )]
-    let _ = settled.send(());
+    occupancy.end = Some(SessionEvent::CompactionEnd {
+        reason: CompactionReason::Manual,
+        result: end_result,
+        aborted,
+        will_retry: false,
+        error_message,
+    });
+    drop(occupancy);
+    drop(outcome.send(result));
 }
 
 #[cfg(test)]

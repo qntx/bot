@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use ovo_config::paths::resource_path_key;
 
-use crate::resources::skills::{add_ignore_rules, entry_kind, ignores, pathdiff};
+use crate::resources::skills::{IgnoreStack, entry_kind, pathdiff, sorted_entries};
 
 /// The skill collection mode: `pi` directories take root `.md` files and
 /// stop at `SKILL.md` roots; `agents` directories take `.md` files below
@@ -24,28 +24,19 @@ pub(crate) enum SkillMode {
     Agents,
 }
 
-fn sorted_entries(dir: &Path) -> Vec<std::fs::DirEntry> {
-    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(dir) {
-        Ok(entries) => entries.flatten().collect(),
-        Err(_) => return Vec::new(),
-    };
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    entries
-}
-
 /// `collectSkillEntries`: a readable `SKILL.md` file makes the directory a
 /// skill root; otherwise `.md` files per the mode and recursion into
 /// visible non-`node_modules` subdirectories, all ignore-file aware.
 pub(crate) fn collect_skill_entries(dir: &Path, mode: SkillMode) -> Vec<PathBuf> {
-    let mut patterns = Vec::new();
+    let mut ignores = IgnoreStack::new(dir);
     let mut visited = std::collections::HashSet::new();
-    collect_skill_entries_inner(dir, mode, &mut patterns, dir, &mut visited)
+    collect_skill_entries_inner(dir, mode, &mut ignores, dir, &mut visited)
 }
 
 fn collect_skill_entries_inner(
     dir: &Path,
     mode: SkillMode,
-    patterns: &mut Vec<String>,
+    ignores: &mut IgnoreStack,
     root: &Path,
     visited: &mut std::collections::HashSet<String>,
 ) -> Vec<PathBuf> {
@@ -56,7 +47,7 @@ fn collect_skill_entries_inner(
     if !visited.insert(resource_path_key(dir)) {
         return entries;
     }
-    add_ignore_rules(patterns, dir, root);
+    ignores.add_dir(dir);
     let dir_entries = sorted_entries(dir);
     for entry in &dir_entries {
         if entry.file_name() != "SKILL.md" {
@@ -67,7 +58,7 @@ fn collect_skill_entries_inner(
             continue;
         };
         let rel_path = pathdiff(&full_path, root);
-        if is_file && !ignores(patterns, root, &rel_path) {
+        if is_file && !ignores.ignores(&rel_path) {
             entries.push(full_path);
             return entries;
         }
@@ -85,7 +76,7 @@ fn collect_skill_entries_inner(
         let rel_path = pathdiff(&full_path, root);
         let include_markdown = is_file
             && name.ends_with(".md")
-            && !ignores(patterns, root, &rel_path)
+            && !ignores.ignores(&rel_path)
             && ((mode == SkillMode::Pi && dir == root)
                 || (mode == SkillMode::Agents && dir != root));
         if include_markdown {
@@ -95,11 +86,11 @@ fn collect_skill_entries_inner(
         if !is_dir {
             continue;
         }
-        if ignores(patterns, root, &format!("{rel_path}/")) {
+        if ignores.ignores(&format!("{rel_path}/")) {
             continue;
         }
         entries.extend(collect_skill_entries_inner(
-            &full_path, mode, patterns, root, visited,
+            &full_path, mode, ignores, root, visited,
         ));
     }
     entries
@@ -108,14 +99,14 @@ fn collect_skill_entries_inner(
 /// `collectFiles` for prompts: a recursive walk collecting `.md` files,
 /// ignore-file aware, skipping dot entries and `node_modules`.
 pub(crate) fn collect_markdown_files(dir: &Path) -> Vec<PathBuf> {
-    let mut patterns = Vec::new();
+    let mut ignores = IgnoreStack::new(dir);
     let mut visited = std::collections::HashSet::new();
-    collect_markdown_files_inner(dir, &mut patterns, dir, &mut visited)
+    collect_markdown_files_inner(dir, &mut ignores, dir, &mut visited)
 }
 
 fn collect_markdown_files_inner(
     dir: &Path,
-    patterns: &mut Vec<String>,
+    ignores: &mut IgnoreStack,
     root: &Path,
     visited: &mut std::collections::HashSet<String>,
 ) -> Vec<PathBuf> {
@@ -126,7 +117,7 @@ fn collect_markdown_files_inner(
     if !visited.insert(resource_path_key(dir)) {
         return files;
     }
-    add_ignore_rules(patterns, dir, root);
+    ignores.add_dir(dir);
     for entry in sorted_entries(dir) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -139,13 +130,13 @@ fn collect_markdown_files_inner(
         };
         let rel_path = pathdiff(&full_path, root);
         if is_dir {
-            if ignores(patterns, root, &format!("{rel_path}/")) {
+            if ignores.ignores(&format!("{rel_path}/")) {
                 continue;
             }
             files.extend(collect_markdown_files_inner(
-                &full_path, patterns, root, visited,
+                &full_path, ignores, root, visited,
             ));
-        } else if is_file && name.ends_with(".md") && !ignores(patterns, root, &rel_path) {
+        } else if is_file && name.ends_with(".md") && !ignores.ignores(&rel_path) {
             files.push(full_path);
         }
     }
@@ -159,8 +150,8 @@ pub(crate) fn collect_auto_prompt_entries(dir: &Path) -> Vec<PathBuf> {
     if !dir.try_exists().unwrap_or(false) {
         return entries;
     }
-    let mut patterns = Vec::new();
-    add_ignore_rules(&mut patterns, dir, dir);
+    let mut ignores = IgnoreStack::new(dir);
+    ignores.add_dir(dir);
     for entry in sorted_entries(dir) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -172,7 +163,7 @@ pub(crate) fn collect_auto_prompt_entries(dir: &Path) -> Vec<PathBuf> {
             continue;
         };
         let rel_path = pathdiff(&full_path, dir);
-        if is_file && name.ends_with(".md") && !ignores(&patterns, dir, &rel_path) {
+        if is_file && name.ends_with(".md") && !ignores.ignores(&rel_path) {
             entries.push(full_path);
         }
     }

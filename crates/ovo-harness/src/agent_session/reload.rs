@@ -18,8 +18,7 @@
 
 use std::sync::Arc;
 
-use super::{AgentSession, create_tool_registry, queue_mode};
-use crate::system_prompt::SystemPromptOptions;
+use super::{AgentSession, build_system_prompt_base, create_tool_registry, queue_mode};
 use crate::tools::{ToolsOption, default_tool_modifiers, uses_default_tools};
 
 /// `reload`'s validation errors, verbatim upstream.
@@ -162,26 +161,18 @@ impl AgentSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone_from(&active_names);
 
-        let mut base = SystemPromptOptions::new(
-            self.cwd.to_string_lossy().into_owned(),
-            self.package_dir.clone(),
-        );
-        base.selected_tools = active_names;
-        base.tool_snippets = registry.snippets().to_vec();
-        base.tool_guidelines = registry.guidelines().to_vec();
-        {
-            let loader = self
-                .resource_loader
+        // The loader lock releases at the end of the statement, before the
+        // system base publishes under its own lock.
+        let base = build_system_prompt_base(
+            &self.cwd,
+            &self.package_dir,
+            &registry,
+            active_names,
+            self.resource_loader
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let resources = loader.resources();
-            base.custom_prompt.clone_from(&resources.custom_prompt);
-            base.append_system_prompt
-                .clone_from(&resources.append_system_prompt);
-            base.context_files.clone_from(&resources.context_files);
-            base.skills.clone_from(&resources.skills);
-            drop(loader);
-        }
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .resources(),
+        );
         *self
             .system_base
             .lock()

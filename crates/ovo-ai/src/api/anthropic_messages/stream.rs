@@ -19,12 +19,14 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    PayloadMerge, STREAM_CAPACITY, closed, finish_provider, header_pairs, initial_message,
-    post_json, publish_effort, publish_response, send,
+    DeltaEvent, DeltaQueue, Field, Fragment, PayloadMerge, STREAM_CAPACITY, ScopedPost, Settlement,
+    closed, finish_provider, header_pairs, initial_message, post_provider_json, publish_effort,
+    publish_provider_event, publish_response, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{
-    HttpClient, HttpError, PostRequest, ProtocolError, SendError, StatusHeaders,
+    HttpClient, ProviderPostOutcome, ProviderProtocol, ProviderSdkBody, ProviderSdkError,
+    StatuslessKind,
 };
 use crate::http::sse::{EndOfStream, RecordEnd, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
@@ -128,6 +130,48 @@ impl ChatApi for AnthropicMessagesApi {
     }
 }
 
+/// Convert an Anthropic `ProviderPostOutcome` into a response, a strict-tool
+/// downgrade diagnostic (`Ok(Err(_))`), or a terminal failure (`Err`).
+fn handle_anthropic_outcome(
+    outcome: ProviderPostOutcome,
+    has_preferred_strict_tools: bool,
+    disable_preferred_strict_tools: bool,
+    signal: &CancellationToken,
+    publication: &CredentialPublication,
+) -> Result<Result<reqwest::Response, TerminalDiagnostic>, ProviderFailure> {
+    match outcome {
+        ProviderPostOutcome::Success(response) => Ok(Ok(response)),
+        ProviderPostOutcome::Cancelled => Err(TerminalDiagnostic::fixed("Request aborted").into()),
+        ProviderPostOutcome::LocalBodyLimit { status, notice } => {
+            Err(TerminalDiagnostic::fixed_owned(with_status(Some(status), notice)).into())
+        }
+        ProviderPostOutcome::StatuslessFailure(failure) => {
+            if signal.is_cancelled() {
+                return Err(TerminalDiagnostic::fixed("Request aborted").into());
+            }
+            let diagnostic = match failure.kind {
+                StatuslessKind::Unconfirmed(notice) => {
+                    TerminalDiagnostic::fixed_owned(with_status(failure.transport_status, notice))
+                }
+                StatuslessKind::Parse(msg) | StatuslessKind::Transport(msg) => {
+                    publication.text_diagnostic(|field| field(&msg))
+                }
+            };
+            Err(diagnostic.into())
+        }
+        ProviderPostOutcome::SdkError(error) => {
+            if signal.is_cancelled() {
+                return Err(TerminalDiagnostic::fixed("Request aborted").into());
+            }
+            let (diagnostic, strict_limit) = sdk_error_diagnostic(&error, publication)?;
+            if disable_preferred_strict_tools || !has_preferred_strict_tools || !strict_limit {
+                return Err(diagnostic.into());
+            }
+            Ok(Err(diagnostic))
+        }
+    }
+}
+
 /// Send the request and fold the response events; the error string is the
 /// message upstream's `catch` records.
 async fn run(
@@ -148,7 +192,8 @@ async fn run(
             .as_ref()
             .map_or_default(ExposeSecret::expose_secret),
     );
-    let mut disable_preferred_strict_tools = false;
+    let session = base.session_id.as_deref();
+    let mut disable_preferred_strict_tools = http.exceeded_strict_limit(session);
     let response = loop {
         // `signal.throwIfAborted()` throws the signal's default reason.
         if signal.is_cancelled() {
@@ -164,63 +209,77 @@ async fn run(
         // `stream` forced on like `{ ...nextParams, stream: true }`.
         let body = crate::api::stream_support::on_payload_body(
             base,
-            &Value::Object(request.params.clone()),
-            &request.body,
+            &Value::Object(request.params),
+            request.body,
             model,
             PayloadMerge::Stream,
             request.thread.as_ref().map(|thread| ("thread", thread)),
         )
         .await?;
-        let sent = post_json(
+        let body_bytes = Bytes::from(body);
+        let sent = post_provider_json(
             http,
-            &request.url,
-            &Bytes::from(body),
-            PostRequest::Published {
+            ScopedPost {
+                url: &request.url,
+                body: &body_bytes,
                 post,
                 publication: sender.publication(),
-                status_headers: StatusHeaders::Fetch,
+                protocol: ProviderProtocol::Anthropic,
             },
             base,
             signal,
             model,
         )
         .await;
-        match sent {
+        match handle_anthropic_outcome(
+            sent,
+            request.has_preferred_strict_tools,
+            disable_preferred_strict_tools,
+            signal,
+            sender.publication(),
+        )? {
             Ok(response) => break response,
-            // `retryProviderRequest` replaces any failure of an aborted request.
-            Err(_) if signal.is_cancelled() => {
-                return Err(TerminalDiagnostic::fixed("Request aborted").into());
-            }
-            Err(SendError::Provider(error)) => {
-                let (diagnostic, strict_limit) = sdk_error_message(&error, sender.publication())?;
-                if disable_preferred_strict_tools
-                    || !request.has_preferred_strict_tools
-                    || !strict_limit
-                {
-                    return Err(diagnostic.into());
-                }
+            Err(diagnostic) => {
                 // Only a rejected request is downgraded, never a started stream.
+                http.mark_strict_limit(session);
                 disable_preferred_strict_tools = true;
                 sender
                     .strict_fallback(diagnostic)
                     .await
                     .map_err(|_| closed())?;
             }
-            Err(SendError::Aborted) => {
-                return Err(TerminalDiagnostic::fixed("Request aborted").into());
-            }
-            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error).into()),
         }
     };
-    publish_response(sender, base, &response, model).await;
+    if publish_response(sender, base, &response, model, signal)
+        .await
+        .is_none()
+    {
+        drop(response);
+        return Err(TerminalDiagnostic::fixed("Request aborted").into());
+    }
     sender.start().await.map_err(|_| closed())?;
 
-    let tools = get_current_tools(context.messages());
     let claude_code_tool_names = oauth && options.claude_code_tool_names != Some(false);
-    let mut state = EventState::new(model, claude_code_tool_names, &tools);
+    let tools = if claude_code_tool_names {
+        get_current_tools(context.messages())
+    } else {
+        Vec::new()
+    };
+    let state = EventState::new(model, claude_code_tool_names, &tools);
+    fold_response(response, state, sender, base, signal).await
+}
+
+async fn fold_response(
+    response: reqwest::Response,
+    mut state: EventState<'_>,
+    sender: &mut AssistantStreamSender,
+    base: &StreamOptions,
+    signal: &CancellationToken,
+) -> Result<DoneReason, ProviderFailure> {
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     let mut gate = Gate::default();
-    loop {
+    let mut queue = DeltaQueue::new();
+    let (end, outcome) = loop {
         let next = tokio::select! {
             biased;
             () = signal.cancelled() => {
@@ -228,14 +287,41 @@ async fn run(
             }
             next = events.next_record() => next,
         };
-        let Some(next) = next else { break };
-        let (sse, end) = next.map_err(|error| error.to_string())?;
-        if let Some(event) = gate.admit(&sse, end, sender.publication())? {
-            crate::api::stream_support::publish_provider_event(sender, base, &event, model).await;
-            state.apply(&event, sender).await?;
+        let (sse, record_end) = match next {
+            None => {
+                break match gate.finish() {
+                    Ok(()) => (Settlement::Complete, Ok(())),
+                    Err(error) => (Settlement::Truncated, Err(ProviderFailure::from(error))),
+                };
+            }
+            Some(Err(error)) => break (Settlement::Truncated, Err(error.to_string().into())),
+            Some(Ok(record)) => record,
+        };
+        let incoming = match gate.admit(&sse, record_end, sender.publication()) {
+            Ok(Some(event)) => event,
+            Ok(None) => continue,
+            Err(error) => {
+                let end = if record_end == RecordEnd::Delimiter
+                    && sse.event.as_deref() == Some("error")
+                {
+                    Settlement::Complete
+                } else {
+                    Settlement::Truncated
+                };
+                break (end, Err(error.into()));
+            }
+        };
+        if let Err(error) = queue.push(incoming, sse.data.len(), sender) {
+            break (Settlement::Truncated, Err(error.into()));
         }
+        for event in queue.ready() {
+            state.apply(&event, sender, base, signal).await?;
+        }
+    };
+    for event in queue.finish(end, sender)? {
+        state.apply(&event, sender, base, signal).await?;
     }
-    gate.finish()?;
+    outcome?;
     if signal.is_cancelled() {
         return Err(TerminalDiagnostic::fixed("Request was aborted").into());
     }
@@ -250,59 +336,81 @@ async fn run(
 }
 
 /// The Anthropic SDK's `APIError` message (`makeMessage`): status plus the
-/// body's `message`, else the re-serialized JSON body, else the raw text.
-fn sdk_error_message(
-    error: &HttpError,
+/// body's truthy `message`, else the re-serialized truthy JSON body, else the
+/// raw text, wrapped in the retry-delay-cap prefix when the cap was exceeded.
+fn sdk_error_diagnostic(
+    error: &ProviderSdkError,
     publication: &CredentialPublication,
 ) -> Result<(TerminalDiagnostic, bool), String> {
-    let body = match error.protocol.as_ref() {
-        ProtocolError::Text { body, .. } => body.expose_secret(),
-        ProtocolError::Notice(notice) => {
-            return Ok((
-                publication.text_diagnostic(|_| with_status(error, notice)),
-                false,
-            ));
+    let body = match &error.body {
+        ProviderSdkBody::AnthropicTransport(message) => {
+            let cap = error.retry_delay_cap;
+            let diagnostic = publication.text_diagnostic(|field| {
+                let inner = field(message);
+                frame_cap(cap, inner)
+            });
+            return Ok((diagnostic, false));
         }
-        ProtocolError::SdkJson(_) => {
-            return Ok((
-                publication.text_diagnostic(|field| field(&error.message)),
-                false,
+        ProviderSdkBody::AnthropicText(secret) => secret.expose_secret(),
+        ProviderSdkBody::GoogleJson(_) | ProviderSdkBody::GoogleText { .. } => {
+            return Err(String::from(
+                "unexpected Google error payload in Anthropic adapter",
             ));
         }
     };
+    let cap = error.retry_delay_cap;
     let Ok(parsed) = crate::json::from_str::<Value>(body) else {
-        return Ok((
-            publication.text_diagnostic(|field| with_status(error, &field(body))),
-            false,
-        ));
+        let diagnostic = publication
+            .text_diagnostic(|field| frame_cap(cap, with_status(error.status, &field(body))));
+        return Ok((diagnostic, false));
     };
     let invalid_request = error.status == Some(400)
         && parsed.pointer("/error/type").and_then(Value::as_str) == Some("invalid_request_error");
     let value = match parsed.get("message") {
         Some(Value::String(text)) if !text.is_empty() => {
-            let message = with_status(error, text);
-            let strict = invalid_request && is_strict_tool_limit_error_message(&message);
-            return Ok((
-                publication.text_diagnostic(|field| with_status(error, &field(text))),
-                strict,
-            ));
+            let original_sdk = with_status(error.status, text);
+            let strict = cap.is_none()
+                && invalid_request
+                && is_strict_tool_limit_error_message(&original_sdk);
+            let diagnostic = publication
+                .text_diagnostic(|field| frame_cap(cap, with_status(error.status, &field(text))));
+            return Ok((diagnostic, strict));
         }
-        Some(other) if !other.is_null() && other != &Value::Bool(false) => other.clone(),
-        _ => parsed,
+        Some(other) if crate::json::is_truthy(other) => other.clone(),
+        _ if crate::json::is_truthy(&parsed) => parsed,
+        _ => {
+            let diagnostic = publication
+                .text_diagnostic(|field| frame_cap(cap, with_status(error.status, &field(body))));
+            return Ok((diagnostic, false));
+        }
     };
-    let render = |body_value: &Value| Ok(with_status(error, &crate::json::to_string(body_value)?));
-    let strict = invalid_request
+    let render_sdk = |body_value: &Value| {
+        Ok(with_status(
+            error.status,
+            &crate::json::to_string(body_value)?,
+        ))
+    };
+    let strict = cap.is_none()
+        && invalid_request
         && is_strict_tool_limit_error_message(
-            &render(&value).map_err(|e: crate::json::JsonError| e.to_string())?,
+            &render_sdk(&value).map_err(|e: crate::json::JsonError| e.to_string())?,
         );
-    Ok((
-        publication.json_diagnostic([value], |[field]| render(field))?,
-        strict,
-    ))
+    let diagnostic =
+        publication.json_diagnostic([value], |[field]| Ok(frame_cap(cap, render_sdk(field)?)))?;
+    Ok((diagnostic, strict))
 }
 
-fn with_status(error: &HttpError, message: &str) -> String {
-    match (error.status, message.is_empty()) {
+fn frame_cap(cap: Option<crate::http::client::RetryDelayCap>, sdk_message: String) -> String {
+    match cap {
+        Some(cap) => {
+            crate::http::retry::retry_delay_cap_message(cap.requested_ms, cap.max_ms, &sdk_message)
+        }
+        None => sdk_message,
+    }
+}
+
+fn with_status(status: Option<u16>, message: &str) -> String {
+    match (status, message.is_empty()) {
         (Some(status), false) => format!("{status} {message}"),
         (Some(status), true) => format!("{status} status code (no body)"),
         (None, _) => message.to_owned(),
@@ -376,6 +484,61 @@ impl Gate {
     }
 }
 
+impl DeltaEvent for Value {
+    fn fragment(&mut self) -> Fragment<'_> {
+        let key = self.get("index").and_then(Self::as_u64).unwrap_or(0);
+        let field = match self.get("type").and_then(Self::as_str) {
+            Some("content_block_stop") => return Fragment::End(key),
+            Some("content_block_start") => "content_block",
+            Some("content_block_delta") => "delta",
+            _ => return Fragment::Other,
+        };
+        let Some(part) = self.get_mut(field) else {
+            return Fragment::Other;
+        };
+        // Match the fold's envelope and kind together. A malformed delta
+        // tagged as a start must not release the real field's prefix.
+        let replaces_block = field == "content_block";
+        let (name, channel) = match (field, part.get("type").and_then(Self::as_str)) {
+            ("content_block", Some("text")) | ("delta", Some("text_delta")) => {
+                ("text", Field::Text(key))
+            }
+            ("content_block", Some("thinking")) | ("delta", Some("thinking_delta")) => {
+                ("thinking", Field::Thinking(key))
+            }
+            ("content_block", Some("redacted_thinking")) => {
+                return Fragment::ReplaceBlock(key);
+            }
+            ("content_block", Some("tool_use")) => {
+                return Fragment::Tool {
+                    index: key,
+                    id: part.get("id").and_then(Self::as_str).unwrap_or_default(),
+                    name: part.get("name").and_then(Self::as_str).unwrap_or_default(),
+                    input: part.get("input"),
+                };
+            }
+            ("delta", Some("input_json_delta")) => {
+                return Fragment::Argument(
+                    key,
+                    part.get("partial_json")
+                        .and_then(Self::as_str)
+                        .unwrap_or_default(),
+                );
+            }
+            _ => return Fragment::Other,
+        };
+        match part.get_mut(name) {
+            Some(Self::String(text)) => Fragment::Piece {
+                field: channel,
+                text,
+                replaces_block,
+            },
+            _ if replaces_block => Fragment::ReplaceBlock(key),
+            _ => Fragment::Other,
+        }
+    }
+}
+
 /// A content block still receiving deltas, keyed by Anthropic's block index.
 #[derive(Debug)]
 enum OpenBlock {
@@ -427,7 +590,12 @@ impl<'a> EventState<'a> {
         &mut self,
         event: &Value,
         sender: &mut AssistantStreamSender,
+        base: &StreamOptions,
+        signal: &CancellationToken,
     ) -> Result<(), ProviderFailure> {
+        if !publish_provider_event(sender, base, event, self.model, signal).await {
+            return Err(TerminalDiagnostic::fixed("Request was aborted").into());
+        }
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => self.message_start(event, sender).await,
             Some("content_block_start") => return self.block_start(event, sender).await,
@@ -518,14 +686,14 @@ impl<'a> EventState<'a> {
                 }
             }
             Some("tool_use") => {
-                let name = string_field(block, "name");
+                let name = if self.claude_code_tool_names {
+                    from_claude_code_name(str_field(block, "name"), self.tools)
+                } else {
+                    string_field(block, "name")
+                };
                 let call = ToolCall {
                     id: string_field(block, "id"),
-                    name: if self.claude_code_tool_names {
-                        from_claude_code_name(&name, self.tools)
-                    } else {
-                        name
-                    },
+                    name,
                     arguments: block
                         .get("input")
                         .and_then(Value::as_object)
@@ -557,25 +725,25 @@ impl<'a> EventState<'a> {
         };
         let sent = match (delta.get("type").and_then(Value::as_str), open) {
             (Some("text_delta"), OpenBlock::Text { index, text }) => {
-                let piece = string_field(delta, "text");
-                text.push_str(&piece);
-                sender.text_delta(*index, &piece).await
+                let piece = str_field(delta, "text");
+                text.push_str(piece);
+                sender.text_delta(*index, piece).await
             }
             (Some("thinking_delta"), OpenBlock::Thinking { index, block }) => {
-                let piece = string_field(delta, "thinking");
-                block.thinking.push_str(&piece);
-                sender.thinking_delta(*index, &piece).await
+                let piece = str_field(delta, "thinking");
+                block.thinking.push_str(piece);
+                sender.thinking_delta(*index, piece).await
             }
             (Some("input_json_delta"), OpenBlock::ToolCall { index }) => {
                 sender
-                    .toolcall_delta(*index, &string_field(delta, "partial_json"))
+                    .toolcall_delta(*index, str_field(delta, "partial_json"))
                     .await
             }
             (Some("signature_delta"), OpenBlock::Thinking { block, .. }) => {
                 block
                     .thinking_signature
                     .get_or_insert_with(String::new)
-                    .push_str(&string_field(delta, "signature"));
+                    .push_str(str_field(delta, "signature"));
                 Ok(())
             }
             _ => Ok(()),
@@ -597,7 +765,12 @@ impl<'a> EventState<'a> {
                 };
                 sender.text_end(index, block).await
             }
-            Some(OpenBlock::Thinking { index, block }) => sender.thinking_end(index, block).await,
+            Some(OpenBlock::Thinking { index, mut block }) => {
+                block.thinking_signature = block
+                    .thinking_signature
+                    .filter(|s| sender.redactor().safe_to_replay(s));
+                sender.thinking_end(index, block).await
+            }
             Some(OpenBlock::ToolCall { index }) => sender.toolcall_end(index).await,
             None => Ok(()),
         };
@@ -765,11 +938,12 @@ fn cache_write_1h(usage: &Value) -> Option<u64> {
         .and_then(|creation| token(creation, "ephemeral_1h_input_tokens"))
 }
 
+/// A borrowed string field, `""` when absent (upstream's `?? ""`).
+fn str_field<'a>(value: &'a Value, name: &str) -> &'a str {
+    value.get(name).and_then(Value::as_str).unwrap_or_default()
+}
+
 /// A string field, `""` when absent (upstream's `?? ""`).
 fn string_field(value: &Value, name: &str) -> String {
-    value
-        .get(name)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
+    str_field(value, name).to_owned()
 }

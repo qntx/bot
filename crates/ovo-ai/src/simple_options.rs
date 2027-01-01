@@ -7,7 +7,6 @@
 //!
 //! `buildBaseOptions` lives in `crate::options`.
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::cost::clamp_thinking_level;
@@ -34,23 +33,7 @@ pub const MIN_ANSWER_TOKENS: u64 = 1024;
 /// `Record<string, unknown>`).
 pub type SamplingParams = Map<String, Value>;
 
-/// `ThinkingBudgets`: token budgets per thinking level; any absent field
-/// falls back to [`DEFAULT_THINKING_BUDGETS`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThinkingBudgets {
-    /// Budget for the `minimal` level.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub minimal: Option<u64>,
-    /// Budget for the `low` level.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub low: Option<u64>,
-    /// Budget for the `medium` level.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub medium: Option<u64>,
-    /// Budget for the `high` level.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub high: Option<u64>,
-}
+pub use crate::types::tool::ThinkingBudgets;
 
 /// `DEFAULT_THINKING_BUDGETS`.
 pub const DEFAULT_THINKING_BUDGETS: ThinkingBudgets = ThinkingBudgets {
@@ -103,7 +86,7 @@ pub fn resolve_sampling_params(
     let level_params = model
         .sampling_params_by_thinking_level
         .as_ref()
-        .and_then(|levels| levels.get(thinking_level_name(effective_level)))
+        .and_then(|levels| levels.get(effective_level.as_str()))
         .and_then(Value::as_object);
     if model.sampling_params.is_none() && level_params.is_none() && request_params.is_none() {
         return None;
@@ -120,18 +103,6 @@ pub fn resolve_sampling_params(
         );
     }
     Some(merged)
-}
-
-const fn thinking_level_name(level: ModelThinkingLevel) -> &'static str {
-    match level {
-        ModelThinkingLevel::Off => "off",
-        ModelThinkingLevel::Minimal => "minimal",
-        ModelThinkingLevel::Low => "low",
-        ModelThinkingLevel::Medium => "medium",
-        ModelThinkingLevel::High => "high",
-        ModelThinkingLevel::Xhigh => "xhigh",
-        ModelThinkingLevel::Max => "max",
-    }
 }
 
 /// `clampReasoning`: `xhigh`/`max` map to `high`.

@@ -112,8 +112,13 @@ pub(super) fn classify(text: &str) -> ErrorClassification {
 impl TerminalDiagnostic {
     /// An adapter-owned message that carries no provider bytes.
     pub(crate) fn fixed(display: &'static str) -> Self {
+        Self::fixed_owned(display.to_owned())
+    }
+
+    /// An adapter-owned formatted message that carries no provider bytes.
+    pub(crate) const fn fixed_owned(display: String) -> Self {
         Self {
-            display: display.to_owned(),
+            display,
             classification: None,
         }
     }
@@ -362,10 +367,14 @@ impl CredentialPublication {
     }
 
     fn error(&self, text: &mut String, class: &mut Option<ErrorClassification>) {
+        if class.is_some() {
+            self.matcher.redact_field(text);
+            return;
+        }
         let original = text.clone();
         self.matcher.redact_field(text);
         if *text != original {
-            class.get_or_insert_with(|| classify(&original));
+            *class = Some(classify(&original));
         }
     }
 

@@ -24,11 +24,15 @@ futures     = { workspace = true }
 regex       = { workspace = true }
 serde       = { workspace = true }
 serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+specta      = { workspace = true, features = ["derive", "serde_json"], optional = true }
 tempfile    = { workspace = true }
 thiserror   = { workspace = true }
 secrecy     = { workspace = true }
 tokio       = { workspace = true, features = ["sync", "time"] }
 tokio-util  = { workspace = true, features = ["rt"] }
+
+[features]
+specta = ["dep:specta", "ovo-ai/specta", "ovo-agent/specta"]
 
 [[test]]
 name = "it"
@@ -36,6 +40,9 @@ path = "tests/it/main.rs"
 
 [dev-dependencies]
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
+ovo-ai      = { path = "../ovo-ai", version = "=0.10.0" }
+wiremock    = { workspace = true }
+base64      = { workspace = true }
 proptest    = { workspace = true }
 tokio       = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "test-util"] }
 

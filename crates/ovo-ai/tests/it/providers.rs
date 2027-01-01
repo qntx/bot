@@ -37,6 +37,9 @@ const ADC_FILE_NAME: &str = "application_default_credentials.json";
 
 fn vectors() -> Vec<Value> {
     vector_cases("vectors/ai/providers.json")
+        .into_iter()
+        .filter(|case| cfg!(feature = "bedrock") || case["id"] != "amazon-bedrock")
+        .collect()
 }
 
 /// The platform-native form of the frozen default-home ADC fixture. The
@@ -98,6 +101,16 @@ fn no_files() -> Arc<dyn FileRead> {
     Arc::new(NoFileRead)
 }
 
+fn offline_providers() -> Vec<SpecProvider> {
+    builtin_providers(
+        &http(),
+        &empty_env(),
+        &no_files(),
+        &ovo_ai::auth::system_clock(),
+    )
+    .unwrap_or_else(|e| panic!("providers: {e}"))
+}
+
 fn credential(value: &Value) -> Option<ApiKeyCredential> {
     value.as_object().map(|object| ApiKeyCredential {
         key: object
@@ -109,7 +122,7 @@ fn credential(value: &Value) -> Option<ApiKeyCredential> {
 }
 
 /// An `AuthResult` as pi's resolver returns it.
-fn recorded(result: Option<&AuthResult>) -> Value {
+fn recorded_auth(result: Option<&AuthResult>) -> Value {
     let Some(result) = result else {
         return Value::Null;
     };
@@ -156,8 +169,7 @@ fn adc_vector_fixture_paths_are_platform_native() {
 /// parity: AI-PROVIDERS-ALL
 #[tokio::test]
 async fn static_chat_inventory() {
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     let cases = vectors();
     let ids: Vec<&str> = providers.iter().map(Provider::id).collect();
     let wanted: Vec<&str> = cases
@@ -215,8 +227,7 @@ async fn static_chat_inventory() {
 /// request key enters the same resolution ahead of the stored credential.
 #[tokio::test]
 async fn static_chat_credentials() {
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     let cases = vectors();
     let ids: Vec<&str> = providers.iter().map(Provider::id).collect();
     let wanted: Vec<&str> = cases
@@ -254,7 +265,7 @@ async fn static_chat_credentials() {
                 continue;
             }
             let got = match result {
-                Ok(resolved) => recorded(resolved.as_ref()),
+                Ok(resolved) => recorded_auth(resolved.as_ref()),
                 Err(error) => panic!("{id}/{name}: resolve: {error}"),
             };
             assert!(
@@ -294,10 +305,10 @@ impl CredentialStore for DenyStore {
             ))
         })
     }
-    fn modify<'a>(
+    fn mutate<'a>(
         &'a self,
         _id: &'a str,
-        _f: ovo_ai::auth::store::ModifyFn<'a>,
+        _f: ovo_ai::auth::store::CredentialMutation,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async {
             Err(AuthError::models(
@@ -398,10 +409,10 @@ async fn request_key_beats_stored_through_models() {
             "qwen-token-plan",
             Box::new(move |_| {
                 Box::pin(async move {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(String::from("stored"))),
                         env: None,
-                    }))
+                    })))
                 })
             }),
         )
@@ -417,6 +428,7 @@ async fn request_key_beats_stored_through_models() {
                 api_key: Some(secrecy::SecretString::from(String::from("request"))),
                 env: None,
                 signal: None,
+                min_oauth_validity_ms: None,
             },
         )
         .await
@@ -780,7 +792,7 @@ fn codex_credential(access: String, expires: f64) -> Credential {
 
 /// parity: AI-API-CODEX
 /// Production dispatch reads the current stored OAuth credential on every
-/// turn. Missing, wrong-type, empty and expired credentials fail before HTTP.
+/// turn. Unusable credentials must not reach the model endpoint.
 #[tokio::test]
 async fn codex_uses_current_oauth() {
     const ID: &str = "openai-codex";
@@ -805,7 +817,15 @@ async fn codex_uses_current_oauth() {
     create.env = Some(empty_env());
     create.file_read = Some(no_files());
     create.credentials = Some(Arc::clone(&store));
-    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    // Fail HTTPS proxy selection locally for the expired grant. The
+    // loopback model endpoint uses HTTP and remains reachable.
+    let mut config = HttpClientConfig::default();
+    config.env = Some(Map::from_iter([(
+        "HTTPS_PROXY".into(),
+        json!("invalid://offline"),
+    )]));
+    let models = builtin_models(create, &Arc::new(HttpClient::new(config)))
+        .unwrap_or_else(|e| panic!("models: {e}"));
     let mut model = models
         .get_model(ID, "gpt-5.6-luna")
         .unwrap_or_else(|| panic!("codex model"));
@@ -834,9 +854,12 @@ async fn codex_uses_current_oauth() {
             Some(codex_credential(String::from("expired"), 0.0)),
             "OAuth refresh failed for openai-codex",
         ),
+        // Upstream checks only expiry: an empty but unexpired access
+        // token resolves, and the API layer rejects the empty bearer
+        // before any request leaves.
         (
             Some(codex_credential(String::new(), FUTURE)),
-            "OAuth refresh failed for openai-codex",
+            "No API key for provider: openai-codex",
         ),
     ] {
         if let Some(credential) = credential {
@@ -902,10 +925,10 @@ async fn replay_api_requests(providers: &[SpecProvider]) {
         // Azure resolves its deployment-specific endpoint at stream time;
         // AI-API-AZURE proves both dispatches, so the generator pins no
         // static capture for it.
-        if provider_id == "azure" {
+        if matches!(provider_id, "azure" | "amazon-bedrock") {
             assert!(
                 case["apiRequests"].is_null(),
-                "azure: no static API capture"
+                "{provider_id}: no static API capture"
             );
             continue;
         }
@@ -1191,9 +1214,7 @@ async fn builtin_providers_dispatch_every_api() {
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
     .unwrap_or_else(|e| panic!("context: {e}"));
-    for provider in builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"))
-    {
+    for provider in offline_providers() {
         let id = provider.id().to_owned();
         let mut apis: Vec<String> = Vec::new();
         for model in provider.get_models().iter() {
@@ -1212,7 +1233,9 @@ async fn builtin_providers_dispatch_every_api() {
             // Vertex reaches its adapter too: keyless ADC resolution
             // fails on the missing project before any key check — pi's
             // own error text.
-            let expected = if id == "google-vertex" {
+            let expected = if id == "amazon-bedrock" {
+                String::from("Could not load credentials from any providers")
+            } else if id == "google-vertex" {
                 String::from(
                     "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options.",
                 )
@@ -1230,6 +1253,7 @@ async fn builtin_providers_dispatch_every_api() {
             apis.push(api);
         }
         let expected: &[&str] = match id.as_str() {
+            "amazon-bedrock" => &["bedrock-converse-stream"],
             "anthropic" | "minimax" | "minimax-cn" | "vercel-ai-gateway" => &["anthropic-messages"],
             "google" => &["google-generative-ai"],
             "google-vertex" => &["google-vertex"],
@@ -1393,6 +1417,118 @@ fn azure_catalog_preserves_openai_price_tiers() {
     assert_eq!(azure_cost, openai_cost);
 }
 
+/// parity: AI-API-BEDROCK
+#[cfg(feature = "bedrock")]
+#[tokio::test]
+async fn bedrock_auth_precedence() {
+    let server = MockServer::start().await;
+    let marker = format!("probe-{}", server.address().port());
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(Arc::new(MapEnv::new([
+        ("AWS_BEARER_TOKEN_BEDROCK".into(), marker.clone()),
+        ("AWS_PROFILE".into(), "profile".into()),
+        ("AWS_ACCESS_KEY_ID".into(), "ambient-id".into()),
+        ("AWS_SECRET_ACCESS_KEY".into(), "ambient-secret".into()),
+    ])));
+    let models = builtin_models(create, &http()).unwrap_or_else(|_| panic!("providers"));
+    let mut model = models
+        .get_model("amazon-bedrock", "us.anthropic.claude-opus-5-5")
+        .unwrap_or_else(|| panic!("missing Bedrock model"));
+    model.base_url = server.uri();
+    let context =
+        serde_json::from_value(json!({"messages":[{"role":"user","content":"hi","timestamp":0}]}))
+            .unwrap_or_else(|_| panic!("context"));
+    model.headers = Some(
+        serde_json::from_value(json!({"X-Api-Key":marker})).unwrap_or_else(|_| panic!("headers")),
+    );
+    // Custom endpoints with bearer auth do not use a signing region, so an
+    // ambient profile must not block them. Derived endpoints and SigV4 still
+    // fail closed without a region or profile reader.
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    let custom_bearer = models.stream(&model, &context, None).result().await;
+    assert_eq!(custom_bearer.stop_reason, StopReason::Error);
+    let initial = server.received_requests().await.unwrap_or_default();
+    assert_eq!(initial.len(), 1);
+    assert!(initial[0].headers["authorization"] == format!("Bearer {marker}"));
+
+    let mut standard_model = model.clone();
+    standard_model.base_url = "https://bedrock-runtime.us-east-1.amazonaws.com".into();
+    let missing_standard = models
+        .stream(&standard_model, &context, None)
+        .result()
+        .await;
+    assert!(
+        missing_standard
+            .error_message
+            .as_deref()
+            .is_some_and(|s| s.contains("region"))
+    );
+
+    let mut sigv4_create = CreateModelsOptions::default();
+    sigv4_create.env = Some(Arc::new(MapEnv::new([
+        ("AWS_PROFILE".into(), "profile".into()),
+        ("AWS_ACCESS_KEY_ID".into(), "ambient-id".into()),
+        ("AWS_SECRET_ACCESS_KEY".into(), "ambient-secret".into()),
+    ])));
+    let sigv4_models =
+        builtin_models(sigv4_create, &http()).unwrap_or_else(|_| panic!("providers"));
+    server.reset().await;
+    let missing_sigv4 = sigv4_models.stream(&model, &context, None).result().await;
+    assert!(
+        missing_sigv4
+            .error_message
+            .as_deref()
+            .is_some_and(|s| s.contains("region"))
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .is_some_and(|r| r.is_empty())
+    );
+    for request in [None, Some("request")] {
+        server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let mut options = StreamOptions::default();
+        options.api_key = request.map(Into::into);
+        options.env = Some(Map::from_iter([("AWS_REGION".into(), json!("us-west-2"))]));
+        if request.is_some() {
+            options.transform_headers = Some(Arc::new(|headers| {
+                assert!(
+                    headers
+                        .keys()
+                        .any(|key| key.eq_ignore_ascii_case("x-api-key")),
+                    "transform sees the model headers"
+                );
+                Box::pin(async { Map::new() })
+            }));
+        }
+        let result = models
+            .stream(&model, &context, Some(options))
+            .result()
+            .await;
+        assert_eq!(result.stop_reason, StopReason::Error);
+        let captured = server.received_requests().await.unwrap_or_default();
+        assert_eq!(captured.len(), 1);
+        assert!(captured[0].url.path().ends_with("/converse-stream"));
+        assert_eq!(
+            captured[0].headers.contains_key("x-api-key"),
+            request.is_none(),
+            "transform removal by omission must survive signing"
+        );
+        assert!(
+            captured[0].headers["authorization"]
+                == format!("Bearer {}", request.unwrap_or(&marker))
+        );
+    }
+}
+
 /// `builtinModels` registers every built-in provider.
 #[test]
 fn builtin_models_registers_every_provider() {
@@ -1407,6 +1543,8 @@ fn builtin_models_registers_every_provider() {
     assert_eq!(
         ids,
         [
+            #[cfg(feature = "bedrock")]
+            "amazon-bedrock",
             "ant-ling",
             "anthropic",
             "azure",
@@ -1527,8 +1665,7 @@ async fn vertex_adc_probe_uses_cloudsdk_config_path() {
         ),
     ]);
     let files = MapFileExists::new([path.clone()]);
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     let vertex = providers
         .iter()
         .find(|provider| provider.id() == "google-vertex")
@@ -1619,7 +1756,7 @@ async fn vertex_request_env_selects_the_adc_file() {
                 .modify(
                     "google-vertex",
                     Box::new(move |_| {
-                        Box::pin(async move { Some(Credential::ApiKey(credential)) })
+                        Box::pin(async move { Ok(Some(Credential::ApiKey(credential))) })
                     }),
                 )
                 .await
@@ -1682,7 +1819,7 @@ async fn replay_cloudflare_route(entry: &Value) {
         credentials
             .modify(
                 provider_id,
-                Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+                Box::new(move |_| Box::pin(async move { Ok(Some(Credential::ApiKey(stored))) })),
             )
             .await
             .unwrap_or_else(|error| panic!("{name}: store credential: {error}"));
@@ -1866,7 +2003,7 @@ async fn cloudflare_empty_stored_key_makes_no_http() {
             "cloudflare-ai-gateway",
             Box::new(move |_| {
                 Box::pin(async move {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(String::new())),
                         env: json!({
                             "CLOUDFLARE_ACCOUNT_ID": "stored-account",
@@ -1874,7 +2011,7 @@ async fn cloudflare_empty_stored_key_makes_no_http() {
                         })
                         .as_object()
                         .cloned(),
-                    }))
+                    })))
                 })
             }),
         )
@@ -2056,7 +2193,7 @@ async fn malformed_stored_id_gives_no_auth(
     credentials
         .modify(
             provider_id,
-            Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+            Box::new(move |_| Box::pin(async move { Ok(Some(Credential::ApiKey(stored))) })),
         )
         .await
         .unwrap_or_else(|error| panic!("{provider_id}: store credential: {error}"));
@@ -2080,8 +2217,7 @@ async fn malformed_stored_id_gives_no_auth(
 }
 
 async fn cloudflare_malformed_stored_ids_give_no_auth() {
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     for (provider_id, invalid_name) in [
         ("cloudflare-ai-gateway", "CLOUDFLARE_ACCOUNT_ID"),
         ("cloudflare-ai-gateway", "CLOUDFLARE_GATEWAY_ID"),
@@ -2108,8 +2244,7 @@ async fn cloudflare_workers_ignores_malformed_stored_gateway_id() {
         .as_object()
         .cloned(),
     };
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     let provider = providers
         .iter()
         .find(|provider| provider.id() == provider_id)
@@ -2153,7 +2288,7 @@ async fn cloudflare_workers_ignores_malformed_stored_gateway_id() {
     credentials
         .modify(
             provider_id,
-            Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+            Box::new(move |_| Box::pin(async move { Ok(Some(Credential::ApiKey(stored))) })),
         )
         .await
         .unwrap_or_else(|error| panic!("{provider_id}: store credential: {error}"));
@@ -2252,7 +2387,7 @@ async fn cloudflare_reresolves_credentials_without_touching_template() {
                 "cloudflare-ai-gateway",
                 Box::new(move |_| {
                     Box::pin(async move {
-                        Some(Credential::ApiKey(ApiKeyCredential {
+                        Ok(Some(Credential::ApiKey(ApiKeyCredential {
                             key: Some(secrecy::SecretString::from(String::from("stored-token"))),
                             env: json!({
                                 "CLOUDFLARE_ACCOUNT_ID": account,
@@ -2260,7 +2395,7 @@ async fn cloudflare_reresolves_credentials_without_touching_template() {
                             })
                             .as_object()
                             .cloned(),
-                        }))
+                        })))
                     })
                 }),
             )
@@ -2306,8 +2441,7 @@ async fn cloudflare_workers_resolution_ignores_gateway_id() {
         .unwrap_or_else(|| panic!("workers ambient-key-stored-ids resolution"));
     let (env, files) = resolution_env_and_files(resolution);
     let stored = credential(&resolution["credential"]);
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     let provider = providers
         .iter()
         .find(|provider| provider.id() == "cloudflare-workers-ai")
@@ -2326,7 +2460,7 @@ async fn cloudflare_workers_resolution_ignores_gateway_id() {
     })
     .await
     .unwrap_or_else(|error| panic!("workers resolve: {error}"));
-    let got = recorded(result.as_ref());
+    let got = recorded_auth(result.as_ref());
     assert!(
         js_value_eq(&got, &resolution["result"]),
         "workers resolution drops the gateway id\n  got:  {got}\n  want: {}",
@@ -2553,7 +2687,7 @@ async fn copilot_headers() {
         .unwrap_or_else(|| panic!("github-copilot copilotHeaders cases"));
     let env = empty_env();
     let files = no_files();
-    let providers = builtin_providers(&http(), &env, &files)
+    let providers = builtin_providers(&http(), &env, &files, &ovo_ai::auth::system_clock())
         .unwrap_or_else(|e| panic!("builtin providers: {e}"));
     for entry in cases {
         let name = entry["name"].as_str().unwrap_or_default();
@@ -2648,10 +2782,10 @@ async fn mistral_auth_precedence() {
                 "mistral",
                 Box::new(move |_| {
                     Box::pin(async move {
-                        Some(Credential::ApiKey(ApiKeyCredential {
+                        Ok(Some(Credential::ApiKey(ApiKeyCredential {
                             key: Some(secrecy::SecretString::from(key)),
                             env: None,
-                        }))
+                        })))
                     })
                 }),
             )

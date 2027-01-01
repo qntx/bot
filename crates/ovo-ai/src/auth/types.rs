@@ -48,8 +48,8 @@ pub struct ApiKeyCredential {
 impl PartialEq for ApiKeyCredential {
     fn eq(&self, other: &Self) -> bool {
         use secrecy::ExposeSecret;
-        self.key.as_ref().map(|k| k.expose_secret().to_owned())
-            == other.key.as_ref().map(|k| k.expose_secret().to_owned())
+        self.key.as_ref().map(ExposeSecret::expose_secret)
+            == other.key.as_ref().map(ExposeSecret::expose_secret)
             && self.env == other.env
     }
 }
@@ -99,6 +99,15 @@ impl std::fmt::Debug for OAuthCredential {
             .field("expires", &self.expires)
             .finish_non_exhaustive()
     }
+}
+
+/// The result of reserving a single-use refresh grant under the writer lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantReservation {
+    /// This operation owns the attempt.
+    Acquired,
+    /// A previous dispatch has no confirmed outcome. Do not replay it.
+    Pending,
 }
 
 /// `Credential`: one type-tagged credential per provider — the
@@ -335,12 +344,15 @@ mod tests {
             r#"{"type":"api_key","key":"secret","env":{"TOKEN":"env-value"}}"#
         );
         let decoded: Credential = crate::json::from_str(&text).unwrap();
-        let Credential::ApiKey(api_key) = decoded else {
+        assert_eq!(decoded, credential);
+        let Credential::ApiKey(mut api_key) = decoded else {
             panic!("expected api key credential");
         };
         assert_eq!(
             api_key.key.as_ref().map(ExposeSecret::expose_secret),
             Some("secret")
         );
+        api_key.key = Some("different".into());
+        assert_ne!(Credential::ApiKey(api_key), credential);
     }
 }

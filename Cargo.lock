@@ -3129,6 +3129,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "specta",
  "thiserror 2.0.27",
  "tokio",
  "tokio-util",
@@ -3143,6 +3144,7 @@ dependencies = [
  "aws-credential-types",
  "aws-sigv4",
  "aws-smithy-eventstream",
+ "aws-smithy-runtime-api",
  "aws-smithy-types",
  "base64 0.22.1",
  "bytes",
@@ -3162,6 +3164,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "specta",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
@@ -3210,6 +3213,7 @@ dependencies = [
  "proptest",
  "regex",
  "rustix",
+ "same-file",
  "secrecy",
  "serde_json",
  "sha2",
@@ -3248,6 +3252,7 @@ dependencies = [
 name = "ovo-harness"
 version = "0.10.0"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "globset",
  "ignore",
@@ -3262,10 +3267,12 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "specta",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
  "tokio-util",
+ "wiremock",
  "yaml-rust2",
 ]
 
@@ -3325,6 +3332,9 @@ dependencies = [
  "ovo-tools",
  "serde",
  "serde_json",
+ "specta",
+ "specta-serde",
+ "specta-typescript",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
@@ -4505,6 +4515,7 @@ checksum = "ed155e448f42fc4be7a5cbc12bd43f6c549981f7c32fcba429ff6bc57cc4f30c"
 dependencies = [
  "paste",
  "rustc_version",
+ "serde_json",
  "specta-macros",
 ]
 

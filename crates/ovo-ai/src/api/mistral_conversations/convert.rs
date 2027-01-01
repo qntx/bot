@@ -6,9 +6,7 @@
 use serde_json::{Map, Value};
 
 use super::MistralOptions;
-use crate::api::constrained_sampling::{
-    json_schema_tool_parameters, resolve_json_schema_strict_sampling,
-};
+use crate::api::constrained_sampling::resolve_tool_parameters;
 use crate::json::is_truthy;
 use crate::text::{
     get_system_message_text, js_trim, render_system_message_update, sanitize_surrogates,
@@ -274,17 +272,15 @@ fn to_function_tools(
     let tools = get_current_tools(context.messages());
     let mut output = Vec::with_capacity(tools.len());
     for tool in tools {
-        let resolution = resolve_json_schema_strict_sampling(&tool, supports_strict_mode, None)
+        let resolved = resolve_tool_parameters(&tool, supports_strict_mode, None)
             .map_err(|error| error.to_string())?;
-        let parameters =
-            json_schema_tool_parameters(&tool, resolution).map_err(|error| error.to_string())?;
         let mut function = Map::new();
         function.insert("name".to_owned(), Value::from(tool.name));
         function.insert("description".to_owned(), Value::from(tool.description));
-        function.insert("parameters".to_owned(), Value::Object(parameters));
+        function.insert("parameters".to_owned(), Value::Object(resolved.parameters));
         function.insert(
             "strict".to_owned(),
-            Value::from(resolution.unwrap_or(false)),
+            Value::from(resolved.strict.unwrap_or(false)),
         );
         output.push(object([
             ("type", Value::from("function")),

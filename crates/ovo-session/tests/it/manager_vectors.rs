@@ -513,7 +513,8 @@ pub(crate) fn run_step(step: &Map<String, Value>, ctx: &mut Ctx) -> Outcome {
             let path = required_string(a.get("path").expect("path"), "path");
             let mut options = OpenOptions::default();
             options.session_dir = session_dir;
-            options.cwd = opt_string(a.get("cwd"));
+            options.cwd = opt_string(a.get("cwd"))
+                .map_or(ovo_session::OpenCwd::Header, ovo_session::OpenCwd::Override);
             match ctx.store.open(Path::new(&path), options) {
                 Ok(manager) => {
                     let name = required_string(a.get("as").expect("as"), "as");

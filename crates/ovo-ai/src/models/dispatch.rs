@@ -118,6 +118,19 @@ fn request_options(options: &StreamOptions) -> RequestOptions {
     }
 }
 
+impl RequestParts {
+    fn into_options(self, options: RequestOptions) -> RequestOptions {
+        RequestOptions {
+            api_key: self.api_key,
+            headers: self.headers,
+            env: self.env,
+            identity: self.identity,
+            transform_headers: None,
+            ..options
+        }
+    }
+}
+
 impl Models {
     /// Shared `stream`/`streamSimple` scaffold — transcript
     /// normalization, provider lookup, `applyAuth`, and the lazy
@@ -137,25 +150,20 @@ impl Models {
         + 'static,
     ) -> AssistantStream {
         let transcript = normalize_context(context);
-        let model = model.clone();
-        let provider = match self.require_provider(&AnyModel::Chat(Box::new(model.clone()))) {
+        let provider = match self.require_provider(model.provider.as_str()) {
             Ok(p) => p,
             Err(error) => {
-                return lazy_stream_error(&model, error.to_string());
+                return lazy_stream_error(model, error.to_string());
             }
         };
         let models = Arc::clone(self);
-        let request_model = model.clone();
+        let request_model = AnyModel::Chat(Box::new(model.clone()));
         let signal = auth_options.as_ref().and_then(|o| o.signal.clone());
         lazy_stream(
-            &model,
+            model,
             async move {
                 let (applied_model, parts) = models
-                    .apply_auth(
-                        provider.as_ref(),
-                        &AnyModel::Chat(Box::new(request_model)),
-                        auth_options.as_ref(),
-                    )
+                    .apply_auth(provider.as_ref(), &request_model, auth_options.as_ref())
                     .await?;
                 let AnyModel::Chat(applied) = applied_model else {
                     return Err(ModelsError::new(
@@ -202,6 +210,7 @@ impl Models {
     }
     /// `streamSimple` — simple-options variant of [`Self::stream`]:
     /// `buildBaseOptions` folds `options` into the wire `StreamOptions`.
+    /// The provider receives transformed headers, not the transform itself.
     #[must_use]
     pub fn stream_simple(
         self: &Arc<Self>,
@@ -224,6 +233,7 @@ impl Models {
                         .as_ref()
                         .map(secrecy::ExposeSecret::expose_secret),
                 );
+                base.transform_headers = None;
                 base.headers = parts.headers;
                 base.env = parts.env;
                 base.identity = parts.identity;
@@ -258,8 +268,8 @@ impl Models {
         handle: &DeferredHandle,
         options: Option<DeferredFetchOptions>,
     ) -> AssistantStream {
+        let provider = self.require_provider(model.provider.as_str());
         let any_model = AnyModel::Chat(Box::new(model.clone()));
-        let provider = self.require_provider(&any_model);
         let models = Arc::clone(self);
         let handle = handle.clone();
         let signal = options
@@ -293,11 +303,7 @@ impl Models {
                     ));
                 };
                 let mut fetch_options = options.unwrap_or_default();
-                fetch_options.base.api_key = parts.api_key;
-                fetch_options.base.headers = parts.headers;
-                fetch_options.base.env = parts.env;
-                fetch_options.base.identity = parts.identity;
-                fetch_options.base.transform_headers = None;
+                fetch_options.base = parts.into_options(fetch_options.base);
                 provider
                     .fetch_deferred(&applied, &handle, fetch_options, timing)
                     .ok_or_else(|| {
@@ -344,8 +350,7 @@ impl Models {
         handle: &DeferredHandle,
         options: Option<DeferredCancelOptions>,
     ) -> Result<(), ModelsError> {
-        let any_model = AnyModel::Chat(Box::new(model.clone()));
-        let provider = self.require_provider(&any_model)?;
+        let provider = self.require_provider(model.provider.as_str())?;
         if !provider.supports_cancel_deferred() {
             return Err(ModelsError::new(
                 ModelsErrorCode::Provider,
@@ -355,6 +360,7 @@ impl Models {
                 ),
             ));
         }
+        let any_model = AnyModel::Chat(Box::new(model.clone()));
         let (applied_model, parts) = self
             .apply_auth(provider.as_ref(), &any_model, options.as_ref())
             .await?;
@@ -364,12 +370,7 @@ impl Models {
                 "not a chat model",
             ));
         };
-        let mut cancel_options = options.unwrap_or_default();
-        cancel_options.api_key = parts.api_key;
-        cancel_options.headers = parts.headers;
-        cancel_options.env = parts.env;
-        cancel_options.identity = parts.identity;
-        cancel_options.transform_headers = None;
+        let cancel_options = parts.into_options(options.unwrap_or_default());
         provider
             .cancel_deferred(&applied, handle, cancel_options)
             .ok_or_else(|| {
@@ -384,7 +385,8 @@ impl Models {
             .await
     }
 
-    /// `generateImages` — image generation through the provider.
+    /// `generateImages` — dispatch with the auth-resolved model URL and
+    /// already transformed headers.
     ///
     /// # Errors
     /// Never rejects: upstream resolves `imageErrorResult` on a missing
@@ -399,32 +401,30 @@ impl Models {
         let Some(provider) = self.get_provider(model.provider.as_str()) else {
             return error_images(model, &format!("Unknown provider: {}", model.provider));
         };
-        let parts = self
+        let (applied, parts) = match self
             .apply_auth(provider.as_ref(), &any, options.as_ref())
-            .await;
-        let parts = match parts {
-            Ok((_, parts)) => parts,
-            Err(error) => {
-                return error_images(model, &error.to_string());
-            }
+            .await
+        {
+            Ok(request) => request,
+            Err(error) => return error_images(model, &error.to_string()),
         };
-        let mut image_options = options.unwrap_or_default();
-        image_options.api_key = parts.api_key;
-        image_options.headers = parts.headers;
-        image_options.env = parts.env;
-        image_options.identity = parts.identity;
-        let Some(future) = provider.generate_images(model, context.clone(), image_options) else {
-            return error_images(
+        let options = parts.into_options(options.unwrap_or_default());
+        if let AnyModel::Image(applied) = applied
+            && let Some(future) = provider.generate_images(&applied, context.clone(), options)
+        {
+            future.await
+        } else {
+            error_images(
                 model,
                 &format!(
                     "Provider {} has no image API implementation for \"{}\"",
                     model.provider, model.api
                 ),
-            );
-        };
-        future.await
+            )
+        }
     }
-    /// `classify` — structured classification through the provider.
+    /// `classify` — dispatch with the auth-resolved model URL and
+    /// already transformed headers.
     ///
     /// # Errors
     /// Never rejects: upstream resolves `classifierErrorResult` on a
@@ -439,29 +439,26 @@ impl Models {
         let Some(provider) = self.get_provider(model.provider.as_str()) else {
             return error_classifier(model, &format!("Unknown provider: {}", model.provider));
         };
-        let parts = self
+        let (applied, parts) = match self
             .apply_auth(provider.as_ref(), &any, options.as_ref())
-            .await;
-        let parts = match parts {
-            Ok((_, parts)) => parts,
-            Err(error) => {
-                return error_classifier(model, &error.to_string());
-            }
+            .await
+        {
+            Ok(request) => request,
+            Err(error) => return error_classifier(model, &error.to_string()),
         };
-        let mut classifier_options = options.unwrap_or_default();
-        classifier_options.api_key = parts.api_key;
-        classifier_options.headers = parts.headers;
-        classifier_options.env = parts.env;
-        classifier_options.identity = parts.identity;
-        let Some(future) = provider.classify(model, context.clone(), classifier_options) else {
-            return error_classifier(
+        let options = parts.into_options(options.unwrap_or_default());
+        if let AnyModel::Classifier(applied) = applied
+            && let Some(future) = provider.classify(&applied, context.clone(), options)
+        {
+            future.await
+        } else {
+            error_classifier(
                 model,
                 &format!(
                     "Provider {} has no classifier API implementation for \"{}\"",
                     model.provider, model.api
                 ),
-            );
-        };
-        future.await
+            )
+        }
     }
 }

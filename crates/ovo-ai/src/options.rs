@@ -41,12 +41,20 @@ pub type OnPayload = Arc<dyn Fn(&Value, &Model) -> OnPayloadFuture + Send + Sync
 pub type OnProviderStreamEvent = Arc<dyn Fn(&Value, &Model) -> OnResponseFuture + Send + Sync>;
 
 /// `{status, headers}` — the response metadata `onResponse` sees.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ResponseMetadata {
     /// HTTP status.
     pub status: u16,
-    /// Response headers.
+    /// Raw response headers. Debug formatting omits them to protect echoed credentials.
     pub headers: ProviderHeaders,
+}
+
+impl std::fmt::Debug for ResponseMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResponseMetadata")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
 }
 
 /// `transformHeaders` — a Models-layer header transform.
@@ -131,18 +139,7 @@ pub fn resolve_cache_retention(
     })
 }
 
-/// `CacheRetention`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[non_exhaustive]
-pub enum CacheRetention {
-    /// `none`.
-    None,
-    /// `short`.
-    Short,
-    /// `long`.
-    Long,
-}
+pub use crate::types::model::CacheRetention;
 
 /// `Transport` — the preferred transport for providers that support
 /// several. Providers that do not support it ignore the option.
@@ -253,8 +250,8 @@ pub fn build_base_options(
         api_key: api_key
             .filter(|key| !key.is_empty())
             .map(|key| secrecy::SecretString::from(key.to_owned()))
-            .or_else(|| base.api_key.clone()),
-        temperature: options.and_then(|o| o.base.temperature),
+            .or(base.api_key),
+        temperature: base.temperature,
         sampling_params,
         max_tokens: Some(max_tokens),
         env: base.env,
@@ -352,5 +349,22 @@ impl std::fmt::Debug for RequestOptions {
                 &self.session_id.as_ref().map(|_| "<redacted>"),
             )
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn assert_same_type<T>(_: T, _: T) {}
+
+    #[test]
+    fn canonical_wire_types_are_shared() {
+        assert_same_type(
+            crate::types::model::CacheRetention::Short,
+            crate::options::CacheRetention::Short,
+        );
+        assert_same_type(
+            crate::types::tool::ThinkingBudgets::default(),
+            crate::simple_options::ThinkingBudgets::default(),
+        );
     }
 }

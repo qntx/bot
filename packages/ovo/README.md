@@ -2,6 +2,51 @@
 
 TypeScript SDK for [ovo](https://github.com/qntx/bot): protocol types, JSONL framing, RPC client.
 
+## Protocol types
+
+Generated TypeScript wire types for `RpcCommand`, `RpcResponse`, `RpcSessionState`,
+`RpcSlashCommand`, `RpcTreeNode`, and `JsonSessionEvent` (plus the nested message, model, tool, and
+compaction types they reference) are re-exported as types from `@qntx/ovo`.
+
+## RPC client
+
+`OvoRpcClient` is a platform-neutral Web Streams client implementing all 33 camelCase RPC commands
+over `ReadableStream<Uint8Array>` and `WritableStream<Uint8Array>`:
+
+```ts
+import { OvoRpcClient } from "@qntx/ovo";
+import type { JsonSessionEvent } from "@qntx/ovo";
+
+const client = new OvoRpcClient(readable, writable);
+const unsubscribe = client.onEvent((event: JsonSessionEvent) => {
+  if (event.type === "agent_settled") {
+    console.log("settled", event.aborted);
+  }
+});
+
+try {
+  const state = await client.getState();
+  const events = await client.promptAndWait(`Summarize session ${state.sessionId}`);
+} finally {
+  unsubscribe();
+  await client.close();
+}
+```
+
+Commands use sequential `req_1`… ids and time out after 30 s. `RpcTimeoutError.outcome` is
+`not_sent` for an expired queued command or `unknown` after dispatch. Check session state before
+retrying an operation that may already have taken effect. The client admits up to 2,048 outstanding
+requests, counting dispatched timeouts until their replies arrive.
+
+`waitForIdle`, `collectEvents` and `promptAndWait` settle on `agent_settled` and default to 60 s.
+For `promptAndWait` this includes waiting for acceptance; collection starts at the matching reply.
+Both collectors reject above 10,000 events or 64 MiB of framed events. Use `onEvent` to process
+longer streams without collecting them.
+
+Invalid wire records terminate the client with `Invalid RPC record`. Malformed JSON produces a
+redacted `JsonlError`. Termination rejects pending calls and releases both locks without waiting for
+underlying stream shutdown.
+
 ## JSONL framing
 
 `JsonlDecoder` incrementally frames strict LF-delimited JSONL from `Uint8Array` UTF-8 bytes; a

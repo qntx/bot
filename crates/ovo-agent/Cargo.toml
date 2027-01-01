@@ -18,6 +18,7 @@ futures    = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 serde      = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+specta     = { workspace = true, features = ["derive", "serde_json"], optional = true }
 thiserror  = { workspace = true }
 secrecy    = { workspace = true, optional = true }
 tracing    = { workspace = true, optional = true }
@@ -26,6 +27,7 @@ tracing    = { workspace = true, optional = true }
 default = ["runtime"]
 # The agent loop and lifecycle; without it only the message types remain.
 runtime = ["ovo-ai/runtime", "dep:ovo-schema", "dep:futures", "dep:tokio-util", "dep:secrecy", "dep:tracing"]
+specta  = ["dep:specta", "ovo-ai/specta"]
 
 [[test]]
 name = "it"

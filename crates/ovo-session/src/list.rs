@@ -97,7 +97,7 @@ pub struct SessionInfo {
 /// scan-limit overrun, or any I/O error yields `None`.
 #[must_use]
 pub(crate) fn read_session_header(path: &Path) -> Option<SessionHeader> {
-    let mut file = fs::File::open(path).ok()?;
+    let mut file = crate::open_session_reader(path).ok()?;
     let mut bytes: Vec<u8> = Vec::new();
     let mut chunk = [0u8; SCAN_CHUNK];
     let mut over_limit = false;
@@ -226,7 +226,7 @@ pub(crate) fn build_session_info(path: &Path, stats: Option<&fs::Metadata>) -> O
         Some(metadata) => Some(metadata.clone()),
         None => fs::metadata(path).ok(),
     };
-    let bytes = fs::read(path).ok()?;
+    let bytes = crate::lines::read_session_bytes(path).ok()?;
     let text = String::from_utf8_lossy(&bytes);
 
     let mut header: Option<Value> = None;
@@ -380,21 +380,29 @@ fn sort_by_modified_desc(sessions: &mut [SessionInfo]) {
     sessions.sort_by_key(|info| std::cmp::Reverse(info.modified));
 }
 
-fn publish(
+fn report_progress(
     progress: &mut Option<&mut ListProgressFn<'_>>,
     loaded: usize,
     total: usize,
-    partial: Option<&[SessionInfo]>,
+    cadence: usize,
+    results: &[SessionInfo],
 ) -> Result<(), ListError> {
-    if let Some(callback) = progress {
-        if callback(ListProgress {
-            loaded,
-            total,
-            partial,
-        }) == ControlFlow::Break(())
-        {
-            return Err(ListError::Cancelled);
-        }
+    let Some(callback) = progress.as_deref_mut() else {
+        return Ok(());
+    };
+    let publish_partial = loaded == 1 || loaded.is_multiple_of(cadence) || loaded == total;
+    let slice = publish_partial.then(|| {
+        let mut sorted = results.to_vec();
+        sort_by_modified_desc(&mut sorted);
+        sorted
+    });
+    if callback(ListProgress {
+        loaded,
+        total,
+        partial: slice.as_deref(),
+    }) == ControlFlow::Break(())
+    {
+        return Err(ListError::Cancelled);
     }
     Ok(())
 }
@@ -435,33 +443,20 @@ pub(crate) fn list_sessions(
         }
     };
     let mut loaded = 0usize;
-    let mut partial: Vec<SessionInfo> = Vec::new();
     let mut results: Vec<SessionInfo> = Vec::new();
     for name in names {
         let path = dir.join(&name);
         let info = build_session_info(&path, None);
         loaded += 1;
         if let Some(info) = info {
-            partial.push(info.clone());
-            results.push(info);
+            if include(&info) {
+                results.push(info);
+            }
         }
-        let publish_partial = loaded == 1 || loaded.is_multiple_of(10) || loaded == total;
-        let slice = if publish_partial {
-            let mut filtered: Vec<SessionInfo> = partial
-                .iter()
-                .filter(|info| include(info))
-                .cloned()
-                .collect();
-            sort_by_modified_desc(&mut filtered);
-            Some(filtered)
-        } else {
-            None
-        };
-        publish(&mut progress, loaded, total, slice.as_deref())?;
+        report_progress(&mut progress, loaded, total, 10, &results)?;
     }
-    let mut filtered: Vec<SessionInfo> = results.into_iter().filter(|info| include(info)).collect();
-    sort_by_modified_desc(&mut filtered);
-    Ok(filtered)
+    sort_by_modified_desc(&mut results);
+    Ok(results)
 }
 
 /// `listAll`: with a custom dir like [`list_sessions`] without the cwd
@@ -526,9 +521,8 @@ pub(crate) fn list_all_sessions(
     });
     let total = candidates.len();
     let mut loaded = 0usize;
-    let mut partial: Vec<SessionInfo> = Vec::new();
     let mut results: Vec<SessionInfo> = Vec::new();
-    for (index, (path, mtime)) in candidates.into_iter().enumerate() {
+    for (path, mtime) in candidates {
         let info = match mtime {
             Some(_) => build_session_info(&path, None),
             None => match fs::metadata(&path) {
@@ -539,18 +533,9 @@ pub(crate) fn list_all_sessions(
         };
         loaded += 1;
         if let Some(info) = info {
-            partial.push(info.clone());
             results.push(info);
         }
-        let publish_partial = index == 0 || loaded.is_multiple_of(100) || loaded == total;
-        let slice = if publish_partial {
-            let mut sorted = partial.clone();
-            sort_by_modified_desc(&mut sorted);
-            Some(sorted)
-        } else {
-            None
-        };
-        publish(&mut progress, loaded, total, slice.as_deref())?;
+        report_progress(&mut progress, loaded, total, 100, &results)?;
     }
     sort_by_modified_desc(&mut results);
     Ok(results)

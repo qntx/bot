@@ -92,6 +92,7 @@ const root = join(import.meta.dirname, "../..");
 
 /** The static, key-backed chat providers ovo registers, in pi's `builtinProviders()` order. */
 const EXPECTED_PROVIDERS = [
+  "amazon-bedrock",
   "ant-ling",
   "anthropic",
   "azure",
@@ -900,6 +901,29 @@ const COMMON_CASES: EnvCase[] = [
   ["stored-without-key", { KEY: "from-env" }, { type: "api_key" }],
 ];
 
+const BEDROCK_CASES: EnvCase[] = [
+  [
+    "bearer-before-profile",
+    { AWS_BEARER_TOKEN_BEDROCK: "from-env" },
+    { type: "api_key", env: { AWS_PROFILE: "chosen" } },
+  ],
+  ["stored-profile", { AWS_PROFILE: "other" }, { type: "api_key", env: { AWS_PROFILE: "chosen" } }],
+  [
+    "profile-before-keys",
+    { AWS_PROFILE: "ambient", AWS_ACCESS_KEY_ID: "id", AWS_SECRET_ACCESS_KEY: "marker" },
+    undefined,
+  ],
+  [
+    "keys",
+    { AWS_ACCESS_KEY_ID: "id", AWS_SECRET_ACCESS_KEY: "marker", AWS_SESSION_TOKEN: "session" },
+    undefined,
+  ],
+  ["incomplete", { AWS_ACCESS_KEY_ID: "id" }, undefined],
+  ["relative", { AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/task" }, undefined],
+  ["full", { AWS_CONTAINER_CREDENTIALS_FULL_URI: "https://example.invalid/task" }, undefined],
+  ["web-identity", { AWS_WEB_IDENTITY_TOKEN_FILE: "token" }, undefined],
+];
+
 /** Anthropic's own resolution branches. */
 const ANTHROPIC_CASES: EnvCase[] = [
   ["auth-token", { ANTHROPIC_AUTH_TOKEN: "tok", ANTHROPIC_API_KEY: "key" }, undefined],
@@ -1079,6 +1103,7 @@ const VERTEX_CASES: EnvCase[] = [
 ];
 
 const PRIMARY_KEY: Record<string, string> = {
+  "amazon-bedrock": "AWS_BEARER_TOKEN_BEDROCK",
   "ant-ling": "ANT_LING_API_KEY",
   anthropic: "ANTHROPIC_API_KEY",
   azure: "AZURE_OPENAI_API_KEY",
@@ -1205,6 +1230,7 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
   const resolutionCases: EnvCase[] = apiKey
     ? [
         ...COMMON_CASES,
+        ...(provider.id === "amazon-bedrock" ? BEDROCK_CASES : []),
         ...(provider.id === "anthropic" ? ANTHROPIC_CASES : []),
         ...(provider.id === "cloudflare-ai-gateway" || provider.id === "cloudflare-workers-ai"
           ? CLOUDFLARE_CASES
@@ -1244,8 +1270,9 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
   }
   // Azure resolves its deployment-specific endpoint from options or env at stream time, so a
   // static capture has no URL to pin; AI-API-AZURE proves both of its dispatches instead.
+  // Bedrock rejects custom fetch; generate-bedrock-signing captures the SDK transport.
   const apiRequests =
-    provider.id === "azure"
+    provider.id === "azure" || provider.id === "amazon-bedrock"
       ? null
       : // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
         await captureApiRequests(provider);

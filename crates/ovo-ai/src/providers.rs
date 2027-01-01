@@ -1,4 +1,5 @@
 // Ported from earendil-works/pi packages/ai/src/providers/all.ts (MIT).
+// Ported from earendil-works/pi packages/ai/src/providers/amazon-bedrock.ts (MIT).
 // Ported from earendil-works/pi packages/ai/src/providers/ant-ling.ts (MIT).
 // Ported from earendil-works/pi packages/ai/src/providers/anthropic.ts (MIT).
 // Ported from earendil-works/pi packages/ai/src/providers/azure.ts (MIT).
@@ -59,7 +60,7 @@ use crate::api::openai_completions::OpenAiCompletionsApi;
 use crate::api::openai_responses::OpenAiResponsesApi;
 use crate::auth::env::{Env, env_get};
 use crate::auth::file_read::FileRead;
-use crate::auth::resolve::ApiKeyAuth;
+use crate::auth::resolve::{ApiKeyAuth, AuthClock};
 use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth};
 use crate::http::client::HttpClient;
 use crate::models::{CreateModelsOptions, Models, create_models};
@@ -83,8 +84,11 @@ pub fn builtin_providers(
     http: &Arc<HttpClient>,
     env: &Arc<dyn Env>,
     file_read: &Arc<dyn FileRead>,
+    clock: &AuthClock,
 ) -> Result<Vec<SpecProvider>, ModelsError> {
     Ok(vec![
+        #[cfg(feature = "bedrock")]
+        amazon_bedrock(http, env, None)?,
         ant_ling(http)?,
         anthropic(http)?,
         azure(http, env)?,
@@ -108,7 +112,7 @@ pub fn builtin_providers(
         moonshotai_cn(http)?,
         nvidia(http)?,
         openai(http)?,
-        openai_codex(http)?,
+        openai_codex(http, clock)?,
         opencode(http)?,
         opencode_go(http)?,
         openrouter(http)?,
@@ -137,10 +141,101 @@ pub fn builtin_models(
     http: &Arc<HttpClient>,
 ) -> Result<Arc<Models>, ModelsError> {
     let models = create_models(options);
-    for provider in builtin_providers(http, models.auth_env(), models.file_read())? {
+    for provider in builtin_providers(
+        http,
+        models.auth_env(),
+        models.file_read(),
+        models.auth_clock(),
+    )? {
         models.set_provider(Arc::new(provider));
     }
     Ok(models)
+}
+
+/// `amazonBedrockProvider`. The built-in registration uses only the injected
+/// environment. Supply a chain here and register the returned provider with
+/// [`Models::set_provider`] to allow profile or role lookups.
+///
+/// # Errors
+/// As [`builtin_providers`].
+#[cfg(feature = "bedrock")]
+pub fn amazon_bedrock(
+    http: &Arc<HttpClient>,
+    env: &Arc<dyn Env>,
+    chain: Option<Arc<dyn crate::auth::AwsCredentialChain>>,
+) -> Result<SpecProvider, ModelsError> {
+    use crate::api::bedrock_converse_stream::BedrockConverseStreamApi;
+    let mut api = BedrockConverseStreamApi::new(Arc::clone(http), Arc::clone(env));
+    if let Some(chain) = chain {
+        api = api.with_credential_chain(chain);
+    }
+    provider(
+        "amazon-bedrock",
+        "Amazon Bedrock",
+        None,
+        ApiKeyAuth::custom(
+            "AWS credentials or bearer token",
+            Arc::new(resolve_bedrock_auth),
+        ),
+        ApiDispatch::Single(Arc::new(api)),
+    )
+}
+
+// Discovery reports the source, not AWS key material. The adapter resolves
+// the final request-scoped credentials only when the call is dispatched.
+#[cfg(feature = "bedrock")]
+fn resolve_bedrock_auth(
+    input: crate::auth::resolve::ApiKeyResolveInput<'_>,
+) -> crate::provider::BoxFuture<'_, Result<Option<AuthResult>, String>> {
+    Box::pin(async move {
+        use secrecy::ExposeSecret as _;
+        if input.signal.is_cancelled() {
+            return Err("Request aborted".into());
+        }
+        if input
+            .credential
+            .and_then(|c| c.key.as_ref())
+            .is_some_and(|key| !key.expose_secret().is_empty())
+        {
+            return Ok(crate::auth::resolve::resolve_api_key_env(
+                &[],
+                input.credential,
+                input.env,
+            ));
+        }
+        let stored = input.credential.and_then(|c| c.env.as_ref());
+        let profile = stored
+            .and_then(|e| e.get("AWS_PROFILE"))
+            .and_then(Value::as_str);
+        let has = |name| env_get(input.env, name).is_some();
+        let (source, env) = if has("AWS_BEARER_TOKEN_BEDROCK") {
+            ("AWS_BEARER_TOKEN_BEDROCK", None)
+        } else if profile.map_or_else(|| has("AWS_PROFILE"), |v| !v.is_empty()) {
+            (
+                if profile.is_some() {
+                    "stored credential"
+                } else {
+                    "AWS_PROFILE"
+                },
+                stored.cloned(),
+            )
+        } else if has("AWS_ACCESS_KEY_ID") && has("AWS_SECRET_ACCESS_KEY") {
+            ("AWS access keys", None)
+        } else if has("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+            || has("AWS_CONTAINER_CREDENTIALS_FULL_URI")
+        {
+            ("ECS task role", None)
+        } else if has("AWS_WEB_IDENTITY_TOKEN_FILE") {
+            ("web identity token", None)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(AuthResult {
+            auth: ModelAuth::default(),
+            env,
+            source: Some(source.to_owned()),
+        }))
+    })
 }
 
 /// `anthropicProvider`.
@@ -209,8 +304,6 @@ pub fn azure(http: &Arc<HttpClient>, env: &Arc<dyn Env>) -> Result<SpecProvider,
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
 }
 
@@ -377,7 +470,10 @@ pub fn openai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
 ///
 /// # Errors
 /// As [`builtin_providers`].
-pub fn openai_codex(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+pub fn openai_codex(
+    http: &Arc<HttpClient>,
+    clock: &AuthClock,
+) -> Result<SpecProvider, ModelsError> {
     create_provider(ProviderSpec {
         id: String::from("openai-codex"),
         name: Some(String::from("OpenAI Codex")),
@@ -385,7 +481,7 @@ pub fn openai_codex(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError>
         headers: None,
         auth: ProviderAuth {
             api_key: None,
-            oauth: Some(crate::auth::resolve::openai_codex_oauth()),
+            oauth: Some(crate::auth::resolve::openai_codex_oauth(http, clock)),
         },
         models: crate::catalog::models("openai-codex", ModelType::Chat)?,
         api: Some(ApiDispatch::Single(Arc::new(OpenAiCodexResponsesApi::new(
@@ -394,8 +490,6 @@ pub fn openai_codex(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError>
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
 }
 
@@ -921,8 +1015,6 @@ pub fn google_vertex(
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
 }
 
@@ -1141,8 +1233,6 @@ fn provider(
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),
         fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
     })
 }
 

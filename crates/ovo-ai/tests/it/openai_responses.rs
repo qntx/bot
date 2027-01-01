@@ -2,11 +2,13 @@
 //! published `openai-responses` adapter sends.
 
 use ovo_ai::api::openai_responses::{OpenAiResponsesOptions, build_request};
-use ovo_ai::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
+use ovo_ai::options::SimpleStreamOptions;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::model::Model;
 use ovo_testkit::support::vector_cases;
 use serde_json::Value;
+
+use super::support::{expected_header_pairs, header_pairs, patched_body, stream_options};
 
 fn vectors() -> Vec<Value> {
     vector_cases("vectors/ai/openai-responses-request.json")
@@ -17,34 +19,6 @@ fn vectors() -> Vec<Value> {
 const ENGINE_ERRORS: [&str; 1] = ["assistant-thinking-invalid-signature"];
 
 /// parity: AI-API-OPENAI-RESPONSES
-/// `payloadPatch`/`payloadUndefined` — the deterministic `onPayload`
-/// the vectors' generator applies before the request is sent.
-fn patched_body(
-    case: &Value,
-    params: &serde_json::Map<String, Value>,
-    body: &[u8],
-    merge_stream: bool,
-) -> Vec<u8> {
-    if case["payloadUndefined"].as_bool() == Some(true) || case["payloadPatch"].is_null() {
-        return body.to_vec();
-    }
-    let mut params = params.clone();
-    if let Some(keys) = case["payloadPatch"]["delete"].as_array() {
-        for key in keys {
-            params.shift_remove(key.as_str().unwrap_or_default());
-        }
-    }
-    if let Some(set) = case["payloadPatch"]["set"].as_object() {
-        for (key, value) in set {
-            params.insert(key.clone(), value.clone());
-        }
-    }
-    if merge_stream {
-        params.insert("stream".into(), Value::Bool(true));
-    }
-    ovo_ai::json::to_vec(&Value::Object(params)).unwrap_or_else(|e| panic!("patched body: {e}"))
-}
-
 #[test]
 fn openai_responses_request() {
     for case in vectors() {
@@ -79,67 +53,16 @@ fn openai_responses_request() {
             "{name}: url"
         );
         assert_eq!(
-            String::from_utf8_lossy(&patched_body(&case, &request.params, &request.body, false)),
+            String::from_utf8_lossy(&patched_body(&case, &request.params, &request.body)),
             case["request"]["body"].as_str().unwrap_or_default(),
             "{name}: body"
         );
         // The identity `user-agent` names ovo, not pi and Node.
-        let mut sent: Vec<(String, String)> = request
-            .headers
-            .iter()
-            .filter(|(header, _)| !header.eq_ignore_ascii_case("user-agent"))
-            .map(|(header, value)| {
-                (
-                    header.to_lowercase(),
-                    value.as_str().unwrap_or_default().to_owned(),
-                )
-            })
-            .collect();
-        let mut wanted: Vec<(String, String)> = case["request"]["headers"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(header, value)| {
-                (
-                    header.clone(),
-                    value.as_str().unwrap_or_default().to_owned(),
-                )
-            })
-            .collect();
-        sent.sort();
-        wanted.sort();
-        assert_eq!(sent, wanted, "{name}: headers");
-    }
-}
-
-/// The stream option fields the vectors set.
-fn stream_options(options: &Value) -> StreamOptions {
-    {
-        let mut value = StreamOptions::default();
-        value.api_key = options["apiKey"]
-            .as_str()
-            .map(|k| secrecy::SecretString::from(k.to_owned()));
-        value.temperature = options["temperature"].as_f64();
-        value.max_tokens = options["maxTokens"].as_u64();
-        value.max_retries = options["maxRetries"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok());
-        value.cache_retention =
-            options["cacheRetention"]
-                .as_str()
-                .map(|retention| match retention {
-                    "long" => CacheRetention::Long,
-                    "none" => CacheRetention::None,
-                    _ => CacheRetention::Short,
-                });
-        value.session_id = options["sessionId"].as_str().map(str::to_owned);
-        value.env = options["env"].as_object().cloned();
-        value.headers = options["headers"].as_object().cloned();
-        value.sampling_params = options["samplingParams"].as_object().cloned();
-        value.identity = options.get("identity").map(|identity| {
-            serde_json::from_value(identity.clone()).unwrap_or_else(|e| panic!("identity: {e}"))
-        });
-        value
+        assert_eq!(
+            header_pairs(&request.headers, false),
+            expected_header_pairs(&case["request"]),
+            "{name}: headers"
+        );
     }
 }
 

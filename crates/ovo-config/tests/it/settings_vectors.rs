@@ -100,9 +100,9 @@ fn get(
         "followUpMode" => v!(manager.follow_up_mode().as_str()),
         "themeSetting" => v!(manager.theme_setting()),
         "theme" => v!(manager.theme()),
-        "defaultThinkingLevel" => manager.default_thinking_level().map(|x| Value::String(thinking_name(x).to_owned())).unwrap_or(Value::Null),
-        "modelThinkingLevel" => manager.model_thinking_level(args.first().and_then(Value::as_str).unwrap_or_default(), args.get(1).and_then(Value::as_str).unwrap_or_default()).map(|x| Value::String(thinking_name(x).to_owned())).unwrap_or(Value::Null),
-        "allModelThinkingLevels" => Value::Object(manager.all_model_thinking_levels().into_iter().map(|(k,x)| (k,Value::String(thinking_name(x).to_owned()))).collect()),
+        "defaultThinkingLevel" => manager.default_thinking_level().map(|x| Value::String(x.as_str().to_owned())).unwrap_or(Value::Null),
+        "modelThinkingLevel" => manager.model_thinking_level(args.first().and_then(Value::as_str).unwrap_or_default(), args.get(1).and_then(Value::as_str).unwrap_or_default()).map(|x| Value::String(x.as_str().to_owned())).unwrap_or(Value::Null),
+        "allModelThinkingLevels" => Value::Object(manager.all_model_thinking_levels().into_iter().map(|(k,x)| (k,Value::String(x.as_str().to_owned()))).collect()),
         "transport" => v!(manager.transport().as_str()),
         "sessionShareDestination" => v!(manager.session_share_destination().as_str()),
         "compactionEnabled" => v!(manager.compaction_enabled()),
@@ -163,28 +163,11 @@ fn get(
     Ok(out)
 }
 
-fn thinking_name(level: ovo_ai::types::model::ModelThinkingLevel) -> &'static str {
-    match level {
-        ovo_ai::types::model::ModelThinkingLevel::Off => "off",
-        ovo_ai::types::model::ModelThinkingLevel::Minimal => "minimal",
-        ovo_ai::types::model::ModelThinkingLevel::Low => "low",
-        ovo_ai::types::model::ModelThinkingLevel::Medium => "medium",
-        ovo_ai::types::model::ModelThinkingLevel::High => "high",
-        ovo_ai::types::model::ModelThinkingLevel::Xhigh => "xhigh",
-        ovo_ai::types::model::ModelThinkingLevel::Max => "max",
-        _ => "off",
-    }
-}
 fn thinking(value: Option<&Value>) -> ovo_ai::types::model::ModelThinkingLevel {
-    match value.and_then(Value::as_str) {
-        Some("minimal") => ovo_ai::types::model::ModelThinkingLevel::Minimal,
-        Some("low") => ovo_ai::types::model::ModelThinkingLevel::Low,
-        Some("medium") => ovo_ai::types::model::ModelThinkingLevel::Medium,
-        Some("high") => ovo_ai::types::model::ModelThinkingLevel::High,
-        Some("xhigh") => ovo_ai::types::model::ModelThinkingLevel::Xhigh,
-        Some("max") => ovo_ai::types::model::ModelThinkingLevel::Max,
-        _ => ovo_ai::types::model::ModelThinkingLevel::Off,
-    }
+    value
+        .and_then(Value::as_str)
+        .and_then(ovo_ai::types::model::ModelThinkingLevel::parse)
+        .unwrap_or(ovo_ai::types::model::ModelThinkingLevel::Off)
 }
 
 fn set(

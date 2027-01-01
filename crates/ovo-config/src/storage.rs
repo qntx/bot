@@ -3,6 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -174,6 +175,11 @@ fn sync_dir(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn check_writable(path: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).open(path)?;
+    Ok(())
+}
+
 /// Replace a file atomically. Hard links to the old inode keep the old
 /// contents, unlike upstream's in-place write.
 pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Result<()> {
@@ -186,9 +192,8 @@ pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Resul
     };
     ensure_dir(parent, create.dir_mode())?;
 
-    let exists = fs::metadata(&target).is_ok();
-    if exists {
-        OpenOptions::new().write(true).open(&target)?;
+    if target.try_exists()? {
+        check_writable(&target)?;
     }
 
     let mut options = OpenOptions::new();
@@ -283,7 +288,6 @@ pub(crate) enum RetryPolicy {
 
 #[derive(Clone, Debug)]
 pub(crate) struct LockOptions {
-    pub(crate) lock_path: Option<PathBuf>,
     pub(crate) realpath: bool,
     pub(crate) stale: Duration,
     pub(crate) retry: RetryPolicy,
@@ -291,21 +295,6 @@ pub(crate) struct LockOptions {
 
 pub(crate) const fn settings_lock_options() -> LockOptions {
     LockOptions {
-        lock_path: None,
-        realpath: false,
-        stale: Duration::from_secs(10),
-        retry: RetryPolicy::Fixed {
-            attempts: 10,
-            delay: Duration::from_millis(20),
-        },
-    }
-}
-
-pub(crate) fn trust_lock_options(file: &Path) -> LockOptions {
-    let mut lock = file.as_os_str().to_os_string();
-    lock.push(".lock");
-    LockOptions {
-        lock_path: Some(PathBuf::from(lock)),
         realpath: false,
         stale: Duration::from_secs(10),
         retry: RetryPolicy::Fixed {
@@ -317,7 +306,6 @@ pub(crate) fn trust_lock_options(file: &Path) -> LockOptions {
 
 pub(crate) const fn auth_lock_options() -> LockOptions {
     LockOptions {
-        lock_path: None,
         realpath: true,
         stale: Duration::from_secs(30),
         retry: RetryPolicy::Backoff {
@@ -357,16 +345,16 @@ pub enum LockError {
 }
 
 enum Acquire {
-    Acquired(SystemTime),
+    Acquired(LockState),
     Held,
     RetryNow,
 }
 
+#[cfg(test)]
 fn lock_mtime(lock: &Path) -> io::Result<SystemTime> {
     fs::metadata(lock)?.modified()
 }
 
-#[cfg(test)]
 pub(crate) fn lock_path(file: &Path) -> PathBuf {
     let mut name = file.as_os_str().to_os_string();
     name.push(".lock");
@@ -392,8 +380,8 @@ pub(crate) fn set_epoch_time(path: &Path) -> io::Result<()> {
 fn acquire_once(lock: &Path, stale: Duration) -> io::Result<Acquire> {
     match fs::create_dir(lock) {
         Ok(()) => {
-            return match lock_mtime(lock) {
-                Ok(mtime) => Ok(Acquire::Acquired(mtime)),
+            return match LockState::open(lock) {
+                Ok(state) => Ok(Acquire::Acquired(state)),
                 Err(error) => {
                     drop(fs::remove_dir(lock));
                     Err(error)
@@ -422,10 +410,122 @@ fn acquire_once(lock: &Path, stale: Duration) -> io::Result<Acquire> {
     }
 }
 
+/// The bookkeeping the guard, its refresh thread, and `verify`
+/// share. Every directory stat and timestamp bump happens with the
+/// mutex held, so a verify never compares against a half-updated
+/// mtime.
+#[derive(Debug)]
+struct LockState {
+    directory: same_file::Handle,
+    /// The directory mtime this owner last wrote or observed.
+    mtime: SystemTime,
+    /// The refresh thread saw the directory removed or replaced, or
+    /// the ownership record can no longer be trusted. Either way the
+    /// transaction must fail rather than write.
+    compromised: bool,
+    /// Set by `Drop` to end the refresh thread.
+    stop: bool,
+}
+
+#[derive(Debug)]
+struct LockShared {
+    state: std::sync::Mutex<LockState>,
+    wake: std::sync::Condvar,
+}
+
+impl LockState {
+    fn open(path: &Path) -> io::Result<Self> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
+            options.access_mode(0x180).custom_flags(0x0200_0000);
+        }
+        let directory = same_file::Handle::from_file(options.open(path)?)?;
+        let mtime = directory.as_file().metadata()?.modified()?;
+        Ok(Self {
+            directory,
+            mtime,
+            compromised: false,
+            stop: false,
+        })
+    }
+
+    fn owned_mtime(&self, path: &Path) -> io::Result<Option<SystemTime>> {
+        let current = same_file::Handle::from_path(path)?;
+        if self.directory != current {
+            return Ok(None);
+        }
+        current.as_file().metadata()?.modified().map(Some)
+    }
+}
+
+/// One proper-lockfile `updateLock` round: confirm the directory is
+/// still the one this owner recorded, then bump its mtime so the
+/// stale clock restarts. A takeover — removal or replacement — is a
+/// compromise; transient stat failures retry next round.
+fn refresh_once(lock: &Path, state: &mut LockState) {
+    match state.owned_mtime(lock) {
+        Ok(Some(mtime)) if state.mtime == mtime => bump(lock, state),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {}
+        _ => state.compromised = true,
+    }
+}
+
+fn bump(lock: &Path, state: &mut LockState) {
+    // A stale takeover between stat and set_modified must neither refresh
+    // the successor's directory nor adopt its timestamp as our own.
+    if state
+        .directory
+        .as_file()
+        .set_modified(SystemTime::now())
+        .is_ok()
+    {
+        match state.owned_mtime(lock) {
+            Ok(Some(bumped)) => state.mtime = bumped,
+            _ => state.compromised = true,
+        }
+    }
+}
+
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the mutex must stay held through the refresh stat/utime sequence so a concurrent verify never compares against a half-updated timestamp"
+)]
+fn refresh_loop(lock: &Path, shared: &LockShared, update: Duration) {
+    loop {
+        let guard = shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The stop flag must be read before waiting: a notify sent
+        // while this thread is not yet waiting is lost, and without
+        // the check a released lock would keep the thread — and the
+        // joining drop — for a whole refresh interval.
+        if guard.stop {
+            return;
+        }
+        let (mut state, timeout) = shared
+            .wake
+            .wait_timeout(guard, update)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.stop {
+            return;
+        }
+        if timeout.timed_out() {
+            refresh_once(lock, &mut state);
+        }
+        drop(state);
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct FileLock {
     lock: PathBuf,
-    mtime: SystemTime,
+    shared: Arc<LockShared>,
+    refresh: Option<thread::JoinHandle<()>>,
 }
 
 impl FileLock {
@@ -444,28 +544,15 @@ impl FileLock {
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<Self, LockError> {
         let is_cancelled = || cancelled.is_some_and(|cancelled| cancelled());
-        let realpath = if options.realpath {
-            Some(fs::canonicalize(file))
+        let lock = if options.realpath {
+            let real = fs::canonicalize(file).map_err(|source| LockError::Io {
+                lock: lock_path(file),
+                source,
+            })?;
+            lock_path(&real)
         } else {
-            None
+            lock_path(file)
         };
-        let base = match realpath {
-            Some(Ok(real)) => real,
-            Some(Err(source)) => {
-                let mut name = file.as_os_str().to_os_string();
-                name.push(".lock");
-                return Err(LockError::Io {
-                    lock: PathBuf::from(name),
-                    source,
-                });
-            }
-            None => file.to_path_buf(),
-        };
-        let lock = options.lock_path.clone().unwrap_or_else(|| {
-            let mut name = base.as_os_str().to_os_string();
-            name.push(".lock");
-            PathBuf::from(name)
-        });
         let stale = options.stale.max(Duration::from_millis(2000));
         let started = Instant::now();
         let mut attempts = 0_u32;
@@ -480,8 +567,33 @@ impl FileLock {
                 source,
             })?;
             match outcome {
-                Acquire::Acquired(mtime) => {
-                    return Ok(Self { lock, mtime });
+                Acquire::Acquired(state) => {
+                    let shared = Arc::new(LockShared {
+                        state: std::sync::Mutex::new(state),
+                        wake: std::sync::Condvar::new(),
+                    });
+                    // proper-lockfile refreshes a held lock at half
+                    // the stale horizon so a long transaction keeps
+                    // its mutual exclusion; without it the lock
+                    // silently expires mid-write.
+                    let update = stale / 2;
+                    let thread_lock = lock.clone();
+                    let thread_shared = Arc::clone(&shared);
+                    let refresh = match thread::Builder::new()
+                        .name(String::from("ovo-lock-refresh"))
+                        .spawn(move || refresh_loop(&thread_lock, &thread_shared, update))
+                    {
+                        Ok(handle) => handle,
+                        Err(source) => {
+                            drop(fs::remove_dir(&lock));
+                            return Err(LockError::Io { lock, source });
+                        }
+                    };
+                    return Ok(Self {
+                        lock,
+                        shared,
+                        refresh: Some(refresh),
+                    });
                 }
                 Acquire::RetryNow => continue,
                 Acquire::Held => {}
@@ -513,23 +625,33 @@ impl FileLock {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by later trust and auth modules")
-    )]
     pub(crate) fn path(&self) -> &Path {
         &self.lock
     }
 
-    /// Verifies that the lock directory still has the time this guard recorded.
+    /// Verifies that the lock still belongs to this owner: the refresh
+    /// thread has not seen a compromise and the directory still has the
+    /// mtime this owner last wrote. The stat is compared under the same
+    /// mutex the refreshes bump in, so a verify never races a
+    /// half-updated timestamp.
     ///
     /// Verification and the atomic rename it guards are separate system calls, so a
     /// takeover exactly between them cannot be excluded. A takeover that completes
     /// while a suspended creator has not yet read the first directory time also
     /// cannot be distinguished.
     pub(crate) fn verify(&self) -> Result<(), LockError> {
-        match lock_mtime(&self.lock) {
-            Ok(mtime) if mtime == self.mtime => Ok(()),
+        let state = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.compromised {
+            return Err(LockError::Lost {
+                lock: self.lock.clone(),
+            });
+        }
+        match state.owned_mtime(&self.lock) {
+            Ok(Some(mtime)) if state.mtime == mtime => Ok(()),
             Ok(_) => Err(LockError::Lost {
                 lock: self.lock.clone(),
             }),
@@ -546,6 +668,17 @@ impl FileLock {
 
 impl Drop for FileLock {
     fn drop(&mut self) {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stop = true;
+        self.shared.wake.notify_one();
+        if let Some(refresh) = self.refresh.take() {
+            drop(refresh.join());
+        }
+        // A compromised lock belongs to whoever took it over: removing
+        // the directory would delete their exclusion, not ours.
         if self.verify().is_ok() {
             drop(fs::remove_dir(&self.lock));
         }
@@ -783,6 +916,111 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn heartbeat_cannot_adopt_a_takeover_between_stat_and_bump() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("auth.json");
+        fs::write(&file, "{}").unwrap();
+        let old = FileLock::acquire(&file, &auth_lock_options()).unwrap();
+        let dir = old.path();
+        let mut state = old.shared.state.lock().unwrap();
+        assert_eq!(lock_mtime(dir).unwrap(), state.mtime);
+        set_epoch_time(dir).unwrap();
+        let new = FileLock::acquire(&file, &auth_lock_options()).unwrap();
+        write_atomic(&file, "new login", Create::OwnerOnly).unwrap();
+        let before = lock_mtime(dir).unwrap();
+        bump(dir, &mut state);
+        drop(state);
+        assert!(matches!(old.verify(), Err(LockError::Lost { .. })));
+        drop(old);
+        new.verify().unwrap();
+        assert_eq!(lock_mtime(new.path()).unwrap(), before);
+    }
+
+    fn short_stale_options() -> LockOptions {
+        LockOptions {
+            realpath: false,
+            stale: Duration::from_secs(2),
+            retry: RetryPolicy::Fixed {
+                attempts: 1,
+                delay: Duration::from_millis(5),
+            },
+        }
+    }
+
+    /// A replaced lock directory belongs to the takeover: the refresh
+    /// thread must neither freshen it nor treat it as ours, and the
+    /// held transaction must read as lost.
+    #[test]
+    fn refresh_thread_never_freshens_a_takeovers_lock_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("auth.json");
+        fs::write(&file, "{}").unwrap();
+        let options = short_stale_options();
+        let lock = FileLock::acquire(&file, &options).unwrap();
+        let dir = lock_path(&file);
+        thread::sleep(Duration::from_millis(300));
+        fs::remove_dir(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        let foreign = lock_mtime(&dir).unwrap();
+        // Two full refresh rounds at stale/2 = 1s: the mtime of a
+        // foreign directory must stay exactly as the takeover left it.
+        thread::sleep(Duration::from_millis(2400));
+        assert_eq!(
+            lock_mtime(&dir).unwrap(),
+            foreign,
+            "the refresh thread must not freshen a lock it lost"
+        );
+        assert!(matches!(lock.verify(), Err(LockError::Lost { .. })));
+    }
+
+    /// A released lock ends its refresh thread immediately: the
+    /// thread can only miss the condvar notify when it has not begun
+    /// waiting, and the pre-wait stop read is what bounds the join.
+    /// Without it, rapid store operations stall a whole refresh
+    /// interval each — five seconds for the settings lock.
+    #[test]
+    fn releasing_a_lock_ends_the_refresh_thread_promptly() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("bench.json");
+        fs::write(&file, "{}").unwrap();
+        let options = settings_lock_options();
+        let started = Instant::now();
+        for _ in 0..30 {
+            let lock = FileLock::acquire(&file, &options).unwrap();
+            drop(lock);
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "30 acquire/release cycles must not wait on refresh intervals: {elapsed:?}"
+        );
+    }
+
+    /// proper-lockfile keeps a held lock fresh: a transaction that runs
+    /// past the stale horizon — a slow OAuth exchange is the real one —
+    /// must still exclude every other acquirer. Without the refresh,
+    /// two credential transactions overlap and the single-use rotation
+    /// grant is submitted twice.
+    #[test]
+    fn held_lock_stays_exclusive_past_its_stale_horizon() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("auth.json");
+        fs::write(&file, "{}").unwrap();
+        let options = short_stale_options();
+        let lock = FileLock::acquire(&file, &options).unwrap();
+        thread::sleep(Duration::from_secs(3));
+        let error = FileLock::acquire(&file, &options).unwrap_err();
+        assert!(
+            matches!(error, LockError::Held { .. }),
+            "a live lock past its stale horizon must still report Held"
+        );
+        lock.verify().unwrap();
+        drop(lock);
+        assert!(FileLock::acquire(&file, &options).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn replaced_lock_is_lost_and_left_in_place() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("settings.json");
@@ -824,12 +1062,15 @@ mod tests {
     }
 
     #[test]
-    fn trust_lock_uses_the_explicit_lock_path() {
+    fn settings_lock_uses_direct_lock_path() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("trust.json");
         fs::write(&file, "{}").unwrap();
-        let lock = FileLock::acquire(&file, &trust_lock_options(&file)).unwrap();
-        assert_eq!(lock.path(), &lock_path(&file));
+        let lock = FileLock::acquire(&file, &settings_lock_options()).unwrap();
+        assert_eq!(lock.path(), temp.path().join("trust.json.lock"));
+        let missing = temp.path().join("missing.json");
+        let missing_lock = FileLock::acquire(&missing, &settings_lock_options()).unwrap();
+        assert_eq!(missing_lock.path(), temp.path().join("missing.json.lock"));
     }
 
     #[cfg(unix)]
@@ -874,7 +1115,7 @@ mod tests {
 
         let trust_path = agent_path.join("trust.json");
         fs::write(&trust_path, "{}").unwrap();
-        let trust_lock = FileLock::acquire(&trust_path, &trust_lock_options(&trust_path)).unwrap();
+        let trust_lock = FileLock::acquire(&trust_path, &settings_lock_options()).unwrap();
         let output = driver_json(
             "trust-set",
             json!({"agentDir": agent_path, "cwd": cwd, "decision": true}),
@@ -938,7 +1179,7 @@ mod tests {
 
         let trust_path = agent_path.join("trust.json");
         fs::write(&trust_path, "{}").unwrap();
-        let trust_lock_path = PathBuf::from(format!("{}.lock", trust_path.display()));
+        let trust_lock_path = lock_path(&trust_path);
         let mut trust_child = hold_lock(&trust_path, false, Some(&trust_lock_path), 1000);
         let error = TrustStore::new(&agent).set(&cwd, Some(true)).unwrap_err();
         assert!(
