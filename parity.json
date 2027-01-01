@@ -1316,7 +1316,8 @@
         "crates/ovo-host/tests/it/start.rs",
         "crates/ovo-ai/tests/it/models.rs",
         "crates/ovo-cli/tests/rpc_vectors.rs",
-        "crates/ovo-agent/tests/it/agent.rs"
+        "crates/ovo-agent/tests/it/agent.rs",
+        "crates/ovo-harness/tests/it/session_model.rs"
       ],
       "classes": [],
       "audit": {

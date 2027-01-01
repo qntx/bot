@@ -2,16 +2,14 @@
 //! `AgentSessionRuntime` (core/agent-session-runtime.ts): owns the current
 //! session and the factory that builds its replacements.
 //!
-//! Upstream's `{cancelled}` results only become true through extension
-//! `session_before_*` handlers; ovo has no extensions, so nothing returns
-//! them, and `withSession`/`beforeSessionInvalidate` plus the
-//! `session_start`/`session_shutdown` extension events are not built.
+//! Extension gates run before teardown. Once accepted, the runtime owns the
+//! replacement even when the caller stops awaiting the transition.
 //! Upstream's "Persisted session is missing a session file" and "Failed to
 //! create forked session" errors are unreachable with ovo's types and have
 //! no variants here.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use futures::future::BoxFuture;
 use ovo_session::{
@@ -298,6 +296,19 @@ impl SessionFile {
     }
 }
 
+struct Installed {
+    session: Arc<AgentSession>,
+    cwd: PathBuf,
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// A cancelled waiter leaves the runtime owning both the worker and its
+/// installed session. Session admission waits for discovery, not for rebind.
+struct Replacement {
+    installed: Arc<OnceLock<Arc<Installed>>>,
+    worker: tokio::task::JoinHandle<Result<Arc<Installed>, RuntimeError>>,
+}
+
 /// Owns the current [`AgentSession`] and the factory that builds its
 /// replacements (`AgentSessionRuntime`).
 ///
@@ -305,11 +316,10 @@ impl SessionFile {
 /// create and apply the next one. If creation fails, the error propagates
 /// to the caller.
 pub struct AgentSessionRuntime {
-    session: Arc<AgentSession>,
+    current: Arc<Installed>,
+    pending: Option<Replacement>,
     store: SessionStore,
     factory: Arc<dyn SessionFactory>,
-    cwd: PathBuf,
-    diagnostics: Vec<Diagnostic>,
     /// `kind\0message` of every diagnostic `take_unreported_diagnostics`
     /// returned so far.
     reported_diagnostic_keys: std::collections::HashSet<String>,
@@ -333,7 +343,7 @@ impl std::fmt::Debug for AgentSessionRuntime {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("AgentSessionRuntime")
-            .field("cwd", &self.cwd)
+            .field("cwd", &self.cwd())
             .finish_non_exhaustive()
     }
 }
@@ -380,11 +390,14 @@ impl AgentSessionRuntime {
             )
             .await;
         Ok(Self {
-            session: Arc::new(created.session),
+            current: Arc::new(Installed {
+                session: Arc::new(created.session),
+                cwd,
+                diagnostics: created.diagnostics,
+            }),
+            pending: None,
             store,
             factory,
-            cwd,
-            diagnostics: created.diagnostics,
             reported_diagnostic_keys: std::collections::HashSet::new(),
             rebind_session: None,
         })
@@ -397,22 +410,30 @@ impl AgentSessionRuntime {
         self.rebind_session = Some(Box::new(rebind));
     }
 
-    /// The current session.
+    fn installed(&self) -> &Arc<Installed> {
+        self.pending
+            .as_ref()
+            .and_then(|pending| pending.installed.get())
+            .unwrap_or(&self.current)
+    }
+
+    /// The current session. During replacement its identity is available
+    /// before startup completes, but prompts wait for resource discovery.
     #[must_use]
-    pub const fn session(&self) -> &Arc<AgentSession> {
-        &self.session
+    pub fn session(&self) -> &Arc<AgentSession> {
+        &self.installed().session
     }
 
     /// The cwd the current session runs in.
     #[must_use]
     pub fn cwd(&self) -> &Path {
-        &self.cwd
+        &self.installed().cwd
     }
 
     /// Diagnostics collected while building the current session.
     #[must_use]
     pub fn diagnostics(&self) -> &[Diagnostic] {
-        &self.diagnostics
+        &self.installed().diagnostics
     }
 
     /// Return the diagnostics not reported yet and mark them reported. A
@@ -421,7 +442,8 @@ impl AgentSessionRuntime {
     /// replacement (agent-session-runtime.ts L127-L134).
     pub fn take_unreported_diagnostics(&mut self) -> Vec<Diagnostic> {
         let mut unreported = Vec::new();
-        for diagnostic in &self.diagnostics {
+        let current = Arc::clone(self.installed());
+        for diagnostic in &current.diagnostics {
             let key = format!("{}\0{}", diagnostic.kind.as_str(), diagnostic.message);
             if self.reported_diagnostic_keys.insert(key) {
                 unreported.push(diagnostic.clone());
@@ -431,7 +453,7 @@ impl AgentSessionRuntime {
     }
 
     async fn outgoing(&self) -> Result<OutgoingSession, RuntimeError> {
-        self.session
+        self.session()
             .read_session(|manager| OutgoingSession {
                 persisted: manager.is_persisted(),
                 custom_session_dir: manager.custom_session_dir().map(Path::to_path_buf),
@@ -440,32 +462,63 @@ impl AgentSessionRuntime {
             .map_err(RuntimeError::Write)
     }
 
-    async fn apply(
+    async fn apply<F>(
         &mut self,
-        request_cwd: PathBuf,
-        manager: SessionManager,
+        shutdown: ovo_ext::SessionShutdownReason,
+        target: Option<PathBuf>,
         reason: ovo_ext::SessionStartReason,
-        previous_file: Option<PathBuf>,
-    ) -> Result<(), RuntimeError> {
-        let created = self
-            .factory
-            .create(SessionRequest {
-                cwd: request_cwd.clone(),
-                manager,
-            })
-            .await
-            .map_err(RuntimeError::Factory)?;
-        created
-            .session
-            .start_extensions(
-                reason,
-                ovo_ext::ResourcesDiscoverReason::Startup,
-                previous_file,
-            )
-            .await;
-        self.session = Arc::new(created.session);
-        self.diagnostics = created.diagnostics;
-        self.cwd = request_cwd;
+        prepare: impl FnOnce(Option<SessionManager>) -> F + Send + 'static,
+    ) -> Result<(), RuntimeError>
+    where
+        F: Future<Output = Result<SessionRequest, RuntimeError>> + Send + 'static,
+    {
+        let outgoing = Arc::clone(self.session());
+        let previous_file = outgoing.session_file();
+        let factory = Arc::clone(&self.factory);
+        let installed = Arc::new(OnceLock::new());
+        let slot = Arc::clone(&installed);
+        let activity = outgoing.activity().await;
+        let worker = tokio::spawn(async move {
+            let manager = outgoing.close_with_manager(Some((shutdown, target))).await;
+            drop(activity);
+            let request = prepare(manager).await?;
+            let cwd = request.cwd.clone();
+            let created = factory
+                .create(request)
+                .await
+                .map_err(RuntimeError::Factory)?;
+            let session = Arc::new(created.session);
+            let publication = session
+                .begin_publication()
+                .map_err(|error| RuntimeError::Factory(Box::new(error)))?;
+            let next = slot.get_or_init(|| {
+                Arc::new(Installed {
+                    session,
+                    cwd,
+                    diagnostics: created.diagnostics,
+                })
+            });
+            next.session
+                .start_extensions(
+                    reason,
+                    ovo_ext::ResourcesDiscoverReason::Startup,
+                    previous_file,
+                )
+                .await;
+            publication.finish();
+            Ok(Arc::clone(next))
+        });
+        self.pending = Some(Replacement { installed, worker });
+        self.finish_replacement().await
+    }
+
+    async fn finish_replacement(&mut self) -> Result<(), RuntimeError> {
+        let Some(pending) = &mut self.pending else {
+            return Ok(());
+        };
+        let result = (&mut pending.worker).await;
+        self.pending = None;
+        self.current = result.map_err(std::io::Error::other)??;
         let mut guard = RebindGuard {
             callback: self.rebind_session.take(),
             runtime: self,
@@ -486,8 +539,10 @@ impl AgentSessionRuntime {
         &mut self,
         parent_session: Option<&str>,
     ) -> Result<TransitionOutcome<()>, RuntimeError> {
+        self.finish_replacement().await?;
+        let _activity = self.session().activity().await;
         let gate = self
-            .session
+            .session()
             .extensions()
             .before_switch(&ovo_ext::SessionBeforeSwitchEvent {
                 reason: ovo_ext::SwitchReason::New,
@@ -498,8 +553,8 @@ impl AgentSessionRuntime {
             return Ok(TransitionOutcome::Cancelled);
         }
         let outgoing = self.outgoing().await?;
-        let previous_file = self.session.session_file();
-        let cwd_string = self.cwd.to_string_lossy().into_owned();
+        let cwd = self.cwd().to_owned();
+        let cwd_string = cwd.to_string_lossy().into_owned();
         let manager = if outgoing.persisted {
             self.store.create(&cwd_string, {
                 let mut options = CreateOptions::default();
@@ -520,14 +575,11 @@ impl AgentSessionRuntime {
             SessionManager::in_memory(session)
         };
         let target_file = manager.session_file().map(Path::to_path_buf);
-        self.session
-            .close_with_manager(Some((ovo_ext::SessionShutdownReason::New, target_file)))
-            .await;
         self.apply(
-            self.cwd.clone(),
-            manager,
+            ovo_ext::SessionShutdownReason::New,
+            target_file,
             ovo_ext::SessionStartReason::New,
-            previous_file,
+            move |_| async move { Ok(SessionRequest::new(cwd, manager)) },
         )
         .await?;
         Ok(TransitionOutcome::Applied(()))
@@ -548,8 +600,10 @@ impl AgentSessionRuntime {
         path: &Path,
         cwd_override: Option<&Path>,
     ) -> Result<TransitionOutcome<()>, RuntimeError> {
+        self.finish_replacement().await?;
+        let _activity = self.session().activity().await;
         let gate = self
-            .session
+            .session()
             .extensions()
             .before_switch(&ovo_ext::SessionBeforeSwitchEvent {
                 reason: ovo_ext::SwitchReason::Resume,
@@ -573,11 +627,10 @@ impl AgentSessionRuntime {
     ) -> Result<(), RuntimeError> {
         // Serialize preflight with appends: opening a stored alias can repair a partial line.
         let store = self.store.clone();
-        let fallback = self.cwd.clone();
+        let fallback = self.cwd().to_owned();
         let target_path = file.path.clone();
-        let previous_file = self.session.session_file();
         let (mut manager, refresh) = self
-            .session
+            .session()
             .read_session(move |current| {
                 let stored = file.staged.is_none();
                 let manager = file.open(&store, options.clone(), &fallback)?;
@@ -593,23 +646,21 @@ impl AgentSessionRuntime {
                 Ok::<_, RuntimeError>((manager, refresh))
             })
             .await??;
-        self.session
-            .close_with_manager(Some((
-                ovo_ext::SessionShutdownReason::Resume,
-                Some(target_path),
-            )))
-            .await;
-        if let Some(reopen) = refresh {
-            manager = tokio::task::spawn_blocking(reopen)
-                .await
-                .map_err(std::io::Error::other)??;
-        }
-        let factory_cwd = PathBuf::from(manager.session().cwd());
         self.apply(
-            factory_cwd,
-            manager,
+            ovo_ext::SessionShutdownReason::Resume,
+            Some(target_path),
             ovo_ext::SessionStartReason::Resume,
-            previous_file,
+            move |_| async move {
+                if let Some(reopen) = refresh {
+                    manager = tokio::task::spawn_blocking(reopen)
+                        .await
+                        .map_err(std::io::Error::other)??;
+                }
+                Ok(SessionRequest::new(
+                    PathBuf::from(manager.session().cwd()),
+                    manager,
+                ))
+            },
         )
         .await
     }
@@ -621,8 +672,9 @@ impl AgentSessionRuntime {
     /// [`RuntimeError::Unsaved`] when a persisted session has no file, or the
     /// gate/session/factory failure.
     pub async fn clone_session(&mut self) -> Result<TransitionOutcome<()>, RuntimeError> {
+        self.finish_replacement().await?;
         let leaf = self
-            .session
+            .session()
             .read_session(|manager| manager.session().leaf_id().map(str::to_owned))
             .await
             .map_err(RuntimeError::Write)?
@@ -640,7 +692,7 @@ impl AgentSessionRuntime {
     ) -> Result<(Option<String>, Option<String>), RuntimeError> {
         let entry_id_owned = entry_id.to_owned();
         let selected = self
-            .session
+            .session()
             .read_session(move |manager| {
                 manager.session().entry(&entry_id_owned).map(|entry| {
                     let map = entry.as_map();
@@ -694,6 +746,8 @@ impl AgentSessionRuntime {
         entry_id: &str,
         position: ForkPosition,
     ) -> Result<TransitionOutcome<Option<String>>, RuntimeError> {
+        self.finish_replacement().await?;
+        let _activity = self.session().activity().await;
         let (target, selected_text) = self.read_fork_entry(entry_id, position).await?;
 
         let gate_position = match position {
@@ -701,7 +755,7 @@ impl AgentSessionRuntime {
             ForkPosition::At => ovo_ext::ForkGatePosition::At,
         };
         let gate = self
-            .session
+            .session()
             .extensions()
             .before_fork(&ovo_ext::SessionBeforeForkEvent {
                 entry_id: entry_id.to_owned(),
@@ -713,7 +767,7 @@ impl AgentSessionRuntime {
         }
 
         let outgoing = self.outgoing().await?;
-        let previous_file = self.session.session_file();
+        let previous_file = self.session().session_file();
         if outgoing.persisted {
             let (cwd, manager) = self.build_persisted_fork_manager(
                 outgoing.custom_session_dir,
@@ -721,14 +775,11 @@ impl AgentSessionRuntime {
                 target.as_deref(),
             )?;
             let target_file = manager.session_file().map(Path::to_path_buf);
-            self.session
-                .close_with_manager(Some((ovo_ext::SessionShutdownReason::Fork, target_file)))
-                .await;
             self.apply(
-                cwd,
-                manager,
+                ovo_ext::SessionShutdownReason::Fork,
+                target_file,
                 ovo_ext::SessionStartReason::Fork,
-                previous_file,
+                move |_| async move { Ok(SessionRequest::new(cwd, manager)) },
             )
             .await?;
             return Ok(TransitionOutcome::Applied(selected_text));
@@ -737,27 +788,24 @@ impl AgentSessionRuntime {
         // In-memory: the aborted turn is persisted to the shared manager
         // first; the branch then drops it again because it is not on the
         // forked path (#8724).
-        let mut manager = self
-            .session
-            .close_with_manager(Some((ovo_ext::SessionShutdownReason::Fork, None)))
-            .await
-            .ok_or(RuntimeError::Write(WriteError::Closed))?;
-        if let Some(target) = target {
-            manager.create_branched_session(&target)?;
-        } else {
-            manager.new_session({
-                let mut options = NewSessionOptions::default();
-                options.parent_session = previous_file
-                    .as_ref()
-                    .map(|file| file.to_string_lossy().into_owned());
-                options
-            })?;
-        }
+        let cwd = self.cwd().to_owned();
         self.apply(
-            self.cwd.clone(),
-            manager,
+            ovo_ext::SessionShutdownReason::Fork,
+            None,
             ovo_ext::SessionStartReason::Fork,
-            previous_file,
+            move |manager| async move {
+                let mut manager = manager.ok_or(RuntimeError::Write(WriteError::Closed))?;
+                if let Some(target) = target {
+                    manager.create_branched_session(&target)?;
+                } else {
+                    let mut options = NewSessionOptions::default();
+                    options.parent_session = previous_file
+                        .as_ref()
+                        .map(|file| file.to_string_lossy().into_owned());
+                    manager.new_session(options)?;
+                }
+                Ok(SessionRequest::new(cwd, manager))
+            },
         )
         .await?;
         Ok(TransitionOutcome::Applied(selected_text))
@@ -771,10 +819,10 @@ impl AgentSessionRuntime {
     ) -> Result<(PathBuf, SessionManager), RuntimeError> {
         let Some(target) = target else {
             let manager = self.store.create(
-                &self.cwd.to_string_lossy(),
+                &self.cwd().to_string_lossy(),
                 create_options(custom_dir, previous_file),
             )?;
-            return Ok((self.cwd.clone(), manager));
+            return Ok((self.cwd().to_owned(), manager));
         };
         let current_file = previous_file
             .filter(|file| file.exists())
@@ -784,7 +832,7 @@ impl AgentSessionRuntime {
         // header's after "continue in current cwd" (23b38e60 L339).
         let mut manager = self
             .store
-            .open(&current_file, open_options(custom_dir, Some(&self.cwd)))?;
+            .open(&current_file, open_options(custom_dir, Some(self.cwd())))?;
         manager.create_branched_session(target)?;
         let factory_cwd = PathBuf::from(manager.session().cwd());
         Ok((factory_cwd, manager))
@@ -795,11 +843,11 @@ impl AgentSessionRuntime {
         input: &Path,
         cwd_override: Option<&Path>,
     ) -> Result<(ImportPlan, OpenOptions), RuntimeError> {
-        let input_path = self.cwd.join(input);
+        let input_path = self.cwd().join(input);
         let store = self.store.clone();
-        let fallback = self.cwd.clone();
+        let fallback = self.cwd().to_owned();
         let requested_cwd = cwd_override.map(Path::to_path_buf);
-        self.session
+        self.session()
             .read_session(move |manager| {
                 let options = open_options(
                     manager.custom_session_dir().map(Path::to_path_buf),
@@ -840,12 +888,14 @@ impl AgentSessionRuntime {
         input: &Path,
         cwd_override: Option<&Path>,
     ) -> Result<TransitionOutcome<()>, RuntimeError> {
+        self.finish_replacement().await?;
+        let _activity = self.session().activity().await;
         let (plan, options) = self.plan_import(input, cwd_override).await?;
         let planned_target = match &plan {
             ImportPlan::Stored(path) | ImportPlan::Copy { path, .. } => path.clone(),
         };
         let gate = self
-            .session
+            .session()
             .extensions()
             .before_switch(&ovo_ext::SessionBeforeSwitchEvent {
                 reason: ovo_ext::SwitchReason::Resume,
@@ -862,9 +912,9 @@ impl AgentSessionRuntime {
             }
             ImportPlan::Copy { source, path, live } => (source, path, live),
         };
-        let session = Arc::clone(&self.session);
+        let session = Arc::clone(self.session());
         let store = self.store.clone();
-        let fallback = self.cwd.clone();
+        let fallback = self.cwd().to_owned();
         let validation = options.clone();
         let stage = move || SessionFile::stage(&source, path, &store, validation, &fallback);
         let (file, _pause) = if live {
@@ -883,8 +933,11 @@ impl AgentSessionRuntime {
     }
 
     /// Close admission, settle active work, emit `session_shutdown` and join the writer.
-    pub async fn dispose(self) {
-        self.session
+    pub async fn dispose(mut self) {
+        if self.finish_replacement().await.is_err() {
+            return;
+        }
+        self.session()
             .close_with_manager(Some((ovo_ext::SessionShutdownReason::Quit, None)))
             .await;
     }

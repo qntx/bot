@@ -455,18 +455,6 @@ impl Drop for Observer {
     }
 }
 
-/// parity: EXT-EVENTS
-#[test]
-fn observer_drop_releases_queue() {
-    let runner = Runner::empty();
-    for capacity in [0, 1, 1024] {
-        let observer = runner.observe(capacity);
-        let slot = Arc::downgrade(&observer.slot);
-        drop(observer);
-        assert!(slot.upgrade().is_none(), "abandoned queue still allocated");
-    }
-}
-
 impl fmt::Debug for Observer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Observer")
@@ -895,9 +883,9 @@ async fn timed<'a, T>(
 #[derive(Clone, Debug)]
 pub struct RunnerBinding(Arc<RwLock<Arc<Runner>>>);
 
-impl From<Arc<Runner>> for RunnerBinding {
-    fn from(runner: Arc<Runner>) -> Self {
-        Self(Arc::new(RwLock::new(runner)))
+impl From<Runner> for RunnerBinding {
+    fn from(runner: Runner) -> Self {
+        Self(Arc::new(RwLock::new(Arc::new(runner))))
     }
 }
 
@@ -913,19 +901,26 @@ impl RunnerBinding {
         )
     }
 
-    /// Re-run factories with the original exclusions and retire the old listeners.
-    pub async fn reload(&self) {
+    /// Build registrations without changing the active generation. Safe to cancel.
+    pub async fn stage(&self) -> Runner {
         let old = self.current();
         let disabled = old.disabled.iter().map(String::as_str).collect::<Vec<_>>();
-        let next = Runner::load_with_disabled(old.factories.clone(), &disabled).await;
+        Runner::load_with_disabled(old.factories.clone(), &disabled).await
+    }
+
+    /// Install staged registrations after the session has settled its old listeners.
+    pub fn install(&self, next: Runner) {
+        let old = std::mem::replace(
+            &mut *self
+                .0
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Arc::new(next),
+        );
         for listener in &old.registrations.listeners {
             listener.active.unsubscribe();
         }
         old.close_observers();
-        *self
-            .0
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(next);
     }
 }
 
@@ -1527,5 +1522,24 @@ impl Runner {
     #[must_use]
     pub fn entry_renderers(&self) -> &[Contribution<Renderer>] {
         &self.registrations.entries
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::Runner;
+
+    /// parity: EXT-EVENTS
+    #[test]
+    fn observer_drop_releases_queue() {
+        let runner = Runner::empty();
+        for capacity in [0, 1, 1024] {
+            let observer = runner.observe(capacity);
+            let slot = Arc::downgrade(&observer.slot);
+            drop(observer);
+            assert!(slot.upgrade().is_none(), "abandoned queue still allocated");
+        }
     }
 }

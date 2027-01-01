@@ -152,7 +152,7 @@ mod tests {
     async fn assert_started(
         client: &mut tokio::io::DuplexStream,
         rx: &mut mpsc::Receiver<Vec<u8>>,
-        session: &ovo_harness::AgentSession,
+        session: &Arc<ovo_harness::AgentSession>,
         entered: &tokio::sync::Notify,
     ) {
         let mut replies = Vec::new();

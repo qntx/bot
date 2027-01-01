@@ -615,7 +615,7 @@ impl AgentSession {
         target_id: &str,
         options: NavigateTreeOptions,
     ) -> NavigationRun {
-        let activity = self.activity_lock.read().await;
+        let activity = self.activity().await;
         let (mut run, events, outcome) = NavigationRun::channel();
         let (settled_sender, settled) = Settled::new();
         let token = CancellationToken::new();

@@ -16,16 +16,28 @@
 
 use std::sync::Arc;
 
-use super::{AgentSession, build_system_prompt_base, create_tool_registry, queue_mode};
+use futures::channel::oneshot;
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    Admission, AgentSession, MutableState, Settled, Shared, build_system_prompt_base,
+    create_tool_registry, queue_mode,
+};
 use crate::tools::{ToolsOption, default_tool_modifiers, uses_default_tools};
 
-/// `reload`'s validation errors, verbatim upstream.
+/// Admission and publication failures from [`AgentSession::reload`].
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReloadError {
     /// A retired session cannot replace the host's active registrations.
     #[error("Session is closing.")]
     Closed,
+    /// A shell still owns the outgoing veto handlers.
+    #[error("Wait for shell execution to finish before reloading.")]
+    Shell,
+    /// The committed reload could not finish. The session is no longer available.
+    #[error("Session reload failed.")]
+    Worker,
     /// A response is streaming.
     #[error("Wait for the current response to finish before reloading.")]
     Streaming,
@@ -38,7 +50,106 @@ pub enum ReloadError {
     ToolContext(#[from] ovo_tools::ToolContextError),
 }
 
+#[derive(Default)]
+pub(super) enum Generation {
+    #[default]
+    Ready,
+    Staging(CancellationToken),
+    Publishing(Settled),
+}
+
+/// An admitted operation pins its generation without locking callbacks.
+struct Activity(Arc<Shared>);
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        self.0.lock().activities -= 1;
+    }
+}
+
+struct Staging(Arc<Shared>);
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        if matches!(state.generation, Generation::Staging(_)) {
+            state.generation = Generation::Ready;
+        }
+    }
+}
+
+/// Wake blocked callers only after all resources are published. An interrupted
+/// worker must never make a partially started generation available.
+pub(crate) struct Publication {
+    shared: Arc<Shared>,
+    ready: Option<oneshot::Sender<()>>,
+}
+
+impl Publication {
+    pub(crate) fn finish(mut self) {
+        self.shared.lock().generation = Generation::Ready;
+        drop(self.ready.take());
+    }
+}
+
+impl Drop for Publication {
+    fn drop(&mut self) {
+        if self.ready.is_some() {
+            let mut state = self.shared.lock();
+            state.admission = Admission::Closed;
+            state.generation = Generation::Ready;
+        }
+    }
+}
+
 impl AgentSession {
+    fn try_activity(&self) -> Result<Activity, Settled> {
+        let mut state = self.shared.lock();
+        if let Generation::Publishing(done) = &state.generation {
+            return Err(done.clone());
+        }
+        state.activities += 1;
+        drop(state);
+        Ok(Activity(Arc::clone(&self.shared)))
+    }
+
+    pub(crate) async fn activity(&self) -> impl Drop + use<> {
+        loop {
+            match self.try_activity() {
+                Ok(activity) => return activity,
+                Err(done) => done.wait().await,
+            }
+        }
+    }
+
+    fn check_reload(&self, state: &MutableState) -> Result<(), ReloadError> {
+        if state.closing() {
+            return Err(ReloadError::Closed);
+        }
+        if state.active || state.activities != 0 {
+            return Err(ReloadError::Streaming);
+        }
+        if state.compaction_token.is_some() || state.branch_summary_token.is_some() {
+            return Err(ReloadError::Compacting);
+        }
+        if !self.bash_tasks.is_empty() {
+            return Err(ReloadError::Shell);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn begin_publication(&self) -> Result<Publication, ReloadError> {
+        let mut state = self.shared.lock();
+        self.check_reload(&state)?;
+        let (sender, done) = Settled::new();
+        state.generation = Generation::Publishing(done);
+        drop(state);
+        Ok(Publication {
+            shared: Arc::clone(&self.shared),
+            ready: Some(sender),
+        })
+    }
+
     /// `reload` (agent-session.ts L3907-L3949): re-read the settings files,
     /// sync the queue modes off them, reload the resources, activate newly
     /// added default tools, and rebuild the runtime.
@@ -46,28 +157,60 @@ impl AgentSession {
     /// Removed default tools stay active; tools disabled during the
     /// session stay disabled unless the setting newly adds them.
     ///
+    /// Dropping the wait cancels staging but not a committed reload.
+    ///
     /// # Errors
-    /// Returns [`ReloadError`] while streaming or compacting, checked in
-    /// this order before anything mutates.
-    pub async fn reload(&self) -> Result<(), ReloadError> {
-        let _activity = self
-            .activity_lock
-            .try_write()
-            .map_err(|_| ReloadError::Streaming)?;
-        if self.shared.lock().closing() {
-            return Err(ReloadError::Closed);
-        }
-        if self.is_streaming() {
-            return Err(ReloadError::Streaming);
-        }
-        if self.is_compacting() {
-            return Err(ReloadError::Compacting);
-        }
+    /// Returns [`ReloadError`] if the session is busy or retired, or if rebuilding fails.
+    pub async fn reload(self: &Arc<Self>) -> Result<(), ReloadError> {
+        let cancelled = CancellationToken::new();
+        let staging = {
+            let mut state = self.shared.lock();
+            self.check_reload(&state)?;
+            if !matches!(state.generation, Generation::Ready) {
+                return Err(ReloadError::Streaming);
+            }
+            state.generation = Generation::Staging(cancelled.clone());
+            drop(state);
+            Staging(Arc::clone(&self.shared))
+        };
+        let next = tokio::select! {
+            () = cancelled.cancelled() => return Err(ReloadError::Closed),
+            next = self.shared.extensions.stage() => next,
+        };
+        let publication = self.begin_publication()?;
+        drop(staging);
+        let session = Arc::clone(self);
+        tokio::spawn(async move {
+            session
+                .shutdown_extensions(ovo_ext::SessionShutdownReason::Reload, None)
+                .await;
+            let previous_defaults = session.default_tool_set();
+            let settings = Arc::clone(&session);
+            tokio::task::spawn_blocking(move || settings.reload_settings())
+                .await
+                .map_err(|_| ReloadError::Worker)?;
+            session.shared.extensions.install(next);
+            session
+                .start_extensions(
+                    ovo_ext::SessionStartReason::Reload,
+                    ovo_ext::ResourcesDiscoverReason::Reload,
+                    None,
+                )
+                .await;
+            let added_defaults = session
+                .default_tool_set()
+                .into_iter()
+                .filter(|name| !previous_defaults.contains(name))
+                .collect::<Vec<_>>();
+            session.rebuild_runtime(&added_defaults)?;
+            publication.finish();
+            Ok(())
+        })
+        .await
+        .map_err(|_| ReloadError::Worker)?
+    }
 
-        self.shutdown_extensions(ovo_ext::SessionShutdownReason::Reload, None)
-            .await;
-
-        let previous_defaults = self.default_tool_set();
+    fn reload_settings(&self) {
         self.edit_settings(|settings| {
             settings.reload();
             // Sync the agent without writing the just-loaded modes back.
@@ -81,22 +224,6 @@ impl AgentSession {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .reload(settings);
         });
-
-        self.shared.extensions.reload().await;
-        self.start_extensions(
-            ovo_ext::SessionStartReason::Reload,
-            ovo_ext::ResourcesDiscoverReason::Reload,
-            None,
-        )
-        .await;
-
-        let added_defaults = self
-            .default_tool_set()
-            .into_iter()
-            .filter(|name| !previous_defaults.contains(name))
-            .collect::<Vec<_>>();
-        self.rebuild_runtime(&added_defaults)?;
-        Ok(())
     }
 
     /// `getDefaultTools` of the reload: the settings list over

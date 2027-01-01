@@ -1260,10 +1260,38 @@ impl ovo_ext::Extension for HostExt {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Phase {
+    Register,
+    Shutdown,
+    Start,
+    Discover,
+}
+
+#[derive(Default)]
+struct LifecycleProbe {
+    pause: Mutex<Option<Phase>>,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    starts: Mutex<Vec<(usize, ovo_ext::SessionStartReason)>>,
+    discoveries: Mutex<Vec<usize>>,
+}
+
+impl LifecycleProbe {
+    async fn hit(&self, phase: Phase) {
+        let pause = self.pause.lock().expect("phase").take_if(|p| *p == phase);
+        if pause.is_some() {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+    }
+}
+
 #[derive(Default)]
 struct ReloadExtension {
     registrations: std::sync::atomic::AtomicUsize,
     inputs: Arc<Mutex<Vec<usize>>>,
+    probe: Arc<LifecycleProbe>,
 }
 
 impl ovo_ext::Extension for ReloadExtension {
@@ -1282,13 +1310,198 @@ impl ovo_ext::Extension for ReloadExtension {
             log.lock().expect("log").push(generation);
             Box::pin(async { Ok(ovo_ext::InputAction::Handled) })
         })));
+        let shutdown_probe = Arc::clone(&self.probe);
         r.on(ovo_ext::Handler::SessionShutdown(Box::new(move |event| {
             if event.reason == ovo_ext::SessionShutdownReason::Reload {
                 subscription.unsubscribe();
             }
-            Box::pin(async { Ok(()) })
+            let probe = Arc::clone(&shutdown_probe);
+            Box::pin(async move {
+                probe.hit(Phase::Shutdown).await;
+                Ok(())
+            })
         })));
-        Box::pin(async { Ok(()) })
+        let start_probe = Arc::clone(&self.probe);
+        r.on(ovo_ext::Handler::SessionStart(Box::new(move |event, _| {
+            let probe = Arc::clone(&start_probe);
+            let reason = event.reason;
+            Box::pin(async move {
+                probe.hit(Phase::Start).await;
+                probe
+                    .starts
+                    .lock()
+                    .expect("starts")
+                    .push((generation, reason));
+                Ok(())
+            })
+        })));
+        let discovery_probe = Arc::clone(&self.probe);
+        r.on(ovo_ext::Handler::ResourcesDiscover(Box::new(move |_| {
+            let probe = Arc::clone(&discovery_probe);
+            Box::pin(async move {
+                probe.hit(Phase::Discover).await;
+                probe
+                    .discoveries
+                    .lock()
+                    .expect("discoveries")
+                    .push(generation);
+                Ok(ovo_ext::ResourcesDiscovery::default())
+            })
+        })));
+        Box::pin(async {
+            self.probe.hit(Phase::Register).await;
+            Ok(())
+        })
+    }
+}
+
+async fn paused_runtime(
+    phase: Phase,
+) -> (
+    tempfile::TempDir,
+    ovo_harness::AgentSessionRuntime,
+    Arc<ReloadExtension>,
+) {
+    let (temp, work, agent) = fixture();
+    let mut options = faux_options(work, agent);
+    let factory = Arc::new(ReloadExtension::default());
+    options
+        .extensions
+        .push(Arc::<ReloadExtension>::clone(&factory));
+    let rt = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("host");
+    *factory.probe.pause.lock().expect("phase") = Some(phase);
+    (temp, rt, factory)
+}
+
+async fn paused<F: Future>(probe: &LifecycleProbe, future: F) -> std::pin::Pin<Box<F>> {
+    let mut future = Box::pin(future);
+    let entered = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::select! {
+            () = probe.entered.notified() => true,
+            _ = &mut future => false,
+        }
+    })
+    .await
+    .expect("transition stalled");
+    assert!(entered, "transition did not reach pause");
+    future
+}
+
+async fn assert_handled(
+    rt: &ovo_harness::AgentSessionRuntime,
+    factory: &ReloadExtension,
+    generation: usize,
+) {
+    let prompt = rt
+        .session()
+        .prompt("handled".into(), ovo_harness::PromptOptions::default());
+    assert!(
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), prompt)
+                .await
+                .expect("prompt stalled"),
+            Ok(ovo_harness::PromptOutcome::Handled)
+        ),
+        "uninitialized listener"
+    );
+    assert_eq!(
+        factory.inputs.lock().expect("inputs").last(),
+        Some(&generation),
+        "input ran on the wrong generation"
+    );
+    assert_eq!(
+        factory
+            .probe
+            .discoveries
+            .lock()
+            .expect("discoveries")
+            .last(),
+        Some(&generation),
+        "input preceded discovery"
+    );
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_reload_replacement_orders() {
+    for replace_first in [true, false] {
+        let (_temp, mut rt, factory) = paused_runtime(Phase::Register).await;
+        let old = Arc::clone(rt.session());
+        let reload = paused(&factory.probe, old.reload()).await;
+        if replace_first {
+            rt.new_session(None).await.expect("replace");
+            let live = rt.session().extensions();
+            factory.probe.release.notify_one();
+            assert!(reload.await.is_err(), "retired reload succeeded");
+            assert!(Arc::ptr_eq(&live, &rt.session().extensions()));
+        } else {
+            factory.probe.release.notify_one();
+            reload.await.expect("reload");
+            rt.new_session(None).await.expect("replace");
+        }
+        let generation = usize::from(!replace_first);
+        assert_eq!(
+            factory.probe.starts.lock().expect("starts").last(),
+            Some(&(generation, ovo_ext::SessionStartReason::New))
+        );
+        assert_handled(&rt, &factory, generation).await;
+        rt.dispose().await;
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_reload_cancel_orders() {
+    for phase in [
+        Phase::Register,
+        Phase::Shutdown,
+        Phase::Start,
+        Phase::Discover,
+    ] {
+        let (_temp, rt, factory) = paused_runtime(phase).await;
+        drop(paused(&factory.probe, rt.session().reload()).await);
+        factory.probe.release.notify_one();
+        let generation = usize::from(phase != Phase::Register);
+        assert_handled(&rt, &factory, generation).await;
+        assert_eq!(
+            factory.probe.starts.lock().expect("starts").len(),
+            generation + 1
+        );
+        rt.dispose().await;
+    }
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
+async fn extension_replacement_cancel_orders() {
+    for phase in [Phase::Discover, Phase::Start, Phase::Shutdown] {
+        let (_temp, mut rt, factory) = paused_runtime(phase).await;
+        let old_id = rt.session().session_id();
+        drop(paused(&factory.probe, rt.new_session(None)).await);
+        if phase != Phase::Shutdown {
+            assert_ne!(
+                rt.session().session_id(),
+                old_id,
+                "replacement lost at {phase:?}"
+            );
+        }
+        factory.probe.release.notify_one();
+        if phase != Phase::Shutdown {
+            assert_handled(&rt, &factory, 0).await;
+            assert_eq!(
+                factory.probe.discoveries.lock().expect("discoveries").len(),
+                2
+            );
+        }
+        rt.new_session(None).await.expect("next replacement");
+        assert_eq!(
+            factory.probe.discoveries.lock().expect("discoveries").len(),
+            3
+        );
+        assert_eq!(factory.probe.starts.lock().expect("starts").len(), 3);
+        rt.dispose().await;
     }
 }
 

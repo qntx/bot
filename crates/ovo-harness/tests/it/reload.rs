@@ -49,7 +49,7 @@ async fn file_backed_runtime(
     faux: &FauxProvider,
     project_settings: Option<&str>,
     seed: impl FnOnce(&mut SessionManager),
-) -> AgentSession {
+) -> Arc<AgentSession> {
     let agent = cwd.join("agent");
     std::fs::create_dir_all(&agent).expect("agent dir");
     if let Some(json) = project_settings {
@@ -73,7 +73,7 @@ async fn file_backed_runtime(
         sources,
         cwd.to_path_buf(),
     );
-    AgentSession::new(options, session).await.expect("runtime")
+    Arc::new(AgentSession::new(options, session).await.expect("runtime"))
 }
 
 fn write_project_settings(cwd: &std::path::Path, json: &str) {
@@ -587,8 +587,8 @@ async fn gated_runtime(
     AgentSession::new(options, session).await.expect("runtime")
 }
 
-/// Finding 8: a prompt holds the read side of the activity lock through its
-/// authentication probe, so a reload attempted in that window fails with the
+/// A prompt pins its generation through the authentication probe, so a
+/// reload attempted in that window fails with the
 /// streaming error instead of rebuilding under the start.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn reload_during_authentication_probe_is_rejected() {
@@ -640,8 +640,7 @@ async fn reload_during_authentication_probe_is_rejected() {
     runtime.close().await;
 }
 
-/// Finding 8: a prompt start that arrives while a reload holds the write
-/// side of the activity lock waits for the rebuild and only then runs its
+/// A prompt arriving during publication waits for the rebuild and only then runs its
 /// authentication probe. The reload is parked inside the settings-file read
 /// through a FIFO whose writer the test controls, so the overlap needs no
 /// sleep and no wall-clock assertion.
@@ -676,9 +675,8 @@ async fn prompt_start_waits_for_reload_to_finish() {
     let (models, gate) = gated_models(&faux);
     let runtime = Arc::new(gated_runtime(cwd, models, settings).await);
 
-    // The reload thread blocks inside the settings read until the writer
-    // below closes; it holds the write side of the activity lock for that
-    // whole window.
+    // The settings read blocks until the writer below closes, keeping the
+    // new generation unpublished for the entire window.
     let reloading = Arc::clone(&runtime);
     let (reload_done_tx, reload_done_rx) = tokio::sync::oneshot::channel();
     let handle = tokio::runtime::Handle::current();
@@ -688,7 +686,7 @@ async fn prompt_start_waits_for_reload_to_finish() {
     });
 
     // Opening the write side of the FIFO pairs exactly when the reload opens
-    // the read side, which happens after the write lock was taken.
+    // the read side, which happens after publication was reserved.
     let (paired_tx, paired_rx) = tokio::sync::oneshot::channel::<()>();
     let (write_cmd_tx, write_cmd_rx) = std::sync::mpsc::channel::<()>();
     let reload_fifo = fifo.clone();
@@ -711,11 +709,11 @@ async fn prompt_start_waits_for_reload_to_finish() {
     tokio::pin!(start);
     assert!(
         futures::poll!(&mut start).is_pending(),
-        "prompt start must wait on the activity lock while reload holds it"
+        "prompt start must wait for publication"
     );
     assert!(
         !gate.entered_flag.load(Ordering::SeqCst),
-        "the start must not reach its probe while the reload holds the write lock"
+        "the start must not reach its probe during publication"
     );
 
     write_cmd_tx.send(()).expect("release the reload read");

@@ -611,7 +611,7 @@ async fn start_inner(
         .map(String::as_str)
         .collect();
     let extensions =
-        Arc::new(ovo_ext::Runner::load_with_disabled(options.extensions.clone(), &disabled).await);
+        ovo_ext::Runner::load_with_disabled(options.extensions.clone(), &disabled).await;
     let mut startup_diagnostics: Vec<Diagnostic> = extensions
         .diagnostics()
         .iter()

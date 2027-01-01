@@ -8,8 +8,8 @@ use ovo_ai::provider::BoxFuture;
 use ovo_ext::{
     BeforeForkDecision, CompactDecision, CompactOverride, Extension, ExtensionError, ExtensionKind,
     ForkGatePosition, Handler, ObserveItem, ObservedEvent, Registrar, ResourcesDiscoverReason,
-    ResourcesDiscovery, Runner, SessionShutdownReason, SessionStartReason, SwitchReason,
-    TransitionGate, TreeDecision,
+    ResourcesDiscovery, Runner, RunnerBinding, SessionShutdownReason, SessionStartReason,
+    SwitchReason, TransitionGate, TreeDecision,
 };
 use ovo_harness::{
     AgentSessionOptions, AgentSessionRuntime, ForkPosition, NavigateTreeOptions, SessionFactory,
@@ -43,7 +43,7 @@ impl Extension for LogFactory {
     }
 }
 
-fn ext(
+pub(super) fn ext(
     id: &'static str,
     build: impl Fn(&mut Registrar) -> Result<(), ExtensionError> + Send + Sync + 'static,
 ) -> Arc<dyn Extension> {
@@ -57,7 +57,7 @@ fn ext(
 struct ExtSessionFactory {
     cwd: PathBuf,
     models: Arc<ovo_ai::models::Models>,
-    runner: Arc<Runner>,
+    runner: RunnerBinding,
     settings: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -68,7 +68,7 @@ impl SessionFactory for ExtSessionFactory {
     ) -> BoxFuture<'_, Result<ovo_harness::CreatedSession, ovo_harness::FactoryError>> {
         let cwd = self.cwd.clone();
         let models = Arc::clone(&self.models);
-        let runner = Arc::clone(&self.runner);
+        let runner = self.runner.clone();
         let settings = self.settings.clone();
         Box::pin(async move {
             let mut options = AgentSessionOptions::new(
@@ -80,7 +80,7 @@ impl SessionFactory for ExtSessionFactory {
                 Arc::new(SystemSources),
                 cwd,
             );
-            options.extensions = runner.into();
+            options.extensions = runner;
             let session = ovo_harness::AgentSession::new(options, request.manager).await?;
             Ok(ovo_harness::CreatedSession::new(session, Vec::new()))
         })
@@ -90,7 +90,7 @@ impl SessionFactory for ExtSessionFactory {
 async fn start_runtime(
     temp: &tempfile::TempDir,
     faux: &FauxProvider,
-    runner: Arc<Runner>,
+    runner: RunnerBinding,
 ) -> AgentSessionRuntime {
     start_runtime_with_settings(temp, faux, runner, serde_json::Map::new()).await
 }
@@ -98,7 +98,7 @@ async fn start_runtime(
 async fn start_runtime_with_settings(
     temp: &tempfile::TempDir,
     faux: &FauxProvider,
-    runner: Arc<Runner>,
+    runner: RunnerBinding,
     settings: serde_json::Map<String, serde_json::Value>,
 ) -> AgentSessionRuntime {
     let cwd = temp.path().to_path_buf();
@@ -120,12 +120,55 @@ async fn start_runtime_with_settings(
 
 /// parity: EXT-EVENTS
 #[tokio::test]
+async fn extension_reload_then_replace() {
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&starts);
+    let runner = Runner::load(vec![ext("handled", move |r| {
+        let log = Arc::clone(&log);
+        r.on(Handler::SessionStart(Box::new(move |event, _| {
+            log.lock().expect("log").push(event.reason);
+            Box::pin(async { Ok(()) })
+        })));
+        r.on(Handler::Input(Box::new(|_| {
+            Box::pin(async { Ok(ovo_ext::InputAction::Handled) })
+        })));
+        Ok(())
+    })])
+    .await;
+    let temp = tempfile::tempdir().expect("temp");
+    let faux = super::provider();
+    faux.set_responses(vec![super::text_message("unexpected")]);
+    let mut rt = start_runtime(&temp, &faux, runner.into()).await;
+    rt.session().reload().await.expect("reload");
+    let fresh = rt.session().extensions();
+    rt.new_session(None).await.expect("replace");
+    assert_eq!(
+        *starts.lock().expect("log"),
+        [
+            SessionStartReason::Startup,
+            SessionStartReason::Reload,
+            SessionStartReason::New
+        ]
+    );
+    assert!(Arc::ptr_eq(&fresh, &rt.session().extensions()));
+    assert!(matches!(
+        rt.session()
+            .prompt("handled".into(), ovo_harness::PromptOptions::default())
+            .await,
+        Ok(ovo_harness::PromptOutcome::Handled)
+    ));
+    assert_eq!(faux.state.lock().expect("state").call_count, 0);
+    rt.dispose().await;
+}
+
+/// parity: EXT-EVENTS
+#[tokio::test]
 async fn extension_lifecycle() {
     let log = Arc::new(Mutex::new(Vec::<String>::new()));
     let log_start = Arc::clone(&log);
     let log_disc = Arc::clone(&log);
     let log_stop = Arc::clone(&log);
-    let runner = Arc::new(
+    let runner = RunnerBinding::from(
         Runner::load(vec![ext("lifecycle", move |r| {
             let s = Arc::clone(&log_start);
             r.on(Handler::SessionStart(Box::new(move |ev, _| {
@@ -155,7 +198,8 @@ async fn extension_lifecycle() {
 
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = super::provider();
-    let mut runtime = start_runtime(&temp, &faux, Arc::clone(&runner)).await;
+    let mut runtime = start_runtime(&temp, &faux, runner).await;
+    let runner = runtime.session().extensions();
 
     assert_eq!(
         *log.lock().expect("log"),
@@ -238,7 +282,7 @@ async fn extension_gates() {
     let vf = Arc::clone(&veto_fork);
     let sd = Arc::clone(&shutdowns);
     let st = Arc::clone(&starts);
-    let runner = Arc::new(
+    let runner = RunnerBinding::from(
         Runner::load(vec![ext("gates", move |r| {
             let s = Arc::clone(&st);
             r.on(Handler::SessionStart(Box::new(move |_, _| {
@@ -300,7 +344,7 @@ async fn extension_gates() {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = super::provider();
     faux.set_responses(vec![super::text_message("hello")]);
-    let mut runtime = start_runtime(&temp, &faux, Arc::clone(&runner)).await;
+    let mut runtime = start_runtime(&temp, &faux, runner).await;
     let initial_id = runtime.session().session_id();
 
     let mut run = super::support::prompt_run(runtime.session(), "hi".into(), Vec::new()).await;
@@ -374,7 +418,7 @@ async fn extension_gates() {
 async fn extension_gate_timeout_fails_closed() {
     let shutdowns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let sd = Arc::clone(&shutdowns);
-    let runner = Arc::new(
+    let runner = RunnerBinding::from(
         Runner::load(vec![ext("slow-gate", move |r| {
             let q = Arc::clone(&sd);
             r.on(Handler::SessionShutdown(Box::new(move |_| {
@@ -394,7 +438,7 @@ async fn extension_gate_timeout_fails_closed() {
 
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = super::provider();
-    let mut runtime = start_runtime(&temp, &faux, Arc::clone(&runner)).await;
+    let mut runtime = start_runtime(&temp, &faux, runner).await;
     let err = runtime.new_session(None).await.expect_err("timed out");
     assert!(
         matches!(
@@ -417,7 +461,7 @@ async fn extension_transforms() {
     use ovo_harness::{PromptOutcome, SessionEvent};
 
     // 1. Handled input sends zero provider requests.
-    let handled_runner = Arc::new(
+    let handled_runner = RunnerBinding::from(
         Runner::load(vec![ext("handle", |r| {
             r.on(Handler::Input(Box::new(|_| {
                 Box::pin(async { Ok(InputAction::Handled) })
@@ -443,7 +487,7 @@ async fn extension_transforms() {
     let seen_assistant = Arc::new(Mutex::new(Vec::<String>::new()));
     let sp = Arc::clone(&seen_prompts);
     let sa = Arc::clone(&seen_assistant);
-    let chain_runner = Arc::new(
+    let chain_runner = RunnerBinding::from(
         Runner::load(vec![
             ext("t1", |r| {
                 r.on(Handler::Input(Box::new(|ev| {
@@ -518,7 +562,7 @@ async fn extension_transforms() {
         super::text_message("orig-1"),
         super::text_message("orig-2"),
     ]);
-    let rt2 = start_runtime(&temp2, &faux2, Arc::clone(&chain_runner)).await;
+    let rt2 = start_runtime(&temp2, &faux2, chain_runner).await;
     let file = rt2.session().session_file().expect("file");
     let mut run = super::support::prompt_run(rt2.session(), "go".into(), Vec::new()).await;
     let events = super::collect(&mut run).await;
@@ -592,7 +636,7 @@ async fn extension_transforms() {
     assert!(!seen_prompts.lock().expect("seen").is_empty());
 
     // 3. Role-changing message_end and transform_context are rejected.
-    let bad_role = Arc::new(
+    let bad_role = RunnerBinding::from(
         Runner::load(vec![ext("bad-role", |r| {
             r.on(Handler::MessageEnd(Box::new(|msg| {
                 let flipped = if matches!(msg, ovo_agent::AgentMessage::Assistant(_)) {
@@ -645,7 +689,7 @@ async fn extension_transforms() {
     let flip_model = super::models_with(&faux4)
         .get_model("faux", "faux-1")
         .expect("faux model");
-    let bad_ctx_role = Arc::new(
+    let bad_ctx_role = RunnerBinding::from(
         Runner::load(vec![ext("bad-ctx-role", move |r| {
             let m = flip_model.clone();
             r.on(Handler::Context(Box::new(move |msgs| {
@@ -724,7 +768,7 @@ async fn extension_local_failure() {
             super::text_message("first"),
             super::text_message("second"),
         ]);
-        let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+        let rt = start_runtime(&temp, &faux, runner.into()).await;
         let events = prompt_events(&rt).await;
         assert_eq!(
             faux.state.lock().expect("state").call_count,
@@ -786,7 +830,7 @@ async fn extension_queue_suffix() {
             super::text_message("first"),
             super::text_message("second"),
         ]);
-        let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+        let rt = start_runtime(&temp, &faux, runner.into()).await;
         let s = rt.session();
         s.set_steering_mode(ovo_agent::QueueMode::All).expect("all");
         s.set_follow_up_mode(ovo_agent::QueueMode::All)
@@ -844,7 +888,7 @@ async fn extension_parallel_results() {
     faux.set_responses(vec![ovo_testkit::faux::FauxResponseStep::Message(
         Box::new(super::session_model::tools(1, 2)),
     )]);
-    let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+    let rt = start_runtime(&temp, &faux, runner.into()).await;
     let file = rt.session().session_file().expect("file");
     let events = prompt_events(&rt).await;
     assert_eq!(
@@ -905,7 +949,7 @@ async fn extension_normalized_delivery() {
     let faux = super::provider();
     let request = Arc::new(Mutex::new(Vec::new()));
     faux.set_responses(vec![capture_request(Arc::clone(&request))]);
-    let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+    let rt = start_runtime(&temp, &faux, runner.into()).await;
     let file = rt.session().session_file().expect("file");
     rt.session()
         .steer(
@@ -1017,7 +1061,7 @@ async fn extension_prompt_fold() {
         let faux = super::provider();
         let request = Arc::new(Mutex::new(Vec::new()));
         faux.set_responses(vec![capture_request(Arc::clone(&request))]);
-        let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+        let rt = start_runtime(&temp, &faux, runner.into()).await;
         super::support::prompt_to_end(rt.session(), "start").await;
         let prompt =
             ovo_ai::transcript::get_current_system_prompt(&request.lock().expect("request"));
@@ -1060,7 +1104,7 @@ async fn extension_invalid_draft() {
     let temp = tempfile::tempdir().expect("temp");
     let faux = super::provider();
     faux.set_responses(vec![super::text_message("unexpected")]);
-    let rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+    let rt = start_runtime(&temp, &faux, runner.into()).await;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut opts = ovo_harness::PromptOptions::default();
     opts.on_started = Some(Box::pin(async move {
@@ -1097,7 +1141,7 @@ async fn summary_runtime(
     let rt = start_runtime_with_settings(
         temp,
         faux,
-        Arc::new(runner),
+        runner.into(),
         settings.as_object().expect("settings").clone(),
     )
     .await;
@@ -1382,7 +1426,7 @@ async fn extension_shutdown_admission() {
     let temp = tempfile::tempdir().expect("temp");
     let faux = super::provider();
     faux.set_responses(vec![super::text_message("late")]);
-    let mut rt = start_runtime(&temp, &faux, Arc::new(runner)).await;
+    let mut rt = start_runtime(&temp, &faux, runner.into()).await;
     let old = Arc::clone(rt.session());
     let probe = async {
         entered.notified().await;
@@ -1439,8 +1483,8 @@ async fn extension_rebind_ready() {
     use futures::FutureExt as _;
     let temp = tempfile::tempdir().expect("temp");
     let faux = super::provider();
-    let runner = Arc::new(Runner::empty());
-    let mut rt = start_runtime(&temp, &faux, Arc::clone(&runner)).await;
+    let mut rt = start_runtime(&temp, &faux, Runner::empty().into()).await;
+    let runner = rt.session().extensions();
     let signal = Arc::new(tokio::sync::Notify::new());
     rt.set_rebind_session(PendingRebind(Arc::clone(&signal)));
     let mut observer = runner.observe(8);
@@ -1484,7 +1528,7 @@ async fn extension_gate_composition() {
 
     let temp = tempfile::tempdir().expect("tempdir");
     let sentinel = temp.path().join("should-not-exist");
-    let reject_runner = Arc::new(
+    let reject_runner = RunnerBinding::from(
         Runner::load(vec![ext("reject-bash", |r| {
             r.on(Handler::UserBash(Box::new(|_| {
                 Box::pin(async { Err(ExtensionError::Veto) })
@@ -1507,7 +1551,7 @@ async fn extension_gate_composition() {
     rt.dispose().await;
 
     // Custom BashOperations overrides local spawning.
-    let ops_runner = Arc::new(
+    let ops_runner = RunnerBinding::from(
         Runner::load(vec![ext("ops-bash", |r| {
             r.on(Handler::UserBash(Box::new(|_| {
                 Box::pin(async { Ok(BashDecision::Operations(Arc::new(FakeOps))) })
@@ -1530,7 +1574,7 @@ async fn extension_gate_composition() {
     rt2.dispose().await;
 
     // Direct ShellOutput result skips spawning.
-    let result_runner = Arc::new(
+    let result_runner = RunnerBinding::from(
         Runner::load(vec![ext("res-bash", |r| {
             r.on(Handler::UserBash(Box::new(|_| {
                 Box::pin(async {
@@ -1556,7 +1600,7 @@ async fn extension_gate_composition() {
     rt3.dispose().await;
 
     // Replacement compaction summary suppresses provider LLM generation.
-    let compact_runner = Arc::new(
+    let compact_runner = RunnerBinding::from(
         Runner::load(vec![ext("replace-summary", |r| {
             r.on(Handler::SessionBeforeCompact(Box::new(|ev| {
                 let first_kept = ev.first_kept_entry_id.clone();
@@ -1613,7 +1657,7 @@ async fn extension_gate_composition() {
 /// parity: EXT-COMPOSE
 #[tokio::test]
 async fn extension_bash_cancellation_before_worker_poll() {
-    check_bash_cancellation(Arc::new(Runner::empty()), None).await;
+    check_bash_cancellation(Runner::empty().into(), None).await;
 }
 
 /// parity: EXT-COMPOSE
@@ -1630,17 +1674,17 @@ async fn extension_bash_cancellation_during_user_bash() {
         Ok(())
     })])
     .await;
-    check_bash_cancellation(Arc::new(runner), Some(&entered)).await;
+    check_bash_cancellation(runner.into(), Some(&entered)).await;
 }
 
-async fn check_bash_cancellation(runner: Arc<Runner>, entered: Option<&tokio::sync::Notify>) {
+async fn check_bash_cancellation(runner: RunnerBinding, entered: Option<&tokio::sync::Notify>) {
     use futures::FutureExt as _;
 
     for close in [false, true] {
         let temp = tempfile::tempdir().expect("tempdir");
         let faux = super::provider();
         faux.set_responses(vec![super::text_message("done")]);
-        let rt = start_runtime(&temp, &faux, Arc::clone(&runner)).await;
+        let rt = start_runtime(&temp, &faux, runner.clone()).await;
         let session = rt.session();
         super::support::prompt_to_end(session, "start").await;
         let file = session.session_file().expect("session file");
@@ -1744,7 +1788,7 @@ async fn extension_audit_regressions() {
     let emit_skill = Arc::new(AtomicBool::new(true));
     let es = Arc::clone(&emit_skill);
     let sd_path = skill_dir.to_string_lossy().into_owned();
-    let r1 = Arc::new(
+    let r1 = RunnerBinding::from(
         Runner::load(vec![ext("ephemeral", move |r| {
             let es = Arc::clone(&es);
             let sd_path = sd_path.clone();
@@ -1783,7 +1827,7 @@ async fn extension_audit_regressions() {
     let st = Arc::clone(&shutdown_targets);
     let switch_targets = Arc::new(Mutex::new(Vec::<Option<PathBuf>>::new()));
     let swt = Arc::clone(&switch_targets);
-    let r2 = Arc::new(
+    let r2 = RunnerBinding::from(
         Runner::load(vec![ext("obs-target", move |r| {
             let st = Arc::clone(&st);
             r.on(Handler::SessionShutdown(Box::new(
@@ -1807,11 +1851,11 @@ async fn extension_audit_regressions() {
         })])
         .await,
     );
-    let mut obs = r2.observe(64);
+    let mut obs = r2.current().observe(64);
     let temp2 = tempfile::tempdir().expect("tempdir");
     let faux2 = super::provider();
     faux2.set_responses(vec![super::text_message("ok")]);
-    let mut rt2 = start_runtime(&temp2, &faux2, Arc::clone(&r2)).await;
+    let mut rt2 = start_runtime(&temp2, &faux2, r2).await;
     let mut run2 = super::support::prompt_run(rt2.session(), "hi".into(), Vec::new()).await;
     let _ = super::collect(&mut run2).await;
     run2.outcome().await.expect("run2");
@@ -1836,7 +1880,7 @@ async fn extension_audit_regressions() {
     // Finding 6: before_agent_start edits do not accumulate across runs; veto runs before on_started.
     let turn_idx = Arc::new(AtomicUsize::new(0));
     let ti = Arc::clone(&turn_idx);
-    let r6 = Arc::new(
+    let r6 = RunnerBinding::from(
         Runner::load(vec![ext("per-run-prompt", move |r| {
             let ti = Arc::clone(&ti);
             r.on(Handler::BeforeAgentStart(Box::new(move |_| {
@@ -1908,7 +1952,7 @@ async fn extension_audit_regressions() {
     let entered = Arc::new(tokio::sync::Notify::new());
     let sc = Arc::clone(&seen_cmd);
     let ent = Arc::clone(&entered);
-    let r8 = Arc::new(
+    let r8 = RunnerBinding::from(
         Runner::load(vec![ext("pending-ops", move |r| {
             let sc = Arc::clone(&sc);
             let ent = Arc::clone(&ent);
@@ -1956,7 +2000,7 @@ async fn extension_audit_regressions() {
 
     // Finding 4: partial_seen bad-role failure emits balanced MessageStart/MessageEnd pairs.
     let mut depth = 0isize;
-    let bad_r = Arc::new(
+    let bad_r = RunnerBinding::from(
         Runner::load(vec![ext("bad-role-balance", |r| {
             r.on(Handler::MessageEnd(Box::new(|msg| {
                 let flipped = if matches!(msg, ovo_agent::AgentMessage::Assistant(_)) {
@@ -2002,7 +2046,7 @@ async fn extension_audit_regressions() {
     // Finding 9: steer and follow_up run Handler::Input and forward InputSource.
     let saw_source = Arc::new(Mutex::new(Vec::<ovo_ext::InputSource>::new()));
     let ss = Arc::clone(&saw_source);
-    let r9 = Arc::new(
+    let r9 = RunnerBinding::from(
         Runner::load(vec![ext("queue-input", move |r| {
             let ss = Arc::clone(&ss);
             r.on(Handler::Input(Box::new(move |ev| {
@@ -2059,7 +2103,7 @@ async fn extension_audit_regressions() {
     // Finding 2 (import_from_jsonl): before_switch receives the planned destination file.
     let import_target = Arc::new(Mutex::new(Vec::<Option<PathBuf>>::new()));
     let it = Arc::clone(&import_target);
-    let r_imp = Arc::new(
+    let r_imp = RunnerBinding::from(
         Runner::load(vec![ext("import-gate", move |r| {
             let it = Arc::clone(&it);
             r.on(Handler::SessionBeforeSwitch(Box::new(move |ev| {
@@ -2103,7 +2147,7 @@ async fn extension_audit_regressions() {
     rt_imp.dispose().await;
 
     // Finding 4 (non-assistant MessageEnd): rewriting a User message updates events and history.
-    let r_user = Arc::new(
+    let r_user = RunnerBinding::from(
         Runner::load(vec![ext("rewrite-user", |r| {
             r.on(Handler::MessageEnd(Box::new(|msg| {
                 let edited = if let ovo_agent::AgentMessage::User(mut u) = msg.clone() {

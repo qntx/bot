@@ -3699,7 +3699,7 @@ async fn stream_simple_clears_transform_headers_and_image_classify_apply_auth_ba
                 "x-call".into(),
                 json!(count.fetch_add(1, Ordering::Relaxed)),
             );
-            Box::pin(std::future::ready(headers))
+            Box::pin(std::future::ready(Ok(headers)))
         }));
         let mut simple = SimpleStreamOptions::default();
         simple

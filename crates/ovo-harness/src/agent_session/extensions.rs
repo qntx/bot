@@ -19,17 +19,18 @@ impl AgentSession {
 
     /// Emit `session_start` then `resources_discover`, merging contributed
     /// skill and prompt paths into the session's resource loader.
-    pub async fn start_extensions(
+    pub(crate) async fn start_extensions(
         &self,
         reason: SessionStartReason,
         discover_reason: ResourcesDiscoverReason,
         previous_session_file: Option<PathBuf>,
     ) {
+        let runner = self.extensions();
         if let Ok(header) = self
             .read_session(|manager| manager.session().header().clone())
             .await
         {
-            self.extensions()
+            runner
                 .emit_session_start(&SessionStartEvent {
                     header,
                     reason,
@@ -37,8 +38,7 @@ impl AgentSession {
                 })
                 .await;
         }
-        let discovered = self
-            .extensions()
+        let discovered = runner
             .discover_resources(&ResourcesDiscoverEvent {
                 cwd: self.cwd.clone(),
                 reason: discover_reason,
@@ -59,7 +59,7 @@ impl AgentSession {
     }
 
     /// Emit `session_shutdown` for this session.
-    pub async fn shutdown_extensions(
+    pub(super) async fn shutdown_extensions(
         &self,
         reason: SessionShutdownReason,
         target_session_file: Option<PathBuf>,

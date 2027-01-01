@@ -399,6 +399,86 @@ fn session_orders() {
         .expect("command order and gap");
 }
 
+/// parity: EXT-COMPOSE
+#[tokio::test]
+async fn extension_shell_reload_orders() {
+    for shell_first in [true, false] {
+        let temp = tempfile::tempdir().expect("temp");
+        let cwd = temp.path();
+        let store = ovo_session::SessionStore::new(cwd.join("agent"), super::sources());
+        let executor = Arc::new(Gate::default());
+        executor.release.cancel();
+        let workers = Arc::new(Workers::default());
+        let mut options = scripted_options(
+            cwd,
+            super::models_with(&provider()),
+            executor.clone(),
+            workers.clone(),
+            super::sources(),
+        );
+        let entered = Arc::new(Notify::new());
+        let signal = Arc::clone(&entered);
+        let release = CancellationToken::new();
+        let wait = release.clone();
+        let runner = ovo_ext::Runner::load(vec![super::extensions::ext("veto", move |r| {
+            r.on(ovo_ext::Handler::UserBash(Box::new(|_| {
+                Box::pin(async { Err(ovo_ext::ExtensionError::Veto) })
+            })));
+            let signal = Arc::clone(&signal);
+            let wait = wait.clone();
+            r.on(ovo_ext::Handler::SessionShutdown(Box::new(move |_| {
+                signal.notify_one();
+                let wait = wait.clone();
+                Box::pin(async move {
+                    wait.cancelled().await;
+                    Ok(())
+                })
+            })));
+            Ok(())
+        })])
+        .await;
+        options.extensions = runner.into();
+        let session = Arc::new(
+            AgentSession::new(options, seeded_manager(&store, cwd))
+                .await
+                .expect("session"),
+        );
+        let mut shell = Box::pin(session.execute_bash(
+            "echo unexpected".into(),
+            ovo_harness::BashExecutionOptions::default(),
+        ));
+        if shell_first {
+            let held = workers.hold_after(0);
+            assert!(shell.as_mut().now_or_never().is_none());
+            assert!(session.is_bash_running());
+            release.cancel();
+            let reload = session.reload().await;
+            held.release();
+            let result = shell.await;
+            assert_eq!(executor.starts.load(Ordering::SeqCst), 0, "veto bypassed");
+            assert!(result.is_err(), "admitted command lost its veto");
+            assert!(reload.is_err(), "reload retired a worker's gate");
+        } else {
+            let mut reload = Box::pin(session.reload());
+            tokio::select! { () = entered.notified() => (), _ = &mut reload => panic!("reload did not pause") }
+            assert!(
+                matches!(
+                    shell.await,
+                    Err(ovo_tools::UserBashError::Exec(
+                        ovo_tools::ExecError::Aborted
+                    ))
+                ),
+                "shell admitted while reloading"
+            );
+            release.cancel();
+            reload.await.expect("reload");
+            assert_eq!(executor.starts.load(Ordering::SeqCst), 0);
+        }
+        workers.join().await;
+        session.close().await;
+    }
+}
+
 struct Shell;
 
 impl Executor for Shell {
@@ -473,6 +553,7 @@ async fn grep_dispatch(cancel: bool, reload: bool) {
         super::sources(),
     )
     .await;
+    let session = Arc::new(session);
     if reload {
         session.reload().await.expect("reload");
     }

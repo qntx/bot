@@ -160,7 +160,7 @@ impl AgentSessionOptions {
             package_dir,
             identity: None,
             resource_loader: crate::resources::ResourceLoader::default(),
-            extensions: Arc::new(ovo_ext::Runner::empty()).into(),
+            extensions: ovo_ext::Runner::empty().into(),
         }
     }
 }
@@ -306,6 +306,8 @@ pub(crate) struct MutableState {
     prompt_preflight: u32,
     preflight_token: CancellationToken,
     admission: Admission,
+    generation: reload::Generation,
+    activities: usize,
     manual_compaction_sender: Option<Route>,
     navigation_sender: Option<Route>,
     subscribers: Vec<Route>,
@@ -968,7 +970,6 @@ pub struct AgentSession {
     shell_executor: Arc<dyn Executor>,
     shell_environment: Mutex<ShellEnvironment>,
     registry: Mutex<Arc<ToolRegistry>>,
-    activity_lock: tokio::sync::RwLock<()>,
     exclude_tools: Vec<String>,
     active_tools: Arc<Mutex<Vec<String>>>,
     system_base: Mutex<SystemPromptOptions>,
@@ -1763,7 +1764,6 @@ impl AgentSession {
             shared,
             settings_writer: Mutex::new(options.settings),
             registry: Mutex::new(registry),
-            activity_lock: tokio::sync::RwLock::new(()),
             exclude_tools: options.exclude_tools.clone(),
             resource_loader: Mutex::new(options.resource_loader),
             resource_reads: tokio_util::task::TaskTracker::new(),
@@ -2145,7 +2145,7 @@ impl AgentSession {
         text: String,
         mut options: PromptOptions,
     ) -> Result<PromptOutcome, PromptError> {
-        let activity = self.activity_lock.read().await;
+        let activity = self.activity().await;
         let preflight = {
             let mut state = self.shared.lock();
             state.check_prompt(&state.preflight_token, &self.shared.writer)?;
@@ -2353,6 +2353,10 @@ impl AgentSession {
         images: Vec<ovo_ai::types::content::ImageContent>,
         source: ovo_ext::InputSource,
     ) -> Result<QueueOutcome, PromptError> {
+        let _activity = self.activity().await;
+        if self.shared.lock().closing() {
+            return Err(PromptError::Persist(crate::writer::WriteError::Closed));
+        }
         let mut options = PromptOptions {
             images,
             source,
@@ -2364,7 +2368,12 @@ impl AgentSession {
             return Ok(QueueOutcome::Handled);
         };
         let user = self.queued_user_message(expanded, options.images);
-        self.enqueue(&mut self.shared.lock(), behavior, user);
+        let mut state = self.shared.lock();
+        if state.closing() {
+            return Err(PromptError::Persist(crate::writer::WriteError::Closed));
+        }
+        self.enqueue(&mut state, behavior, user);
+        drop(state);
         Ok(QueueOutcome::Queued { expansion_error })
     }
 
@@ -2494,8 +2503,8 @@ impl AgentSession {
     /// events and record the result as a `bashExecution` message.
     ///
     /// # Errors
-    /// Returns the execution failure when the command could not run;
-    /// cancellation is a result, not an error.
+    /// Closed sessions and generation changes reject new commands. After
+    /// admission cancellation is a result, not an execution error.
     pub async fn execute_bash(
         &self,
         command: String,
@@ -2543,7 +2552,9 @@ impl AgentSession {
         let token = CancellationToken::new();
         let (id, track) = {
             let mut state = self.shared.lock();
-            if matches!(state.admission, Admission::Closed) {
+            if matches!(state.admission, Admission::Closed)
+                || !matches!(state.generation, reload::Generation::Ready)
+            {
                 return Err(ovo_tools::UserBashError::Exec(
                     ovo_tools::ExecError::Aborted,
                 ));
@@ -2743,9 +2754,13 @@ impl AgentSession {
         &self,
         shutdown: Option<(ovo_ext::SessionShutdownReason, Option<PathBuf>)>,
     ) -> Option<SessionManager> {
+        let _activity = self.activity().await;
         let settled = {
             let mut state = self.shared.lock();
             state.admission = Admission::Closed;
+            if let reload::Generation::Staging(token) = &state.generation {
+                token.cancel();
+            }
             for (_, token) in &state.bash_tokens {
                 token.cancel();
             }
@@ -2985,7 +3000,7 @@ async fn claim_compaction(
     settled: Settled,
 ) -> Result<(), CompactError> {
     loop {
-        let activity = session.activity_lock.read().await;
+        let activity = session.activity().await;
         let prior = {
             let mut state = session.shared.lock();
             if state.closing() {
@@ -3067,7 +3082,7 @@ mod release_unstarted_run_tests {
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources,
-            extensions: Arc::new(ovo_ext::Runner::empty()).into(),
+            extensions: ovo_ext::Runner::empty().into(),
         });
         (temp, shared)
     }
@@ -3409,7 +3424,7 @@ mod stream_closure_retention {
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
             sources,
-            extensions: Arc::new(ovo_ext::Runner::empty()).into(),
+            extensions: ovo_ext::Runner::empty().into(),
         })
     }
 
