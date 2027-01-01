@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use secrecy::ExposeSecret;
+use futures::TryStreamExt as _;
 use tokio_util::sync::CancellationToken;
 
 use super::dispatch::model_base_url;
@@ -85,11 +85,8 @@ fn overrides_for(options: Option<&RequestOptions>) -> AuthResolutionOverrides {
         api_key: options.and_then(|o| o.api_key.clone()),
         env: options.and_then(|o| o.env.clone()),
         signal: options.and_then(|o| o.signal.clone()),
+        min_oauth_validity_ms: None,
     }
-}
-
-fn oauth_is_fresh(expires: f64, now_ms: f64) -> bool {
-    expires.is_finite() && expires > now_ms + 300_000.0
 }
 
 impl Models {
@@ -115,7 +112,7 @@ impl Models {
     /// resolved auth headers for model inputs.
     ///
     /// # Errors
-    /// [`ModelsError`] for store/resolution failures, including stale OAuth credentials.
+    /// [`ModelsError`] for store, OAuth refresh or auth derivation failures.
     pub async fn get_auth(
         &self,
         provider_or_model: ProviderOrModel<'_>,
@@ -140,28 +137,8 @@ impl Models {
     ) -> Result<Option<AuthResult>, ModelsError> {
         let fresh = CancellationToken::new();
         let signal = overrides.signal.as_ref().unwrap_or(&fresh);
-        let mut credential = if let Some(key) = &overrides.api_key
-            && provider.auth().api_key.is_some()
-        {
-            Some(Credential::ApiKey(ApiKeyCredential {
-                key: Some(key.clone()),
-                env: None,
-            }))
-        } else {
-            self.read_credential(provider).await?
-        };
-        if let Some(Credential::ApiKey(key)) = &mut credential
-            && let Some(env) = &overrides.env
-        {
-            key.env.get_or_insert_default().extend(env.clone());
-        }
         let result = self
-            .resolve_with_stored(
-                provider,
-                credential.as_ref(),
-                overrides.env.as_ref(),
-                signal,
-            )
+            .resolve_provider_auth(provider, overrides, signal)
             .await?;
         // `model.headers` merges over the resolved auth headers for
         // any model that carries them (Chat/Image/Classifier).
@@ -179,6 +156,52 @@ impl Models {
             (result, _) => result,
         })
     }
+    /// `resolveProviderAuth` — explicit `apiKey` → stored credential →
+    /// ambient `auth.apiKey.resolve`. Stored OAuth resolves through
+    /// [`crate::auth::resolve::resolve_stored_oauth`]: a token inside
+    /// the refresh window rotates under the store lock before `to_auth`
+    /// derives request auth. The whole resolution races the caller's
+    /// signal like upstream's `raceWithAbortSignal`.
+    async fn resolve_provider_auth(
+        &self,
+        provider: &dyn Provider,
+        overrides: &AuthResolutionOverrides,
+        signal: &CancellationToken,
+    ) -> Result<Option<AuthResult>, ModelsError> {
+        let inner = async {
+            let mut credential = if let Some(key) = &overrides.api_key
+                && provider.auth().api_key.is_some()
+            {
+                Some(Credential::ApiKey(ApiKeyCredential {
+                    key: Some(key.clone()),
+                    env: None,
+                }))
+            } else {
+                self.read_credential(provider).await?
+            };
+            if let Some(Credential::ApiKey(key)) = &mut credential
+                && let Some(env) = &overrides.env
+            {
+                key.env.get_or_insert_default().extend(env.clone());
+            }
+            self.resolve_with_stored(
+                provider,
+                credential.as_ref(),
+                overrides.env.as_ref(),
+                overrides.min_oauth_validity_ms,
+                signal,
+            )
+            .await
+        };
+        tokio::select! {
+            biased;
+            () = signal.cancelled() => Err(ModelsError::new(
+                ModelsErrorCode::Auth,
+                "This operation was aborted",
+            )),
+            result = inner => result,
+        }
+    }
     /// Resolve the selected credential without re-reading the store. A missing
     /// credential permits ambient lookup; an unsupported stored kind does not.
     async fn resolve_with_stored(
@@ -186,6 +209,7 @@ impl Models {
         provider: &dyn Provider,
         stored: Option<&Credential>,
         overrides: Option<&ProviderEnv>,
+        min_oauth_validity_ms: Option<u64>,
         signal: &CancellationToken,
     ) -> Result<Option<AuthResult>, ModelsError> {
         let auth = provider.auth();
@@ -196,24 +220,17 @@ impl Models {
                 let Some(oauth) = &auth.oauth else {
                     return Ok(None);
                 };
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|_| {
-                        ModelsError::new(ModelsErrorCode::Oauth, "System clock precedes Unix epoch")
-                    })?;
-                if credential.access.expose_secret().is_empty()
-                    || !oauth_is_fresh(credential.expires, (now.as_secs_f64() * 1000.0).floor())
-                {
-                    return Err(ModelsError::new(
-                        ModelsErrorCode::Oauth,
-                        format!("OAuth refresh failed for {}", provider.id()),
-                    ));
-                }
-                return Ok(Some(AuthResult {
-                    auth: (oauth.to_auth)(credential).await,
-                    env: None,
-                    source: Some("OAuth".into()),
-                }));
+                return crate::auth::resolve::resolve_stored_oauth(
+                    Arc::clone(&self.registry.credentials),
+                    provider.id(),
+                    oauth,
+                    credential,
+                    signal,
+                    min_oauth_validity_ms,
+                    &self.registry.clock,
+                )
+                .await
+                .map_err(Self::auth_wrap);
             }
         };
         let Some(api_key) = &auth.api_key else {
@@ -248,16 +265,6 @@ impl Models {
         options: Option<&RequestOptions>,
     ) -> Result<(AnyModel, RequestParts), ModelsError> {
         let provider_id = provider.id();
-        let fresh = CancellationToken::new();
-        let signal = options.and_then(|o| o.signal.as_ref()).unwrap_or(&fresh);
-        // `signal.throwIfAborted()` — an aborted signal fails the setup before
-        // any provider call, with the signal's default reason (models.ts getAuth).
-        if signal.is_cancelled() {
-            return Err(ModelsError::new(
-                ModelsErrorCode::Auth,
-                "This operation was aborted",
-            ));
-        }
         let resolution = self
             .auth_for(
                 provider,
@@ -350,14 +357,12 @@ impl Models {
             e => ModelsError::new(ModelsErrorCode::Auth, e.to_string()),
         }
     }
-    /// `login` — store an OAuth credential (M5 flows; upstream
-    /// `login` dispatches `provider.auth.oauth.login`). Returns the
-    /// upstream error for providers without OAuth auth.
+    /// Store a credential for a provider with OAuth support. The caller
+    /// supplies the result of login; this does not start an interactive flow.
     ///
     /// # Errors
     /// [`ModelsErrorCode::Provider`] when the provider has no OAuth auth
-    /// or is unknown; `ModelsError::Oauth` for the stored-credential
-    /// path until M5.
+    /// or is unknown; [`ModelsErrorCode::Auth`] for storage failures.
     pub async fn login(
         &self,
         provider_id: &str,
@@ -379,10 +384,10 @@ impl Models {
             .credentials
             .modify(
                 provider_id,
-                Box::new(move |_existing| Box::pin(async move { Some(credential.clone()) })),
+                Box::new(move |_existing| Box::pin(async move { Ok(Some(credential)) })),
             )
             .await
-            .map_err(Self::auth_wrap)?;
+            .map_err(|_| ModelsError::credential_write_failed(provider_id))?;
         Ok(())
     }
     /// `logout` — remove the provider's credential.
@@ -394,7 +399,7 @@ impl Models {
             .credentials
             .delete(provider_id)
             .await
-            .map_err(Self::auth_wrap)
+            .map_err(|_| ModelsError::credential_write_failed(provider_id))
     }
     /// `checkAuth` — check one credential snapshot without refreshing OAuth.
     ///
@@ -447,24 +452,21 @@ impl Models {
             || self.get_providers(),
             |id| self.get_provider(id).into_iter().collect(),
         );
-        // Credential read + auth check run concurrently per
-        // provider; `join_all` keeps provider order (upstream
-        // `getAuthenticatedProviders`).
-        let checks = providers.into_iter().map(|provider| async move {
-            let credential = self.read_credential(provider.as_ref()).await?;
-            let check = self
-                .check_provider_auth(provider.as_ref(), credential.as_ref())
-                .await?;
-            Ok::<_, ModelsError>((provider, check.is_some().then_some(credential)))
-        });
-        let mut out = Vec::new();
-        for result in futures::future::join_all(checks).await {
-            let (provider, credential) = result?;
-            if let Some(credential) = credential {
-                out.push((provider, credential));
-            }
-        }
-        Ok(out)
+        // Like pi's Promise.all, preserve registry order on success but report a
+        // failed read immediately rather than waiting out every queued lock deadline.
+        let mut available = vec![None; providers.len()];
+        let probes = providers.into_iter().zip(&mut available).map(Ok);
+        futures::stream::iter(probes)
+            .try_for_each_concurrent(None, |(provider, slot)| async move {
+                let credential = self.read_credential(provider.as_ref()).await?;
+                let check = self
+                    .check_provider_auth(provider.as_ref(), credential.as_ref())
+                    .await?;
+                *slot = check.map(|_| (provider, credential));
+                Ok::<_, ModelsError>(())
+            })
+            .await?;
+        Ok(available.into_iter().flatten().collect())
     }
     async fn check_provider_auth(
         &self,
@@ -486,17 +488,14 @@ impl Models {
             _ => None,
         };
         let signal = CancellationToken::new();
+        let input = crate::auth::resolve::ApiKeyResolveInput {
+            credential: api_credential,
+            env: self.registry.env.as_ref(),
+            file_exists: self.registry.file_exists.as_ref(),
+            signal: &signal,
+        };
         if let Some(check) = api_key.check.as_ref() {
-            // models.ts checkProviderAuth: a composed `check` probes —
-            // its errors propagate as "API key auth check failed".
-            let source = (check)(ApiKeyResolveInput {
-                credential: api_credential,
-                env: self.registry.env.as_ref(),
-                file_exists: self.registry.file_exists.as_ref(),
-                signal: &signal,
-            })
-            .await
-            .map_err(|e| {
+            let source = (check)(input).await.map_err(|e| {
                 ModelsError::new(
                     ModelsErrorCode::Auth,
                     format!(
@@ -510,26 +509,14 @@ impl Models {
                 kind: AuthType::ApiKey,
             }));
         }
-        // Upstream's fallback resolves; resolution errors propagate.
-        let resolution = self
-            .resolve_with_stored(provider, credential, None, &signal)
-            .await?;
+        // Resolve only this API-key snapshot. Re-reading the store here
+        // could rotate an intervening OAuth login during a status check.
+        let resolution = (api_key.resolve)(input)
+            .await
+            .map_err(|message| ModelsError::new(ModelsErrorCode::Auth, message))?;
         Ok(resolution.map(|r| AuthCheck {
             source: r.source,
             kind: AuthType::ApiKey,
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::oauth_is_fresh;
-
-    #[test]
-    fn codex_refresh_boundary() {
-        let now = 1_800_000_000_000.0;
-        assert!(!oauth_is_fresh(now + 299_999.0, now));
-        assert!(!oauth_is_fresh(now + 300_000.0, now));
-        assert!(oauth_is_fresh(now + 300_001.0, now));
     }
 }

@@ -186,6 +186,11 @@ pub struct CreateModelsOptions {
     pub file_read: Option<Arc<dyn FileRead>>,
     /// `identity` — the default identity for every request.
     pub identity: Option<ClientIdentity>,
+    /// `Date.now()` for OAuth expiry decisions: milliseconds since the
+    /// Unix epoch. Defaults to the wall clock; tests inject exact
+    /// instants so the five-minute refresh-window boundary is
+    /// reproducible.
+    pub clock: Option<crate::auth::resolve::AuthClock>,
 }
 impl std::fmt::Debug for CreateModelsOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -215,6 +220,8 @@ pub(super) struct Registry {
     pub(super) refresh_controllers: Mutex<HashMap<String, CancellationToken>>,
     /// Per-provider publication serialization chain.
     pub(super) publication_chains: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// `Date.now()` for OAuth expiry decisions.
+    pub(super) clock: crate::auth::resolve::AuthClock,
 }
 /// `Models` — a handle over a shared `Registry` plus this handle's
 /// default `identity`. Mutations through any handle are visible to
@@ -256,6 +263,9 @@ pub fn create_models(options: CreateModelsOptions) -> Arc<Models> {
             refresh_generations: Mutex::new(HashMap::new()),
             refresh_controllers: Mutex::new(HashMap::new()),
             publication_chains: Mutex::new(HashMap::new()),
+            clock: options
+                .clock
+                .unwrap_or_else(crate::auth::resolve::system_clock),
         }),
         identity: options.identity,
     })
@@ -306,6 +316,12 @@ impl Models {
     #[cfg(feature = "http")]
     pub(crate) fn auth_env(&self) -> &Arc<dyn Env> {
         &self.registry.env
+    }
+
+    /// Built-in exchanges timestamp replies with the same clock used to check expiry.
+    #[cfg(feature = "http")]
+    pub(crate) fn auth_clock(&self) -> &crate::auth::resolve::AuthClock {
+        &self.registry.clock
     }
 
     /// The registry's credential-file reader, for built-in providers whose

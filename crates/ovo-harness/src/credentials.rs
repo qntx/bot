@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use ovo_ai::auth::config_value::{CommandCache, CommandRunner, resolve_config_value};
 use ovo_ai::auth::env::{Env, OverlayEnv};
-use ovo_ai::auth::store::{CredentialStore, ModifyFn};
+use ovo_ai::auth::store::{CredentialMutation, CredentialStore};
 use ovo_ai::auth::types::{AuthError, Credential, CredentialInfo};
 use ovo_ai::models_error::ModelsErrorCode;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -26,10 +26,10 @@ use secrecy::{ExposeSecret as _, SecretString};
 /// `modify`, and `delete` never resolve keys.
 pub struct AuthStoreCredentials {
     store: Arc<ovo_config::AuthStore>,
+    readers: Arc<tokio::sync::Mutex<()>>,
     env: Arc<dyn Env>,
     runner: Arc<dyn CommandRunner>,
     cache: Arc<CommandCache>,
-    locks: tokio::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for AuthStoreCredentials {
@@ -44,17 +44,18 @@ impl AuthStoreCredentials {
     /// process-lifetime command cache.
     #[must_use]
     pub fn new(
-        store: Arc<ovo_config::AuthStore>,
+        mut store: Arc<ovo_config::AuthStore>,
         env: Arc<dyn Env>,
         runner: Arc<dyn CommandRunner>,
         cache: Arc<CommandCache>,
     ) -> Self {
+        Arc::make_mut(&mut store).restrict_writes_to_owner();
         Self {
             store,
+            readers: Arc::default(),
             env,
             runner,
             cache,
-            locks: tokio::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -72,13 +73,25 @@ impl AuthStoreCredentials {
         )
     }
 
-    async fn read_blocking(&self, provider_id: &str) -> Result<Option<Credential>, AuthError> {
+    async fn read_blocking<T: Send + 'static>(
+        &self,
+        provider_id: &str,
+        read: impl FnOnce(&ovo_config::AuthStore) -> Result<T, ovo_config::auth::AuthStoreError>
+        + Send
+        + 'static,
+    ) -> Result<T, AuthError> {
+        // Provider probes run concurrently, but every read takes the same exclusive
+        // file lock. Queue before dispatch so only one worker backs off on that lock,
+        // even if the caller drops its future while the worker is still running.
+        let turn = Arc::clone(&self.readers).lock_owned().await;
         let store = Arc::clone(&self.store);
-        let provider = provider_id.to_owned();
-        tokio::task::spawn_blocking(move || store.read(&provider))
-            .await
-            .map_err(|error| Self::join_error(&error))?
-            .map_err(|error| Self::auth_error(provider_id, &error))
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            read(&store)
+        })
+        .await
+        .map_err(|error| Self::join_error(&error))?
+        .map_err(|error| Self::auth_error(provider_id, &error))
     }
 
     /// `AuthStorage.read`'s resolution: templates through the credential
@@ -106,13 +119,41 @@ impl AuthStoreCredentials {
     }
 }
 
+fn modify_locked(
+    store: &ovo_config::AuthStore,
+    provider: &str,
+    change: CredentialMutation,
+) -> Result<Option<Credential>, AuthError> {
+    let mut rejection = None;
+    let result = store.transaction(provider, |current, reserve| {
+        let runtime = tokio::runtime::Handle::current();
+        let decision = runtime.block_on(change.run(current, |grant| {
+            reserve(grant).map_err(|error| AuthStoreCredentials::auth_error(provider, &error))
+        }));
+        match decision {
+            Ok(next) => Ok(next),
+            Err(error) => {
+                rejection = Some(error);
+                Ok(None)
+            }
+        }
+    });
+    rejection.map_or_else(
+        || result.map_err(|error| AuthStoreCredentials::auth_error(provider, &error)),
+        Err,
+    )
+}
+
 impl CredentialStore for AuthStoreCredentials {
     fn read<'a>(
         &'a self,
         provider_id: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async move {
-            let credential = self.read_blocking(provider_id).await?;
+            let provider = provider_id.to_owned();
+            let credential = self
+                .read_blocking(provider_id, move |store| store.read(&provider))
+                .await?;
             Ok(match credential {
                 Some(credential) => Some(self.resolve_stored(credential).await),
                 None => None,
@@ -123,45 +164,20 @@ impl CredentialStore for AuthStoreCredentials {
     fn list(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>> {
-        Box::pin(async move {
-            let store = Arc::clone(&self.store);
-            tokio::task::spawn_blocking(move || store.list())
-                .await
-                .map_err(|error| Self::join_error(&error))?
-                .map_err(|error| Self::auth_error("", &error))
-        })
+        Box::pin(self.read_blocking("", ovo_config::AuthStore::list))
     }
 
-    fn modify<'a>(
+    fn mutate<'a>(
         &'a self,
         provider_id: &'a str,
-        f: ModifyFn<'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        mutation: CredentialMutation,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<Option<Credential>, AuthError>> {
+        let store = Arc::clone(&self.store);
+        let provider = provider_id.to_owned();
         Box::pin(async move {
-            // `AuthStore.modify` is synchronous and cannot run the async
-            // write callback, so the adapter serializes per provider
-            // itself (the `InMemoryCredentialStore` pattern): blocking
-            // read, async callback, blocking write.
-            let lock = Arc::clone(
-                self.locks
-                    .lock()
-                    .await
-                    .entry(provider_id.to_owned())
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            );
-            let _guard = lock.lock().await;
-            let current = self.read_blocking(provider_id).await?;
-            let Some(next) = f(current).await else {
-                return self.read_blocking(provider_id).await;
-            };
-            let store = Arc::clone(&self.store);
-            let provider = provider_id.to_owned();
-            let write = next.clone();
-            tokio::task::spawn_blocking(move || store.set(&provider, write))
+            tokio::task::spawn_blocking(move || modify_locked(&store, &provider, mutation))
                 .await
                 .map_err(|error| Self::join_error(&error))?
-                .map_err(|error| Self::auth_error(provider_id, &error))?;
-            Ok(Some(next))
         })
     }
 
@@ -332,7 +348,7 @@ mod tests {
             .credentials
             .modify(
                 "newprov",
-                Box::new(move |_current| Box::pin(async move { Some(written) })),
+                Box::new(move |_current| Box::pin(async move { Ok(Some(written)) })),
             )
             .await
             .expect("modify");

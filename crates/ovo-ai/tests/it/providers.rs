@@ -98,6 +98,16 @@ fn no_files() -> Arc<dyn FileRead> {
     Arc::new(NoFileRead)
 }
 
+fn offline_providers() -> Vec<SpecProvider> {
+    builtin_providers(
+        &http(),
+        &empty_env(),
+        &no_files(),
+        &ovo_ai::auth::system_clock(),
+    )
+    .unwrap_or_else(|e| panic!("providers: {e}"))
+}
+
 fn credential(value: &Value) -> Option<ApiKeyCredential> {
     value.as_object().map(|object| ApiKeyCredential {
         key: object
@@ -156,8 +166,7 @@ fn adc_vector_fixture_paths_are_platform_native() {
 /// parity: AI-PROVIDERS-ALL
 #[tokio::test]
 async fn static_chat_inventory() {
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     let cases = vectors();
     let ids: Vec<&str> = providers.iter().map(Provider::id).collect();
     let wanted: Vec<&str> = cases
@@ -215,8 +224,7 @@ async fn static_chat_inventory() {
 /// request key enters the same resolution ahead of the stored credential.
 #[tokio::test]
 async fn static_chat_credentials() {
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     let cases = vectors();
     let ids: Vec<&str> = providers.iter().map(Provider::id).collect();
     let wanted: Vec<&str> = cases
@@ -294,10 +302,10 @@ impl CredentialStore for DenyStore {
             ))
         })
     }
-    fn modify<'a>(
+    fn mutate<'a>(
         &'a self,
         _id: &'a str,
-        _f: ovo_ai::auth::store::ModifyFn<'a>,
+        _f: ovo_ai::auth::store::CredentialMutation,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async {
             Err(AuthError::models(
@@ -398,10 +406,10 @@ async fn request_key_beats_stored_through_models() {
             "qwen-token-plan",
             Box::new(move |_| {
                 Box::pin(async move {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(String::from("stored"))),
                         env: None,
-                    }))
+                    })))
                 })
             }),
         )
@@ -417,6 +425,7 @@ async fn request_key_beats_stored_through_models() {
                 api_key: Some(secrecy::SecretString::from(String::from("request"))),
                 env: None,
                 signal: None,
+                min_oauth_validity_ms: None,
             },
         )
         .await
@@ -780,7 +789,7 @@ fn codex_credential(access: String, expires: f64) -> Credential {
 
 /// parity: AI-API-CODEX
 /// Production dispatch reads the current stored OAuth credential on every
-/// turn. Missing, wrong-type, empty and expired credentials fail before HTTP.
+/// turn. Unusable credentials must not reach the model endpoint.
 #[tokio::test]
 async fn codex_uses_current_oauth() {
     const ID: &str = "openai-codex";
@@ -805,7 +814,15 @@ async fn codex_uses_current_oauth() {
     create.env = Some(empty_env());
     create.file_read = Some(no_files());
     create.credentials = Some(Arc::clone(&store));
-    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    // Fail HTTPS proxy selection locally for the expired grant. The
+    // loopback model endpoint uses HTTP and remains reachable.
+    let mut config = HttpClientConfig::default();
+    config.env = Some(Map::from_iter([(
+        "HTTPS_PROXY".into(),
+        json!("invalid://offline"),
+    )]));
+    let models = builtin_models(create, &Arc::new(HttpClient::new(config)))
+        .unwrap_or_else(|e| panic!("models: {e}"));
     let mut model = models
         .get_model(ID, "gpt-5.6-luna")
         .unwrap_or_else(|| panic!("codex model"));
@@ -834,9 +851,12 @@ async fn codex_uses_current_oauth() {
             Some(codex_credential(String::from("expired"), 0.0)),
             "OAuth refresh failed for openai-codex",
         ),
+        // Upstream checks only expiry: an empty but unexpired access
+        // token resolves, and the API layer rejects the empty bearer
+        // before any request leaves.
         (
             Some(codex_credential(String::new(), FUTURE)),
-            "OAuth refresh failed for openai-codex",
+            "No API key for provider: openai-codex",
         ),
     ] {
         if let Some(credential) = credential {
@@ -1191,9 +1211,7 @@ async fn builtin_providers_dispatch_every_api() {
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
     .unwrap_or_else(|e| panic!("context: {e}"));
-    for provider in builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"))
-    {
+    for provider in offline_providers() {
         let id = provider.id().to_owned();
         let mut apis: Vec<String> = Vec::new();
         for model in provider.get_models().iter() {
@@ -1527,8 +1545,7 @@ async fn vertex_adc_probe_uses_cloudsdk_config_path() {
         ),
     ]);
     let files = MapFileExists::new([path.clone()]);
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     let vertex = providers
         .iter()
         .find(|provider| provider.id() == "google-vertex")
@@ -1619,7 +1636,7 @@ async fn vertex_request_env_selects_the_adc_file() {
                 .modify(
                     "google-vertex",
                     Box::new(move |_| {
-                        Box::pin(async move { Some(Credential::ApiKey(credential)) })
+                        Box::pin(async move { Ok(Some(Credential::ApiKey(credential))) })
                     }),
                 )
                 .await
@@ -1682,7 +1699,7 @@ async fn replay_cloudflare_route(entry: &Value) {
         credentials
             .modify(
                 provider_id,
-                Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+                Box::new(move |_| Box::pin(async move { Ok(Some(Credential::ApiKey(stored))) })),
             )
             .await
             .unwrap_or_else(|error| panic!("{name}: store credential: {error}"));
@@ -1866,7 +1883,7 @@ async fn cloudflare_empty_stored_key_makes_no_http() {
             "cloudflare-ai-gateway",
             Box::new(move |_| {
                 Box::pin(async move {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(String::new())),
                         env: json!({
                             "CLOUDFLARE_ACCOUNT_ID": "stored-account",
@@ -1874,7 +1891,7 @@ async fn cloudflare_empty_stored_key_makes_no_http() {
                         })
                         .as_object()
                         .cloned(),
-                    }))
+                    })))
                 })
             }),
         )
@@ -2056,7 +2073,7 @@ async fn malformed_stored_id_gives_no_auth(
     credentials
         .modify(
             provider_id,
-            Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+            Box::new(move |_| Box::pin(async move { Ok(Some(Credential::ApiKey(stored))) })),
         )
         .await
         .unwrap_or_else(|error| panic!("{provider_id}: store credential: {error}"));
@@ -2080,8 +2097,7 @@ async fn malformed_stored_id_gives_no_auth(
 }
 
 async fn cloudflare_malformed_stored_ids_give_no_auth() {
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     for (provider_id, invalid_name) in [
         ("cloudflare-ai-gateway", "CLOUDFLARE_ACCOUNT_ID"),
         ("cloudflare-ai-gateway", "CLOUDFLARE_GATEWAY_ID"),
@@ -2108,8 +2124,7 @@ async fn cloudflare_workers_ignores_malformed_stored_gateway_id() {
         .as_object()
         .cloned(),
     };
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     let provider = providers
         .iter()
         .find(|provider| provider.id() == provider_id)
@@ -2153,7 +2168,7 @@ async fn cloudflare_workers_ignores_malformed_stored_gateway_id() {
     credentials
         .modify(
             provider_id,
-            Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+            Box::new(move |_| Box::pin(async move { Ok(Some(Credential::ApiKey(stored))) })),
         )
         .await
         .unwrap_or_else(|error| panic!("{provider_id}: store credential: {error}"));
@@ -2252,7 +2267,7 @@ async fn cloudflare_reresolves_credentials_without_touching_template() {
                 "cloudflare-ai-gateway",
                 Box::new(move |_| {
                     Box::pin(async move {
-                        Some(Credential::ApiKey(ApiKeyCredential {
+                        Ok(Some(Credential::ApiKey(ApiKeyCredential {
                             key: Some(secrecy::SecretString::from(String::from("stored-token"))),
                             env: json!({
                                 "CLOUDFLARE_ACCOUNT_ID": account,
@@ -2260,7 +2275,7 @@ async fn cloudflare_reresolves_credentials_without_touching_template() {
                             })
                             .as_object()
                             .cloned(),
-                        }))
+                        })))
                     })
                 }),
             )
@@ -2306,8 +2321,7 @@ async fn cloudflare_workers_resolution_ignores_gateway_id() {
         .unwrap_or_else(|| panic!("workers ambient-key-stored-ids resolution"));
     let (env, files) = resolution_env_and_files(resolution);
     let stored = credential(&resolution["credential"]);
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = offline_providers();
     let provider = providers
         .iter()
         .find(|provider| provider.id() == "cloudflare-workers-ai")
@@ -2553,7 +2567,7 @@ async fn copilot_headers() {
         .unwrap_or_else(|| panic!("github-copilot copilotHeaders cases"));
     let env = empty_env();
     let files = no_files();
-    let providers = builtin_providers(&http(), &env, &files)
+    let providers = builtin_providers(&http(), &env, &files, &ovo_ai::auth::system_clock())
         .unwrap_or_else(|e| panic!("builtin providers: {e}"));
     for entry in cases {
         let name = entry["name"].as_str().unwrap_or_default();
@@ -2648,10 +2662,10 @@ async fn mistral_auth_precedence() {
                 "mistral",
                 Box::new(move |_| {
                     Box::pin(async move {
-                        Some(Credential::ApiKey(ApiKeyCredential {
+                        Ok(Some(Credential::ApiKey(ApiKeyCredential {
                             key: Some(secrecy::SecretString::from(key)),
                             env: None,
-                        }))
+                        })))
                     })
                 }),
             )
