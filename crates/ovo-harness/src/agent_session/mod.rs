@@ -2612,13 +2612,6 @@ impl AgentSession {
         self.bash_tasks.wait().await;
         self.resource_reads.close();
         self.resource_reads.wait().await;
-        // The agent owns both the listener and the compaction hooks, which
-        // in turn retain Shared. No callback needs the agent after settlement.
-        self.shared
-            .agent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
         self.shared.writer.close().await
     }
 }
