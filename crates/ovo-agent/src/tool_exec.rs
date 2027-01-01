@@ -202,8 +202,7 @@ pub(crate) async fn prepare_tool_call(
     };
 
     let mut prepared_call = tool_call.clone();
-    let prepared_arguments = tool.prepare_arguments(tool_call.arguments.clone());
-    prepared_call.arguments = prepared_arguments;
+    prepared_call.arguments = tool.prepare_arguments(prepared_call.arguments);
     let mut args = match validate_tool_arguments(tool.tool(), &prepared_call) {
         Ok(arguments) => Value::Object(arguments),
         Err(error) => {
