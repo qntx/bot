@@ -840,13 +840,20 @@ async fn plain_and_normalized_delivery() {
     let mut second = support::prompt_run(&runtime, "start paused".to_owned(), Vec::new()).await;
     let waiter = entered.notified();
     tokio::pin!(waiter);
-    loop {
+    let mut reached = false;
+    for _ in 0..4096 {
+        if reached {
+            break;
+        }
         tokio::select! {
             biased;
-            () = &mut waiter => break,
-            _ = second.next() => {}
+            () = &mut waiter => reached = true,
+            event = second.next() => {
+                assert!(event.is_some(), "event stream ended before the provider was reached");
+            }
         }
     }
+    assert!(reached, "provider never reached within the event budget");
     assert!(
         runtime
             .follow_up(
