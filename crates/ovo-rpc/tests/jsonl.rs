@@ -48,6 +48,10 @@ fn framing_is_chunk_invariant() {
     );
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "vector replay helper fails fast on malformed fixture JSON"
+)]
 fn byte_chunks(value: &serde_json::Value) -> Vec<Vec<u8>> {
     value
         .as_array()
@@ -66,6 +70,10 @@ fn byte_chunks(value: &serde_json::Value) -> Vec<Vec<u8>> {
 
 /// parity: SDK-JSONL
 #[test]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "vector replay test requires the pinned fixture fields"
+)]
 fn sdk_jsonl_vectors_match_raw_framer() {
     let cases = ovo_testkit::support::vector_cases("vectors/sdk/jsonl.json");
     assert!(cases.len() >= 3, "expected at least 3 SDK-JSONL cases");

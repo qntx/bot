@@ -501,10 +501,12 @@ pub fn parse_js_iso_date(text: &str) -> Option<ParsedJsIsoDate> {
     Some(ParsedJsIsoDate::UtcMs(time_ms))
 }
 
-/// V8's ISO date-time parser (not the legacy parser), treating offset-less
-/// date-times as UTC for timezone-independent callers such as HTTP retry
-/// headers. Session callers use [`parse_js_iso_date`] to apply the local
-/// timezone to offset-less date-times.
+/// V8's ISO date-time parser (not the legacy parser), defaulting offset-less
+/// date-times to UTC.
+///
+/// Used by timezone-independent callers such as HTTP retry headers. Session
+/// callers use [`parse_js_iso_date`] to apply the local timezone to
+/// offset-less date-times.
 #[must_use]
 pub fn js_iso_date_parse(text: &str) -> Option<i64> {
     match parse_js_iso_date(text)? {
