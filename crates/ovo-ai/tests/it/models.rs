@@ -47,6 +47,19 @@ use secrecy::ExposeSecret;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
+/// An OAuth refresh callback that always fails — for providers whose
+/// flows never reach rotation in the test.
+fn failing_refresh() -> ovo_ai::auth::resolve::OauthRefresh {
+    Arc::new(|_credential, _signal| {
+        Box::pin(async {
+            Err(ModelsError::new(
+                ModelsErrorCode::Oauth,
+                "refresh unavailable in this test",
+            ))
+        })
+    })
+}
+
 fn test_model(provider: &str, id: &str) -> Model {
     serde_json::from_value(json!({
         "id": id,
@@ -305,10 +318,10 @@ async fn enumerates_credential_metadata_without_exposing_secrets() {
             "api-provider",
             Box::new(|_| {
                 Box::pin(async {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(String::from("secret"))),
                         env: None,
-                    }))
+                    })))
                 })
             }),
         )
@@ -1569,10 +1582,10 @@ async fn resolves_auth_stored_credential_owns_the_provider() {
             "p1",
             Box::new(|_| {
                 Box::pin(async {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(String::from("stored-key"))),
                         env: None,
-                    }))
+                    })))
                 })
             }),
         )
@@ -1629,12 +1642,12 @@ impl CredentialStore for CountingStore {
         self.inner.list()
     }
 
-    fn modify<'a>(
+    fn mutate<'a>(
         &'a self,
         id: &'a str,
-        f: ovo_ai::auth::store::ModifyFn<'a>,
+        mutation: ovo_ai::auth::store::CredentialMutation,
     ) -> BoxFuture<'a, Result<Option<Credential>, AuthError>> {
-        self.inner.modify(id, f)
+        self.inner.mutate(id, mutation)
     }
 
     fn delete<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), AuthError>> {
@@ -1648,11 +1661,15 @@ async fn check_auth_and_get_available_read_credential_store_once_per_provider() 
     let mut options = CreateModelsOptions::default();
     options.credentials = Some(Arc::<CountingStore>::clone(&store));
     let models = create_models(options);
+    let http = codex_http();
     let ids = ["ambient", "missing", "oauth", "stored"];
     for id in ids {
         let mut provider = TestProvider::new(id);
         provider.auth.api_key = Some(env_key_auth((id == "ambient").then_some("test")));
-        provider.auth.oauth = Some(ovo_ai::auth::resolve::openai_codex_oauth());
+        provider.auth.oauth = Some(ovo_ai::auth::resolve::openai_codex_oauth(
+            &http,
+            &ovo_ai::auth::system_clock(),
+        ));
         provider.set(&models);
     }
     store_api_key_account(&store.inner, "stored", "first", "test").await;
@@ -1719,12 +1736,13 @@ async fn checks_provider_auth_without_oauth_and_filters_available_models() {
             to_auth: Arc::new(|credential| {
                 let access = ExposeSecret::expose_secret(&credential.access).to_owned();
                 Box::pin(async move {
-                    ModelAuth {
+                    Ok(ModelAuth {
                         api_key: Some(secrecy::SecretString::from(access)),
                         ..ModelAuth::default()
-                    }
+                    })
                 })
             }),
+            refresh: failing_refresh(),
         }),
     };
     models.set_provider(Arc::new(oauth));
@@ -1733,13 +1751,13 @@ async fn checks_provider_auth_without_oauth_and_filters_available_models() {
             "oauth",
             Box::new(|_| {
                 Box::pin(async {
-                    Some(Credential::OAuth(OAuthCredential {
+                    Ok(Some(Credential::OAuth(OAuthCredential {
                         access: secrecy::SecretString::from(String::from("expired")),
                         refresh: secrecy::SecretString::from(String::from("refresh")),
                         expires: 0.0,
                         extra: Map::new(),
                         key_order: Vec::new(),
-                    }))
+                    })))
                 })
             }),
         )
@@ -1807,12 +1825,13 @@ async fn runs_provider_login_and_logout_through_the_credential_store() {
             to_auth: Arc::new(|credential| {
                 let access = ExposeSecret::expose_secret(&credential.access).to_owned();
                 Box::pin(async move {
-                    ModelAuth {
+                    Ok(ModelAuth {
                         api_key: Some(secrecy::SecretString::from(access)),
                         ..ModelAuth::default()
-                    }
+                    })
                 })
             }),
+            refresh: failing_refresh(),
         }),
     };
     models.set_provider(Arc::new(provider));
@@ -1861,13 +1880,13 @@ async fn a_stored_credential_without_a_matching_handler_blocks_ambient_fallback(
             "p1",
             Box::new(|_| {
                 Box::pin(async {
-                    Some(Credential::OAuth(OAuthCredential {
+                    Ok(Some(Credential::OAuth(OAuthCredential {
                         access: secrecy::SecretString::from(String::from("a")),
                         refresh: secrecy::SecretString::from(String::from("r")),
                         expires: 0.0,
                         extra: Map::new(),
                         key_order: Vec::new(),
-                    }))
+                    })))
                 })
             }),
         )
@@ -1902,10 +1921,10 @@ impl CredentialStore for FailingStore {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>> {
         Box::pin(async { Ok(Vec::new()) })
     }
-    fn modify<'a>(
+    fn mutate<'a>(
         &'a self,
         _id: &'a str,
-        _f: ovo_ai::auth::store::ModifyFn<'a>,
+        _f: ovo_ai::auth::store::CredentialMutation,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
         Box::pin(async { Err(AuthError::models(ModelsErrorCode::Auth, "disk on fire")) })
     }
@@ -2096,7 +2115,7 @@ async fn store_api_key_account(
             provider_id,
             Box::new(move |_| {
                 Box::pin(async move {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(key)),
                         env: Some(
                             json!({"ACCOUNT_ID": account})
@@ -2104,7 +2123,7 @@ async fn store_api_key_account(
                                 .cloned()
                                 .unwrap_or_default(),
                         ),
-                    }))
+                    })))
                 })
             }),
         )
@@ -3811,8 +3830,9 @@ fn store_entry_drops_unknown_model_types() {
     assert!(malformed.is_err(), "malformed chat element must error");
 }
 
-/// B6 — a resolver awaiting `input.signal.cancelled()` returns when
-/// the caller cancels `overrides.signal`.
+/// B6 — cancelling `overrides.signal` rejects the resolution: the
+/// outer `raceWithAbortSignal` settles before the abandoned resolver,
+/// which upstream also leaves running.
 #[tokio::test]
 async fn resolver_honors_overrides_signal() {
     let models = models();
@@ -3846,10 +3866,14 @@ async fn resolver_honors_overrides_signal() {
         models.get_auth(ProviderOrModel::Id("p1"), &overrides),
     )
     .await;
-    let resolution = result
+    let error = result
         .unwrap_or_else(|_| panic!("get_auth hung after signal cancel"))
-        .unwrap_or_else(|e| panic!("get_auth: {e}"));
-    assert!(resolution.is_none());
+        .expect_err("the race rejects with the abort error");
+    assert_eq!(
+        error.to_string(),
+        "This operation was aborted",
+        "raceWithAbortSignal rejection"
+    );
 }
 
 /// B2 — providers refresh concurrently: two 400ms refreshes finish
@@ -4296,17 +4320,19 @@ async fn check_auth_uses_the_check_hook_and_propagates_its_errors() {
     assert!(text.contains("probe boom"), "{text}");
 }
 
-/// B3 — a credential-store read failure surfaces `Auth` from
-/// `check_auth`.
-#[tokio::test]
+/// B3 — a failed credential read surfaces `Auth` even while other providers wait.
+#[tokio::test(start_paused = true)]
 async fn credential_read_failure_surfaces_in_check_auth() {
     struct FailingStore;
     impl CredentialStore for FailingStore {
         fn read<'a>(
             &'a self,
-            _provider_id: &'a str,
+            provider_id: &'a str,
         ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>
         {
+            if provider_id != "p1" {
+                return Box::pin(std::future::pending());
+            }
             Box::pin(async { Err(AuthError::Io(std::io::Error::other("boom"))) })
         }
         fn list(
@@ -4315,10 +4341,10 @@ async fn credential_read_failure_surfaces_in_check_auth() {
         {
             Box::pin(async { Ok(Vec::new()) })
         }
-        fn modify<'a>(
+        fn mutate<'a>(
             &'a self,
             _provider_id: &'a str,
-            _f: ovo_ai::auth::store::ModifyFn<'a>,
+            _f: ovo_ai::auth::store::CredentialMutation,
         ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>
         {
             Box::pin(async { Ok(None) })
@@ -4335,6 +4361,9 @@ async fn credential_read_failure_surfaces_in_check_auth() {
         value.credentials = Some(Arc::new(FailingStore));
         value
     });
+    for index in 0..40 {
+        models.set_provider(Arc::new(TestProvider::new(&format!("waiting-{index}"))));
+    }
     models.set_provider(Arc::new(TestProvider::new("p1")));
     let error = models
         .check_auth("p1")
@@ -4347,6 +4376,15 @@ async fn credential_read_failure_surfaces_in_check_auth() {
             .contains("Credential store read failed for p1"),
         "{error}"
     );
+    let listing = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        models.get_available(None),
+    )
+    .await
+    .expect("a failed scan must not wait for other readers")
+    .expect_err("the scan must report the store failure");
+    assert_eq!(listing.code, error.code);
+    assert_eq!(listing.to_string(), error.to_string());
 }
 
 /// Cancelling the caller mid-refresh resolves `aborted`, records no
@@ -4595,7 +4633,10 @@ fn codex_registry(
     let mut options = CreateModelsOptions::default();
     options.credentials = Some(credentials);
     let models = create_models(options);
-    let oauth = ovo_ai::auth::resolve::openai_codex_oauth();
+    let http = Arc::new(ovo_ai::http::client::HttpClient::new(
+        ovo_ai::http::client::HttpClientConfig::default(),
+    ));
+    let oauth = ovo_ai::auth::resolve::openai_codex_oauth(&http, &ovo_ai::auth::system_clock());
     assert_eq!(
         oauth.name, "OpenAI (ChatGPT Plus/Pro)",
         "OAuth display name"
@@ -4675,20 +4716,10 @@ async fn codex_stored_oauth_resolution() {
             key_order: vec![],
         })
     };
-    for c in [credential("stale", 0.0), credential("", FUTURE)] {
-        models.login(ID, c.clone()).await.unwrap();
-        assert_eq!(
-            models.check_auth(ID).await.unwrap().unwrap().kind.as_str(),
-            "oauth"
-        );
-        let error = models
-            .get_auth(ProviderOrModel::Id(ID), &overrides)
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, ModelsErrorCode::Oauth);
-        assert_eq!(error.to_string(), "OAuth refresh failed for openai-codex");
-        assert_eq!(store.read(ID).await.unwrap(), Some(c));
-    }
+    // Rotation mechanics (stale, empty, concurrent, transport shapes)
+    // are the oauth_rotation acceptance. Here the fresh-credential
+    // paths stay offline: a fresh token resolves without any exchange
+    // and `check_auth` never refreshes.
     let first = credential("first-access", FUTURE);
     models.login(ID, first.clone()).await.unwrap();
     let snapshot = models
@@ -4735,4 +4766,1467 @@ async fn codex_stored_oauth_resolution() {
             .iter()
             .all(|(_, o)| o.api_key.as_ref().unwrap().expose_secret() == "second-access")
     );
+}
+
+/// parity: AI-AUTH-OAUTH
+mod oauth_rotation_support {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use ovo_ai::auth::resolve::{AuthClock, OAuthAuth, OauthRefresh};
+    use ovo_ai::auth::types::{ModelAuth, OAuthCredential};
+    use ovo_ai::models_error::{ModelsError, ModelsErrorCode};
+    use ovo_ai::provider::ProviderAuth;
+    use secrecy::{ExposeSecret, SecretString};
+    use serde_json::Map;
+
+    use super::{TestProvider, env_key_auth};
+
+    /// The frozen decision instant for every rotation scenario.
+    pub(crate) const NOW: f64 = 1_800_000_000_000.0;
+
+    pub(crate) fn frozen_clock() -> AuthClock {
+        Arc::new(|| NOW)
+    }
+
+    pub(crate) fn oauth_credential(access: &str, refresh: &str, expires: f64) -> OAuthCredential {
+        OAuthCredential {
+            access: SecretString::from(access.to_owned()),
+            refresh: SecretString::from(refresh.to_owned()),
+            expires,
+            extra: Map::new(),
+            key_order: Vec::new(),
+        }
+    }
+
+    pub(crate) fn access_of(credential: &OAuthCredential) -> String {
+        ExposeSecret::expose_secret(&credential.access).to_owned()
+    }
+
+    /// What the scripted exchange does when entered.
+    pub(crate) enum Exchange {
+        /// Return a rotated credential immediately.
+        Rotate,
+        /// Fail immediately with the given secret-bearing message.
+        Fail(&'static str),
+        /// Announce the entry, wait for the release, then rotate.
+        /// `notify_one` stores a permit, so neither direction can be
+        /// missed no matter which side arrives first.
+        Gated {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        },
+        /// Never answer unless the exchange signal cancels it.
+        UntilCancelled,
+        /// Rotate, but the new token expires almost immediately.
+        RotateTooSoon,
+    }
+
+    /// Records every exchange entry and runs the next scripted step.
+    #[derive(Clone)]
+    pub(crate) struct ScriptedRefresh {
+        pub(crate) calls: Arc<Mutex<Vec<String>>>,
+        steps: Arc<Mutex<VecDeque<Exchange>>>,
+    }
+
+    impl ScriptedRefresh {
+        pub(crate) fn new(steps: Vec<Exchange>) -> Self {
+            Self {
+                calls: Arc::new(Mutex::new(Vec::new())),
+                steps: Arc::new(Mutex::new(steps.into_iter().collect())),
+            }
+        }
+
+        pub(crate) fn count(&self) -> usize {
+            self.calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+        }
+
+        pub(crate) fn handler(&self) -> OauthRefresh {
+            let calls = Arc::clone(&self.calls);
+            let steps = Arc::clone(&self.steps);
+            Arc::new(move |credential, signal| {
+                let step = steps
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .pop_front()
+                    .unwrap_or(Exchange::Rotate);
+                calls
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(access_of(&credential));
+                Box::pin(async move {
+                    match step {
+                        Exchange::Rotate => Ok(rotated_credential(false)),
+                        Exchange::RotateTooSoon => Ok(rotated_credential(true)),
+                        Exchange::Fail(message) => {
+                            Err(ModelsError::new(ModelsErrorCode::Oauth, message))
+                        }
+                        Exchange::Gated { entered, release } => {
+                            entered.notify_one();
+                            release.notified().await;
+                            Ok(rotated_credential(false))
+                        }
+                        Exchange::UntilCancelled => {
+                            signal.cancelled().await;
+                            Err(ModelsError::new(ModelsErrorCode::Oauth, "exchange aborted"))
+                        }
+                    }
+                })
+            })
+        }
+    }
+
+    /// The rotation result: one hour of validity from the frozen
+    /// instant, or nearly none for the too-soon step.
+    pub(crate) fn rotated_credential(too_soon: bool) -> OAuthCredential {
+        oauth_credential(
+            "rotated-access",
+            "rotated-refresh",
+            NOW + if too_soon { 1_000.0 } else { 3_600_000.0 },
+        )
+    }
+
+    /// The OAuth handler shape the tests share: `to_auth` mirrors the
+    /// upstream access-token pass-through.
+    pub(crate) fn test_oauth(refresh: OauthRefresh) -> OAuthAuth {
+        OAuthAuth {
+            name: String::from("Test OAuth"),
+            to_auth: Arc::new(|credential| {
+                let access = credential.access.clone();
+                Box::pin(async move {
+                    Ok(ModelAuth {
+                        api_key: Some(access),
+                        ..ModelAuth::default()
+                    })
+                })
+            }),
+            refresh,
+        }
+    }
+
+    /// A provider whose only auth is the scripted OAuth handler.
+    pub(crate) fn oauth_provider(id: &str, refresh: OauthRefresh) -> TestProvider {
+        let mut provider = TestProvider::new(id);
+        provider.auth = ProviderAuth {
+            api_key: None,
+            oauth: Some(test_oauth(refresh)),
+        };
+        provider
+    }
+
+    /// A provider with ambient env auth alongside the scripted OAuth
+    /// handler — proves the resolution never falls back.
+    pub(crate) fn oauth_provider_with_env_key(id: &str, refresh: OauthRefresh) -> TestProvider {
+        let mut provider = TestProvider::new(id);
+        provider.auth = ProviderAuth {
+            api_key: Some(env_key_auth(Some("ambient-key"))),
+            oauth: Some(test_oauth(refresh)),
+        };
+        provider
+    }
+}
+
+/// parity: AI-AUTH-OAUTH — shared scenario harness.
+mod oauth_rotation_rig {
+    use std::sync::Arc;
+
+    use ovo_ai::auth::resolve::AuthResolutionOverrides;
+    use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore};
+    use ovo_ai::auth::types::{AuthResult, Credential};
+    use ovo_ai::models::ProviderOrModel;
+    use ovo_ai::models::{CreateModelsOptions, Models, create_models};
+    use secrecy::ExposeSecret;
+
+    use super::oauth_rotation_support::{
+        Exchange, ScriptedRefresh, frozen_clock, oauth_credential, oauth_provider,
+    };
+
+    pub(crate) const PROVIDER: &str = "rotating";
+
+    /// A registry wired to an in-memory store under the frozen clock,
+    /// with the scripted OAuth provider installed.
+    pub(crate) struct Rig {
+        pub(crate) models: Arc<Models>,
+        pub(crate) store: Arc<dyn CredentialStore>,
+        pub(crate) scripted: ScriptedRefresh,
+    }
+
+    impl Rig {
+        pub(crate) fn new(steps: Vec<Exchange>) -> Self {
+            Self::with_store(steps, Arc::new(InMemoryCredentialStore::new()))
+        }
+
+        pub(crate) fn with_store(steps: Vec<Exchange>, store: Arc<dyn CredentialStore>) -> Self {
+            let scripted = ScriptedRefresh::new(steps);
+            let mut options = CreateModelsOptions::default();
+            options.credentials = Some(Arc::clone(&store));
+            options.clock = Some(frozen_clock());
+            let models = create_models(options);
+            oauth_provider(PROVIDER, scripted.handler()).set(&models);
+            Self {
+                models,
+                store,
+                scripted,
+            }
+        }
+
+        /// Seed the stored credential at `expires`.
+        pub(crate) async fn seed(&self, expires: f64) {
+            self.store
+                .modify(
+                    PROVIDER,
+                    Box::new(move |_current| {
+                        Box::pin(async move {
+                            Ok(Some(Credential::OAuth(oauth_credential(
+                                "stale-access",
+                                "stale-refresh",
+                                expires,
+                            ))))
+                        })
+                    }),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("seed: {error}"));
+        }
+
+        pub(crate) async fn resolve(
+            &self,
+        ) -> Result<Option<AuthResult>, ovo_ai::models_error::ModelsError> {
+            self.models
+                .get_auth(
+                    ProviderOrModel::Id(PROVIDER),
+                    &AuthResolutionOverrides::default(),
+                )
+                .await
+        }
+
+        /// The stored credential's access token.
+        pub(crate) async fn stored_access(&self) -> String {
+            let stored = self
+                .store
+                .read(PROVIDER)
+                .await
+                .unwrap_or_else(|error| panic!("read: {error}"))
+                .unwrap_or_else(|| panic!("stored credential"));
+            let Credential::OAuth(stored) = stored else {
+                panic!("expected oauth credential");
+            };
+            super::oauth_rotation_support::access_of(&stored)
+        }
+    }
+
+    /// The resolved access token out of a `get_auth` result.
+    pub(crate) fn resolved_access(result: Option<AuthResult>) -> Option<String> {
+        result
+            .and_then(|r| r.auth.api_key)
+            .map(|key| ExposeSecret::expose_secret(&key).to_owned())
+    }
+}
+
+/// parity: AI-AUTH-OAUTH
+#[tokio::test]
+async fn oauth_rotation_replays_pi() {
+    use oauth_rotation_rig::{PROVIDER, Rig, resolved_access};
+    use oauth_rotation_support::{
+        Exchange, NOW, access_of, frozen_clock, oauth_credential, oauth_provider,
+    };
+
+    for case in ovo_testkit::support::vector_cases("vectors/ai/auth-oauth.json") {
+        let signal = CancellationToken::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let event = case["event"].as_str().unwrap();
+        let steps = match event {
+            "stop" => {
+                signal.cancel();
+                vec![]
+            }
+            "resolve" => vec![],
+            "switch" | "delete" | "late" => vec![Exchange::Gated {
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+            }],
+            _ => panic!("unknown event {event}"),
+        };
+        let rig = Rig::new(steps);
+        if let Some(remaining) = case["remaining"].as_f64() {
+            rig.seed(NOW + remaining).await;
+        }
+        let overrides = AuthResolutionOverrides {
+            signal: Some(signal.clone()),
+            ..AuthResolutionOverrides::default()
+        };
+        let request = rig
+            .models
+            .get_auth(ProviderOrModel::Id(PROVIDER), &overrides);
+        tokio::pin!(request);
+        let outcome = tokio::select! {
+            result = &mut request => result,
+            () = entered.notified() => {
+                signal.cancel();
+                request.await
+            }
+        };
+        let first = match outcome {
+            Ok(auth) => resolved_access(auth),
+            Err(error) => {
+                assert_eq!(error.to_string(), "This operation was aborted");
+                Some("aborted".to_owned())
+            }
+        };
+        let compete = async {
+            match event {
+                "delete" => rig.models.logout(PROVIDER).await.unwrap(),
+                "switch" => {
+                    let replacement = oauth_credential("replacement", "next", NOW + 3_600_000.0);
+                    rig.models
+                        .login(PROVIDER, Credential::OAuth(replacement))
+                        .await
+                        .unwrap();
+                }
+                _ => {
+                    rig.store
+                        .modify(PROVIDER, Box::new(|_| Box::pin(async { Ok(None) })))
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+        tokio::join!(biased; compete, async { release.notify_one() });
+        let post = match rig.store.read(PROVIDER).await.unwrap() {
+            Some(Credential::OAuth(credential)) => Some(access_of(&credential)),
+            None => None,
+            _ => panic!("unexpected credential kind"),
+        };
+        let mut options = CreateModelsOptions::default();
+        options.credentials = Some(Arc::clone(&rig.store));
+        options.clock = Some(frozen_clock());
+        let restart = create_models(options);
+        oauth_provider(PROVIDER, rig.scripted.handler()).set(&restart);
+        let repeat = restart
+            .get_auth(
+                ProviderOrModel::Id(PROVIDER),
+                &AuthResolutionOverrides::default(),
+            )
+            .await
+            .unwrap();
+        let actual = json!({
+            "first": first, "post": post, "repeat": resolved_access(repeat),
+            "exchanges": *rig.scripted.calls.lock().unwrap(),
+        });
+        assert_eq!(actual, case["expected"], "{}", case["name"]);
+    }
+}
+
+/// The acceptance boundary rows: 300000 ms remaining rotates,
+/// 300001 ms does not.
+async fn oauth_rotation_boundary_row(remaining: f64, expect_rotation: bool) {
+    use oauth_rotation_rig::{Rig, resolved_access};
+    use oauth_rotation_support::{Exchange, NOW};
+
+    let rig = Rig::new(vec![Exchange::Rotate]);
+    rig.seed(NOW + remaining).await;
+    let result = rig
+        .resolve()
+        .await
+        .unwrap_or_else(|error| panic!("boundary {remaining}: {error}"));
+    assert_eq!(
+        rig.scripted.count(),
+        usize::from(expect_rotation),
+        "exchange count at {remaining} ms remaining"
+    );
+    let expected = if expect_rotation {
+        "rotated-access"
+    } else {
+        "stale-access"
+    };
+    assert_eq!(
+        resolved_access(result).as_deref(),
+        Some(expected),
+        "resolution at {remaining} ms remaining"
+    );
+    assert_eq!(
+        rig.stored_access().await,
+        expected,
+        "stored credential at {remaining} ms remaining"
+    );
+}
+
+/// Two concurrent resolutions over one stale generation exchange
+/// exactly once; both resolve with the rotated token.
+async fn oauth_rotation_concurrent_rotate_once() {
+    use oauth_rotation_rig::{Rig, resolved_access};
+    use oauth_rotation_support::{Exchange, NOW};
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let rig = Rig::new(vec![Exchange::Gated {
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    }]);
+    rig.seed(NOW).await;
+    let first = {
+        let models = Arc::clone(&rig.models);
+        tokio::spawn(async move {
+            models
+                .get_auth(
+                    ProviderOrModel::Id("rotating"),
+                    &AuthResolutionOverrides::default(),
+                )
+                .await
+        })
+    };
+    let second = {
+        let models = Arc::clone(&rig.models);
+        tokio::spawn(async move {
+            models
+                .get_auth(
+                    ProviderOrModel::Id("rotating"),
+                    &AuthResolutionOverrides::default(),
+                )
+                .await
+        })
+    };
+    // The entry announcement proves the one shared exchange is in
+    // flight; both resolutions are inside it or behind the lock.
+    entered.notified().await;
+    release.notify_one();
+    for (name, task) in [("first", first), ("second", second)] {
+        let outcome = task
+            .await
+            .unwrap_or_else(|error| panic!("{name} task join: {error}"));
+        let result = outcome.unwrap_or_else(|error| panic!("{name} resolution: {error}"));
+        assert_eq!(
+            resolved_access(result).as_deref(),
+            Some("rotated-access"),
+            "{name} sees the rotated token"
+        );
+    }
+    assert_eq!(rig.scripted.count(), 1, "exactly one exchange");
+    assert_eq!(
+        rig.stored_access().await,
+        "rotated-access",
+        "stored rotation"
+    );
+}
+
+/// Offline/rejected/malformed refresh yields the uniform OAuth error
+/// without the cause, never falls back to ambient keys, and leaves the
+/// stored credential untouched.
+async fn oauth_rotation_failed_refresh() {
+    use oauth_rotation_rig::Rig;
+    use oauth_rotation_support::{Exchange, NOW, oauth_provider_with_env_key};
+
+    let rig = Rig::new(vec![Exchange::Fail("server-secret-cause")]);
+    // Reinstall the provider with an ambient API key next to the OAuth
+    // handler: the resolution must not fall back to it.
+    oauth_provider_with_env_key("rotating", rig.scripted.handler()).set(&rig.models);
+    rig.seed(NOW).await;
+    let error = match rig.resolve().await {
+        Err(error) => error,
+        Ok(result) => panic!("the failed rotation must surface, got {result:?}"),
+    };
+    assert_eq!(error.code, ModelsErrorCode::Oauth, "error code");
+    assert_eq!(
+        error.to_string(),
+        "OAuth refresh failed for rotating",
+        "uniform refresh failure text"
+    );
+    assert!(
+        !error.to_string().contains("server-secret-cause"),
+        "the cause must not leak: {error}"
+    );
+    assert_eq!(
+        rig.stored_access().await,
+        "stale-access",
+        "the failed rotation never overwrites the stored credential"
+    );
+}
+
+/// Another writer commits just as the first read returns its snapshot.
+struct SnapshotStore {
+    inner: InMemoryCredentialStore,
+    first: Mutex<Option<Credential>>,
+}
+
+impl CredentialStore for SnapshotStore {
+    fn read<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        let first = self
+            .first
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        match first {
+            Some(value) => Box::pin(async move { Ok(Some(value)) }),
+            None => self.inner.read(provider_id),
+        }
+    }
+
+    fn list(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>> {
+        self.inner.list()
+    }
+
+    fn mutate<'a>(
+        &'a self,
+        provider_id: &'a str,
+        f: ovo_ai::auth::store::CredentialMutation,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        self.inner.mutate(provider_id, f)
+    }
+
+    fn delete<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
+        self.inner.delete(provider_id)
+    }
+}
+
+/// Deletion before the locked recheck leaves no credential, no
+/// resolution, and no exchange.
+async fn oauth_rotation_deletion_leaves_none() {
+    use oauth_rotation_rig::Rig;
+    use oauth_rotation_support::{Exchange, NOW};
+
+    let store: Arc<dyn CredentialStore> = Arc::new(SnapshotStore {
+        inner: InMemoryCredentialStore::new(),
+        first: Mutex::new(Some(Credential::OAuth(
+            oauth_rotation_support::oauth_credential("old", "grant", NOW),
+        ))),
+    });
+    let rig = Rig::with_store(vec![Exchange::Rotate], Arc::clone(&store));
+    let result = rig
+        .resolve()
+        .await
+        .unwrap_or_else(|error| panic!("deletion case: {error}"));
+    assert!(
+        result.is_none(),
+        "a deleted credential resolves as not configured"
+    );
+    assert_eq!(rig.scripted.count(), 0, "no exchange after deletion");
+    assert!(
+        store
+            .read("rotating")
+            .await
+            .unwrap_or_else(|error| panic!("read: {error}"))
+            .is_none(),
+        "no resurrection: the refresh must not write back the deleted entry"
+    );
+}
+
+#[tokio::test]
+async fn oauth_check_does_not_rotate_a_concurrent_login() {
+    use oauth_rotation_rig::{PROVIDER, Rig};
+    use oauth_rotation_support::{NOW, oauth_provider_with_env_key};
+
+    let rig = Rig::with_store(
+        vec![],
+        Arc::new(SnapshotStore {
+            inner: InMemoryCredentialStore::new(),
+            first: Mutex::new(Some(Credential::ApiKey(ApiKeyCredential {
+                key: Some("old".into()),
+                env: None,
+            }))),
+        }),
+    );
+    rig.seed(NOW).await;
+    oauth_provider_with_env_key(PROVIDER, rig.scripted.handler()).set(&rig.models);
+    let check = rig.models.check_auth(PROVIDER).await.unwrap().unwrap();
+    assert_eq!(check.source.as_deref(), Some("stored"));
+    assert_eq!(rig.scripted.count(), 0);
+    assert_eq!(rig.stored_access().await, "stale-access");
+}
+
+/// A store decorator whose `modify` waits before the inner lock: a
+/// cancelled caller is guaranteed to cancel before the mutation runs.
+struct SlowLockStore {
+    inner: InMemoryCredentialStore,
+    queued: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl CredentialStore for SlowLockStore {
+    fn read<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        self.inner.read(provider_id)
+    }
+
+    fn list(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>> {
+        self.inner.list()
+    }
+
+    fn mutate<'a>(
+        &'a self,
+        provider_id: &'a str,
+        f: ovo_ai::auth::store::CredentialMutation,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.queued.notify_one();
+            self.release.notified().await;
+            self.inner.mutate(provider_id, f).await
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
+        self.inner.delete(provider_id)
+    }
+}
+
+/// Cancellation before the mutation writes nothing: no exchange, no
+/// store change.
+async fn oauth_rotation_cancel_before_mutation() {
+    use oauth_rotation_rig::Rig;
+    use oauth_rotation_support::{Exchange, NOW};
+
+    let queued = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let inner = InMemoryCredentialStore::new();
+    inner
+        .modify(
+            "rotating",
+            Box::new(|_| {
+                Box::pin(async {
+                    Ok(Some(Credential::OAuth(
+                        oauth_rotation_support::oauth_credential("stale-access", "r", NOW),
+                    )))
+                })
+            }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("seed: {e}"));
+    let store = Arc::new(ovo_ai::auth::RuntimeCredentials::new(Box::new(
+        SlowLockStore {
+            inner,
+            queued: Arc::clone(&queued),
+            release: Arc::clone(&release),
+        },
+    )));
+    let rig = Rig::with_store(
+        vec![Exchange::Rotate],
+        Arc::<ovo_ai::auth::RuntimeCredentials>::clone(&store),
+    );
+    let cancel = CancellationToken::new();
+    let pending = {
+        let models = Arc::clone(&rig.models);
+        let caller = cancel.clone();
+        tokio::spawn(async move {
+            models
+                .get_auth(
+                    ProviderOrModel::Id("rotating"),
+                    &AuthResolutionOverrides {
+                        signal: Some(caller),
+                        ..AuthResolutionOverrides::default()
+                    },
+                )
+                .await
+        })
+    };
+    queued.notified().await;
+    cancel.cancel();
+    let outcome = pending
+        .await
+        .unwrap_or_else(|join_error| panic!("cancelled task join: {join_error}"));
+    assert!(outcome.is_err(), "the cancelled resolution errors");
+    release.notify_one();
+    store
+        .settled()
+        .await
+        .unwrap_or_else(|e| panic!("drain: {e}"));
+    assert_eq!(
+        rig.scripted.count(),
+        0,
+        "cancel before mutation: no exchange"
+    );
+    assert_eq!(
+        rig.stored_access().await,
+        "stale-access",
+        "cancel before mutation writes nothing"
+    );
+}
+
+/// Cancellation after dispatch: the exchange finishes and persists
+/// exactly once; the repeat uses the persisted rotation without a new
+/// exchange.
+async fn oauth_rotation_cancel_after_dispatch() {
+    use oauth_rotation_rig::{Rig, resolved_access};
+    use oauth_rotation_support::{Exchange, NOW};
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let store = Arc::new(ovo_ai::auth::RuntimeCredentials::new(Box::new(
+        InMemoryCredentialStore::new(),
+    )));
+    let rig = Rig::with_store(
+        vec![Exchange::Gated {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }],
+        Arc::<ovo_ai::auth::RuntimeCredentials>::clone(&store),
+    );
+    rig.seed(NOW).await;
+    let cancel = CancellationToken::new();
+    let pending = {
+        let models = Arc::clone(&rig.models);
+        let caller = cancel.clone();
+        tokio::spawn(async move {
+            models
+                .get_auth(
+                    ProviderOrModel::Id("rotating"),
+                    &AuthResolutionOverrides {
+                        signal: Some(caller),
+                        ..AuthResolutionOverrides::default()
+                    },
+                )
+                .await
+        })
+    };
+    // The entry announcement proves the exchange is in flight;
+    // cancel the caller while it is provably blocked, then release it.
+    entered.notified().await;
+    cancel.cancel();
+    release.notify_one();
+    let outcome = pending
+        .await
+        .unwrap_or_else(|join_error| panic!("late task join: {join_error}"));
+    assert!(outcome.is_err(), "the cancelled caller still errors");
+    store
+        .settled()
+        .await
+        .unwrap_or_else(|e| panic!("drain: {e}"));
+    assert_eq!(
+        rig.scripted.count(),
+        1,
+        "cancel after dispatch: one exchange"
+    );
+    assert_eq!(
+        rig.stored_access().await,
+        "rotated-access",
+        "the dispatched exchange persists independent of the requester"
+    );
+    // Repeat after success: the persisted post-rotation state is fresh,
+    // so no further exchange happens.
+    let repeat = rig
+        .resolve()
+        .await
+        .unwrap_or_else(|error| panic!("repeat: {error}"));
+    assert_eq!(
+        resolved_access(repeat).as_deref(),
+        Some("rotated-access"),
+        "the repeat resolves the persisted rotation"
+    );
+    assert_eq!(
+        rig.scripted.count(),
+        1,
+        "the repeat does not exchange again"
+    );
+}
+
+/// `check_auth` never refreshes.
+async fn oauth_rotation_check_auth_never_refreshes() {
+    use oauth_rotation_rig::Rig;
+    use oauth_rotation_support::NOW;
+
+    let rig = Rig::new(Vec::new());
+    rig.seed(NOW).await;
+    let check = rig
+        .models
+        .check_auth("rotating")
+        .await
+        .unwrap_or_else(|error| panic!("check: {error}"))
+        .unwrap_or_else(|| panic!("check present"));
+    assert_eq!(check.kind.as_str(), "oauth", "check kind");
+    assert_eq!(rig.scripted.count(), 0, "check_auth performs no exchange");
+}
+
+/// An explicit minimum rechecks after rotation; the implicit window
+/// does not.
+async fn oauth_rotation_explicit_minimum_rechecks() {
+    use oauth_rotation_rig::{Rig, resolved_access};
+    use oauth_rotation_support::{Exchange, NOW};
+
+    let rig = Rig::new(vec![Exchange::RotateTooSoon]);
+    rig.seed(NOW).await;
+    let error = match rig
+        .models
+        .get_auth(
+            ProviderOrModel::Id("rotating"),
+            &AuthResolutionOverrides {
+                min_oauth_validity_ms: Some(3_600_000),
+                ..AuthResolutionOverrides::default()
+            },
+        )
+        .await
+    {
+        Err(error) => error,
+        Ok(result) => panic!("the too-soon rotation must be rejected, got {result:?}"),
+    };
+    assert_eq!(error.code, ModelsErrorCode::Oauth, "error code");
+    assert_eq!(
+        error.to_string(),
+        "OAuth refresh returned a token that expires too soon for rotating",
+        "too-soon text"
+    );
+    assert_eq!(
+        rig.scripted.count(),
+        1,
+        "one exchange happened before the recheck"
+    );
+
+    // The same rotation satisfies the implicit window: without an
+    // explicit minimum the resolution accepts it.
+    let implicit = Rig::new(vec![Exchange::RotateTooSoon]);
+    implicit.seed(NOW).await;
+    let result = implicit
+        .resolve()
+        .await
+        .unwrap_or_else(|implicit_error| panic!("implicit window: {implicit_error}"));
+    assert_eq!(
+        resolved_access(result).as_deref(),
+        Some("rotated-access"),
+        "the implicit window does not recheck the rotated expiry"
+    );
+}
+
+/// Credential-mode model refresh rotates only at true expiry, and the
+/// network phase sees the post-rotation credential.
+async fn oauth_rotation_model_refresh_expiry_only() {
+    use std::sync::Mutex;
+
+    use oauth_rotation_rig::Rig;
+    use oauth_rotation_support::{Exchange, NOW, access_of, oauth_provider};
+
+    let rig = Rig::new(vec![Exchange::Rotate]);
+    // Inside the five-minute window but not expired: the catalog
+    // refresh uses the token as-is.
+    rig.seed(NOW + 60_000.0).await;
+    let seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let mut provider = oauth_provider("rotating", rig.scripted.handler());
+    {
+        let seen_entries = Arc::clone(&seen);
+        provider.refresh = Some(Arc::new(move |context| {
+            let entries = Arc::clone(&seen_entries);
+            Box::pin(async move {
+                if context.allow_network {
+                    entries
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(
+                            context
+                                .credential
+                                .as_ref()
+                                .map(|credential| match credential {
+                                    Credential::OAuth(oauth) => access_of(oauth),
+                                    Credential::ApiKey(_) => String::from("api-key"),
+                                    _ => String::from("other"),
+                                }),
+                        );
+                }
+                Ok(())
+            })
+        }));
+    }
+    rig.models.set_provider(Arc::new(provider));
+    let first_snapshot = rig.models.refresh(ModelsRefreshOptions::default()).await;
+    assert!(
+        first_snapshot.errors.is_empty(),
+        "{:?}",
+        first_snapshot.errors
+    );
+    assert_eq!(rig.scripted.count(), 0, "no rotation before true expiry");
+    assert_eq!(
+        *seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        vec![Some(String::from("stale-access"))],
+        "the catalog phase receives the unexpired credential"
+    );
+    // Past expiry: rotation happens under the lock and the network
+    // phase sees the rotated credential.
+    rig.seed(NOW - 1.0).await;
+    let second_snapshot = rig.models.refresh(ModelsRefreshOptions::default()).await;
+    assert!(
+        second_snapshot.errors.is_empty(),
+        "{:?}",
+        second_snapshot.errors
+    );
+    assert_eq!(rig.scripted.count(), 1, "one rotation at true expiry");
+    assert_eq!(
+        *seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        vec![
+            Some(String::from("stale-access")),
+            Some(String::from("rotated-access")),
+        ],
+        "the second catalog phase receives the rotated credential"
+    );
+}
+
+/// The fifteen-second exchange timeout: the provider-facing signal
+/// cancels the exchange and the resolution fails. Paused time on a
+/// dedicated thread runtime keeps this fast and deterministic.
+fn oauth_rotation_exchange_timeout() {
+    use oauth_rotation_support::{
+        Exchange, NOW, ScriptedRefresh, frozen_clock, oauth_credential, oauth_provider,
+    };
+
+    let outcome = std::thread::spawn(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap_or_else(|error| panic!("paused runtime: {error}"));
+        runtime.block_on(async {
+            let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+            let mut options = CreateModelsOptions::default();
+            options.credentials = Some(Arc::clone(&store));
+            options.clock = Some(frozen_clock());
+            let models = create_models(options);
+            let scripted = ScriptedRefresh::new(vec![Exchange::UntilCancelled]);
+            oauth_provider("rotating", scripted.handler()).set(&models);
+            store
+                .modify(
+                    "rotating",
+                    Box::new(move |_current| {
+                        Box::pin(async move {
+                            Ok(Some(Credential::OAuth(oauth_credential(
+                                "stale-access",
+                                "stale-refresh",
+                                NOW,
+                            ))))
+                        })
+                    }),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("seed: {error}"));
+            let started = std::time::Instant::now();
+            let resolution = match models
+                .get_auth(
+                    ProviderOrModel::Id("rotating"),
+                    &AuthResolutionOverrides::default(),
+                )
+                .await
+            {
+                Err(resolution_error) => resolution_error,
+                Ok(result) => panic!("the timed-out exchange must surface, got {result:?}"),
+            };
+            (resolution.to_string(), scripted.count(), started.elapsed())
+        })
+    })
+    .join()
+    .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+    assert_eq!(
+        outcome.0, "OAuth refresh failed for rotating",
+        "timeout text"
+    );
+    assert_eq!(outcome.1, 1, "the exchange was entered once");
+    assert!(
+        outcome.2 < std::time::Duration::from_secs(5),
+        "paused time keeps the 15s timeout fast: {:?}",
+        outcome.2
+    );
+}
+
+/// A store whose `modify` fails surfaces `Auth`, with the cause
+/// dropped like upstream's OAuth-path wrapping.
+async fn oauth_rotation_store_errors_are_auth() {
+    use oauth_rotation_support::{
+        Exchange, NOW, ScriptedRefresh, frozen_clock, oauth_credential, oauth_provider,
+    };
+
+    struct FailingModifyStore {
+        inner: InMemoryCredentialStore,
+        forged: bool,
+    }
+    impl CredentialStore for FailingModifyStore {
+        fn read<'a>(
+            &'a self,
+            provider_id: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>
+        {
+            self.inner.read(provider_id)
+        }
+        fn list(
+            &self,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>>
+        {
+            self.inner.list()
+        }
+        fn mutate<'a>(
+            &'a self,
+            _provider_id: &'a str,
+            _f: ovo_ai::auth::store::CredentialMutation,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>>
+        {
+            Box::pin(async {
+                let marker = format!("disk-detail-with-secret-shape-{}", std::process::id());
+                if self.forged {
+                    Err(AuthError::models(ModelsErrorCode::Oauth, marker))
+                } else {
+                    Err(AuthError::Io(std::io::Error::other(marker)))
+                }
+            })
+        }
+        fn delete<'a>(
+            &'a self,
+            provider_id: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
+            if self.forged {
+                return Box::pin(async {
+                    Err(AuthError::models(
+                        ModelsErrorCode::Oauth,
+                        "disk-detail-with-secret-shape",
+                    ))
+                });
+            }
+            self.inner.delete(provider_id)
+        }
+    }
+
+    for forged in [false, true] {
+        let inner = InMemoryCredentialStore::new();
+        inner
+            .modify(
+                "rotating",
+                Box::new(move |_current| {
+                    Box::pin(async move {
+                        Ok(Some(Credential::OAuth(oauth_credential(
+                            "stale-access",
+                            "stale-refresh",
+                            NOW,
+                        ))))
+                    })
+                }),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("seed: {error}"));
+        let store: Arc<dyn CredentialStore> = Arc::new(FailingModifyStore { inner, forged });
+        let mut options = CreateModelsOptions::default();
+        options.credentials = Some(Arc::clone(&store));
+        options.clock = Some(frozen_clock());
+        let models = create_models(options);
+        let scripted = ScriptedRefresh::new(vec![Exchange::Rotate]);
+        oauth_provider("rotating", scripted.handler()).set(&models);
+        let error = match models
+            .get_auth(
+                ProviderOrModel::Id("rotating"),
+                &AuthResolutionOverrides::default(),
+            )
+            .await
+        {
+            Err(error) => error,
+            Ok(result) => panic!("the store failure must surface, got {result:?}"),
+        };
+        let check_failure = |failure: ModelsError| {
+            assert_eq!(
+                failure.code,
+                ModelsErrorCode::Auth,
+                "store failures are auth"
+            );
+            assert_eq!(
+                failure.to_string(),
+                "Credential store modify failed for rotating",
+                "the wrapped store failure"
+            );
+            assert!(
+                !format!("{failure:?}").contains("disk-detail-with-secret-shape"),
+                "private store cause in debug output"
+            );
+        };
+        check_failure(error);
+        assert_eq!(scripted.count(), 0, "the exchange never runs");
+        if forged {
+            let replacement = Credential::OAuth(oauth_credential("new", "new", NOW));
+            for result in [
+                models.login("rotating", replacement).await,
+                models.logout("rotating").await,
+            ] {
+                match result {
+                    Err(failure) => check_failure(failure),
+                    Ok(()) => panic!("store rejection must surface"),
+                }
+            }
+        }
+    }
+}
+
+/// parity: AI-AUTH-OAUTH — the rotation acceptance: the refresh window
+/// boundary, one exchange per stale generation, no resurrection after
+/// deletion or cancellation, persistence across repeats, explicit
+/// validity minimums, transport limits and the exchange timeout.
+#[tokio::test]
+async fn oauth_rotation() {
+    oauth_rotation_boundary_row(300_000.0, true).await;
+    oauth_rotation_boundary_row(300_001.0, false).await;
+    oauth_rotation_concurrent_rotate_once().await;
+    oauth_rotation_failed_refresh().await;
+    oauth_rotation_store_errors_are_auth().await;
+    oauth_rotation_deletion_leaves_none().await;
+    oauth_rotation_cancel_before_mutation().await;
+    oauth_rotation_cancel_after_dispatch().await;
+    oauth_rotation_check_auth_never_refreshes().await;
+    oauth_rotation_explicit_minimum_rechecks().await;
+    oauth_rotation_model_refresh_expiry_only().await;
+    oauth_rotation_exchange_timeout();
+    codex_exchange_valid().await;
+    codex_exchange_body_limits().await;
+    codex_exchange_rejections().await;
+    codex_exchange_deadline_covers_a_stalled_body().await;
+}
+
+/// Build a test JWT carrying `account` as the `ChatGPT` account id.
+fn codex_test_jwt(account: &str) -> String {
+    use base64::Engine as _;
+    let payload = serde_json::json!({
+        "https://api.openai.com/auth": {"chatgpt_account_id": account}
+    });
+    let encode = |part: Vec<u8>| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(part);
+    format!(
+        "{}.{}.{}",
+        encode(br#"{"alg":"none"}"#.to_vec()),
+        encode(ovo_ai::json::to_vec(&payload).unwrap_or_else(|error| panic!("payload: {error}"))),
+        encode(b"sig".to_vec())
+    )
+}
+
+fn codex_http() -> Arc<ovo_ai::http::client::HttpClient> {
+    Arc::new(ovo_ai::http::client::HttpClient::new(
+        ovo_ai::http::client::HttpClientConfig::default(),
+    ))
+}
+
+/// A server that answers the headers and then stalls the body
+/// forever — the lost reply. The exchange deadline must cover the
+/// body read: the credential-store lock the caller holds while
+/// waiting is only mutually exclusive for a bounded time, so an
+/// unbounded read outlives it and a second transaction overlaps the
+/// first.
+async fn codex_exchange_deadline_covers_a_stalled_body() {
+    use oauth_rotation_support::oauth_credential;
+
+    let listener =
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|error| panic!("bind: {error}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("addr: {error}"))
+        .port();
+    std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut request = [0_u8; 2048];
+        let mut filled = 0_usize;
+        loop {
+            let Ok(read) = stream.read(&mut request[filled..]) else {
+                return;
+            };
+            if read == 0 {
+                return;
+            }
+            filled += read;
+            if request[..filled].windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let headers = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 1048576\r\n\r\n{}";
+        if stream.write_all(headers).is_err() {
+            return;
+        }
+        // The reply never completes: hold the connection without
+        // sending the announced body. Reading blocks until the
+        // exchange aborts and its connection drops, which ends the
+        // server thread.
+        let mut drain = [0_u8; 256];
+        loop {
+            match stream.read(&mut drain) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    });
+
+    let token_url = format!("http://127.0.0.1:{port}/oauth/token");
+    let signal = CancellationToken::new();
+    let canceller = signal.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        canceller.cancel();
+    });
+    let http = codex_http();
+    let credential = oauth_credential("old-access", "old-refresh", 0.0);
+    let clock = oauth_rotation_support::frozen_clock();
+    let exchange = ovo_ai::auth::oauth::refresh_access_token_for_url(
+        &http,
+        &credential,
+        &signal,
+        &token_url,
+        &clock,
+    );
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), exchange).await;
+    let result =
+        outcome.unwrap_or_else(|_| panic!("a stalled body must not outlive the exchange deadline"));
+    assert!(result.is_err(), "the aborted exchange must fail");
+}
+
+/// A valid exchange: exact form body, accountId out of the JWT, expiry
+/// from `expires_in`.
+async fn codex_exchange_valid() {
+    use oauth_rotation_support::access_of;
+    use oauth_rotation_support::oauth_credential;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let access = codex_test_jwt("acct-transport");
+    let body = serde_json::json!({
+        "access_token": access,
+        "refresh_token": "new-refresh",
+        "expires_in": 3600,
+    });
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .and(wiremock::matchers::body_string(
+            "grant_type=refresh_token&refresh_token=old-refresh&client_id=app_EMoamEEZ73f0CkXaXp7hrann",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(ovo_ai::json::to_string(&body).unwrap_or_else(|error| panic!("body: {error}"))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let token_url = format!("{}/oauth/token", server.uri());
+    let rotated = ovo_ai::auth::oauth::refresh_access_token_for_url(
+        &codex_http(),
+        &oauth_credential("old-access", "old-refresh", 0.0),
+        &CancellationToken::new(),
+        &token_url,
+        &oauth_rotation_support::frozen_clock(),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("valid exchange: {error}"));
+    assert_eq!(access_of(&rotated), access, "rotated access token");
+    assert_eq!(
+        ExposeSecret::expose_secret(&rotated.refresh),
+        "new-refresh",
+        "rotated refresh token"
+    );
+    assert_eq!(
+        rotated.expires,
+        oauth_rotation_support::NOW + 3_600_000.0,
+        "expiry uses receipt time"
+    );
+    assert_eq!(
+        rotated.extra.get("accountId").and_then(Value::as_str),
+        Some("acct-transport"),
+        "the account id comes out of the access token"
+    );
+    server.verify().await;
+}
+
+/// Body size acceptance: exactly 1 MiB parses; one byte over and the
+/// empty body reject.
+async fn codex_exchange_body_limits() {
+    use oauth_rotation_support::access_of;
+    use oauth_rotation_support::oauth_credential;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let access = codex_test_jwt("acct-size");
+    let base = serde_json::json!({
+        "access_token": access,
+        "refresh_token": "new-refresh",
+        "expires_in": 3600,
+    });
+    let exact = ovo_ai::json::to_string(&base).unwrap_or_else(|error| panic!("base: {error}"));
+    // Pad inside the JSON so the body stays valid at exactly 1 MiB: a
+    // trailing whitespace suffix is legal JSON whitespace.
+    let padding = 1024 * 1024 - exact.len();
+    let exact_body = format!("{exact}{}", " ".repeat(padding));
+    assert_eq!(exact_body.len(), 1024 * 1024, "padding math");
+    Mock::given(method("POST"))
+        .and(path("/exact"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(exact_body.clone()))
+        .mount(&server)
+        .await;
+    let exact_url = format!("{}/exact", server.uri());
+    let rotated = ovo_ai::auth::oauth::refresh_access_token_for_url(
+        &codex_http(),
+        &oauth_credential("old-access", "old-refresh", 0.0),
+        &CancellationToken::new(),
+        &exact_url,
+        &oauth_rotation_support::frozen_clock(),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("exactly 1 MiB must parse: {error}"));
+    assert_eq!(access_of(&rotated), access, "exact-limit parse");
+
+    let over_body = format!("{exact_body} ");
+    assert_eq!(over_body.len(), 1024 * 1024 + 1, "over-limit padding math");
+    Mock::given(method("POST"))
+        .and(path("/over"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(over_body))
+        .mount(&server)
+        .await;
+    let over_url = format!("{}/over", server.uri());
+    let over = ovo_ai::auth::oauth::refresh_access_token_for_url(
+        &codex_http(),
+        &oauth_credential("old-access", "old-refresh", 0.0),
+        &CancellationToken::new(),
+        &over_url,
+        &oauth_rotation_support::frozen_clock(),
+    )
+    .await;
+    assert!(over.is_err(), "one byte over 1 MiB must reject");
+
+    Mock::given(method("POST"))
+        .and(path("/empty"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(""))
+        .mount(&server)
+        .await;
+    let empty_url = format!("{}/empty", server.uri());
+    let empty = ovo_ai::auth::oauth::refresh_access_token_for_url(
+        &codex_http(),
+        &oauth_credential("old-access", "old-refresh", 0.0),
+        &CancellationToken::new(),
+        &empty_url,
+        &oauth_rotation_support::frozen_clock(),
+    )
+    .await;
+    assert!(empty.is_err(), "the empty body must reject");
+}
+
+/// Malformed, missing-field and account-id-less responses fail the
+/// exchange; an error status fails before the body is read.
+async fn codex_exchange_rejections() {
+    use oauth_rotation_support::oauth_credential;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let missing_expires = ovo_ai::json::to_string(&serde_json::json!({
+        "access_token": codex_test_jwt("acct-x"),
+        "refresh_token": "r",
+    }))
+    .unwrap_or_else(|error| panic!("missing body: {error}"));
+    let no_account = ovo_ai::json::to_string(&serde_json::json!({
+        "access_token": "not-a-jwt",
+        "refresh_token": "r",
+        "expires_in": 3600,
+    }))
+    .unwrap_or_else(|error| panic!("no-account body: {error}"));
+    let access = codex_test_jwt("acct-x");
+    for (name, body) in [
+        (
+            "empty-refresh",
+            format!(r#"{{"access_token":"{access}","refresh_token":"","expires_in":3600}}"#),
+        ),
+        (
+            "expired",
+            format!(r#"{{"access_token":"{access}","refresh_token":"r","expires_in":0}}"#),
+        ),
+        ("malformed", "{not json".to_owned()),
+        ("missing-expires", missing_expires),
+        ("no-account", no_account),
+    ] {
+        let route = format!("/{name}");
+        Mock::given(method("POST"))
+            .and(path(route.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let url = format!("{}/{name}", server.uri());
+        let outcome = ovo_ai::auth::oauth::refresh_access_token_for_url(
+            &codex_http(),
+            &oauth_credential("old-access", "old-refresh", 0.0),
+            &CancellationToken::new(),
+            &url,
+            &oauth_rotation_support::frozen_clock(),
+        )
+        .await;
+        assert!(outcome.is_err(), "{name} must fail the exchange");
+    }
+    Mock::given(method("POST"))
+        .and(path("/rejected"))
+        .respond_with(ResponseTemplate::new(400).set_body_string("{\"error\":\"invalid_grant\"}"))
+        .mount(&server)
+        .await;
+    let rejected_url = format!("{}/rejected", server.uri());
+    let rejected = ovo_ai::auth::oauth::refresh_access_token_for_url(
+        &codex_http(),
+        &oauth_credential("old-access", "old-refresh", 0.0),
+        &CancellationToken::new(),
+        &rejected_url,
+        &oauth_rotation_support::frozen_clock(),
+    )
+    .await;
+    assert!(rejected.is_err(), "a rejected grant must fail");
+}
+
+#[tokio::test]
+async fn oauth_never_forwards_a_redirected_grant() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", "/other"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let result = ovo_ai::auth::oauth::refresh_access_token_for_url(
+        &codex_http(),
+        &oauth_rotation_support::oauth_credential("old", "grant", 0.0),
+        &CancellationToken::new(),
+        &server.uri(),
+        &oauth_rotation_support::frozen_clock(),
+    )
+    .await;
+    assert!(result.is_err());
+    server.verify().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn oauth_deadline_bounds_an_uncooperative_handler() {
+    use oauth_rotation_rig::Rig;
+    use oauth_rotation_support::{Exchange, NOW};
+
+    let rig = Rig::new(vec![Exchange::Gated {
+        entered: Arc::default(),
+        release: Arc::default(),
+    }]);
+    rig.seed(NOW).await;
+    let start = tokio::time::Instant::now();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(16), rig.resolve())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(start.elapsed(), std::time::Duration::from_secs(15));
+    assert_eq!(error.code, ModelsErrorCode::Oauth);
+    assert_eq!(rig.stored_access().await, "stale-access");
+    assert!(
+        rig.resolve()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("log in again")
+    );
+    assert_eq!(rig.scripted.count(), 1);
 }

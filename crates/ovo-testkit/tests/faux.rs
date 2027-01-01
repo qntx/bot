@@ -271,10 +271,10 @@ async fn write_vector_account(credentials: &Arc<InMemoryCredentialStore>, accoun
                     .cloned()
                     .unwrap_or_default();
                 Box::pin(async move {
-                    Some(Credential::ApiKey(ApiKeyCredential {
+                    Ok(Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(key.into()),
                         env: Some(env),
-                    }))
+                    })))
                 })
             }),
         )

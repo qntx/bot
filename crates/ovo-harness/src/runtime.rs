@@ -76,6 +76,15 @@ pub struct CreatedSession {
     pub session: AgentSession,
     /// Diagnostics collected during the build.
     pub diagnostics: Vec<Diagnostic>,
+    /// The credential overlay this session writes through, when the
+    /// factory backs credentials with a persistent store.
+    ///
+    /// Session replacement and [`AgentSessionRuntime::dispose`] drain pending mutations
+    /// after the session teardown: an OAuth refresh may already have
+    /// spent the single-use refresh token, so exiting before the result
+    /// is written would leave only the spent token in `auth.json`
+    /// (upstream `settleCredentialWrites`).
+    pub credentials: Option<Arc<ovo_ai::auth::store::RuntimeCredentials>>,
 }
 
 impl CreatedSession {
@@ -85,7 +94,18 @@ impl CreatedSession {
         Self {
             session,
             diagnostics,
+            credentials: None,
         }
+    }
+
+    /// Attach the credential overlay the session writes through.
+    #[must_use]
+    pub fn with_credentials(
+        mut self,
+        credentials: Arc<ovo_ai::auth::store::RuntimeCredentials>,
+    ) -> Self {
+        self.credentials = Some(credentials);
+        self
     }
 }
 
@@ -286,6 +306,8 @@ pub struct AgentSessionRuntime {
     cwd: PathBuf,
     diagnostics: Vec<Diagnostic>,
     reported: std::collections::HashSet<Diagnostic>,
+    /// The current session owns this overlay until replacement or exit.
+    credentials: Option<Arc<ovo_ai::auth::store::RuntimeCredentials>>,
     rebind_session: Option<Box<dyn RebindSession>>,
 }
 
@@ -363,6 +385,7 @@ impl AgentSessionRuntime {
             cwd,
             diagnostics: created.diagnostics,
             reported: std::collections::HashSet::new(),
+            credentials: created.credentials,
             rebind_session: None,
         })
     }
@@ -421,11 +444,20 @@ impl AgentSessionRuntime {
         self.session.close_with_manager().await
     }
 
+    async fn settle_credentials(&self) {
+        if let Some(credentials) = &self.credentials {
+            drop(credentials.settled().await);
+        }
+    }
+
     async fn apply(
         &mut self,
         request_cwd: PathBuf,
         manager: SessionManager,
     ) -> Result<(), RuntimeError> {
+        // The new factory may open the same auth file via a different
+        // overlay. Drain the outgoing one before losing its owner.
+        self.settle_credentials().await;
         let created = self
             .factory
             .create(SessionRequest {
@@ -434,6 +466,7 @@ impl AgentSessionRuntime {
             })
             .await
             .map_err(RuntimeError::Factory)?;
+        self.credentials = created.credentials;
         self.session = Arc::new(created.session);
         self.diagnostics = created.diagnostics;
         self.cwd = request_cwd;
@@ -726,9 +759,15 @@ impl AgentSessionRuntime {
         self.switch_file(file, options).await
     }
 
+    /// parity: AI-AUTH-OAUTH
+    ///
     /// Dispose the session for process exit: abort, flush, and join the
-    /// writer.
+    /// writer, then drain pending credential mutations — an OAuth
+    /// refresh may already have spent the single-use refresh token, so
+    /// exiting before its result is written would leave only the spent
+    /// token in `auth.json` (upstream `settleCredentialWrites`).
     pub async fn dispose(self) {
         self.session.close().await;
+        self.settle_credentials().await;
     }
 }

@@ -305,6 +305,27 @@
       }
     },
     {
+      "id": "AI-AUTH-OAUTH",
+      "upstream": [
+        "packages/ai/src/auth/resolve.ts",
+        "packages/ai/src/auth/oauth/openai-codex.ts",
+        "packages/coding-agent/src/core/runtime-credentials.ts",
+        "packages/coding-agent/src/core/agent-session-runtime.ts"
+      ],
+      "vectors": ["vectors/ai/auth-oauth.json"],
+      "rust": [
+        "crates/ovo-ai/tests/it/models.rs",
+        "crates/ovo-harness/tests/it/credentials.rs",
+        "crates/ovo-harness/tests/it/runtime.rs"
+      ],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [272, 273, 274, 275, 276, 277, 278]
+      }
+    },
+    {
       "id": "AI-API-ANTHROPIC",
       "upstream": [
         "packages/ai/src/api/anthropic-messages.ts",
@@ -1494,7 +1515,7 @@
         "packages/coding-agent/src/main.ts",
         "packages/ai/src/models.ts"
       ],
-      "vectors": ["vectors/harness/rpc.json"],
+      "vectors": ["vectors/harness/rpc.json", "vectors/ai/catalog.json"],
       "rust": [
         "crates/ovo-cli/tests/rpc_vectors.rs",
         "crates/ovo-cli/tests/common/rpc_commands.rs",

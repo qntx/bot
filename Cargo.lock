@@ -3211,6 +3211,7 @@ dependencies = [
  "proptest",
  "regex",
  "rustix",
+ "same-file",
  "secrecy",
  "serde_json",
  "sha2",
@@ -3249,6 +3250,7 @@ dependencies = [
 name = "ovo-harness"
 version = "0.10.0"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "globset",
  "ignore",
@@ -3267,6 +3269,7 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "tokio-util",
+ "wiremock",
  "yaml-rust2",
 ]
 

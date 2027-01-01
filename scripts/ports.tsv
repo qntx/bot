@@ -60,6 +60,7 @@ crates/ovo-ai/src/api/pi_messages/stream.rs	packages/ai/src/api/pi-messages.ts
 crates/ovo-ai/src/api/stream_support.rs	packages/ai/src/utils/headers.ts
 crates/ovo-ai/src/auth/config_value.rs	packages/coding-agent/src/core/resolve-config-value.ts
 crates/ovo-ai/src/auth/env.rs	packages/ai/src/auth/resolve.ts
+crates/ovo-ai/src/auth/oauth.rs	packages/ai/src/auth/oauth/openai-codex.ts
 crates/ovo-ai/src/auth/resolve.rs	packages/ai/src/auth/helpers.ts
 crates/ovo-ai/src/auth/resolve.rs	packages/ai/src/auth/resolve.ts
 crates/ovo-ai/src/auth/resolve.rs	packages/ai/src/auth/types.ts

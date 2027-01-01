@@ -101,6 +101,15 @@ impl std::fmt::Debug for OAuthCredential {
     }
 }
 
+/// The result of reserving a single-use refresh grant under the writer lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantReservation {
+    /// This operation owns the attempt.
+    Acquired,
+    /// A previous dispatch has no confirmed outcome. Do not replay it.
+    Pending,
+}
+
 /// `Credential`: one type-tagged credential per provider — the
 /// auth.json shape.
 #[derive(Clone, Debug, PartialEq)]
