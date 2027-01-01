@@ -20,7 +20,7 @@ use ovo_ai::options::SimpleStreamOptions;
 use ovo_ai::retry::RetryCallbacks;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::message::AssistantMessage;
-use ovo_ai::types::model::Model;
+use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::{Entry, LeafSelector, NewEntry, build_session_projection};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -36,7 +36,7 @@ use crate::compaction::{
 };
 
 pub(super) fn raw_agent_message(message: &AgentMessage) -> Option<Value> {
-    let text = ovo_ai::json::to_string(message).ok()?;
+    let text = ovo_ai::json::to_string_exact(message).ok()?;
     ovo_ai::json::from_str(&text).ok()
 }
 
@@ -122,13 +122,12 @@ pub(super) fn current_model(shared: &Shared) -> Option<Model> {
 pub(super) fn summarization_request(
     shared: &Arc<Shared>,
     agent: &Arc<ovo_agent::Agent>,
-    fallback_model: Model,
+    model: Model,
+    thinking_level: ModelThinkingLevel,
     token: CancellationToken,
 ) -> SummarizationRequest {
     let stream_fn = Arc::clone(&shared.stream_fn);
     let options = shared.base_stream_options.clone();
-    let (selected, thinking_level) = shared.model_selection(agent);
-    let model = selected.unwrap_or(fallback_model);
     // Preparation needs a context budget, but split summaries and retries
     // can span a selection change. Route each attempt like a normal turn.
     let session = Arc::clone(shared);
@@ -334,14 +333,14 @@ pub(crate) async fn run_auto_compaction(
     reason: CompactionReason,
     will_retry: bool,
 ) -> Result<bool, SessionSettingsError> {
-    let Some(model) = current_model(shared) else {
+    let Some(agent) = shared.agent() else {
+        return Ok(false);
+    };
+    let (Some(model), thinking_level) = shared.model_selection(&agent) else {
         return Ok(false);
     };
     let settings = shared.compaction_settings(Some(&model))?;
     let Some(preparation) = prepare_from_writer(shared, settings).await else {
-        return Ok(false);
-    };
-    let Some(agent) = shared.agent() else {
         return Ok(false);
     };
 
@@ -358,7 +357,7 @@ pub(crate) async fn run_auto_compaction(
         );
         token
     };
-    let request = summarization_request(shared, &agent, model, token.clone());
+    let request = summarization_request(shared, &agent, model, thinking_level, token.clone());
     let result =
         execute_auto_compaction(shared, &preparation, &request, &token, &agent, reason).await;
     Ok(finish_auto_compaction(
@@ -625,7 +624,7 @@ pub(super) async fn run_manual_compaction(
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }
-        let Some(model) = agent.selected_model() else {
+        let (Some(model), thinking_level) = shared.model_selection(agent) else {
             return Err(CompactError::NoModel { package_dir });
         };
         let settings = shared.compaction_settings(Some(&model))?;
@@ -646,7 +645,7 @@ pub(super) async fn run_manual_compaction(
                 CompactError::NothingToCompact
             });
         };
-        let request = summarization_request(shared, agent, model, token.clone());
+        let request = summarization_request(shared, agent, model, thinking_level, token.clone());
         let mut callbacks = summarization_retry_callbacks(
             shared,
             RetrySource::Compaction(CompactionReason::Manual),

@@ -228,6 +228,32 @@ fn to_vec_pretty_with_indent<T: ?Sized + Serialize>(
     Ok(std::mem::take(&mut *buffer.borrow_mut()))
 }
 
+/// Serialize a persisted JSON value compactly with JavaScript object-key
+/// ordering and exact integer decimal values.
+///
+/// Unlike [`to_string`], this is not an ECMAScript wire writer: integers
+/// outside the safe `f64` range round-trip unchanged. Use it only for
+/// machine-owned persisted compact formats (such as JSONL records) whose
+/// schema types integers.
+///
+/// # Errors
+/// Returns the `serde_json` error when serialization fails.
+pub fn to_string_exact<T: ?Sized + Serialize>(value: &T) -> Result<String, JsonError> {
+    let (writer, buffer) = SharedBuffer::pair();
+    {
+        let formatter = JsFormatter::compact_exact(Rc::clone(&buffer));
+        let mut serializer = Serializer::with_formatter(writer, formatter);
+        value.serialize(&mut serializer).map_err(JsonError)?;
+    }
+    // serde_json only ever emits valid UTF-8.
+    String::from_utf8(std::mem::take(&mut *buffer.borrow_mut())).map_err(|error| {
+        JsonError(serde_json::Error::io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            error,
+        )))
+    })
+}
+
 /// Serialize a persisted JSON value with two-space indentation, JavaScript
 /// object-key ordering, and exact integer decimal values.
 ///
@@ -328,5 +354,18 @@ mod tests {
         assert_eq!(js_string(&serde_json::json!(true)), "true");
         assert_eq!(js_string(&serde_json::json!(1.0)), "1");
         assert_eq!(js_string(&serde_json::json!("hi")), "hi");
+    }
+
+    #[test]
+    fn to_string_exact_preserves_u64_max_and_float_integers() {
+        let mut map = serde_json::Map::new();
+        map.insert("b".to_owned(), serde_json::json!(100.0));
+        map.insert("2".to_owned(), serde_json::json!(u64::MAX));
+        map.insert("1".to_owned(), serde_json::json!(i64::MIN));
+        let text = to_string_exact(&map).expect("exact json");
+        assert_eq!(
+            text,
+            format!(r#"{{"1":{},"2":{},"b":100}}"#, i64::MIN, u64::MAX)
+        );
     }
 }

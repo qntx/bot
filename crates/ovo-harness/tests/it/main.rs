@@ -486,6 +486,216 @@ async fn summary_preserves_options_and_cut() {
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn split_summary_saturated_usage_survives_reopen() {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ovo_ai::auth::resolve::ApiKeyAuth;
+    use ovo_ai::auth::types::{AuthResult, ModelAuth};
+    use ovo_ai::options::StreamOptions;
+    use ovo_ai::provider::{ApiDispatch, ChatApi, ProviderAuth, ProviderSpec, create_provider};
+    use ovo_ai::stream::{AssistantStream, DoneReason};
+    use ovo_ai::transcript::TranscriptContext;
+    use ovo_ai::types::message::AssistantMessage;
+    use ovo_ai::types::model::{AnyModel, Model};
+    use ovo_ai::types::usage::{Usage, UsageCost};
+
+    struct ExactUsageApi {
+        responses: Mutex<VecDeque<AssistantMessage>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl ChatApi for ExactUsageApi {
+        fn stream(
+            &self,
+            _model: &Model,
+            _context: TranscriptContext,
+            _options: StreamOptions,
+        ) -> AssistantStream {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let message = self
+                .responses
+                .lock()
+                .expect("responses")
+                .pop_front()
+                .expect("queued response");
+            let base = message.clone();
+            AssistantStream::spawn(base, 4, move |mut sender| async move {
+                sender.replace(message).await.ok();
+                sender.done(DoneReason::Stop).await.ok();
+            })
+            .expect("spawn stream")
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let model = faux.get_model().clone();
+    let half_usage = Usage {
+        input: 10,
+        output: 2,
+        cache_read: 0,
+        cache_write: 0,
+        total_tokens: 9_223_372_036_854_775_808,
+        cost: UsageCost {
+            input: 1.0,
+            output: 0.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+            total: 1.0,
+            ..UsageCost::default()
+        },
+        ..Usage::default()
+    };
+    let half_message = |text: &'static str, usage: Usage| {
+        let mut message =
+            faux_assistant_message_with(vec![faux_text(text)], &FauxMessageOptions::default());
+        message.usage = usage;
+        message
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let exact_provider = Arc::new(
+        create_provider(ProviderSpec {
+            id: model.provider.as_str().to_owned(),
+            name: Some("Exact Usage Test".to_owned()),
+            base_url: None,
+            headers: None,
+            auth: ProviderAuth {
+                api_key: Some(ApiKeyAuth::custom(
+                    "Exact",
+                    Arc::new(|_| {
+                        Box::pin(async {
+                            Ok(Some(AuthResult {
+                                auth: ModelAuth::default(),
+                                env: None,
+                                source: Some("exact".to_owned()),
+                            }))
+                        })
+                    }),
+                )),
+                oauth: None,
+            },
+            models: vec![AnyModel::Chat(Box::new(model))],
+            api: Some(ApiDispatch::Single(Arc::new(ExactUsageApi {
+                responses: Mutex::new(VecDeque::from([
+                    half_message("history summary", half_usage),
+                    half_message("turn prefix summary", half_usage),
+                ])),
+                calls: Arc::clone(&calls),
+            }))),
+            images: BTreeMap::new(),
+            classifiers: BTreeMap::new(),
+            fetch_models: None,
+            filter_models: None,
+            filter_all_models: None,
+        })
+        .expect("exact provider"),
+    );
+    let models = create_models(CreateModelsOptions::default());
+    models.set_provider(exact_provider);
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let mut session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    seed_history(&mut session);
+    let make_options = || {
+        AgentSessionOptions::new(
+            temp.path().to_path_buf(),
+            Arc::clone(&models),
+            SettingsManager::in_memory(
+                serde_json::json!({"compaction": {"keepRecentTokens": 1}})
+                    .as_object()
+                    .expect("settings object")
+                    .clone(),
+            ),
+            Arc::new(LocalExecutor::new()),
+            Arc::new(TokioSpawn),
+            Arc::clone(&sources),
+            temp.path().to_path_buf(),
+        )
+    };
+    let runtime = AgentSession::new(make_options(), session)
+        .await
+        .expect("runtime");
+    let result = runtime
+        .compact(None)
+        .await
+        .outcome()
+        .await
+        .expect("compaction");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let combined = result.usage.expect("combined usage");
+    assert_eq!(combined.total_tokens, u64::MAX);
+    assert_eq!(combined.input, 20);
+    assert_eq!(combined.output, 4);
+    assert!((combined.cost.total - 2.0).abs() < 1e-9);
+
+    let compaction_id = runtime
+        .read_session(|manager| {
+            let entry = manager
+                .session()
+                .entries()
+                .find(|entry| entry.entry_type() == Some("compaction"))
+                .expect("compaction entry");
+            let id = entry.id().expect("compaction id").to_owned();
+            match entry.kind().expect("compaction kind must decode") {
+                ovo_session::EntryKind::Compaction {
+                    usage: Some(decoded),
+                    ..
+                } => {
+                    assert_eq!(decoded.total_tokens, u64::MAX);
+                    assert_eq!(decoded.input, 20);
+                    assert_eq!(decoded.output, 4);
+                    assert!((decoded.cost.total - 2.0).abs() < 1e-9);
+                }
+                other => panic!("unexpected entry kind: {other:?}"),
+            }
+            id
+        })
+        .await
+        .expect("read compaction");
+
+    let stats = runtime.session_stats().await.expect("stats");
+    assert_eq!(stats.tokens.input, 500);
+    assert_eq!(stats.tokens.output, 124);
+    assert_eq!(stats.tokens.total, 624);
+    assert!((stats.cost - 2.0).abs() < 1e-9);
+
+    let path = runtime.session_file().expect("session file");
+    runtime.close().await;
+
+    let reopened_manager = store.open(&path, OpenOptions::default()).expect("reopen");
+    match reopened_manager
+        .session()
+        .entry(&compaction_id)
+        .expect("reopened entry")
+        .kind()
+        .expect("reopened compaction kind must decode")
+    {
+        ovo_session::EntryKind::Compaction {
+            usage: Some(decoded),
+            ..
+        } => {
+            assert_eq!(decoded.total_tokens, u64::MAX);
+            assert_eq!(decoded.input, 20);
+            assert_eq!(decoded.output, 4);
+            assert!((decoded.cost.total - 2.0).abs() < 1e-9);
+        }
+        other => panic!("unexpected reopened entry kind: {other:?}"),
+    }
+    let reopened = AgentSession::new(make_options(), reopened_manager)
+        .await
+        .expect("reopened runtime");
+    let reopened_stats = reopened.session_stats().await.expect("reopened stats");
+    assert_eq!(reopened_stats.tokens.input, 500);
+    assert_eq!(reopened_stats.tokens.output, 124);
+    assert_eq!(reopened_stats.tokens.total, 624);
+    assert!((reopened_stats.cost - 2.0).abs() < 1e-9);
+    reopened.close().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn plain_and_normalized_delivery() {
     use ovo_ai::types::content::ImageContent;
 

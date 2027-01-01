@@ -81,6 +81,18 @@ impl JsFormatter<CompactFormatter> {
             integers_exact: false,
         }
     }
+
+    /// Create the exact-integer compact formatter for persisted JSONL values.
+    pub(crate) const fn compact_exact(buffer: Rc<RefCell<Vec<u8>>>) -> Self {
+        Self {
+            buffer,
+            inner: CompactFormatter,
+            entries: Vec::new(),
+            frames: Vec::new(),
+            key_start: 0,
+            integers_exact: true,
+        }
+    }
 }
 
 impl<'a> JsFormatter<PrettyFormatter<'a>> {

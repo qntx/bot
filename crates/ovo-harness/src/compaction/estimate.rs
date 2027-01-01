@@ -113,7 +113,7 @@ pub fn estimate_tokens(message: &Map<String, Value>) -> u64 {
 }
 
 pub(crate) fn parse_usage_value(value: &Value) -> Option<Usage> {
-    let text = json::to_string_pretty_exact(value).ok()?;
+    let text = json::to_string_exact(value).ok()?;
     json::from_str(&text).ok()
 }
 

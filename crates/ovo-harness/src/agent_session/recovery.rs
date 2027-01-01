@@ -688,7 +688,6 @@ pub(crate) async fn check_compaction(
     };
     let agent_messages = agent.messages();
     let overflow_attempted = shared.lock().overflow_recovery_attempted;
-    let decision_model = model.clone();
     let decision_assistant = assistant.clone();
     let Some(decision) = shared
         .writer
@@ -698,7 +697,7 @@ pub(crate) async fn check_compaction(
                 &settings,
                 &decision_assistant,
                 skip_aborted,
-                Some(&decision_model),
+                Some(&model),
                 &refs,
                 &agent_messages,
                 overflow_attempted,

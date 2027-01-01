@@ -169,13 +169,13 @@ impl SessionMessage {
 }
 
 fn round_trip<T: Serialize>(message: &T) -> Result<Value, SessionMessageError> {
-    let text = json::to_string(message).map_err(SessionMessageError::Serialize)?;
+    let text = json::to_string_exact(message).map_err(SessionMessageError::Serialize)?;
     json::from_str(&text).map_err(SessionMessageError::Serialize)
 }
 
 fn parse_typed<T: serde::de::DeserializeOwned>(
     custom: &CustomMessage,
 ) -> Result<T, SessionMessageError> {
-    let text = json::to_string(custom.as_map()).map_err(SessionMessageError::Serialize)?;
+    let text = json::to_string_exact(custom.as_map()).map_err(SessionMessageError::Serialize)?;
     json::from_str(&text).map_err(SessionMessageError::Serialize)
 }
