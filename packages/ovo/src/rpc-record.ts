@@ -15,7 +15,11 @@ export type RpcData<K extends Command> = ResponseData[K];
 const string = (v: unknown): v is string => typeof v === "string";
 const bool = (v: unknown): v is boolean => typeof v === "boolean";
 const number = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const count = (v: unknown): v is number => number(v) && Number.isSafeInteger(v) && v >= 0;
+const integer = (v: unknown): v is number => Number.isSafeInteger(v);
+const count = (v: unknown): v is number => integer(v) && v >= 0;
+const attempt = (v: unknown): v is number => count(v) && v <= 4_294_967_295;
+const exitCode = (v: unknown): v is number =>
+  integer(v) && v >= -2_147_483_648 && v <= 2_147_483_647;
 const absent = (v: unknown): v is undefined => v === undefined;
 const json = (v: unknown): v is Wire.Value => v !== undefined;
 const record = (v: unknown): v is Record<string, Wire.Value> =>
@@ -62,13 +66,14 @@ const level = oneOf("off", "minimal", "low", "medium", "high", "xhigh", "max");
 const mode = oneOf("all", "one-at-a-time");
 const reason = oneOf("manual", "threshold", "overflow");
 const rates = { input: number, output: number, cacheRead: number, cacheWrite: number };
+const tokens = { input: count, output: count, cacheRead: count, cacheWrite: count };
 const usage = shape<Wire.Usage>({
-  ...rates,
-  totalTokens: number,
+  ...tokens,
+  totalTokens: count,
   cost: shape({ ...rates, total: number, totalFromProvider: optional(bool) }),
-  cacheWrite1h: optional(number),
-  reasoning: optional(number),
-  imageOutput: optional(number),
+  cacheWrite1h: optional(count),
+  reasoning: optional(count),
+  imageOutput: optional(count),
 });
 const model = shape<Wire.Model>({
   id: string,
@@ -165,7 +170,7 @@ const assistant = shape<Wire.JsonAssistantSnapshot>({
   provider: string,
   model: string,
   usage,
-  timestamp: number,
+  timestamp: integer,
   stopReason: oneOf("pending", "stop", "length", "toolUse", "error", "aborted", "deferred"),
   providerThinkingLevel: optional(string),
   responseId: optional(string),
@@ -176,7 +181,7 @@ const assistant = shape<Wire.JsonAssistantSnapshot>({
     list(
       shape<Wire.AssistantMessageDiagnostic>({
         type: string,
-        timestamp: number,
+        timestamp: integer,
         details: optional(record),
         error: optional(
           shape({
@@ -195,13 +200,13 @@ const assistant = shape<Wire.JsonAssistantSnapshot>({
       modelId: string,
       api: string,
       id: string,
-      expiresAt: optional(number),
-      pollAfterMs: optional(number),
+      expiresAt: optional(integer),
+      pollAfterMs: optional(count),
       data: optional(json),
     }),
   ),
   endTurn: optional(bool),
-  durationMs: optional(number),
+  durationMs: optional(count),
   thinkingLevel: optional(level),
 });
 const toolResult = shape<Wire.JsonToolResultMessage>({
@@ -212,8 +217,8 @@ const toolResult = shape<Wire.JsonToolResultMessage>({
   details: optional(json),
   usage: optional(usage),
   isError: bool,
-  timestamp: number,
-  durationMs: optional(number),
+  timestamp: integer,
+  durationMs: optional(count),
   nestedCalls: optional(
     shape<Wire.NestedToolCalls>({
       complete: bool,
@@ -224,7 +229,7 @@ const toolResult = shape<Wire.JsonToolResultMessage>({
           arguments: optional(record),
           argumentsBytes: optional(count),
           status: oneOf("ok", "error", "unfinished"),
-          durationMs: optional(number),
+          durationMs: optional(count),
           error: optional(string),
         }),
       ),
@@ -238,7 +243,7 @@ const sampling = tagged<Wire.ConstrainedSamplingConfig>({
   }),
 });
 const system = shape<Wire.SystemMessage>({
-  timestamp: number,
+  timestamp: integer,
   content: either(string, list(text)),
   sections: optional(record),
   toolsRemoved: optional(list(shape({ name: string }))),
@@ -254,7 +259,7 @@ const system = shape<Wire.SystemMessage>({
   ),
 });
 const user = shape<Wire.UserMessage>({
-  timestamp: number,
+  timestamp: integer,
   content: either(string, blocks),
 });
 function message(v: unknown): v is Wire.AgentMessage {
@@ -297,7 +302,7 @@ const result = shape<Wire.AgentToolResult>({
   isError: optional(bool),
   terminate: optional(bool),
 });
-const retry = { attempt: count, maxAttempts: count, delayMs: number, errorMessage: string };
+const retry = { attempt, maxAttempts: attempt, errorMessage: string };
 const tool = { toolCallId: string, toolName: string };
 const queue = { steering: list(string), followUp: list(string) };
 const event = tagged<Wire.JsonSessionEvent>({
@@ -310,9 +315,9 @@ const event = tagged<Wire.JsonSessionEvent>({
   message_end: payload({ message }),
   tool_execution_start: payload({ ...tool, args: json }),
   tool_execution_update: payload({ ...tool, args: json, partialResult: result }),
-  tool_execution_end: payload({ ...tool, result, isError: bool, durationMs: optional(number) }),
-  auto_retry_start: payload(retry),
-  auto_retry_end: payload({ success: bool, attempt: count, finalError: optional(string) }),
+  tool_execution_end: payload({ ...tool, result, isError: bool, durationMs: optional(count) }),
+  auto_retry_start: payload({ ...retry, delayMs: count }),
+  auto_retry_end: payload({ success: bool, attempt, finalError: optional(string) }),
   entry_appended: payload({ entry: record }),
   thinking_level_changed: payload({ level }),
   compaction_start: payload({ reason }),
@@ -323,7 +328,7 @@ const event = tagged<Wire.JsonSessionEvent>({
     willRetry: bool,
     errorMessage: optional(string),
   }),
-  summarization_retry_scheduled: payload(retry),
+  summarization_retry_scheduled: payload({ ...retry, delayMs: number }),
   summarization_retry_attempt_start: either(
     payload<Extract<Wire.SummarizationRetrySource, { source: "branchSummary" }>>({
       source: oneOf("branchSummary"),
@@ -399,7 +404,7 @@ const dataChecks: { [K in Command]: Check<RpcData<K>> } = {
   abort_retry: absent,
   bash: shape({
     output: string,
-    exitCode: optional(number),
+    exitCode: optional(exitCode),
     cancelled: bool,
     truncated: bool,
     fullOutputPath: optional(string),
@@ -414,10 +419,10 @@ const dataChecks: { [K in Command]: Check<RpcData<K>> } = {
     toolCalls: count,
     toolResults: count,
     totalMessages: count,
-    tokens: shape({ ...rates, total: number }),
+    tokens: shape({ ...tokens, total: count }),
     cost: number,
     contextUsage: optional(
-      shape({ tokens: nullable(number), contextWindow: count, percent: nullable(number) }),
+      shape({ tokens: nullable(count), contextWindow: count, percent: nullable(number) }),
     ),
   }),
   export_html: shape({ path: string }),

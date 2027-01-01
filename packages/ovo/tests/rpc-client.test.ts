@@ -63,6 +63,49 @@ const USER_MESSAGE: AgentMessage = {
   timestamp: 0,
 };
 
+const COUNTS = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+const STATS = {
+  sessionId: "sess-1",
+  userMessages: 0,
+  assistantMessages: 0,
+  toolCalls: 0,
+  toolResults: 0,
+  totalMessages: 0,
+  tokens: { ...COUNTS, total: 0 },
+  cost: 0.125,
+  contextUsage: { tokens: 0, contextWindow: 4096, percent: 0.25 },
+};
+const USAGE = {
+  ...COUNTS,
+  totalTokens: 0,
+  cacheWrite1h: 0,
+  reasoning: 0,
+  imageOutput: 0,
+  cost: { ...COUNTS, input: 0.125, total: 0.125 },
+};
+const ASSISTANT = {
+  role: "assistant",
+  api: MODEL.api,
+  model: MODEL.id,
+  provider: MODEL.provider,
+  content: [],
+  usage: USAGE,
+  timestamp: -1,
+  durationMs: 0,
+  stopReason: "stop",
+  diagnostics: [{ type: "api_retry", timestamp: -1 }],
+  deferred: {
+    api: MODEL.api,
+    provider: MODEL.provider,
+    modelId: MODEL.id,
+    id: "d1",
+    expiresAt: 1,
+    pollAfterMs: 0,
+  },
+} as const;
+const BASH = { output: "", cancelled: false, truncated: false };
+const RETRY = { attempt: 1, maxAttempts: 2, delayMs: 0.5, errorMessage: "retry" };
+
 type Harness = {
   client: OvoRpcClient;
   clientReadable: ReadableStream<Uint8Array>;
@@ -888,6 +931,56 @@ describe("OvoRpcClient", () => {
     await expect(h.results).resolves.toStrictEqual([failure, failure]);
   });
 
+  /// parity: SDK-RPC-CLIENT
+  test.each(
+    [0, 1].flatMap((highWaterMark) => [0, 2].map((completed) => ({ highWaterMark, completed }))),
+  )(
+    "rejects a blocked write on sink failure at capacity $highWaterMark after $completed writes",
+    async ({ highWaterMark, completed }) => {
+      vi.useFakeTimers();
+      let release = (): void => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const write = vi.fn(async () => gate);
+      for (let i = 0; i < completed; i += 1) {
+        write.mockResolvedValueOnce(undefined);
+      }
+      let fail = (): void => undefined;
+      const writable = new WritableStream<Uint8Array>(
+        {
+          start(c) {
+            fail = () => c.error(new Error("sink gone"));
+          },
+          write,
+        },
+        { highWaterMark },
+      );
+      const readable = new ReadableStream<Uint8Array>();
+      const client = new OvoRpcClient(readable, writable);
+      const calls = Array.from({ length: completed }, async () => captureRejection(client.abort()));
+      const results = Promise.all([
+        ...calls,
+        captureRejection(client.getState()),
+        captureRejection(client.waitForIdle()),
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(write).toHaveBeenCalledTimes(completed + 1);
+      fail();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([readable.locked, writable.locked, vi.getTimerCount()]).toStrictEqual([
+        false,
+        false,
+        0,
+      ]);
+      await expect(results).resolves.toStrictEqual(
+        Array.from({ length: completed + 2 }, () => "sink gone"),
+      );
+      release();
+      await client.close();
+    },
+  );
+
   test.each(terminalCases)(
     "settles locally despite blocked I/O: $cause",
     async ({ cause, reason }) => {
@@ -961,6 +1054,40 @@ describe("OvoRpcClient", () => {
     { type: "summarization_retry_attempt_start", source: "branchSummary", reason: "manual" },
     { type: "summarization_retry_attempt_start", source: "compaction" },
     { type: "thinking_level_changed", level: "bogus" },
+    { type: "message_end", message: { ...USER_MESSAGE, timestamp: 0.5 } },
+    { type: "message_end", message: { ...ASSISTANT, timestamp: 0.5 } },
+    { type: "message_end", message: { ...ASSISTANT, durationMs: -1 } },
+    {
+      type: "message_end",
+      message: { ...ASSISTANT, diagnostics: [{ type: "api_retry", timestamp: 0.5 }] },
+    },
+    {
+      type: "message_end",
+      message: { ...ASSISTANT, deferred: { ...ASSISTANT.deferred, expiresAt: 0.5 } },
+    },
+    {
+      type: "message_end",
+      message: { ...ASSISTANT, deferred: { ...ASSISTANT.deferred, pollAfterMs: -1 } },
+    },
+    {
+      type: "tool_execution_end",
+      toolCallId: "c1",
+      toolName: "bash",
+      result: {},
+      isError: false,
+      durationMs: 0.5,
+    },
+    { type: "auto_retry_start", ...RETRY },
+    { type: "auto_retry_end", attempt: 2 ** 32, success: false },
+    ...Object.keys(USAGE)
+      .filter((key) => key !== "cost")
+      .flatMap((key) =>
+        [-1, 0.5].map((value) => ({
+          type: "message_update",
+          usage: { ...USAGE, [key]: value },
+          assistantMessageEvent: { type: "start" },
+        })),
+      ),
   ])("rejects invalid wire data before delivery %#", async (record) => {
     const h = createHarness();
     const seen = vi.fn();
@@ -977,7 +1104,49 @@ describe("OvoRpcClient", () => {
     ]);
   });
 
+  test("accepts zero counts, signed times, fractional prices and summarization delays", async () => {
+    const h = createHarness();
+    await expect(
+      roundTrip(h, h.client.getSessionStats(), { type: "get_session_stats", id: "req_1" }, STATS),
+    ).resolves.toStrictEqual(STATS);
+    const events = [
+      { type: "message_end", message: ASSISTANT },
+      { type: "summarization_retry_scheduled", ...RETRY },
+      { type: "agent_settled", aborted: false },
+    ];
+    const collected = h.client.collectEvents();
+    await h.sendRaw(events.map(encodeJsonl).join(""));
+    await expect(collected).resolves.toStrictEqual(events);
+    await h.client.close();
+  });
+
+  test.each([-2147483648, 0, 2147483647])("accepts i32 exit code %i", async (exitCode) => {
+    const h = createHarness();
+    const data = { ...BASH, exitCode };
+    await expect(
+      roundTrip(h, h.client.bash("pwd"), { type: "bash", command: "pwd", id: "req_1" }, data),
+    ).resolves.toStrictEqual(data);
+    await h.client.close();
+  });
+
   test.each([
+    ...[-2147483649, 0.5, 2147483648].map((exitCode) => ({
+      command: "bash",
+      data: { ...BASH, exitCode },
+      call: async (c: OvoRpcClient) => c.bash("pwd"),
+    })),
+    ...Object.keys(STATS.tokens).flatMap((key) =>
+      [-1, 0.5].map((value) => ({
+        command: "get_session_stats",
+        data: { ...STATS, tokens: { ...STATS.tokens, [key]: value } },
+        call: async (c: OvoRpcClient) => c.getSessionStats(),
+      })),
+    ),
+    {
+      command: "get_session_stats",
+      data: { ...STATS, contextUsage: { ...STATS.contextUsage, tokens: 0.5 } },
+      call: async (c: OvoRpcClient) => c.getSessionStats(),
+    },
     { command: "abort", data: null, call: async (c: OvoRpcClient) => c.abort() },
     { command: "cycle_model", data: undefined, call: async (c: OvoRpcClient) => c.cycleModel() },
     {

@@ -98,6 +98,7 @@ export class OvoRpcClient {
   readonly #eventListeners: RpcEventListener[] = [];
   #requestId = 0;
   #writing = false;
+  #watchedReady: Promise<void> | undefined;
   #terminalError: Error | undefined;
 
   constructor(
@@ -113,7 +114,7 @@ export class OvoRpcClient {
       this.#reader.releaseLock();
       throw error;
     }
-    void this.#watchWriter();
+    void this.#watchWriter(this.#writer.closed);
     this.#readDone = this.#readLoop(decoder);
   }
 
@@ -422,9 +423,9 @@ export class OvoRpcClient {
     });
   }
 
-  async #watchWriter(): Promise<void> {
+  async #watchWriter(signal: Promise<void>): Promise<void> {
     try {
-      await this.#writer.closed;
+      await signal;
     } catch (error) {
       this.#terminate(transportError(error));
     }
@@ -573,8 +574,16 @@ export class OvoRpcClient {
       for (const [id, { request, bytes }] of this.#queued) {
         this.#queued.delete(id);
         this.#dispatched.set(id, request);
-        // oxlint-disable-next-line no-await-in-loop -- write completion is the backpressure boundary, even at zero capacity
-        await this.#writer.write(bytes);
+        const write = this.#writer.write(bytes);
+        // An error can reject ready while write and closed are still blocked. At
+        // zero capacity the same pending ready promise spans multiple writes.
+        const { ready } = this.#writer;
+        if (ready !== this.#watchedReady) {
+          this.#watchedReady = ready;
+          void this.#watchWriter(ready);
+        }
+        // oxlint-disable-next-line no-await-in-loop -- only write completion advances the queue
+        await write;
       }
     } catch (error) {
       this.#terminate(transportError(error));
