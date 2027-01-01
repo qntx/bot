@@ -260,7 +260,7 @@ async fn extension_lifecycle() {
                 Box::pin(async { Ok(ResourcesDiscovery::default()) })
             })));
             let q = Arc::clone(&log_stop);
-            r.on(Handler::SessionShutdown(Box::new(move |ev| {
+            r.on(Handler::SessionShutdown(Arc::new(move |ev| {
                 q.lock()
                     .expect("log")
                     .push(format!("shutdown:{:?}", ev.reason));
@@ -365,7 +365,7 @@ async fn extension_gates() {
                 Box::pin(async { Ok(()) })
             })));
             let q = Arc::clone(&sd);
-            r.on(Handler::SessionShutdown(Box::new(move |_| {
+            r.on(Handler::SessionShutdown(Arc::new(move |_| {
                 q.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Box::pin(async { Ok(()) })
             })));
@@ -496,7 +496,7 @@ async fn extension_gate_timeout_fails_closed() {
     let runner = RunnerBinding::from(
         Runner::load(vec![ext("slow-gate", move |r| {
             let q = Arc::clone(&sd);
-            r.on(Handler::SessionShutdown(Box::new(move |_| {
+            r.on(Handler::SessionShutdown(Arc::new(move |_| {
                 q.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Box::pin(async { Ok(()) })
             })));
@@ -1673,7 +1673,7 @@ async fn extension_start_cancel() {
                 })));
             }
             let log = Arc::clone(&log);
-            r.on(Handler::SessionShutdown(Box::new(move |event| {
+            r.on(Handler::SessionShutdown(Arc::new(move |event| {
                 log.lock().expect("shutdown").push(event.reason);
                 token.cancel();
                 Box::pin(async { Ok(()) })
@@ -1750,7 +1750,7 @@ async fn extension_reload_rename() {
     let gate = Arc::clone(&pause);
     let runner = Runner::load(vec![ext("rename", move |r| {
         let gate = Arc::clone(&gate);
-        r.on(Handler::SessionShutdown(Box::new(move |event| {
+        r.on(Handler::SessionShutdown(Arc::new(move |event| {
             let gate = Arc::clone(&gate);
             let reload = event.reason == SessionShutdownReason::Reload;
             Box::pin(async move {
@@ -1817,7 +1817,7 @@ async fn extension_shutdown_admission() {
     let gate = Arc::clone(&pause);
     let runner = Runner::load(vec![ext("shutdown", move |r| {
         let gate = Arc::clone(&gate);
-        r.on(Handler::SessionShutdown(Box::new(move |ev| {
+        r.on(Handler::SessionShutdown(Arc::new(move |ev| {
             let gate = Arc::clone(&gate);
             let new = ev.reason == SessionShutdownReason::New;
             Box::pin(async move {
@@ -2096,7 +2096,7 @@ async fn extension_dispose_cancel() {
                     Ok(ResourcesDiscovery::default())
                 })
             })));
-            r.on(Handler::SessionShutdown(Box::new(move |event| {
+            r.on(Handler::SessionShutdown(Arc::new(move |event| {
                 if event.reason == SessionShutdownReason::Quit {
                     token.cancel();
                 }
@@ -2577,7 +2577,7 @@ async fn extension_audit_regressions() {
     let r2 = RunnerBinding::from(
         Runner::load(vec![ext("obs-target", move |r| {
             let st = Arc::clone(&st);
-            r.on(Handler::SessionShutdown(Box::new(
+            r.on(Handler::SessionShutdown(Arc::new(
                 move |ev: &SessionShutdownEvent| {
                     st.lock()
                         .expect("targets")

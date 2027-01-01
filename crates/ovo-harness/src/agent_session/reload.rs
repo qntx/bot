@@ -190,6 +190,8 @@ impl AgentSession {
                 .await
                 .map_err(|_| ReloadError::Worker)?;
             session.shared.extensions.install(next);
+            session.shared.lock().extensions =
+                super::extensions::ExtensionRoute::Live(session.shared.extensions.clone());
             let start = session
                 .start_extensions(
                     ovo_ext::SessionStartReason::Reload,

@@ -427,7 +427,7 @@ async fn extension_shell_reload_orders() {
             })));
             let signal = Arc::clone(&signal);
             let wait = wait.clone();
-            r.on(ovo_ext::Handler::SessionShutdown(Box::new(move |_| {
+            r.on(ovo_ext::Handler::SessionShutdown(Arc::new(move |_| {
                 signal.notify_one();
                 let wait = wait.clone();
                 Box::pin(async move {

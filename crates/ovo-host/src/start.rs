@@ -31,7 +31,7 @@ struct TokioSpawn {
 impl ovo_agent::Spawn for TokioSpawn {
     fn spawn(&self, task: BoxFuture<'static, ()>) {
         // An active caller may have moved the session to another runtime.
-        // Dropping an unclaimed start outside block_on has no current handle.
+        // Drop guards outside block_on may have no current handle.
         let current = tokio::runtime::Handle::try_current();
         current.as_ref().unwrap_or(&self.startup).spawn(task);
     }
@@ -604,8 +604,8 @@ fn runtime_start_error(error: ovo_harness::RuntimeError) -> HostError {
 /// [`AgentSessionRuntime::take_unreported_diagnostics`].
 ///
 /// An idle session can move to another Tokio runtime. New operations spawn
-/// on the runtime polling them. Keep the startup runtime alive for cleanup
-/// if you drop a pending start outside a runtime.
+/// on the runtime polling them. Cancelling a pending start still schedules
+/// cleanup on the runtime that started the listeners; keep it running.
 ///
 /// # Errors
 /// Returns a typed [`HostError`] for trust, session selection, model, tool,

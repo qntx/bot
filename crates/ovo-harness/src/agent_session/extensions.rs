@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use futures::FutureExt as _;
+use futures::future::{BoxFuture, Shared};
 use ovo_ext::{
     ObservedEvent, ResourcesDiscoverEvent, ResourcesDiscoverReason, Runner, SessionShutdownEvent,
     SessionShutdownReason, SessionStartEvent, SessionStartReason,
@@ -10,19 +12,35 @@ use ovo_ext::{
 
 use super::{AgentSession, SessionEvent};
 
+/// Keep the notification receipt with its generation, even if the worker
+/// driving a replacement or reload disappears before disposal takes over.
+#[derive(Default)]
+pub(super) enum ExtensionRoute {
+    #[default]
+    Detached,
+    Live(ovo_ext::RunnerBinding),
+    Shutdown(Shared<BoxFuture<'static, ()>>),
+}
+
 /// Keep cleanup armed until the owner actually receives the started session.
 #[must_use]
-pub(crate) struct UnclaimedStart(Option<Arc<AgentSession>>);
+pub(crate) struct UnclaimedStart {
+    session: Option<Arc<AgentSession>>,
+    context: Option<tokio::runtime::Handle>,
+}
 
 impl UnclaimedStart {
     pub(crate) fn claim(mut self) {
-        drop(self.0.take());
+        drop(self.session.take());
     }
 }
 
 impl Drop for UnclaimedStart {
     fn drop(&mut self) {
-        if let Some(session) = self.0.take() {
+        if let Some(session) = self.session.take() {
+            // Cancellation belongs to the startup executor, not to an unrelated
+            // runtime that happens to be entered when the waiter is dropped.
+            let _entered = self.context.as_ref().map(tokio::runtime::Handle::enter);
             session.close_admission();
             let executor = Arc::clone(&session.spawner);
             executor.spawn(Box::pin(async move { session.quit().await }));
@@ -55,7 +73,10 @@ impl AgentSession {
             .read_session(|manager| manager.session().header().clone())
             .await
             .map_err(std::io::Error::other)?;
-        let start = UnclaimedStart(Some(Arc::clone(self)));
+        let start = UnclaimedStart {
+            session: Some(Arc::clone(self)),
+            context: tokio::runtime::Handle::try_current().ok(),
+        };
         runner
             .emit_session_start(&SessionStartEvent {
                 header,
@@ -102,12 +123,27 @@ impl AgentSession {
         reason: SessionShutdownReason,
         target_session_file: Option<PathBuf>,
     ) {
-        self.extensions()
-            .emit_session_shutdown(&SessionShutdownEvent {
-                reason,
-                target_session_file,
-            })
-            .await;
+        let shutdown = {
+            let mut state = self.shared.lock();
+            match &state.extensions {
+                ExtensionRoute::Detached => return,
+                ExtensionRoute::Shutdown(progress) => progress.clone(),
+                ExtensionRoute::Live(binding) => {
+                    let event = SessionShutdownEvent {
+                        reason,
+                        target_session_file,
+                    };
+                    let progress = binding
+                        .current()
+                        .emit_session_shutdown(event, Arc::clone(&self.spawner))
+                        .boxed()
+                        .shared();
+                    state.extensions = ExtensionRoute::Shutdown(progress.clone());
+                    progress
+                }
+            }
+        };
+        shutdown.await;
     }
 }
 

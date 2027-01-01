@@ -1280,6 +1280,7 @@ struct LifecycleProbe {
     discoveries: Mutex<Vec<usize>>,
     worker: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     shutdowns: Mutex<Vec<ovo_ext::SessionShutdownReason>>,
+    after_shutdown: Mutex<Vec<ovo_ext::SessionShutdownReason>>,
 }
 
 impl LifecycleProbe {
@@ -1329,7 +1330,7 @@ impl ovo_ext::Extension for ReloadExtension {
         let stop = tokio_util::sync::CancellationToken::new();
         let worker = stop.clone();
         let shutdown_probe = Arc::clone(&self.probe);
-        r.on(ovo_ext::Handler::SessionShutdown(Box::new(move |event| {
+        r.on(ovo_ext::Handler::SessionShutdown(Arc::new(move |event| {
             shutdown_probe
                 .shutdowns
                 .lock()
@@ -1344,6 +1345,15 @@ impl ovo_ext::Extension for ReloadExtension {
                 probe.hit(Phase::Shutdown).await;
                 Ok(())
             })
+        })));
+        let after = Arc::clone(&self.probe);
+        r.on(ovo_ext::Handler::SessionShutdown(Arc::new(move |event| {
+            after
+                .after_shutdown
+                .lock()
+                .expect("later listener")
+                .push(event.reason);
+            Box::pin(std::future::ready(Ok(())))
         })));
         let start_probe = Arc::clone(&self.probe);
         r.on(ovo_ext::Handler::SessionStart(Box::new(move |event, _| {
@@ -1497,7 +1507,12 @@ async fn assert_disposed(session: &ovo_harness::AgentSession, dispose: impl Futu
 #[test]
 fn extension_start_drop_outside_runtime() {
     let runtime = current_thread();
-    for phase in [Phase::Start, Phase::Discover] {
+    for (phase, foreign) in [
+        (Phase::Start, false),
+        (Phase::Discover, false),
+        (Phase::Discover, true),
+        (Phase::Start, true),
+    ] {
         let (_temp, work, agent) = fixture();
         let mut options = faux_options(work, agent);
         let factory = Arc::new(ReloadExtension::default());
@@ -1511,7 +1526,13 @@ fn extension_start_drop_outside_runtime() {
             &factory.probe,
             start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {}),
         ));
-        drop(pending);
+        if foreign {
+            let unrelated = current_thread();
+            let _entered = unrelated.enter();
+            drop(pending);
+        } else {
+            drop(pending);
+        }
         runtime.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(3), stopped)
                 .await
@@ -1546,6 +1567,91 @@ fn extension_dispose_worker_drop() {
     startup.block_on(async { assert!(futures::poll!(&mut dispose).is_pending()) });
     drop(startup);
     current_thread().block_on(assert_disposed(&retained, dispose));
+}
+
+/// parity: EXT-EVENTS
+#[test]
+fn extension_shutdown_worker_drop() {
+    use ovo_ext::SessionShutdownReason::{New, Quit, Reload};
+    for reason in [Quit, Reload, New] {
+        lose_shutdown_worker(reason);
+    }
+}
+
+fn lose_shutdown_worker(reason: ovo_ext::SessionShutdownReason) {
+    use futures::FutureExt as _;
+    use ovo_ext::{ExtensionError, ObserveItem, ObservedEvent, SessionShutdownReason};
+
+    let startup = current_thread();
+    let (_temp, mut host, factory) = startup.block_on(paused_runtime(Phase::Shutdown));
+    let retained = Arc::clone(host.session());
+    let mut observer = retained.extensions().observe(2);
+    let errors = retained.extensions().notification_errors();
+    let dispose = match reason {
+        SessionShutdownReason::Quit => startup.block_on(paused(&factory.probe, host.dispose())),
+        SessionShutdownReason::New => {
+            drop(startup.block_on(paused(&factory.probe, host.new_session(None))));
+            Box::pin(host.dispose())
+        }
+        SessionShutdownReason::Reload => {
+            drop(startup.block_on(paused(&factory.probe, retained.reload())));
+            Box::pin(host.dispose())
+        }
+        _ => unreachable!("unexpected test case"),
+    };
+    assert!(
+        factory
+            .probe
+            .after_shutdown
+            .lock()
+            .expect("later listener")
+            .is_empty(),
+        "listener order"
+    );
+    drop(startup);
+    factory.probe.release.notify_one();
+    current_thread().block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(3), dispose)
+            .await
+            .expect("shutdown recovery stalled");
+        assert!(
+            matches!(
+                retained.session_name().await,
+                Err(ovo_harness::WriteError::Closed)
+            ),
+            "writer still open"
+        );
+    });
+    assert_eq!(
+        *factory.probe.shutdowns.lock().expect("shutdowns"),
+        [reason],
+        "interrupted listener replayed"
+    );
+    assert_eq!(
+        *factory.probe.after_shutdown.lock().expect("later listener"),
+        [reason],
+        "lost shutdown suffix"
+    );
+    assert_eq!(
+        observer.next().now_or_never(),
+        Some(Some(ObserveItem::Event(ObservedEvent::SessionShutdown(
+            reason
+        )))),
+        "missing shutdown"
+    );
+    assert!(
+        observer.next().now_or_never().is_none(),
+        "duplicate shutdown"
+    );
+    assert_eq!(
+        *errors.borrow(),
+        Some(ExtensionError::At {
+            owner: "reload".into(),
+            event: "session_shutdown",
+            source: Box::new(ExtensionError::Failed),
+        }),
+        "interrupted listener was not reported"
+    );
 }
 
 /// parity: EXT-EVENTS

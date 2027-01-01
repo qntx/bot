@@ -105,7 +105,7 @@ impl MutableState {
         event: &SessionEvent,
         mut permits: impl Iterator<Item = OwnedSemaphorePermit>,
     ) {
-        if let Some(extensions) = &self.extensions {
+        if let super::extensions::ExtensionRoute::Live(extensions) = &self.extensions {
             super::extensions::observe_session_event(&extensions.current(), event);
         }
         for route in self.routes() {

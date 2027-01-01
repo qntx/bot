@@ -339,8 +339,8 @@ pub(crate) struct MutableState {
     bash_tokens: Vec<(u64, CancellationToken)>,
     /// Next bash execution token id.
     bash_token_seq: u64,
-    /// Extension runner observing every pushed `SessionEvent`.
-    extensions: Option<ovo_ext::RunnerBinding>,
+    /// A generation stops observing session events when its shutdown begins.
+    extensions: extensions::ExtensionRoute,
 }
 
 /// Completion of one post-run loop; every waiter is woken.
@@ -1758,7 +1758,7 @@ impl AgentSession {
         let thinking = resolve_thinking_level(&options, &snapshot, model.as_ref(), scoped_thinking);
 
         let state = Arc::new(Mutex::new(MutableState {
-            extensions: Some(options.extensions.clone()),
+            extensions: extensions::ExtensionRoute::Live(options.extensions.clone()),
             ..MutableState::default()
         }));
         let shell_executor = Arc::clone(&options.executor);
@@ -2806,14 +2806,9 @@ impl AgentSession {
         self.bash_tasks.wait().await;
         self.resource_reads.close();
         self.resource_reads.wait().await;
-        // Detach the outgoing event route exactly once. A failed replacement
-        // can leave the runtime disposing this same session again.
         let retiring = shutdown.is_some();
         if let Some((reason, target)) = shutdown {
-            let attached = self.shared.lock().extensions.take().is_some();
-            if attached {
-                self.shutdown_extensions(reason, target).await;
-            }
+            self.shutdown_extensions(reason, target).await;
         }
         let manager = self.shared.writer.close().await;
         // A replacement factory may reopen the same store. A plain writer

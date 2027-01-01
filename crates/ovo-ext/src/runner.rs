@@ -10,7 +10,7 @@ use ovo_ai::provider::BoxFuture;
 use ovo_ai::types::content::ImageContent;
 use ovo_session::SessionHeader;
 use serde_json::{Map, Value};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio::time::{self, Instant};
 
 use crate::registrar::Registrations;
@@ -741,7 +741,7 @@ pub enum Handler {
     /// Start session work with a scoped bus publisher.
     SessionStart(Box<StartHandler>),
     /// Clean up session resources before teardown or exit.
-    SessionShutdown(Box<ShutdownHandler>),
+    SessionShutdown(Arc<ShutdownHandler>),
     /// Contribute extra skill and prompt paths after `session_start`.
     ResourcesDiscover(Box<ResourcesDiscoverHandler>),
     /// Gate session switches, new sessions, and imports.
@@ -1078,13 +1078,30 @@ impl Runner {
 
     /// Dispatch `session_shutdown` sequentially in load and registration order.
     /// Notification errors are isolated into [`Self::notification_errors`].
-    pub async fn emit_session_shutdown(&self, event: &SessionShutdownEvent) {
+    /// Each callback and its deadline stay on the same executor. If that task
+    /// is lost, the host can resume at its receipt without replaying the event.
+    pub async fn emit_session_shutdown(
+        self: Arc<Self>,
+        event: SessionShutdownEvent,
+        spawner: Arc<dyn ovo_agent::Spawn>,
+    ) {
         self.publish_observed(&ObservedEvent::SessionShutdown(event.reason));
         for listener in self.snapshot() {
-            if let Handler::SessionShutdown(shutdown) = &listener.handler
-                && let Err(error) =
-                    timed(&listener.owner, "session_shutdown", || shutdown(event)).await
-            {
+            let Handler::SessionShutdown(shutdown) = &listener.handler else {
+                continue;
+            };
+            let shutdown = Arc::clone(shutdown);
+            let event = event.clone();
+            let owner = listener.owner.clone();
+            let (done, receipt) = oneshot::channel();
+            spawner.spawn(Box::pin(async move {
+                let result = timed(&owner, "session_shutdown", || shutdown(&event)).await;
+                let _closed = done.send(result);
+            }));
+            let result = receipt.await.unwrap_or_else(|_| {
+                Err(ExtensionError::Failed.at(&listener.owner, "session_shutdown"))
+            });
+            if let Err(error) = result {
                 self.errors.send_replace(Some(error));
             }
         }
