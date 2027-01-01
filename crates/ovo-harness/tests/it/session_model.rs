@@ -3042,6 +3042,62 @@ async fn navigation_before_worker_poll(summarize: bool, cancel: bool) {
     session.close().await;
 }
 
+/// A model switch while the navigation worker is queued must move the
+/// branch-summary context budget to the new model's window: with the stale
+/// one-token budget of the replaced 16385-window model the seeded branch
+/// fits nowhere and navigation persists "No content to summarize" without
+/// a single provider call.
+#[tokio::test(start_paused = true)]
+async fn branch_summary_budget_follows_model_switch_while_held() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("branch")]);
+    let sources: Arc<dyn Sources> = Arc::new(TestSources::default());
+    let workers = Arc::new(Workers::default());
+    let store = ovo_session::SessionStore::new(temp.path().join("agent"), sources.clone());
+    let manager = seeded_manager(&store, temp.path());
+    let mut options = scripted_options(
+        temp.path(),
+        super::models_with(&faux),
+        Arc::new(Shell),
+        workers.clone(),
+        sources,
+    );
+    let mut limited = faux.get_model().clone();
+    limited.id = "limited".into();
+    limited.context_window = 16_385;
+    options.model = Some(limited);
+    let session = Arc::new(AgentSession::new(options, manager).await.expect("session"));
+
+    let entries = support::entries_from(&session, 0).await;
+    let target = entries[1]["id"].as_str().expect("assistant").to_owned();
+    let hold = workers.hold_after(0);
+    let mut options = NavigateTreeOptions::default();
+    options.summarize = true;
+    let run = bounded(&session, session.navigate_tree(&target, options)).await;
+    bounded(&session, session.set_model("faux", "faux-1"))
+        .await
+        .expect("switch");
+    hold.release();
+    let result = bounded(&session, run.outcome()).await.expect("navigation");
+    assert!(!result.cancelled, "navigation must not cancel");
+    assert_eq!(
+        faux.state.lock().expect("faux").call_count,
+        1,
+        "exactly the summary call"
+    );
+    let summary = result.summary_entry.expect("summary");
+    assert_eq!(summary["type"], "branch_summary", "summary type");
+    let text = summary["summary"].as_str().expect("summary text");
+    assert!(text.contains("branch"), "summary body: {text}");
+    assert!(
+        !text.contains("No content to summarize"),
+        "stale budget must not gate the branch: {text}"
+    );
+    bounded(&session, workers.join()).await;
+    session.close().await;
+}
+
 async fn cancel_during_navigation_read(closing: bool) {
     let scenario = Scenario::new().await;
     let session = &scenario.session;

@@ -252,11 +252,6 @@ fn details_value(read_files: Option<Vec<String>>, modified_files: Option<Vec<Str
     Value::Object(details)
 }
 
-struct BranchSummaryPlan {
-    entries: Vec<Entry>,
-    options: BranchSummaryOptions,
-}
-
 struct NavigationContext {
     shared: Arc<Shared>,
     agent: Arc<ovo_agent::Agent>,
@@ -267,6 +262,10 @@ struct NavigationContext {
     new_leaf: Option<String>,
     editor_text: Option<String>,
     label: Option<String>,
+    entries: Vec<Entry>,
+    summarize: bool,
+    custom_instructions: Option<String>,
+    replace_instructions: bool,
     token: CancellationToken,
 }
 
@@ -276,37 +275,6 @@ impl NavigationContext {
     }
 }
 
-fn build_branch_summary_plan(
-    shared: &Arc<Shared>,
-    agent: &Arc<ovo_agent::Agent>,
-    selection: Option<(
-        ovo_ai::types::model::Model,
-        ovo_ai::types::model::ModelThinkingLevel,
-    )>,
-    entries: Vec<Entry>,
-    options: NavigateTreeOptions,
-    token: CancellationToken,
-) -> Option<Box<BranchSummaryPlan>> {
-    let (model, thinking_level) = selection?;
-    if entries.is_empty() {
-        return None;
-    }
-    let request =
-        super::compaction::summarization_request(shared, agent, model, thinking_level, token);
-    let mut branch_options = BranchSummaryOptions::new(request);
-    branch_options.custom_instructions = options.custom_instructions;
-    branch_options.replace_instructions = options.replace_instructions;
-    branch_options.reserve_tokens = Some(shared.branch_summary_reserve_tokens());
-    branch_options.callbacks = Some(super::compaction::summarization_retry_callbacks(
-        shared,
-        super::compaction::RetrySource::BranchSummary,
-    ));
-    Some(Box::new(BranchSummaryPlan {
-        entries,
-        options: branch_options,
-    }))
-}
-
 enum NavigationSummary {
     None,
     Aborted,
@@ -314,15 +282,37 @@ enum NavigationSummary {
 }
 
 async fn summarize_navigation(
-    shared: &Arc<Shared>,
-    plan: Option<Box<BranchSummaryPlan>>,
+    context: &NavigationContext,
 ) -> Result<NavigationSummary, NavigateTreeError> {
-    let Some(plan) = plan else {
+    if !context.summarize || context.entries.is_empty() {
         return Ok(NavigationSummary::None);
+    }
+    // The context budget depends on the live model, which `set_model` can
+    // replace while the worker is queued: resolve the selection here, not at
+    // `navigate_tree` time.
+    let (Some(model), thinking_level) = context.shared.model_selection(&context.agent) else {
+        return Err(NavigateTreeError::NoModel);
     };
-    let refs = plan.entries.iter().collect::<Vec<_>>();
-    let result = crate::compaction::generate_branch_summary(&refs, plan.options).await;
-    if let Some(error) = shared.writer.persist_error() {
+    let request = super::compaction::summarization_request(
+        &context.shared,
+        &context.agent,
+        model,
+        thinking_level,
+        context.token.clone(),
+    );
+    let mut options = BranchSummaryOptions::new(request);
+    options
+        .custom_instructions
+        .clone_from(&context.custom_instructions);
+    options.replace_instructions = context.replace_instructions;
+    options.reserve_tokens = Some(context.shared.branch_summary_reserve_tokens());
+    options.callbacks = Some(super::compaction::summarization_retry_callbacks(
+        &context.shared,
+        super::compaction::RetrySource::BranchSummary,
+    ));
+    let refs = context.entries.iter().collect::<Vec<_>>();
+    let result = crate::compaction::generate_branch_summary(&refs, options).await;
+    if let Some(error) = context.shared.writer.persist_error() {
         return Err(NavigateTreeError::Persist(error));
     }
     if result.aborted {
@@ -343,9 +333,8 @@ async fn summarize_navigation(
 
 async fn mutate_navigation(
     context: NavigationContext,
-    summary: Option<Box<BranchSummaryPlan>>,
 ) -> Result<TreeNavigation, NavigateTreeError> {
-    let summary_entry = match summarize_navigation(&context.shared, summary).await? {
+    let summary_entry = match summarize_navigation(&context).await? {
         NavigationSummary::Aborted => return Ok(TreeNavigation::cancelled()),
         NavigationSummary::Summary(summary) => {
             let (summary, usage, details) = *summary;
@@ -572,15 +561,12 @@ impl AgentSession {
                 summary_entry: None,
             }));
         }
-        let summary_selection = if options.summarize {
-            let (Some(model), thinking_level) = self.model_selection() else {
-                return NavigationRun::finished(Err(NavigateTreeError::NoModel));
-            };
-            Some((model, thinking_level))
-        } else {
-            None
-        };
-
+        if options.summarize && self.model().is_none() {
+            return NavigationRun::finished(Err(NavigateTreeError::NoModel));
+        }
+        // The summary budget itself is resolved in the worker: `set_model` can
+        // replace the model while navigation is queued, and the budget must
+        // follow the selection in effect when the summary is prepared.
         let leaf_for_entries = new_leaf.clone();
         let old_for_entries = old_leaf.clone();
         let entries = self
@@ -598,16 +584,6 @@ impl AgentSession {
         let Some(entries) = entries.filter(|_| !self.shared.lock().closing()) else {
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
-        let label = options.label.take();
-        let summary = build_branch_summary_plan(
-            &self.shared,
-            &self.agent,
-            summary_selection,
-            entries,
-            options,
-            token.clone(),
-        );
-
         let context = NavigationContext {
             shared: Arc::clone(&self.shared),
             agent: Arc::clone(&self.agent),
@@ -617,12 +593,16 @@ impl AgentSession {
             target_id: target_id.to_owned(),
             new_leaf,
             editor_text,
-            label,
+            label: options.label.take(),
+            entries,
+            summarize: options.summarize,
+            custom_instructions: options.custom_instructions,
+            replace_instructions: options.replace_instructions,
             token,
         };
         run.guard = Some(super::RunGuard::new(self, settled));
         self.spawner.spawn(Box::pin(async move {
-            let result = mutate_navigation(context, summary).await;
+            let result = mutate_navigation(context).await;
             drop(occupancy);
             #[expect(
                 clippy::let_underscore_must_use,

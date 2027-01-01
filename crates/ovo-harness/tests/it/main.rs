@@ -586,8 +586,6 @@ async fn split_summary_saturated_usage_survives_reopen() {
             images: BTreeMap::new(),
             classifiers: BTreeMap::new(),
             fetch_models: None,
-            filter_models: None,
-            filter_all_models: None,
         })
         .expect("exact provider"),
     );
