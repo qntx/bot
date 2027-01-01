@@ -112,12 +112,12 @@ pub fn estimate_tokens(message: &Map<String, Value>) -> u64 {
     ceil_tokens(counted_chars(message))
 }
 
-fn parse_usage_value(value: &Value) -> Option<Usage> {
+pub(crate) fn parse_usage_value(value: &Value) -> Option<Usage> {
     let text = json::to_string_pretty_exact(value).ok()?;
     json::from_str(&text).ok()
 }
 
-fn usage_from_raw(message: &Map<String, Value>) -> Option<Usage> {
+pub(crate) fn usage_from_raw(message: &Map<String, Value>) -> Option<Usage> {
     if message.get("role").and_then(Value::as_str) != Some("assistant") {
         return None;
     }

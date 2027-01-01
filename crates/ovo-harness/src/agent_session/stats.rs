@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ovo_agent::AgentMessage;
-use ovo_ai::estimate::calculate_context_tokens;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::usage::Usage;
 use ovo_session::{Entry, EntryError, EntryKind, SessionManager};
@@ -281,7 +280,7 @@ fn compute_cache_waste(
 }
 
 fn usage_of(value: Option<&Value>) -> Option<Usage> {
-    value.and_then(|usage| serde_json::from_value::<Usage>(usage.clone()).ok())
+    value.and_then(crate::compaction::estimate::parse_usage_value)
 }
 
 fn count_tool_calls(content: &[Value]) -> u64 {
@@ -358,12 +357,7 @@ fn context_usage(manager: &SessionManager, context_window: Option<u64>) -> Optio
             .iter()
             .filter(|entry| {
                 entry.messages.iter().any(|message| {
-                    let map = message.as_map();
-                    let stop = map.get("stopReason").and_then(Value::as_str);
-                    map.get("role").and_then(Value::as_str) == Some("assistant")
-                        && !matches!(stop, Some("aborted" | "error"))
-                        && usage_of(map.get("usage"))
-                            .is_some_and(|usage| calculate_context_tokens(&usage) > 0)
+                    crate::compaction::estimate::usage_from_raw(message.as_map()).is_some()
                 })
             })
             .filter_map(|entry| entry.source.id())
@@ -482,5 +476,120 @@ impl AgentSession {
     #[must_use]
     pub const fn models(&self) -> &Arc<ovo_ai::models::Models> {
         &self.models
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ovo_session::{OpenOptions, SessionStore, SystemSources};
+    use serde_json::json;
+
+    use super::*;
+    use crate::compaction::estimate::estimate_projected_context_tokens;
+
+    #[test]
+    fn context_usage_matches_estimate_on_float_integers() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("float-usage.jsonl");
+        let rows = [
+            json!({
+                "type": "session",
+                "version": 3,
+                "id": "s1",
+                "cwd": temp.path(),
+                "timestamp": "2026-01-01T00:00:00.000Z"
+            }),
+            json!({
+                "type": "message",
+                "id": "u1",
+                "parentId": null,
+                "timestamp": "2026-01-01T00:00:01.000Z",
+                "message": {"role": "user", "content": "hi", "timestamp": 1}
+            }),
+            json!({
+                "type": "message",
+                "id": "a1",
+                "parentId": "u1",
+                "timestamp": "2026-01-01T00:00:02.000Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "ok"}],
+                    "api": "anthropic-messages",
+                    "provider": "anthropic",
+                    "model": "claude-sonnet-4-5",
+                    "usage": {
+                        "input": 50,
+                        "output": 10,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 60,
+                        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}
+                    },
+                    "stopReason": "stop",
+                    "timestamp": 2
+                }
+            }),
+            json!({
+                "type": "compaction",
+                "id": "c1",
+                "parentId": "a1",
+                "timestamp": "2026-01-01T00:00:03.000Z",
+                "summary": "summary",
+                "firstKeptEntryId": "a1",
+                "tokensBefore": 60
+            }),
+            json!({
+                "type": "message",
+                "id": "a2",
+                "parentId": "c1",
+                "timestamp": "2026-01-01T00:00:04.000Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "after"}],
+                    "api": "anthropic-messages",
+                    "provider": "anthropic",
+                    "model": "claude-sonnet-4-5",
+                    "usage": {
+                        "input": 100.0,
+                        "output": 20.0,
+                        "cacheRead": 5.0,
+                        "cacheWrite": 0.0,
+                        "totalTokens": 125.0,
+                        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}
+                    },
+                    "stopReason": "stop",
+                    "timestamp": 4
+                }
+            }),
+        ];
+        let jsonl = rows
+            .iter()
+            .map(|row| {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "test fixture preserves float-encoded JSON numbers like 100.0"
+                )]
+                serde_json::to_string(row).expect("row json")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, format!("{jsonl}\n")).expect("write session");
+        let store = SessionStore::new(temp.path().join("agent"), Arc::new(SystemSources));
+        let manager = store.open(&path, OpenOptions::default()).expect("open");
+
+        let projection = manager.session().build_session_projection();
+        let branch = manager.session().branch_path(None);
+        let estimate = estimate_projected_context_tokens(&projection, &branch);
+        assert_eq!(estimate.tokens, 125);
+
+        let usage = context_usage(&manager, Some(1_000)).expect("context usage");
+        assert_eq!(usage.tokens, Some(estimate.tokens));
+        assert_eq!(usage.percent, Some(12.5));
+
+        let stats = compute_stats(&manager, Some(1_000));
+        assert_eq!(stats.tokens.input, 150);
+        assert_eq!(stats.tokens.output, 30);
+        assert_eq!(stats.tokens.cache_read, 5);
+        assert_eq!(stats.tokens.total, 185);
     }
 }
