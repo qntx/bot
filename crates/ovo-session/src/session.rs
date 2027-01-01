@@ -1429,10 +1429,15 @@ impl Session {
             push_jsonl_record(&mut out, entry.as_map()).map_err(BranchExportError::Json)?;
         }
 
-        // The loader skips parse failures. Check its depth limit on complete
-        // encoded records, including the entry wrapping caller-supplied data.
+        // The loader skips parse failures. In compact JSON a reserved first
+        // key at any depth can trigger serde_json's feature-dependent Value
+        // decoding (RawValue or Number), not ordinary map traversal.
         for line in out.lines() {
-            json::from_str::<ReadableJson>(line).map_err(BranchExportError::Json)?;
+            if line.contains(r#"{"$serde_json::private::"#) {
+                json::from_str::<Value>(line).map_err(BranchExportError::Json)?;
+            } else {
+                json::from_str::<ReadableJson>(line).map_err(BranchExportError::Json)?;
+            }
         }
         Ok(BranchSerialization {
             jsonl: out,

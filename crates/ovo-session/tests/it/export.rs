@@ -942,6 +942,70 @@ fn export_requires_readable_records() {
 }
 
 #[test]
+fn export_respects_reader_reserved_keys() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let output = root.join("reserved.jsonl");
+    for key in [
+        "$serde_json::private::RawValue",
+        "$serde_json::private::Number",
+    ] {
+        for data in [
+            serde_json::json!({(key): false}),
+            serde_json::json!([{"nested": {(key): "invalid"}}]),
+            serde_json::json!({"first": true, (key): false}),
+        ] {
+            // Cargo can unify serde_json features through other workspace members.
+            let encoded = ovo_ai::json::to_string(&data).expect("encode data");
+            let expected = ovo_ai::json::from_str::<Value>(&encoded);
+            for in_source in [true, false] {
+                let session = Session::new(
+                    root.to_str().expect("cwd"),
+                    NewSessionOptions::default(),
+                    ExportSources::new(),
+                )
+                .expect("session");
+                let mut manager = SessionManager::in_memory(session);
+                manager
+                    .export_jsonl(root, root, Some(&output), |_, _| vec![])
+                    .expect("previous export");
+                let before = fs::read(&output).expect("previous bytes");
+                if in_source {
+                    manager
+                        .append(NewEntry::Custom {
+                            custom_type: "test".into(),
+                            data: Some(data.clone()),
+                        })
+                        .expect("append custom");
+                }
+                let result = manager.export_jsonl(root, root, Some(&output), |parent, stamp| {
+                    if in_source {
+                        return vec![];
+                    }
+                    let mut tail = trailing_entry("tail", parent, stamp).into_map();
+                    tail.insert("data".into(), data.clone());
+                    vec![Entry::from_map(tail)]
+                });
+                let after = fs::read_to_string(&output).expect("read output");
+                let records = ovo_session::parse_session_lines(&after);
+                if let Ok(value) = &expected {
+                    result.expect("readable export");
+                    assert_eq!(records.len(), 2);
+                    assert_eq!(&records[1]["data"], value);
+                } else {
+                    assert!(
+                        matches!(result, Err(BranchExportError::Json(_))),
+                        "{result:?}"
+                    );
+                    assert_eq!(after.as_bytes(), before);
+                    assert_eq!(records.len(), 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn export_cannot_continue_an_empty_leaf_id() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
