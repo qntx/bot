@@ -1,14 +1,17 @@
 # ovo-ext
 
 Statically linked Rust extensions run with the host's trust and permissions.
-There is no stable Rust ABI. Give each factory a stable public id and pass it
-to `Runner::load`. The runner awaits linked extensions in host order and then
-built-ins. Returning an error discards the whole factory's registrations and
-adds an owner and operation to `Runner::diagnostics`.
+There is no stable Rust ABI. Give each factory a stable public id. Add the
+factory to `ovo_host::HostOptions::extensions` before calling `ovo_host::start`.
+Use `HostOptions::disabled_extensions` to exclude built-in ids before
+registration. `AgentSession::reload` builds a fresh runner from the same
+factories and disabled ids. Start a separate host when switching accounts.
 
-Use `Runner::load_with_disabled` to exclude built-in ids before registration.
-For reload, restart or account replacement, drop the runner and load a fresh
-one. A registrar is borrowed only during its own factory call.
+If you manage dispatch yourself, use `Runner::load` or
+`Runner::load_with_disabled`. The runner awaits linked extensions in host
+order and then built-ins. A registrar is borrowed only during its own factory
+call. Returning an error discards the whole factory's registrations and adds
+an owner and operation to `Runner::diagnostics`.
 
 ## Inspecting contributions
 
@@ -34,15 +37,27 @@ time enabled. Each dispatch snapshots its listeners and awaits them in load
 and registration order. Calling `Subscription::unsubscribe` repeatedly is
 safe and affects subsequent snapshots. Dropping the handle alone does nothing.
 
-- Dispatch `SessionStart` with an in-memory session header after loading.
-  Start background work only here. The callback can publish JSON to other
-  linked extensions using the borrowed `Bus`. Hosts can dispatch `Bus`
-  directly. Messages have no history and never cross runners.
-- Dispatch `Input` with the starting text. Each callback returns the next
-  text. A veto, error or timeout stops the chain and rejects the input.
-- Session and bus failures leave later listeners running. Observe the latest
-  failure through `Runner::notification_errors`. Release watch borrows before
-  dispatch. A slow observer can miss intervening errors.
+- Start background work in `SessionStart`, not during registration. The
+  callback receives the session header, start reason and previous file (if
+  any) in `SessionStartEvent`. Use the borrowed `Bus` to publish JSON to
+  other linked extensions. Hosts can dispatch `ExtensionEvent::Bus` directly.
+  Messages have no history and never cross runners.
+- `ResourcesDiscover` follows `SessionStart`. Return additional skill and
+  prompt paths here. Release session resources in `SessionShutdown` before
+  replacement, reload or exit.
+- `SessionBeforeSwitch` gates new sessions and switches. `SessionBeforeFork`
+  gates forks and clones. An explicit cancellation returns
+  `ovo_harness::TransitionOutcome::Cancelled` without shutdown. An error or timeout
+  rejects the transition instead.
+- `Handler::Input` receives an `InputEvent` with text, images and source.
+  Return `InputAction::Continue` to keep the input or `InputAction::Transform`
+  to pass replacement text and images to the next listener. Return
+  `InputAction::Handled` to stop without queuing input or starting a model
+  request. A veto, error or timeout rejects the input.
+
+Unlike gates, lifecycle and bus notifications continue after a listener fails.
+Observe the latest failure through `Runner::notification_errors`. Release
+watch borrows before dispatch. A slow observer can miss intervening errors.
 
 The deadline is 30 seconds per callback. Expiry drops the pending future and
 rejects results at or after the deadline. Linked code must yield cooperatively.
