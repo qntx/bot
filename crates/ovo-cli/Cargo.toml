@@ -75,6 +75,11 @@ name              = "rpc_shutdown"
 path              = "tests/rpc_shutdown.rs"
 required-features = ["test-faux"]
 
+[[test]]
+name              = "rpc_interop_live"
+path              = "tests/rpc_interop_live.rs"
+required-features = ["test-faux"]
+
 [dev-dependencies]
 ovo-ext    = { path = "../ovo-ext", version = "=0.10.0" }
 tokio-util = { workspace = true }
