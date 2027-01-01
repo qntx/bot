@@ -293,15 +293,17 @@ async fn apply_on_payload(
             .map(str::to_owned)
     });
     if federated {
-        let value = beta.get_or_insert_default();
-        if !value
-            .split(',')
-            .any(|b| crate::text::js_trim(b) == OAUTH_API_BETA_HEADER)
-        {
-            if !value.is_empty() {
-                value.push(',');
-            }
-            value.push_str(OAUTH_API_BETA_HEADER);
+        // The SDK splits the merged header before appending OAuth. An
+        // explicit empty override contributes one empty entry, not zero.
+        let mut features: Vec<_> = beta
+            .as_deref()
+            .into_iter()
+            .flat_map(|value| value.split(','))
+            .map(crate::text::js_trim)
+            .collect();
+        if !features.contains(&OAUTH_API_BETA_HEADER) {
+            features.push(OAUTH_API_BETA_HEADER);
+            beta = Some(features.join(","));
         }
     }
     request
@@ -316,6 +318,7 @@ async fn apply_on_payload(
 }
 
 struct FederatedAuth {
+    tokens: FederationTokens,
     cache: FederationCache,
     dispatched: bool,
     access: AccessToken,
@@ -399,7 +402,9 @@ impl RenewableProviderPost for FederatedPost<'_> {
     }
 
     fn unauthorized(&mut self) {
-        self.auth.cache.invalidate(&self.auth.access);
+        self.auth
+            .tokens
+            .invalidate(&self.auth.cache, &self.auth.access);
     }
 }
 
@@ -572,6 +577,7 @@ async fn resolve_federation(
                     .await
                     .map_err(|error| error.to_string())?;
                 return Ok(Some(FederatedAuth {
+                    tokens: runtime.tokens.clone(),
                     cache,
                     dispatched: false,
                     access,

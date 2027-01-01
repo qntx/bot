@@ -986,6 +986,42 @@ async fn anthropic_federation() {
     federation_redacts_response_metadata_and_transformations().await;
 }
 
+/// parity: AI-AUTH-APIKEY
+#[tokio::test]
+async fn federation_hook_beta_defaults() {
+    let server = serve_anthropic_federation().await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|_| panic!("models"));
+    let mut model = anthropic_federation_model(&server.uri());
+    model.headers = Some(header_map(&[("Anthropic-Beta", json!("one, two"))]));
+    for (betas, expected) in [
+        (json!([]), ",oauth-2025-04-20"),
+        (Value::Null, "one,two,oauth-2025-04-20"),
+        (json!(["oauth-2025-04-20"]), "oauth-2025-04-20"),
+    ] {
+        let mut options = StreamOptions::default();
+        options.on_payload = Some(Arc::new(move |params, _| {
+            let mut next = params.clone();
+            next["betas"] = betas.clone();
+            Box::pin(async move { Some(next) })
+        }));
+        let reply = models
+            .stream(&model, &anthropic_federation_context(), Some(options))
+            .result()
+            .await;
+        assert_eq!(reply.stop_reason, StopReason::Stop);
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests
+                .last()
+                .and_then(|request| request_header(request, "anthropic-beta"))
+                .as_deref(),
+            Some(expected),
+            "SDK appends OAuth after resolving the request override"
+        );
+    }
+}
+
 async fn federated_exchange_is_shared_and_wire_exact() {
     let exact_assertion = format!("{}😀", "a".repeat(16 * 1024 - 2));
     assert_eq!(
@@ -1315,19 +1351,8 @@ async fn federation_late_renewal_keeps_workspace() {
             .unwrap_or_else(|_| panic!("models"));
         let model = anthropic_federation_model(&server.uri());
         let ctx = anthropic_federation_context();
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let release = Arc::new(tokio::sync::Notify::new());
         let mut a = anthropic_workspace_override("a");
-        let started = Arc::clone(&entered);
-        let resume = Arc::clone(&release);
-        a.on_payload = Some(Arc::new(move |_, _| {
-            started.notify_one();
-            let resume = Arc::clone(&resume);
-            Box::pin(async move {
-                resume.notified().await;
-                None
-            })
-        }));
+        let (entered, release) = gate_payload(&mut a);
         let delayed = models.stream(&model, &ctx, Some(a));
         tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
             .await
@@ -2372,6 +2397,107 @@ async fn federation_credentials_stay_out_of_partials() {
     }
 }
 
+fn gate_payload(
+    options: &mut StreamOptions,
+) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let started = Arc::clone(&entered);
+    let resume = Arc::clone(&release);
+    options.on_payload = Some(Arc::new(move |_, _| {
+        let resume = Arc::clone(&resume);
+        started.notify_one();
+        Box::pin(async move {
+            resume.notified().await;
+            None
+        })
+    }));
+    (entered, release)
+}
+
+/// parity: AI-AUTH-APIKEY
+#[tokio::test]
+async fn federation_returned_workspace_rejection() {
+    for (workspace, returned, renew) in [
+        ("a", "different", false),
+        ("c", "initial", false),
+        ("a", "initial", true),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/oauth/token"))
+            .respond_with(token_series(vec![
+                ("initial", 3600.0),
+                ("middle", 3600.0),
+                (returned, 3600.0),
+                ("renewed", 3600.0),
+            ]))
+            .mount(&server)
+            .await;
+        let reject = Mock::given(path("/v1/messages"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer initial",
+            ))
+            .respond_with(ResponseTemplate::new(401));
+        if renew {
+            reject.mount(&server).await;
+        } else {
+            reject.up_to_n_times(1).mount(&server).await;
+        }
+        mount_anthropic_messages(&server).await;
+        let models = builtin_models(anthropic_federation_options("assertion"), &http())
+            .unwrap_or_else(|_| panic!("models"));
+        let model = anthropic_federation_model(&server.uri());
+        let ctx = anthropic_federation_context();
+        let gated = async |id: &str| {
+            let mut options = anthropic_workspace_override(id);
+            options.max_retries = Some(0);
+            let (entered, release) = gate_payload(&mut options);
+            let stream = models.stream(&model, &ctx, Some(options));
+            tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
+                .await
+                .unwrap_or_else(|_| panic!("missing grant"));
+            (stream, release)
+        };
+        let (first, release_first) = gated("a").await;
+        let middle = models
+            .stream(&model, &ctx, Some(anthropic_workspace_override("b")))
+            .result()
+            .await;
+        assert_eq!(middle.stop_reason, StopReason::Stop);
+        let (current, release_current) = gated(workspace).await;
+        release_first.notify_one();
+        assert!(
+            first
+                .result()
+                .await
+                .error_message
+                .is_some_and(|msg| msg.contains("401")),
+            "original grant rejected"
+        );
+        release_current.notify_one();
+        let result = current.result().await;
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|req| req.url.path() == "/v1/oauth/token")
+                .count(),
+            if renew { 4 } else { 3 },
+            "renew only on matching key and grant"
+        );
+        assert_eq!(result.stop_reason, StopReason::Stop);
+        let expected = if renew { "renewed" } else { returned };
+        assert!(
+            requests
+                .last()
+                .is_some_and(|req| request_header(req, "authorization")
+                    == Some(format!("Bearer {expected}"))),
+            "wrong grant on resumed inference"
+        );
+    }
+}
+
 #[tokio::test]
 async fn anthropic_federation_rejection_during_payload() {
     let server = MockServer::start().await;
@@ -2388,19 +2514,8 @@ async fn anthropic_federation_rejection_during_payload() {
     let models = builtin_models(anthropic_federation_options("assertion"), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
     let model = anthropic_federation_model(&server.uri());
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
     let mut options = StreamOptions::default();
-    let started = Arc::clone(&entered);
-    let resume = Arc::clone(&release);
-    options.on_payload = Some(Arc::new(move |_, _| {
-        let resume = Arc::clone(&resume);
-        started.notify_one();
-        Box::pin(async move {
-            resume.notified().await;
-            None
-        })
-    }));
+    let (entered, release) = gate_payload(&mut options);
     let delayed = models.stream(&model, &anthropic_federation_context(), Some(options));
     tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
         .await

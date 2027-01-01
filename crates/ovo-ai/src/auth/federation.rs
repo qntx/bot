@@ -308,6 +308,20 @@ impl FederationTokens {
             })
             .clone()
     }
+
+    /// A delayed 401 can arrive after switching away and back to the same
+    /// configuration. Revoke the matching grant without selecting a cache.
+    pub(crate) fn invalidate(&self, selected: &FederationCache, rejected: &AccessToken) {
+        let current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        selected.retire_matching(rejected);
+        rejected.revoked.store(true, Ordering::Release);
+        if let Some(cache) = &*current
+            && cache.key == selected.key
+            && !Arc::ptr_eq(&cache.state, &selected.state)
+        {
+            cache.retire_matching(rejected);
+        }
+    }
 }
 
 impl FederationCache {
@@ -364,13 +378,9 @@ impl FederationCache {
         )
     }
 
-    /// Forget `rejected` after the endpoint refuses it, but only when it is
-    /// still the cached credential for this exact configuration. A newer
-    /// token won by a concurrent renewal must survive a late rejection of
-    /// the old one.
-    pub(crate) fn invalidate(&self, rejected: &AccessToken) {
+    // A different grant won by a concurrent renewal must survive.
+    fn retire_matching(&self, rejected: &AccessToken) {
         let mut state = lock_cache(&self.state);
-        rejected.revoked.store(true, Ordering::Release);
         if let Some(cached) = state
             .cached
             .take_if(|cached| cached.token == rejected.token)
