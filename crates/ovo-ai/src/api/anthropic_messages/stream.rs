@@ -19,12 +19,14 @@ use super::convert::from_claude_code_name;
 use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
-    PayloadMerge, STREAM_CAPACITY, closed, finish_provider, header_pairs, initial_message,
-    post_json, publish_effort, publish_response, send,
+    PayloadMerge, STREAM_CAPACITY, ScopedPost, closed, finish_provider, header_pairs,
+    initial_message, post_provider_json, publish_effort, publish_provider_event, publish_response,
+    send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{
-    HttpClient, HttpError, PostRequest, ProtocolError, SendError, StatusHeaders,
+    HttpClient, ProviderPostOutcome, ProviderProtocol, ProviderSdkBody, ProviderSdkError,
+    StatuslessKind,
 };
 use crate::http::sse::{EndOfStream, RecordEnd, SseEvent, SseEventStream};
 use crate::json::repair::parse_json_with_repair;
@@ -128,6 +130,48 @@ impl ChatApi for AnthropicMessagesApi {
     }
 }
 
+/// Convert an Anthropic `ProviderPostOutcome` into a response, a strict-tool
+/// downgrade diagnostic (`Ok(Err(_))`), or a terminal failure (`Err`).
+fn handle_anthropic_outcome(
+    outcome: ProviderPostOutcome,
+    has_preferred_strict_tools: bool,
+    disable_preferred_strict_tools: bool,
+    signal: &CancellationToken,
+    publication: &CredentialPublication,
+) -> Result<Result<reqwest::Response, TerminalDiagnostic>, ProviderFailure> {
+    match outcome {
+        ProviderPostOutcome::Success(response) => Ok(Ok(response)),
+        ProviderPostOutcome::Cancelled => Err(TerminalDiagnostic::fixed("Request aborted").into()),
+        ProviderPostOutcome::LocalBodyLimit { status, notice } => {
+            Err(TerminalDiagnostic::fixed_owned(with_status(Some(status), notice)).into())
+        }
+        ProviderPostOutcome::StatuslessFailure(failure) => {
+            if signal.is_cancelled() {
+                return Err(TerminalDiagnostic::fixed("Request aborted").into());
+            }
+            let diagnostic = match failure.kind {
+                StatuslessKind::Unconfirmed(notice) => {
+                    TerminalDiagnostic::fixed_owned(with_status(failure.transport_status, notice))
+                }
+                StatuslessKind::Parse(msg) | StatuslessKind::Transport(msg) => {
+                    publication.text_diagnostic(|field| field(&msg))
+                }
+            };
+            Err(diagnostic.into())
+        }
+        ProviderPostOutcome::SdkError(error) => {
+            if signal.is_cancelled() {
+                return Err(TerminalDiagnostic::fixed("Request aborted").into());
+            }
+            let (diagnostic, strict_limit) = sdk_error_diagnostic(&error, publication)?;
+            if disable_preferred_strict_tools || !has_preferred_strict_tools || !strict_limit {
+                return Err(diagnostic.into());
+            }
+            Ok(Err(diagnostic))
+        }
+    }
+}
+
 /// Send the request and fold the response events; the error string is the
 /// message upstream's `catch` records.
 async fn run(
@@ -171,34 +215,30 @@ async fn run(
             request.thread.as_ref().map(|thread| ("thread", thread)),
         )
         .await?;
-        let sent = post_json(
+        let body_bytes = Bytes::from(body);
+        let sent = post_provider_json(
             http,
-            &request.url,
-            &Bytes::from(body),
-            PostRequest::Published {
+            ScopedPost {
+                url: &request.url,
+                body: &body_bytes,
                 post,
                 publication: sender.publication(),
-                status_headers: StatusHeaders::Fetch,
+                protocol: ProviderProtocol::Anthropic,
             },
             base,
             signal,
             model,
         )
         .await;
-        match sent {
+        match handle_anthropic_outcome(
+            sent,
+            request.has_preferred_strict_tools,
+            disable_preferred_strict_tools,
+            signal,
+            sender.publication(),
+        )? {
             Ok(response) => break response,
-            // `retryProviderRequest` replaces any failure of an aborted request.
-            Err(_) if signal.is_cancelled() => {
-                return Err(TerminalDiagnostic::fixed("Request aborted").into());
-            }
-            Err(SendError::Provider(error)) => {
-                let (diagnostic, strict_limit) = sdk_error_message(&error, sender.publication())?;
-                if disable_preferred_strict_tools
-                    || !request.has_preferred_strict_tools
-                    || !strict_limit
-                {
-                    return Err(diagnostic.into());
-                }
+            Err(diagnostic) => {
                 // Only a rejected request is downgraded, never a started stream.
                 disable_preferred_strict_tools = true;
                 sender
@@ -206,13 +246,15 @@ async fn run(
                     .await
                     .map_err(|_| closed())?;
             }
-            Err(SendError::Aborted) => {
-                return Err(TerminalDiagnostic::fixed("Request aborted").into());
-            }
-            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error).into()),
         }
     };
-    publish_response(sender, base, &response, model).await;
+    if publish_response(sender, base, &response, model, signal)
+        .await
+        .is_none()
+    {
+        drop(response);
+        return Err(TerminalDiagnostic::fixed("Request aborted").into());
+    }
     sender.start().await.map_err(|_| closed())?;
 
     let tools = get_current_tools(context.messages());
@@ -231,7 +273,9 @@ async fn run(
         let Some(next) = next else { break };
         let (sse, end) = next.map_err(|error| error.to_string())?;
         if let Some(event) = gate.admit(&sse, end, sender.publication())? {
-            crate::api::stream_support::publish_provider_event(sender, base, &event, model).await;
+            if !publish_provider_event(sender, base, &event, model, signal).await {
+                return Err(TerminalDiagnostic::fixed("Request was aborted").into());
+            }
             state.apply(&event, sender).await?;
         }
     }
@@ -250,59 +294,81 @@ async fn run(
 }
 
 /// The Anthropic SDK's `APIError` message (`makeMessage`): status plus the
-/// body's `message`, else the re-serialized JSON body, else the raw text.
-fn sdk_error_message(
-    error: &HttpError,
+/// body's truthy `message`, else the re-serialized truthy JSON body, else the
+/// raw text, wrapped in the retry-delay-cap prefix when the cap was exceeded.
+fn sdk_error_diagnostic(
+    error: &ProviderSdkError,
     publication: &CredentialPublication,
 ) -> Result<(TerminalDiagnostic, bool), String> {
-    let body = match error.protocol.as_ref() {
-        ProtocolError::Text { body, .. } => body.expose_secret(),
-        ProtocolError::Notice(notice) => {
-            return Ok((
-                publication.text_diagnostic(|_| with_status(error, notice)),
-                false,
-            ));
+    let body = match &error.body {
+        ProviderSdkBody::AnthropicTransport(message) => {
+            let cap = error.retry_delay_cap;
+            let diagnostic = publication.text_diagnostic(|field| {
+                let inner = field(message);
+                frame_cap(cap, inner)
+            });
+            return Ok((diagnostic, false));
         }
-        ProtocolError::SdkJson(_) => {
-            return Ok((
-                publication.text_diagnostic(|field| field(&error.message)),
-                false,
+        ProviderSdkBody::AnthropicText(secret) => secret.expose_secret(),
+        ProviderSdkBody::GoogleJson(_) | ProviderSdkBody::GoogleText { .. } => {
+            return Err(String::from(
+                "unexpected Google error payload in Anthropic adapter",
             ));
         }
     };
+    let cap = error.retry_delay_cap;
     let Ok(parsed) = crate::json::from_str::<Value>(body) else {
-        return Ok((
-            publication.text_diagnostic(|field| with_status(error, &field(body))),
-            false,
-        ));
+        let diagnostic = publication
+            .text_diagnostic(|field| frame_cap(cap, with_status(error.status, &field(body))));
+        return Ok((diagnostic, false));
     };
     let invalid_request = error.status == Some(400)
         && parsed.pointer("/error/type").and_then(Value::as_str) == Some("invalid_request_error");
     let value = match parsed.get("message") {
         Some(Value::String(text)) if !text.is_empty() => {
-            let message = with_status(error, text);
-            let strict = invalid_request && is_strict_tool_limit_error_message(&message);
-            return Ok((
-                publication.text_diagnostic(|field| with_status(error, &field(text))),
-                strict,
-            ));
+            let original_sdk = with_status(error.status, text);
+            let strict = cap.is_none()
+                && invalid_request
+                && is_strict_tool_limit_error_message(&original_sdk);
+            let diagnostic = publication
+                .text_diagnostic(|field| frame_cap(cap, with_status(error.status, &field(text))));
+            return Ok((diagnostic, strict));
         }
-        Some(other) if !other.is_null() && other != &Value::Bool(false) => other.clone(),
-        _ => parsed,
+        Some(other) if crate::json::is_truthy(other) => other.clone(),
+        _ if crate::json::is_truthy(&parsed) => parsed,
+        _ => {
+            let diagnostic = publication
+                .text_diagnostic(|field| frame_cap(cap, with_status(error.status, &field(body))));
+            return Ok((diagnostic, false));
+        }
     };
-    let render = |body_value: &Value| Ok(with_status(error, &crate::json::to_string(body_value)?));
-    let strict = invalid_request
+    let render_sdk = |body_value: &Value| {
+        Ok(with_status(
+            error.status,
+            &crate::json::to_string(body_value)?,
+        ))
+    };
+    let strict = cap.is_none()
+        && invalid_request
         && is_strict_tool_limit_error_message(
-            &render(&value).map_err(|e: crate::json::JsonError| e.to_string())?,
+            &render_sdk(&value).map_err(|e: crate::json::JsonError| e.to_string())?,
         );
-    Ok((
-        publication.json_diagnostic([value], |[field]| render(field))?,
-        strict,
-    ))
+    let diagnostic =
+        publication.json_diagnostic([value], |[field]| Ok(frame_cap(cap, render_sdk(field)?)))?;
+    Ok((diagnostic, strict))
 }
 
-fn with_status(error: &HttpError, message: &str) -> String {
-    match (error.status, message.is_empty()) {
+fn frame_cap(cap: Option<crate::http::client::RetryDelayCap>, sdk_message: String) -> String {
+    match cap {
+        Some(cap) => {
+            crate::http::retry::retry_delay_cap_message(cap.requested_ms, cap.max_ms, &sdk_message)
+        }
+        None => sdk_message,
+    }
+}
+
+fn with_status(status: Option<u16>, message: &str) -> String {
+    match (status, message.is_empty()) {
         (Some(status), false) => format!("{status} {message}"),
         (Some(status), true) => format!("{status} status code (no body)"),
         (None, _) => message.to_owned(),

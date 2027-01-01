@@ -336,9 +336,9 @@ pub(super) async fn http_error(api: Api) {
             &[&key, &token],
         )
         .await;
-        assert_eq!(
-            malformed.responses[0].headers["x-trace"], "<redacted>",
-            "conversion failure"
+        assert!(
+            malformed.responses[0].headers.is_empty(),
+            "conversion failure transport observation"
         );
     }
 }
@@ -483,9 +483,8 @@ pub(super) async fn boundary(api: Api) {
                 .is_some_and(|e| e.contains("response body exceeded 65536 bytes")),
             "overflow notice"
         );
-        assert_eq!(
-            observed.responses[0].headers.get("x-transport"),
-            Some(&json!("<redacted>")),
+        assert!(
+            observed.responses[0].headers.is_empty(),
             "transport observation"
         );
     }
