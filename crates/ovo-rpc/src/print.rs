@@ -268,7 +268,7 @@ async fn next_event(
 
 enum PrintDisposition {
     NoOutput,
-    CompletedRun,
+    FinalMessage,
 }
 
 async fn run_one_prompt(
@@ -299,7 +299,7 @@ async fn run_one_prompt(
         }
         while run.next().await.is_some() {}
         run.outcome().await?;
-        return Ok(PrintDisposition::CompletedRun);
+        return Ok(PrintDisposition::FinalMessage);
     }
     Ok(PrintDisposition::NoOutput)
 }
@@ -419,7 +419,12 @@ async fn run_prompts(
     } else {
         None
     };
-    let mut disposition = PrintDisposition::NoOutput;
+    // Only a promptless resume should print a message from prior history.
+    let mut disposition = if prompts.is_empty() {
+        PrintDisposition::FinalMessage
+    } else {
+        PrintDisposition::NoOutput
+    };
     for prompt in prompts {
         if *signal.borrow() != 0 {
             break;
@@ -492,7 +497,7 @@ pub async fn run_print_mode(input: PrintModeInput) -> PrintOutcome {
             }
             exit_code = 1;
         }
-        Ok(PrintDisposition::CompletedRun) if mode == PrintMode::Text => {
+        Ok(PrintDisposition::FinalMessage) if mode == PrintMode::Text => {
             let last = runtime.session().last_message();
             let outcome = compute_outcome(last.as_ref());
             if !outcome.stderr.is_empty() {
