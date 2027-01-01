@@ -375,7 +375,6 @@ impl std::error::Error for HttpError {}
 
 /// The upstream failover message for a rejected server retry delay, using
 /// the SDK error message that carried the response.
-#[cfg(feature = "runtime")]
 pub(crate) fn retry_delay_cap_error_message(
     error: &HttpError,
     provider_error_message: &str,
@@ -499,14 +498,7 @@ impl HttpClient {
             () = token.cancelled() => return Err(SendError::Aborted),
             outcome = send => outcome,
         };
-        match outcome {
-            Ok(response) => Ok(response),
-            Err(error) if error.is_timeout() => Err(SendError::Timeout {
-                source: Some(error),
-            }),
-            Err(error) if error.is_connect() => Err(SendError::Connect(error)),
-            Err(error) => Err(SendError::Request(error)),
-        }
+        outcome.map_err(classify_reqwest_error)
     }
 
     /// Follow up to twenty same-origin redirects without inventing a Referer.
@@ -904,6 +896,17 @@ impl HttpClient {
     }
 }
 
+fn classify_reqwest_error(error: reqwest::Error) -> SendError {
+    if error.is_timeout() {
+        SendError::Timeout {
+            source: Some(error),
+        }
+    } else if error.is_connect() {
+        SendError::Connect(error)
+    } else {
+        SendError::Request(error)
+    }
+}
 /// One send, cancelled by `token` and limited by `timeout` until the
 /// headers arrive. Timeouts and connect failures report no status so the
 /// retry decision treats them as retryable.
@@ -928,13 +931,8 @@ async fn send_once(
         outcome = send => outcome,
     };
     match outcome {
-        Ok(Ok(response)) => Ok(response),
+        Ok(result) => result.map_err(classify_reqwest_error),
         Err(_elapsed) => Err(SendError::Timeout { source: None }),
-        Ok(Err(error)) if error.is_timeout() => Err(SendError::Timeout {
-            source: Some(error),
-        }),
-        Ok(Err(error)) if error.is_connect() => Err(SendError::Connect(error)),
-        Ok(Err(error)) => Err(SendError::Request(error)),
     }
 }
 

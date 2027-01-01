@@ -150,25 +150,20 @@ impl Models {
         + 'static,
     ) -> AssistantStream {
         let transcript = normalize_context(context);
-        let model = model.clone();
-        let provider = match self.require_provider(&AnyModel::Chat(Box::new(model.clone()))) {
+        let provider = match self.require_provider(model.provider.as_str()) {
             Ok(p) => p,
             Err(error) => {
-                return lazy_stream_error(&model, error.to_string());
+                return lazy_stream_error(model, error.to_string());
             }
         };
         let models = Arc::clone(self);
-        let request_model = model.clone();
+        let request_model = AnyModel::Chat(Box::new(model.clone()));
         let signal = auth_options.as_ref().and_then(|o| o.signal.clone());
         lazy_stream(
-            &model,
+            model,
             async move {
                 let (applied_model, parts) = models
-                    .apply_auth(
-                        provider.as_ref(),
-                        &AnyModel::Chat(Box::new(request_model)),
-                        auth_options.as_ref(),
-                    )
+                    .apply_auth(provider.as_ref(), &request_model, auth_options.as_ref())
                     .await?;
                 let AnyModel::Chat(applied) = applied_model else {
                     return Err(ModelsError::new(
@@ -273,8 +268,8 @@ impl Models {
         handle: &DeferredHandle,
         options: Option<DeferredFetchOptions>,
     ) -> AssistantStream {
+        let provider = self.require_provider(model.provider.as_str());
         let any_model = AnyModel::Chat(Box::new(model.clone()));
-        let provider = self.require_provider(&any_model);
         let models = Arc::clone(self);
         let handle = handle.clone();
         let signal = options
@@ -355,8 +350,7 @@ impl Models {
         handle: &DeferredHandle,
         options: Option<DeferredCancelOptions>,
     ) -> Result<(), ModelsError> {
-        let any_model = AnyModel::Chat(Box::new(model.clone()));
-        let provider = self.require_provider(&any_model)?;
+        let provider = self.require_provider(model.provider.as_str())?;
         if !provider.supports_cancel_deferred() {
             return Err(ModelsError::new(
                 ModelsErrorCode::Provider,
@@ -366,6 +360,7 @@ impl Models {
                 ),
             ));
         }
+        let any_model = AnyModel::Chat(Box::new(model.clone()));
         let (applied_model, parts) = self
             .apply_auth(provider.as_ref(), &any_model, options.as_ref())
             .await?;
